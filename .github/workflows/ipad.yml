@@ -1,8 +1,10 @@
 name: iPad IPA
 
 on:
+  workflow_call:
   workflow_dispatch:
   push:
+    branches-ignore: [master]
     paths:
       - 'ipad/**'
       - 'resources/app-icon.png'
@@ -15,7 +17,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ipad-${{ github.ref }}
+  group: ipad-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

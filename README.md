@@ -10,16 +10,17 @@ Panda 是一款面向 Windows、Android TV 和 iPad 的影视客户端。可以�
 
 ## 下载安装
 
-在发布页的 **Assets**（附件）中选择对应设备的安装包。桌面版和电视版各自使用独立的版本号。[查看所有版本](https://github.com/7788dev/PandaTv/releases)
+在发布页的 **Assets**（附件）中选择对应设备的安装包。Windows、Android TV 和 iPad 各自使用独立的版本号。[查看所有版本](https://github.com/7788dev/PandaTv/releases)
 
 | 设备 | 下载文件 | 安装方式 |
 | --- | --- | --- |
 | Windows x64 | `Panda-<版本>-Setup.exe` | 在电脑上运行安装程序，按提示完成安装。 |
 | Android TV 5.1 及以上（API 22+） | `Panda-TV-<版本>.apk` | 将 APK 传到电视或电视盒子，用文件管理器打开安装。 |
+| iPadOS 15.0 及以上 | `Panda-iPad-<版本>-unsigned.ipa` | 下载未签名的真机 IPA，签名后安装。 |
 
-如需校验文件，可将安装包的 SHA-256 与同一发布页的 `SHA256SUMS.txt` 比对。
+如需校验文件，可与同一发布页的 `SHA256SUMS.txt` 或 IPA 对应的 `.sha256` 文件比对。
 
-**iPadOS 15.0 及以上**可在 [iPad 构建记录](https://github.com/7788dev/PandaTv/actions/workflows/ipad.yml)中打开最近一次成功的运行，下载 `Panda-iPad-unsigned` 并解压，得到真机 IPA 和对应的 SHA-256。iPad 客户端使用系统侧边栏、原生触控导航和 AVKit 播放器，支持横竖屏和分屏。
+开发版本可从成功 CI 运行的 **Artifacts** 下载 `Panda-iPad-unsigned`，解压得到真机 IPA 和对应的 SHA-256。[CI 构建记录](https://github.com/7788dev/PandaTv/actions/workflows/ci.yml)
 
 ## 界面预览
 
@@ -42,6 +43,8 @@ Panda 是一款面向 Windows、Android TV 和 iPad 的影视客户端。可以�
 | [![电视端电影频道按行展示海报，焦点停在第一张海报《奥德赛》上](docs/screenshots/tv-movies.webp)](docs/screenshots/tv-movies.webp) | [![电视端播放《三体》时展开的控制栏，包含进度条、播放、下一集、选集和倍速](docs/screenshots/tv-player.webp)](docs/screenshots/tv-player.webp) |
 
 ### iPad
+
+客户端使用系统侧边栏、原生触控导航和 AVKit 播放器，支持横竖屏和分屏。
 
 横屏时可从侧边栏浏览片库，竖屏和窄分屏会为内容留出完整宽度。首页的播放键可直接开播，也可以点剧照查看简介、选集和演职人员。截图来自第七代 iPad 模拟器中的联网客户端。
 

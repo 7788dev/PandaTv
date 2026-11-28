@@ -1,6 +1,6 @@
 # GitHub 云端构建与发布
 
-仓库为 `7788dev/PandaTv`。工作流使用 GitHub 托管的 Windows / Ubuntu 机器，无需开发电脑在线。配置提交并推送到默认分支后生效。
+仓库为 `7788dev/PandaTv`。工作流使用 GitHub 托管的 Windows、Ubuntu 和 macOS 机器，无需开发电脑在线。配置提交并推送到默认分支后生效。
 
 ## 平时提交
 
@@ -8,13 +8,14 @@
 
 - Windows 使用 Node 24，依次检查锁文件安装、TypeScript、规则参数、单元测试和发布脚本，构建 NSIS x64 安装包并核验 asar。随后用 FFmpeg 生成音视频素材，在编译后的 Electron 应用中运行离线交互和布局测试。
 - TV：JDK 21、从项目读取的 Gradle / Android SDK 版本、双端黄金向量一致性、单测、兼容性 lint、release APK。保持 `minSdk = 22`。
-- 成功的安装包上传到该次 Actions 运行的 Artifacts，保留 14 天；失败的测试报告保留 7 天。自动 CI 的 TV 包标为 `-unsigned.apk`，仅供编译检查，不能作为正常安装包使用。
+- iPad：使用 Xcode 构建兼容 iPadOS 15.0+ 的未签名 arm64 真机 IPA。在模拟器运行导航、播放和无障碍回归。
+- 安装包上传到该次 Actions 运行的 Artifacts。Windows 和 TV 安装包保留 14 天，IPA 与其 SHA-256 保留 30 天，测试诊断和截图保留 7 天。自动 CI 的 TV 包标为 `-unsigned.apk`，仅供编译检查，不能作为正常安装包使用。
 
 云端安装依赖使用官方 npm、Google Maven、Maven Central 与 Gradle 分发服务。只在临时 runner 上调整镜像地址，不修改仓库的本机镜像配置；npm 版本和 integrity 校验值沿用锁文件。
 
-## 手动获取可安装的新包
+## 手动获取新包
 
-GitHub → Actions → **CI** → **Run workflow**，选择分支，保留 **signed-tv** 勾选。成功后下载 `windows-dist` 和 `tv-dist`。这个操作生成 Windows 安装程序和使用既有签名的 TV APK，不会创建 Release，也不会修改版本号。
+GitHub → Actions → **CI** → **Run workflow**，选择分支，保留 **signed-tv** 勾选以使用现有 TV 签名。成功后下载 `windows-dist`、`tv-dist` 和 `Panda-iPad-unsigned`。iPad IPA 需要签名后才能在真机安装。这个操作只生成本次运行的构建产物。
 
 等价命令（在已有新代码的分支上）：
 
@@ -29,7 +30,7 @@ gh run download <run-id> --dir release/cloud
 
 接入时仓库已有 `v1.1.0`、`v1.1.2` 标签，但这些提交没有工作流。保留历史标签，首次自动发布使用接入工作流后的新版本标签；当前分支仍可通过手动 CI 打出可安装的包。
 
-1. 修改根 `package.json` 及 `package-lock.json` 的桌面版本；若更新 TV，同时递增 `tv/app/build.gradle.kts` 的 `versionName` 和 `versionCode`。两个客户端版本独立，发布标签跟随桌面版本。
+1. 修改根 `package.json` 及 `package-lock.json` 的桌面版本。若更新 TV，递增 `tv/app/build.gradle.kts` 的 `versionName` 和 `versionCode`。若更新 iPad，递增 `ipad/project.yml` 的 `MARKETING_VERSION`。三端版本独立，发布标签跟随桌面版本。
 2. 提交、推送代码，等待该提交的 CI 通过。
 3. 为已验收的提交创建并推送与新桌面版本对应的标签。
 
@@ -39,9 +40,9 @@ gh run download <run-id> --dir release/cloud
    if ($LASTEXITCODE -eq 0) { git push origin "v$releaseVersion" }
    ```
 
-4. [Release 工作流](../.github/workflows/release.yml)重新执行全部云端检查和构建，验证 TV v1/v2 签名及现有证书指纹，生成 `SHA256SUMS.txt`，再创建 GitHub Release。
+4. [Release 工作流](../.github/workflows/release.yml)重新执行全部云端检查和构建，验证 TV v1/v2 签名及现有证书指纹，核对 IPA 的 SHA-256，为三个安装包生成 `SHA256SUMS.txt`，再创建 GitHub Release。
 
-Release 附件为 `Panda-<桌面版本>-Setup.exe`、`Panda-TV-<TV版本>.apk` 和 `SHA256SUMS.txt`。标签与源码版本不符、任一构建/检查失败、缺少签名密钥、证书不同、缺少附件时，均不能发布。先上传到草稿、全部上传成功后公开，避免用户看到半套安装包；已公开的版本不自动覆盖。
+Release 附件为 `Panda-<桌面版本>-Setup.exe`、`Panda-TV-<TV版本>.apk`、`Panda-iPad-<iPad版本>-unsigned.ipa` 和 `SHA256SUMS.txt`。标签与源码版本不符、任一构建或检查失败、缺少 TV 签名密钥、证书不同或缺少附件时均不能发布。先上传到草稿，全部上传成功后公开。已公开的版本不自动覆盖。
 
 失败时先修正外部配置或网络问题，在 Actions 重跑该次失败任务。也可以选择已有版本标签手动运行 **Release**：
 

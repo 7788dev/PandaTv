@@ -24,6 +24,9 @@ permissions:
   contents: read
 
 jobs:
+  ipad:
+    uses: ./.github/workflows/ipad.yml
+
   windows:
     name: Windows x64
     runs-on: windows-2025

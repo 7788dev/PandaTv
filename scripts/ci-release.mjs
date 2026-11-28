@@ -11,6 +11,7 @@ export function metadata(directory, tag = '') {
   const lock = JSON.parse(readFileSync(join(directory, 'package-lock.json'), 'utf8'));
   const gradle = readFileSync(join(directory, 'tv/app/build.gradle.kts'), 'utf8');
   const wrapper = readFileSync(join(directory, 'tv/gradle/wrapper/gradle-wrapper.properties'), 'utf8');
+  const ipad = readFileSync(join(directory, 'ipad/project.yml'), 'utf8');
   const match = (pattern, text, label) => {
     const value = text.match(pattern)?.[1];
     if (!value) throw new Error(`Missing ${label}`);
@@ -20,13 +21,16 @@ export function metadata(directory, tag = '') {
     desktop_version: pkg.version,
     tv_version: match(/versionName\s*=\s*"([^"]+)"/, gradle, 'TV version'),
     tv_version_code: match(/versionCode\s*=\s*(\d+)/, gradle, 'TV versionCode'),
+    ipad_version: match(/^[ \t]*MARKETING_VERSION:[ \t]*"([^"]+)"/m, ipad, 'iPad version'),
     compile_sdk: match(/compileSdk\s*=\s*(\d+)/, gradle, 'compileSdk'),
     build_tools: match(/buildToolsVersion\s*=\s*"([\d.]+)"/, gradle, 'buildToolsVersion'),
     gradle_version: match(/gradle-([\d.]+)-bin\.zip/, wrapper, 'Gradle version'),
   };
   // API 37+ SDK package IDs include the minor version (verified with sdkmanager --list).
   values.sdk_platform = `android-${values.compile_sdk}${Number(values.compile_sdk) >= 37 ? '.0' : ''}`;
-  if (!versionPattern.test(values.desktop_version) || !versionPattern.test(values.tv_version)) throw new Error('Expected stable x.y.z desktop and TV versions');
+  if (![values.desktop_version, values.tv_version, values.ipad_version].every(version => versionPattern.test(version))) {
+    throw new Error('Expected stable x.y.z desktop, TV and iPad versions');
+  }
   if (lock.version !== pkg.version || lock.packages?.['']?.version !== pkg.version) throw new Error('package.json and package-lock.json versions differ');
   if (tag && tag !== `v${pkg.version}`) throw new Error(`Release tag must be v${pkg.version}; received ${tag}`);
   return values;
@@ -74,13 +78,19 @@ export function cleanSigning(directory) {
 }
 
 export function packageNames(values, signed = true) {
-  return [`Panda-${values.desktop_version}-Setup.exe`, `Panda-TV-${values.tv_version}${signed ? '' : '-unsigned'}.apk`];
+  return [
+    `Panda-${values.desktop_version}-Setup.exe`,
+    `Panda-TV-${values.tv_version}${signed ? '' : '-unsigned'}.apk`,
+    `Panda-iPad-${values.ipad_version}-unsigned.ipa`,
+  ];
 }
 
 export function checksums(directory, values) {
   const expected = packageNames(values);
   const actual = readdirSync(directory).filter(name => name !== 'SHA256SUMS.txt').sort();
-  if (JSON.stringify(actual) !== JSON.stringify([...expected].sort())) throw new Error('A release must contain exactly the Windows installer and the signed TV APK');
+  if (JSON.stringify(actual) !== JSON.stringify([...expected].sort())) {
+    throw new Error('A release must contain exactly the Windows installer, signed TV APK and unsigned iPad IPA');
+  }
   const lines = expected.map(name => {
     const data = readFileSync(join(directory, name));
     if (!data.length) throw new Error(`Empty release artifact: ${name}`);

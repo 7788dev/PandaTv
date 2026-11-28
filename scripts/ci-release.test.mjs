@@ -11,10 +11,11 @@ function temporary(t) {
   return path;
 }
 
-test('metadata matches independent desktop / TV versions and the release tag', () => {
+test('metadata matches independent desktop, TV and iPad versions and the release tag', () => {
   const values = metadata(resolve('.'));
   assert.ok(values.tv_version_code);
   assert.ok(values.gradle_version);
+  assert.match(values.ipad_version, /^\d+\.\d+\.\d+$/);
   assert.deepEqual(metadata(resolve('.'), `v${values.desktop_version}`), values);
   assert.throws(() => metadata(resolve('.'), 'v0.0.0'), /Release tag must be/);
   assert.throws(() => metadata(resolve('.'), 'v1.2.3; echo unsafe'), /Release tag must be/);
@@ -55,22 +56,32 @@ test('preparing or cleaning CI signing never replaces a developer configuration'
 
 test('unsigned CI APK cannot pass the release artifact gate', t => {
   const directory = temporary(t);
-  const values = { desktop_version: '1.2.3', tv_version: '4.5.6' };
+  const values = { desktop_version: '1.2.3', tv_version: '4.5.6', ipad_version: '7.8.9' };
   for (const name of packageNames(values, false)) writeFileSync(join(directory, name), 'test');
   assert.throws(() => checksums(directory, values), /signed TV APK/);
 });
 
-test('release requires both nonempty packages and hashes the exact bytes', t => {
+test('release requires all three nonempty packages and hashes the exact bytes', t => {
   const directory = temporary(t);
-  const values = { desktop_version: '1.2.3', tv_version: '4.5.6' };
-  const [windows, tv] = packageNames(values);
+  const values = { desktop_version: '1.2.3', tv_version: '4.5.6', ipad_version: '7.8.9' };
+  const [windows, tv, ipad] = packageNames(values);
+  assert.equal(ipad, 'Panda-iPad-7.8.9-unsigned.ipa');
   writeFileSync(join(directory, windows), 'abc');
-  assert.throws(() => checksums(directory, values), /exactly/);
+  writeFileSync(join(directory, tv), 'abc');
+  assert.throws(() => checksums(directory, values), /unsigned iPad IPA/);
+  const wrongIpad = join(directory, 'Panda-iPad-7.8.8-unsigned.ipa');
+  writeFileSync(wrongIpad, 'hello');
+  assert.throws(() => checksums(directory, values), /unsigned iPad IPA/);
+  rmSync(wrongIpad);
+  writeFileSync(join(directory, ipad), '');
+  assert.throws(() => checksums(directory, values), { message: `Empty release artifact: ${ipad}` });
+  writeFileSync(join(directory, ipad), 'hello');
   writeFileSync(join(directory, tv), '');
-  assert.throws(() => checksums(directory, values), /Empty/);
+  assert.throws(() => checksums(directory, values), { message: `Empty release artifact: ${tv}` });
   writeFileSync(join(directory, tv), 'abc');
   const output = checksums(directory, values);
   assert.ok(output.includes(`ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  ${windows}\n`));
+  assert.ok(output.includes(`2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824  ${ipad}\n`));
   assert.equal(readFileSync(join(directory, 'SHA256SUMS.txt'), 'utf8'), output);
   assert.equal(checksums(directory, values), output);
 });
