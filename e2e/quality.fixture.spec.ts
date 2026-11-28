@@ -63,19 +63,21 @@ test('home carousel keeps the selected film and an explicit pause through feed r
 
 test('settings checks and downloads the published Windows installer through the production bridge', async () => {
   const { app, page, network, dir } = desktop
-  const destination = join(dir, 'Panda-1.2.0-Setup.exe')
-  await app.evaluate(({ dialog }, filePath) => {
-    dialog.showSaveDialog = async () => ({ canceled: false, filePath })
-  }, destination)
+  const destination = join(dir, 'user-data', 'updates', 'Panda-1.2.0-Setup.exe')
   await page.locator('a[href="#/settings"]').click()
   await page.getByRole('button', { name: t.settings.checkUpdate }).click()
   await expect(page.getByText('发现新版本 1.2.0')).toBeVisible({ timeout: 5000 })
   await expect(page.getByRole('button', { name: extra.openReleases })).toBeVisible()
   await screenshot(page, join(dir, 'settings-update.png'), app)
   await page.getByRole('button', { name: extra.updateDownload }).click()
-  await expect(page.getByText(extra.updateDownloaded)).toBeVisible()
+  const dialog = page.getByRole('alertdialog')
+  await expect(dialog.getByText('新版本 1.2.0 已就绪，是否立即退出并更新？')).toBeVisible()
+  await expect(dialog.getByRole('button', { name: extra.updateInstallNow })).toBeVisible()
   expect(readFileSync(destination, 'utf8')).toBe('Panda update download fixture\n')
   expect(network.calls.filter(call => call.path.endsWith('Panda-1.2.0-Setup.exe')).map(call => call.host)).toEqual(['ghfast.top'])
+  await dialog.getByRole('button', { name: t.action.cancel }).click()
+  await expect(dialog).toBeHidden()
+  await expect(page.getByRole('button', { name: extra.updateInstallNow })).toBeVisible()
 })
 
 test('an advancing HLS playhead with a short buffer keeps its original source', async () => {

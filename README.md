@@ -20,7 +20,7 @@ Panda 是一款面向 Windows、Android TV 和 iPad 的影视客户端。可以�
 
 如需校验文件，可与同一发布页的 `SHA256SUMS.txt` 或 IPA 对应的 `.sha256` 文件比对。
 
-Windows 和 Android TV 可以在 **设置 → 关于 → 检查更新** 下载新版。应用会优先使用镜像下载，并核对安装包的 SHA-256。
+Windows 和 Android TV 可以在 **设置 → 关于 → 检查更新** 下载新版。应用会优先使用镜像下载，并核对安装包的 SHA-256；Windows 下载完成后会提示确认，退出当前应用并启动覆盖更新程序。
 
 开发版本可从成功 CI 运行的 **Artifacts** 下载 `Panda-iPad-unsigned`，解压得到真机 IPA 和对应的 SHA-256。[CI 构建记录](https://github.com/7788dev/PandaTv/actions/workflows/ci.yml)
 

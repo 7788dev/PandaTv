@@ -1,10 +1,11 @@
+import { spawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { createWriteStream } from 'node:fs'
-import { rename, rm, writeFile } from 'node:fs/promises'
+import { createReadStream, createWriteStream } from 'node:fs'
+import { mkdir, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
-import type { UpdateResult } from '../shared/api'
+import type { UpdateDownloadProgress, UpdateResult } from '../shared/api'
 import { extra } from '../copy.extra'
 import { list, row } from './data/normalize'
 import { getText, openPublic, validatePublicUrl } from './playback/network'
@@ -24,6 +25,7 @@ export interface WindowsUpdateAsset {
 }
 
 type CheckedUpdate = UpdateResult & { asset?: WindowsUpdateAsset }
+type LaunchInstaller = (filePath: string, args: string[]) => ChildProcess
 
 export function versionParts(value: unknown): number[] {
   if (typeof value !== 'string' || !/^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(value)) throw new Error(extra.updateFailed)
@@ -76,7 +78,36 @@ export async function checkUpdate(current: string, endpoint = process.env.PANDA_
   } catch { throw new Error(extra.updateFailed) }
 }
 
-async function writeUpdate(url: string, asset: WindowsUpdateAsset, temporary: string): Promise<void> {
+export async function verifyUpdateFile(filePath: string, asset: WindowsUpdateAsset): Promise<boolean> {
+  try {
+    const info = await stat(filePath)
+    if (!info.isFile() || info.size !== asset.size) return false
+    const hash = createHash('sha256')
+    await pipeline(createReadStream(filePath), new Transform({
+      transform(chunk: Buffer, _encoding, done) { hash.update(chunk); done() },
+    }))
+    return hash.digest('hex') === asset.sha256
+  } catch {
+    return false
+  }
+}
+
+export async function cleanupUpdateCache(directory: string, keepName?: string): Promise<void> {
+  let entries: string[]
+  try { entries = await readdir(directory) } catch { return }
+  await Promise.all(entries.map(async name => {
+    if (name === keepName) return
+    if (!installer.test(name) && !name.startsWith('.panda-update-')) return
+    await rm(join(directory, name), { force: true }).catch(() => {})
+  }))
+}
+
+async function writeUpdate(
+  url: string,
+  asset: WindowsUpdateAsset,
+  temporary: string,
+  onProgress?: (progress: UpdateDownloadProgress) => void,
+): Promise<void> {
   const signal = AbortSignal.timeout(20 * 60_000)
   const result = await openPublic(url, { signal, timeoutMs: 15_000, handshakeMs: 7000 })
   const { response } = result
@@ -88,11 +119,18 @@ async function writeUpdate(url: string, asset: WindowsUpdateAsset, temporary: st
     }
     const hash = createHash('sha256')
     let size = 0
+    let lastReport = 0
+    onProgress?.({ transferred: 0, total: asset.size })
     const measure = new Transform({
       transform(chunk: Buffer, _encoding, done) {
         size += chunk.length
         if (size > asset.size) return done(new Error(extra.updateDownloadFailed))
         hash.update(chunk)
+        const now = Date.now()
+        if (onProgress && (size === asset.size || now - lastReport >= 100)) {
+          lastReport = now
+          onProgress({ transferred: size, total: asset.size })
+        }
         done(null, chunk)
       },
     })
@@ -103,12 +141,21 @@ async function writeUpdate(url: string, asset: WindowsUpdateAsset, temporary: st
   }
 }
 
-export async function downloadUpdate(asset: WindowsUpdateAsset, destination: string): Promise<void> {
+export async function downloadUpdate(
+  asset: WindowsUpdateAsset,
+  destination: string,
+  onProgress?: (progress: UpdateDownloadProgress) => void,
+): Promise<void> {
+  await mkdir(dirname(destination), { recursive: true })
+  if (await verifyUpdateFile(destination, asset)) {
+    onProgress?.({ transferred: asset.size, total: asset.size })
+    return
+  }
   const temporary = join(dirname(destination), `.panda-update-${randomUUID()}.part`)
   try {
     for (const prefix of DOWNLOAD_PREFIXES) {
       try {
-        await writeUpdate(prefix + asset.url, asset, temporary)
+        await writeUpdate(prefix + asset.url, asset, temporary, onProgress)
       } catch {
         await rm(temporary, { force: true })
         continue
@@ -126,4 +173,46 @@ export async function downloadUpdate(asset: WindowsUpdateAsset, destination: str
   } finally {
     await rm(temporary, { force: true }).catch(() => {})
   }
+}
+
+export function installerArgs(installDir?: string): string[] {
+  const args = ['--updated', '--currentuser']
+  if (installDir) args.push(`/D=${installDir}`)
+  return args
+}
+
+export async function launchUpdateInstaller(
+  installerPath: string,
+  asset: WindowsUpdateAsset,
+  installDir?: string,
+  launcher: LaunchInstaller = (filePath, args) => spawn(filePath, args, {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: false,
+  }),
+): Promise<void> {
+  if (!await verifyUpdateFile(installerPath, asset)) throw new Error(extra.updateInstallFailed)
+  const args = installerArgs(installDir)
+  await new Promise<void>((resolve, reject) => {
+    let settled = false
+    const finish = (error?: Error) => {
+      if (settled) return
+      settled = true
+      error ? reject(error) : resolve()
+    }
+    try {
+      const child = launcher(installerPath, args)
+      child.once('error', () => finish(new Error(extra.updateInstallFailed)))
+      child.once('spawn', () => {
+        child.unref()
+        finish()
+      })
+      if (child.pid) {
+        child.unref()
+        finish()
+      }
+    } catch {
+      finish(new Error(extra.updateInstallFailed))
+    }
+  })
 }

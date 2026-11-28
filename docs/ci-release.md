@@ -65,7 +65,7 @@ gh workflow run release.yml --ref v1.1.4
 
 必须复用原密钥。工作流核对既有证书 SHA256 `d49e8eaee47712b2dac54444ef627d53fd2bf302ddc67ecdcbd3d8d695073fcd`，以保持覆盖升级能力；不生成新的发行密钥。签名配置只存在于本次 runner，结束时清理，不上传到 artifact。普通自动 CI 不使用签名密钥，外部 fork PR 也不需要 secret。
 
-Windows 和 TV 的“检查更新”通过 GitHub REST API 读取公开的稳定 Release，分别匹配 Windows 安装程序和已签名的 TV APK。选择“下载更新”后，按 `ghfast.top`、`gh-proxy.com`、GitHub 源站的顺序尝试。应用用 GitHub 元数据中的大小和 SHA-256 验证完整文件。Windows 保存到用户选择的位置，TV 将验证后的 APK 交给系统安装器，由用户确认安装。
+Windows 和 TV 的“检查更新”通过 GitHub REST API 读取公开的稳定 Release，分别匹配 Windows 安装程序和已签名的 TV APK。选择“下载更新”后，按 `ghfast.top`、`gh-proxy.com`、GitHub 源站的顺序尝试。应用用 GitHub 元数据中的大小和 SHA-256 验证完整文件。Windows 将安装包下载到应用缓存目录，验证通过后弹窗确认；确认后以覆盖更新模式（`--updated`）启动安装程序并退出当前版本。TV 将验证后的 APK 交给系统安装器，由用户确认安装。
 
 桌面 NSIS 安装程序目前未做代码签名。Windows 仍可通过 `PANDA_UPDATE_URL` 使用自有 HTTPS 版本清单。iPad IPA 通过 Releases 提供。
 

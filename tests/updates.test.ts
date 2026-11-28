@@ -1,5 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
+import type { ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { EventEmitter } from 'node:events'
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import type { IncomingMessage } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -7,7 +9,7 @@ import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { extra } from '../src/copy.extra'
 import * as network from '../src/main/playback/network'
-import { checkUpdate, downloadUpdate } from '../src/main/updates'
+import { checkUpdate, cleanupUpdateCache, downloadUpdate, installerArgs, launchUpdateInstaller } from '../src/main/updates'
 
 const reply = (value: unknown) => ({ text: JSON.stringify(value), url: new URL('https://api.github.com') })
 const asset = (name: string, state = 'uploaded', size = 100) => ({ name, state, size })
@@ -85,5 +87,44 @@ it('retains the existing installer when no source returns verified bytes', async
     await expect(downloadUpdate(verified, destination)).rejects.toThrow(extra.updateDownloadFailed)
     expect(readFileSync(destination, 'utf8')).toBe('previous installer')
     expect(readdirSync(directory)).toEqual([name])
+  } finally { rmSync(directory, { recursive: true, force: true }) }
+})
+
+it('reuses a previously verified installer and cleans stale update cache files', async () => {
+  const open = vi.spyOn(network, 'openPublic')
+  const directory = mkdtempSync(join(tmpdir(), 'panda-update-'))
+  try {
+    const destination = join(directory, name)
+    writeFileSync(destination, content)
+    writeFileSync(join(directory, 'Panda-1.1.5-Setup.exe'), 'old installer')
+    writeFileSync(join(directory, '.panda-update-stale.part'), 'partial')
+    writeFileSync(join(directory, 'keep.txt'), 'unrelated')
+    const progress: Array<{ transferred: number; total: number }> = []
+    await downloadUpdate(verified, destination, value => progress.push(value))
+    expect(open).not.toHaveBeenCalled()
+    expect(progress).toEqual([{ transferred: content.length, total: content.length }])
+    await cleanupUpdateCache(directory, name)
+    expect(readdirSync(directory).sort()).toEqual([name, 'keep.txt'])
+  } finally { rmSync(directory, { recursive: true, force: true }) }
+})
+
+it('launches a verified installer with interactive upgrade flags and rejects tampered files', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'panda-update-'))
+  try {
+    const destination = join(directory, name)
+    writeFileSync(destination, content)
+    const launched: Array<{ filePath: string; args: string[] }> = []
+    const unref = vi.fn()
+    await launchUpdateInstaller(destination, verified, 'C:\\Users\\demo\\AppData\\Local\\Programs\\Panda', (filePath, args) => {
+      launched.push({ filePath, args })
+      const child = Object.assign(new EventEmitter(), { pid: 4321, unref }) as unknown as ChildProcess
+      return child
+    })
+    expect(installerArgs('C:\\Apps\\Panda')).toEqual(['--updated', '--currentuser', '/D=C:\\Apps\\Panda'])
+    expect(launched).toEqual([{ filePath: destination, args: ['--updated', '--currentuser', '/D=C:\\Users\\demo\\AppData\\Local\\Programs\\Panda'] }])
+    expect(unref).toHaveBeenCalledTimes(1)
+
+    writeFileSync(destination, 'tampered')
+    await expect(launchUpdateInstaller(destination, verified)).rejects.toThrow(extra.updateInstallFailed)
   } finally { rmSync(directory, { recursive: true, force: true }) }
 })

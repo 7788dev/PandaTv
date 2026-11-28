@@ -1,5 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, screen, session, shell, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
@@ -15,7 +15,7 @@ import { SourceHealthStore } from './health/store'
 import { OffsetCache } from './playback/offset-cache'
 import { UserStore } from './state'
 import { invokeData, rpc, type Services } from './ipc'
-import { checkUpdate, downloadUpdate, RELEASE_PAGE, type WindowsUpdateAsset } from './updates'
+import { checkUpdate, cleanupUpdateCache, downloadUpdate, launchUpdateInstaller, RELEASE_PAGE, type WindowsUpdateAsset } from './updates'
 
 if (process.env.PANDA_USER_DATA_DIR) app.setPath('userData', resolve(process.env.PANDA_USER_DATA_DIR))
 app.setName('Panda')
@@ -32,7 +32,9 @@ let closeTimer: ReturnType<typeof setTimeout> | undefined
 let boundsTimer: ReturnType<typeof setTimeout> | undefined
 let canClose = false
 let checkedUpdateAsset: WindowsUpdateAsset | undefined
+let downloadedUpdate: { asset: WindowsUpdateAsset; filePath: string } | undefined
 let downloadingUpdate = false
+let installingUpdate = false
 // Automated UI replay must not take focus away from the person using the machine.
 // This only changes how the test window is shown; normal launches still focus it.
 const showInactive = process.env.PANDA_E2E_SHOW_INACTIVE === '1'
@@ -127,6 +129,8 @@ async function loadRenderer(window: BrowserWindow) {
   }
 }
 async function createWindow() {
+  const updatesDir = join(app.getPath('userData'), 'updates')
+  void cleanupUpdateCache(updatesDir)
   const restoredWindow = readBounds()
   const rules = resolveSourceRules(join(app.getPath('userData'), SOURCE_RULES_FILE), message => console.info('[media]', message))
   proxy = new MediaProxy({ rules, imageDir: join(app.getPath('userData'), 'images'), onSlowImage: report => console.info('[image]', JSON.stringify(report)), onDiagnostic: (source, result) => {
@@ -211,24 +215,40 @@ async function createWindow() {
           checkedUpdateAsset = undefined
           const { asset, ...result } = await checkUpdate(app.getVersion())
           checkedUpdateAsset = asset
+          if (!asset || downloadedUpdate?.asset.sha256 !== asset.sha256 || downloadedUpdate.asset.name !== asset.name) {
+            downloadedUpdate = undefined
+          }
           return result
         }
         case 'app.downloadUpdate': {
           const asset = checkedUpdateAsset
-          if (!asset || downloadingUpdate) throw new Error(extra.updateDownloadFailed)
+          if (!asset || downloadingUpdate || installingUpdate) throw new Error(extra.updateDownloadFailed)
           downloadingUpdate = true
           try {
-            const result = await dialog.showSaveDialog(mainWindow!, {
-              title: extra.updateDownload,
-              defaultPath: join(app.getPath('downloads'), asset.name),
-              filters: [{ name: extra.updateInstaller, extensions: ['exe'] }],
+            const destination = join(updatesDir, asset.name)
+            await cleanupUpdateCache(updatesDir, asset.name)
+            await downloadUpdate(asset, destination, progress => {
+              if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('panda:update-progress', progress)
             })
-            if (result.canceled || !result.filePath) return false
-            await downloadUpdate(asset, result.filePath)
+            downloadedUpdate = { asset, filePath: destination }
             return true
           } finally {
             downloadingUpdate = false
           }
+        }
+        case 'app.installUpdate': {
+          const ready = downloadedUpdate
+          if (!ready || downloadingUpdate || installingUpdate) throw new Error(extra.updateInstallFailed)
+          installingUpdate = true
+          const installDir = app.isPackaged ? dirname(app.getPath('exe')) : undefined
+          try {
+            await launchUpdateInstaller(ready.filePath, ready.asset, installDir)
+          } catch (error) {
+            installingUpdate = false
+            throw error
+          }
+          setImmediate(() => mainWindow?.close())
+          return
         }
         case 'app.openReleases': return shell.openExternal(RELEASE_PAGE)
         case 'user.exportRecovery': {
