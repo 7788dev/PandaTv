@@ -56,11 +56,13 @@ jobs:
       - name: Generate moving AV transport inputs
         shell: pwsh
         run: |
-          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
-            choco install ffmpeg --version=7.0.2 --yes --no-progress --limit-output
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          npm run test:media
+          $fixtureTools = Join-Path $env:RUNNER_TEMP 'fixture-tools'
+          python -m venv $fixtureTools
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $fixturePython = Join-Path $fixtureTools 'Scripts/python.exe'
+          & $fixturePython -m pip --disable-pip-version-check -q install imageio-ffmpeg==0.6.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $fixturePython scripts/generate-fixture-hls.py
       - name: Offline UI and layout regression
         run: npm run test:e2e:fixture
         env:
