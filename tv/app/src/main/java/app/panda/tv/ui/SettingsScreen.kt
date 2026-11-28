@@ -1,10 +1,13 @@
 package app.panda.tv.ui
 
 import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.core.content.FileProvider
 import app.panda.tv.R
+import app.panda.tv.data.TvRelease
 import app.panda.tv.data.TvUpdates
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -24,6 +27,7 @@ import app.panda.tv.model.Constants
 import app.panda.tv.model.Copy
 import app.panda.tv.model.Rules
 import app.panda.tv.model.StateAction
+import java.io.File
 
 class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     override val chromeFocusKey = "settings"
@@ -157,9 +161,11 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                         } else {
                             val announcement = ctx.getString(R.string.update_available, release.version)
                             updateLabel.text = announcement
-                            if (scroll.isShown) nav.confirm(announcement, ctx.getString(R.string.update_open_release)) {
-                                try { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.page))) }
-                                catch (_: ActivityNotFoundException) { nav.toast(ctx.getString(R.string.update_no_browser)) }
+                            if (scroll.isShown) {
+                                val action = if (release.asset != null) R.string.update_download else R.string.update_open_release
+                                nav.confirm(announcement, ctx.getString(action)) {
+                                    if (release.asset != null) downloadUpdate(release, updateLabel) else openRelease(release)
+                                }
                             }
                         }
                     } catch (cancelled: CancellationException) { throw cancelled }
@@ -169,6 +175,46 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         })
 
         firstRow.post { firstRow.requestFocus() }
+    }
+
+    private fun openRelease(release: TvRelease) {
+        try { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.page))) }
+        catch (_: ActivityNotFoundException) { nav.toast(ctx.getString(R.string.update_no_browser)) }
+    }
+
+    private fun downloadUpdate(release: TvRelease, label: TextView) {
+        val asset = release.asset ?: return
+        if (updateJob?.isActive == true) return
+        label.setText(R.string.update_downloading)
+        updateJob = scope.launch {
+            try {
+                val archive = awaitScreenRequest(scope, 90_000L) {
+                    TvUpdates.download(asset, File(ctx.cacheDir, "updates"))
+                }
+                label.setText(R.string.update_downloaded)
+                if (scroll.isShown) {
+                    val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.updates", archive)
+                    ctx.startActivity(Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, "application/vnd.android.package-archive")
+                        clipData = ClipData.newRawUri(archive.name, uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    })
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: ActivityNotFoundException) {
+                offerRelease(release, label, R.string.update_no_installer)
+            } catch (_: Exception) {
+                offerRelease(release, label, R.string.update_download_failed)
+            }
+        }
+    }
+
+    private fun offerRelease(release: TvRelease, label: TextView, message: Int) {
+        label.setText(message)
+        if (scroll.isShown) nav.confirm(ctx.getString(message), ctx.getString(R.string.update_open_release)) {
+            openRelease(release)
+        }
     }
 
     private fun syncValues() {

@@ -15,7 +15,7 @@ import { SourceHealthStore } from './health/store'
 import { OffsetCache } from './playback/offset-cache'
 import { UserStore } from './state'
 import { invokeData, rpc, type Services } from './ipc'
-import { checkUpdate, RELEASE_PAGE } from './updates'
+import { checkUpdate, downloadUpdate, RELEASE_PAGE, type WindowsUpdateAsset } from './updates'
 
 if (process.env.PANDA_USER_DATA_DIR) app.setPath('userData', resolve(process.env.PANDA_USER_DATA_DIR))
 app.setName('Panda')
@@ -31,6 +31,8 @@ let closingNonce: string | undefined
 let closeTimer: ReturnType<typeof setTimeout> | undefined
 let boundsTimer: ReturnType<typeof setTimeout> | undefined
 let canClose = false
+let checkedUpdateAsset: WindowsUpdateAsset | undefined
+let downloadingUpdate = false
 // Automated UI replay must not take focus away from the person using the machine.
 // This only changes how the test window is shown; normal launches still focus it.
 const showInactive = process.env.PANDA_E2E_SHOW_INACTIVE === '1'
@@ -205,7 +207,29 @@ async function createWindow() {
           if (typeof args[0] !== 'boolean') throw new Error('INVALID_INPUT')
           mainWindow!.setFullScreen(args[0]); return
         case 'app.info': return { version: app.getVersion() }
-        case 'app.checkUpdate': return checkUpdate(app.getVersion())
+        case 'app.checkUpdate': {
+          checkedUpdateAsset = undefined
+          const { asset, ...result } = await checkUpdate(app.getVersion())
+          checkedUpdateAsset = asset
+          return result
+        }
+        case 'app.downloadUpdate': {
+          const asset = checkedUpdateAsset
+          if (!asset || downloadingUpdate) throw new Error(extra.updateDownloadFailed)
+          downloadingUpdate = true
+          try {
+            const result = await dialog.showSaveDialog(mainWindow!, {
+              title: extra.updateDownload,
+              defaultPath: join(app.getPath('downloads'), asset.name),
+              filters: [{ name: extra.updateInstaller, extensions: ['exe'] }],
+            })
+            if (result.canceled || !result.filePath) return false
+            await downloadUpdate(asset, result.filePath)
+            return true
+          } finally {
+            downloadingUpdate = false
+          }
+        }
         case 'app.openReleases': return shell.openExternal(RELEASE_PAGE)
         case 'user.exportRecovery': {
           const contents = UserStore.recoveryExport(userPath)

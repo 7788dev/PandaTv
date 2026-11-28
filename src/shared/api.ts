@@ -23,7 +23,7 @@ export type StateAction =
   | { type: 'search:add'; query: string }
   | { type: 'search:clear' }
   | { type: 'settings'; patch: Partial<Settings> }
-export type UpdateResult = { status: 'current' | 'available'; version: string; canOpenReleases?: boolean } | { status: 'unpublished' }
+export type UpdateResult = { status: 'current' | 'available'; version: string; canOpenReleases?: boolean; canDownload?: boolean } | { status: 'unpublished' }
 export type AppNotice = { code: string; message: string }
 export type LibraryFailure = { id: string; code: string }
 export type LibraryPage = Page<MediaItem> & { failures: LibraryFailure[]; pending: string[] }
@@ -80,6 +80,7 @@ export interface PandaBridge {
   app: {
     info(): Promise<{ version: string }>
     checkUpdate(): Promise<UpdateResult>
+    downloadUpdate(): Promise<boolean>
     openReleases(): Promise<void>
     subscribe(listener: (notice: AppNotice) => void): () => void
     onBeforeClose(listener: () => void | Promise<void>): () => void

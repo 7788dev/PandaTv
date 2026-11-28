@@ -20,8 +20,8 @@ android {
         applicationId = "app.panda.tv"
         minSdk = 22
         targetSdk = 34
-        versionCode = 15
-        versionName = "1.0.14"
+        versionCode = 16
+        versionName = "1.0.15"
     }
 
     androidResources {
@@ -112,6 +112,7 @@ configurations.all {
 }
 
 dependencies {
+    implementation("androidx.core:core:1.13.1")
     implementation("androidx.media3:media3-exoplayer:1.8.1")
     implementation("androidx.media3:media3-exoplayer-hls:1.8.1")
     implementation("androidx.leanback:leanback-grid:1.0.0")

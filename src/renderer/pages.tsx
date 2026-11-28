@@ -339,7 +339,8 @@ export function SettingsPage() {
   const notify = useNotify()
   const info = useRemote(() => window.panda.app.info(), [])
   const [checking, setChecking] = useState(false)
-  const [update, setUpdate] = useState<{ message: string; showReleases?: boolean }>()
+  const [downloading, setDownloading] = useState(false)
+  const [update, setUpdate] = useState<{ message: string; showReleases?: boolean; canDownload?: boolean }>()
   const change = (patch: Partial<Settings>) => void dispatch({ type: 'settings', patch }).catch(error => notify(errorText(error)))
   const clear = async (what: 'history' | 'search') => {
     if (!await confirm({ title: what === 'history' ? t.me.clearHistoryTitle : t.settings.clearSearchesTitle, confirm: t.action.clear, danger: true })) return
@@ -350,10 +351,18 @@ export function SettingsPage() {
     setUpdate(undefined)
     try {
       const result = await window.panda.app.checkUpdate()
-      if (result.status === 'available') setUpdate({ message: fmt(extra.updateAvailable, { v: result.version }), showReleases: result.canOpenReleases })
+      if (result.status === 'available') {
+        setUpdate({ message: fmt(extra.updateAvailable, { v: result.version }), showReleases: result.canOpenReleases, canDownload: result.canDownload })
+      }
       else setUpdate({ message: result.status === 'current' ? t.settings.upToDate : extra.updateUnpublished })
     } catch (error) { setUpdate({ message: errorText(error) }) }
     finally { setChecking(false) }
+  }
+  const download = async () => {
+    setDownloading(true)
+    try { if (await window.panda.app.downloadUpdate()) notify(extra.updateDownloaded) }
+    catch (error) { notify(errorText(error)) }
+    finally { setDownloading(false) }
   }
   return <main className="page"><header className="page__head"><h1 className="page__title">{t.settings.title}</h1></header><div className="settings__body">
     <section className="setgroup"><h2 className="setgroup__label">{t.settings.playback}</h2>
@@ -362,8 +371,14 @@ export function SettingsPage() {
       <div className="setrow"><span className="setrow__label">{t.settings.speed}</span><SelectMenu label={t.settings.speed} items={SPEEDS.map(value => ({ value, label: speedLabel(value) }))} value={state.settings.speed} onChange={speed => change({ speed })}><span>{speedLabel(state.settings.speed)}</span><Icon name="chevron-down" size="sm" /></SelectMenu></div>
     </section>
     <section className="setgroup"><h2 className="setgroup__label">{t.settings.data}</h2><div className="setrow"><span className="setrow__label">{t.settings.clearHistory}</span><button className="btn btn--sm" onClick={() => void clear('history')}>{t.action.clear}</button></div><div className="setrow"><span className="setrow__label">{t.settings.clearSearches}</span><button className="btn btn--sm" onClick={() => void clear('search')}>{t.action.clear}</button></div></section>
-    <section className="setgroup"><h2 className="setgroup__label">{t.settings.about}</h2><div className="about"><img className="about__mark" src={logo} alt="" /><div><div className="about__name">{t.app.name}</div>{info.data && <div className="about__version">{fmt(t.app.version, { v: info.data.version })}</div>}</div><button className="btn btn--sm" disabled={checking} onClick={() => void check()}>{checking ? extra.updateChecking : t.settings.checkUpdate}</button></div>
-      <div role="status">{update && <div className="setrow"><span className="setrow__label">{update.message}</span>{update.showReleases && <button className="btn btn--sm" onClick={() => void window.panda.app.openReleases().catch(error => notify(errorText(error)))}>{extra.openReleases}</button>}</div>}</div>
+    <section className="setgroup"><h2 className="setgroup__label">{t.settings.about}</h2><div className="about"><img className="about__mark" src={logo} alt="" /><div><div className="about__name">{t.app.name}</div>{info.data && <div className="about__version">{fmt(t.app.version, { v: info.data.version })}</div>}</div><button className="btn btn--sm" disabled={checking || downloading} onClick={() => void check()}>{checking ? extra.updateChecking : t.settings.checkUpdate}</button></div>
+      <div role="status">{update && <div className="setrow">
+        <span className="setrow__label">{update.message}</span>
+        {(update.canDownload || update.showReleases) && <div className="setrow__side">
+          {update.canDownload && <button className="btn btn--primary btn--sm" disabled={downloading} onClick={() => void download()}>{downloading ? extra.updateDownloading : extra.updateDownload}</button>}
+          {update.showReleases && <button className="btn btn--sm" onClick={() => void window.panda.app.openReleases().catch(error => notify(errorText(error)))}>{extra.openReleases}</button>}
+        </div>}
+      </div>}</div>
       {Boolean(info.error) && <ErrorState error={info.error} retry={info.reload} />}</section>
   </div></main>
 }

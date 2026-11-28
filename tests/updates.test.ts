@@ -1,11 +1,26 @@
 import { afterEach, expect, it, vi } from 'vitest'
+import { createHash } from 'node:crypto'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import type { IncomingMessage } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Readable } from 'node:stream'
 import { extra } from '../src/copy.extra'
 import * as network from '../src/main/playback/network'
-import { checkUpdate } from '../src/main/updates'
+import { checkUpdate, downloadUpdate } from '../src/main/updates'
 
 const reply = (value: unknown) => ({ text: JSON.stringify(value), url: new URL('https://api.github.com') })
 const asset = (name: string, state = 'uploaded', size = 100) => ({ name, state, size })
 const release = (...assets: ReturnType<typeof asset>[]) => ({ draft: false, prerelease: false, assets })
+const content = Buffer.from('Panda release fixture')
+const sha256 = createHash('sha256').update(content).digest('hex')
+const name = 'Panda-1.2.0-Setup.exe'
+const origin = `https://github.com/7788dev/PandaTv/releases/download/v1.2.0/${name}`
+const verified = { name, url: origin, size: content.length, sha256 }
+const stream = (url: string, data: Buffer) => {
+  const response = Object.assign(Readable.from([data]), { statusCode: 200, headers: { 'content-length': String(data.length) } })
+  return { url: new URL(url), response: response as unknown as IncomingMessage }
+}
 afterEach(() => { vi.restoreAllMocks() })
 
 it('looks across pages for the highest uploaded stable Windows installer', async () => {
@@ -30,4 +45,45 @@ it('keeps custom HTTPS version manifests independent from GitHub releases', asyn
   await expect(checkUpdate('1.1.4', 'https://updates.example.org/version')).resolves.toEqual({ status: 'available', version: '2.0.0' })
   await expect(checkUpdate('1.1.4', 'http://updates.example.org/version')).rejects.toThrow(extra.updateFailed)
   expect(read).toHaveBeenCalledTimes(1)
+})
+
+it('only offers accelerated download for an asset whose URL and digest come from GitHub', async () => {
+  const clean = { ...asset(name, 'uploaded', verified.size), browser_download_url: origin, digest: `sha256:${sha256}` }
+  const record = { ...release(), tag_name: 'v1.2.0' }
+  vi.spyOn(network, 'getText')
+    .mockResolvedValueOnce(reply([{ ...record, assets: [clean] }]))
+    .mockResolvedValueOnce(reply([{ ...record, assets: [{ ...clean, browser_download_url: 'https://example.org/file.exe' }] }]))
+    .mockResolvedValueOnce({ ...reply([{ ...record, assets: [clean] }]), url: new URL('https://ghfast.top') })
+  await expect(checkUpdate('1.1.5', '')).resolves.toMatchObject({ status: 'available', canDownload: true, asset: verified })
+  await expect(checkUpdate('1.1.5', '')).resolves.toEqual({ status: 'available', version: '1.2.0', canOpenReleases: true })
+  await expect(checkUpdate('1.1.5', '')).rejects.toThrow(extra.updateFailed)
+})
+
+it('falls back through both mirrors to the official file after a bad hash and a network failure', async () => {
+  const primary = `https://ghfast.top/${origin}`
+  const fallback = `https://gh-proxy.com/${origin}`
+  const open = vi.spyOn(network, 'openPublic')
+    .mockResolvedValueOnce(stream(primary, Buffer.alloc(content.length)))
+    .mockRejectedValueOnce(new Error('unavailable'))
+    .mockResolvedValueOnce(stream(origin, content))
+  const directory = mkdtempSync(join(tmpdir(), 'panda-update-'))
+  try {
+    const destination = join(directory, name)
+    await downloadUpdate(verified, destination)
+    expect(open.mock.calls.map(([url]) => url)).toEqual([primary, fallback, origin])
+    expect(readFileSync(destination)).toEqual(content)
+    expect(readdirSync(directory)).toEqual([name])
+  } finally { rmSync(directory, { recursive: true, force: true }) }
+})
+
+it('retains the existing installer when no source returns verified bytes', async () => {
+  vi.spyOn(network, 'openPublic').mockImplementation(async url => stream(String(url), Buffer.alloc(content.length)))
+  const directory = mkdtempSync(join(tmpdir(), 'panda-update-'))
+  try {
+    const destination = join(directory, name)
+    writeFileSync(destination, 'previous installer')
+    await expect(downloadUpdate(verified, destination)).rejects.toThrow(extra.updateDownloadFailed)
+    expect(readFileSync(destination, 'utf8')).toBe('previous installer')
+    expect(readdirSync(directory)).toEqual([name])
+  } finally { rmSync(directory, { recursive: true, force: true }) }
 })

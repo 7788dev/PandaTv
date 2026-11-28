@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { createServer, type ServerResponse } from 'node:http'
 import { readFileSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -5,6 +6,9 @@ import { join, resolve } from 'node:path'
 type Source = 'a' | 'b' | 'c'
 type Behaviour = 'normal' | 'json' | 'empty' | 'offline'
 export type NetworkCall = { host: string; path: string; q?: string; start?: string; range?: string; status: number }
+const installer = Buffer.from('Panda update download fixture\n')
+const installerName = 'Panda-1.2.0-Setup.exe'
+const installerUrl = `https://github.com/7788dev/PandaTv/releases/download/v1.2.0/${installerName}`
 export function card(id: number, type = 'movie', genre = '剧情') {
   const first = id % 1000 === 1
   const title = type === 'tv' ? first ? '回归剧集' : id % 1000 === 2 ? '回归剧集 第二季' : `遥控与键盘回归剧集 第${id % 1000}部`
@@ -31,10 +35,16 @@ export async function qualityNetwork() {
       start: url.searchParams.get('start') ?? undefined, range: req.headers.range, status: 200 }
     calls.push(record)
     if (host === 'api.github.com' && url.pathname === '/repos/7788dev/PandaTv/releases') {
-      json(res, [{ draft: false, prerelease: false, assets: [
+      json(res, [{ draft: false, prerelease: false, tag_name: 'v1.2.0', assets: [
         { name: 'Panda-TV-8.0.0.apk', state: 'uploaded', size: 100 },
-        { name: 'Panda-1.2.0-Setup.exe', state: 'uploaded', size: 100 },
+        { name: installerName, state: 'uploaded', size: installer.length, browser_download_url: installerUrl,
+          digest: `sha256:${createHash('sha256').update(installer).digest('hex')}` },
       ] }])
+      return
+    }
+    if (host === 'ghfast.top' && url.pathname === `/${installerUrl}`) {
+      res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': installer.length })
+      res.end(installer)
       return
     }
     if (host.includes('.catalog.qa.')) {
