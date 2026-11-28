@@ -12,6 +12,7 @@ struct PlaybackRequest: Identifiable {
 /// outer playback presentation ends the session; a view disappearance is not a stop command.
 @MainActor final class PlaybackPresentation: ObservableObject {
     @Published var request: PlaybackRequest?
+    @Published var visible = false
     private(set) var session: PlaybackSession?
     func open(_ request: PlaybackRequest, library: Library) {
         session?.stop()
@@ -64,6 +65,7 @@ private struct DetailHeaderGone: PreferenceKey {
 struct SubjectPage: View {
     let initial: Subject
     let autoplay: Bool
+    @ObservedObject var presentation: PlaybackPresentation
     let navigationTitleVisible: (Bool) -> Void
     @EnvironmentObject private var library: Library
     @Environment(\.sizeCategory) private var textSize
@@ -74,19 +76,19 @@ struct SubjectPage: View {
     @State private var autoOpened = false
     @State private var expanded = false
     @State private var group = 0
-    @StateObject private var presentation = PlaybackPresentation()
     private var subject: Subject { availability.detail ?? initial }
     private var episodes: [PlayEpisode] { availability.episodes }
     private var reading: Bool { availability.reading }
     private var last: WatchEntry? { library.history.first { $0.id == initial.id } }
+    private var watched: PlayEpisode? { last?.watched(in: episodes) }
     private var next: PlayEpisode? {
-        if let last = last, let previous = episodes.first(where: { $0.number == last.episode }) {
+        if let last = last, let previous = watched {
             if last.finished { return episodes.first { $0.number > previous.number } ?? previous }
             return previous
         }
         return episodes.first
     }
-    private var resuming: Bool { last?.finished == false && last?.episode == next?.number }
+    private var resuming: Bool { last?.finished == false && watched != nil }
     private var groups: [Int] { Array(Set(episodes.map { ($0.number - 1) / 20 })).sorted() }
     private var selectedGroup: Int { groups.contains(group) ? group : groups.first ?? 0 }
     private var artwork: URL? { initial.backdrop ?? still ?? subject.backdrop }
@@ -161,10 +163,10 @@ struct SubjectPage: View {
             availability.start(initial)
         }
         .onChange(of: availability.revision) { _ in
-            guard autoplay && !autoOpened, let ep = next else { return }
-            if last == nil || (last?.finished == false && last?.episode == ep.number) ||
-                (last?.finished == true && !reading) { play(ep) }
+            library.refreshContinuation(for: initial.id, episodes: episodes, complete: !reading)
+            autoplayIfReady()
         }
+        .onChange(of: presentation.visible) { _ in autoplayIfReady() }
         .task { if initial.backdrop == nil { still = try? await Catalog.still(initial) } }
         .task { if credits.isEmpty { credits = (try? await Catalog.credits(initial)) ?? [] } }
         .fullScreenCover(item: $presentation.request, onDismiss: presentation.dismissed) { request in
@@ -224,7 +226,7 @@ struct SubjectPage: View {
             }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: textSize.isAccessibilityCategory ? 156 : 94), spacing: 9)], spacing: 9) {
                 ForEach(episodes.filter { ($0.number - 1) / 20 == selectedGroup }) { ep in
-                    let watched = ep.number == last?.episode
+                    let watched = ep.id == self.watched?.id
                     Button { play(ep) } label: {
                         HStack(spacing: 5) {
                             if watched { Image(systemName: last?.finished == true ? "checkmark" : "play.fill").font(.caption2) }
@@ -244,9 +246,14 @@ struct SubjectPage: View {
         value.backdrop = artwork
         return value
     }
+    private func autoplayIfReady() {
+        // Cached catalogues can finish during the UIKit push. Both arrival orders must present once.
+        guard autoplay, !autoOpened, presentation.visible, let episode = next else { return }
+        if last == nil || resuming || (last?.finished == true && !reading && watched != nil) { play(episode) }
+    }
     private func play(_ episode: PlayEpisode) {
         autoOpened = true
-        let resume = last.flatMap { !$0.finished && $0.episode == episode.number ? $0.seconds : nil } ?? 0
+        let resume = last?.finished == false && watched?.id == episode.id ? last?.seconds ?? 0 : 0
         presentation.open(PlaybackRequest(subject: savedSubject, episode: episode, episodes: episodes, resume: resume), library: library)
     }
 

@@ -49,18 +49,18 @@ struct HomePage: View {
                     } else {
                         NoticeView(symbol: "wifi.exclamationmark", message: "暂时无法载入推荐") { attempt += 1 }
                     }
-                    let history = Array(library.history.filter { !$0.finished }.prefix(8))
+                    let history = Array(library.history.filter(\.canContinue).prefix(8))
                     if !history.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
                             MediaHeading(title: "继续观看") { browse(.history) }.padding(.horizontal, margin)
                             if history.count == 1, let entry = history.first {
-                                ContinueCard(entry: entry) { resume(entry.subject) }
+                                ContinueCard(entry: entry) { openHistory(entry) }
                                     .padding(.horizontal, margin)
                             } else {
                                 ScrollView(.horizontal, showsIndicators: false) {
                                     LazyHStack(spacing: 12) {
                                         ForEach(history) { entry in
-                                            ContinueCard(entry: entry) { resume(entry.subject) }.frame(width: min(width - 8, 390))
+                                            ContinueCard(entry: entry) { openHistory(entry) }.frame(width: min(width - 8, 390))
                                         }
                                     }.padding(.horizontal, margin)
                                 }
@@ -83,6 +83,10 @@ struct HomePage: View {
             }
             if !Task.isCancelled { loading = false }
         }
+    }
+
+    private func openHistory(_ entry: WatchEntry) {
+        if entry.needsContinuationCheck { select(entry.subject) } else { resume(entry.subject) }
     }
 
     @ViewBuilder private func shelf(_ title: String, _ key: String, _ channel: Channel, _ width: CGFloat, _ margin: CGFloat) -> some View {

@@ -1,6 +1,46 @@
 import XCTest
 
 final class SurfaceAuditTests: PandaScreenTest {
+    func testSearchShowsRetryAfterEverySuggestedDetailFailsAndKeepsPartialRecovery() throws {
+        _ = try String(contentsOf: URL(string: "http://127.0.0.1:18765/test/reset")!)
+        let app = fixture("search-fallback")
+        app.cells["nav-搜索"].tap()
+        let field = app.searchFields.firstMatch
+        field.tap(); field.typeText("lookup")
+        let retry = app.buttons["retry"].firstMatch
+        XCTAssertTrue(retry.waitForExistence(timeout: 14))
+        XCTAssertTrue(app.staticTexts["搜索暂时不可用"].exists)
+        _ = try String(contentsOf: URL(string: "http://127.0.0.1:18765/test/recover")!)
+        retry.tap()
+        XCTAssertTrue(app.buttons["title-26647087"].waitForExistence(timeout: 14))
+    }
+
+    func testFinishedEpisodeOnAliasOnlySourceContinuesAtNextAvailableEpisode() throws {
+        _ = try String(contentsOf: URL(string: "http://127.0.0.1:18765/test/reset")!)
+        let app = fixture("alias-series")
+        let quickPlay = app.buttons["featured-play-0"].firstMatch
+        XCTAssertTrue(quickPlay.waitForExistence(timeout: 12))
+        quickPlay.tap()
+        XCTAssertTrue(app.navigationBars["三体 · 第 1 集"].waitForExistence(timeout: 16))
+        let segment = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            (try? String(contentsOf: URL(string: "http://127.0.0.1:18765/test/played")!)) == "yes"
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [segment], timeout: 12), .completed)
+        // Allow the two-second generated VOD to run through AVPlayerItemDidPlayToEndTime.
+        RunLoop.current.run(until: Date().addingTimeInterval(4))
+        app.buttons["close-player"].tap()
+        app.terminate(); app.launch()
+        let resume = app.buttons["resume-26647087"]
+        XCTAssertTrue(resume.waitForExistence(timeout: 12))
+        XCTAssertTrue(resume.label.contains("播放下一集"))
+        resume.tap()
+        XCTAssertTrue(app.navigationBars["三体 · 第 3 集"].waitForExistence(timeout: 16))
+        let third = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            (try? String(contentsOf: URL(string: "http://127.0.0.1:18765/test/third")!)) == "yes"
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [third], timeout: 12), .completed)
+    }
+
     func testSwipeFeaturedAndOpenTheSelectedWork() {
         let app = fixture()
         let first = app.buttons["featured"].firstMatch
@@ -34,6 +74,26 @@ final class SurfaceAuditTests: PandaScreenTest {
         _ = try String(contentsOf: release)
         XCTAssertTrue(app.buttons["title-26266893"].waitForExistence(timeout: 12))
     }
+    private func chooseFilter(_ name: String, value: String, in app: XCUIApplication) {
+        let identifier = "filter-\(name)"
+        let trigger = app.buttons[identifier]
+        let option = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", value, identifier)).firstMatch
+        func tappable(_ element: XCUIElement) {
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in element.exists && element.isHittable }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 6), .completed)
+        }
+        tappable(trigger)
+        trigger.tap()
+        if !option.waitForExistence(timeout: 3) {
+            tappable(trigger)
+            trigger.tap()
+        }
+        tappable(option)
+        option.tap()
+        let closed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !option.exists && trigger.isHittable }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 6), .completed)
+    }
+
     func testChannelsFiltersPagingAndMovieDetail() {
         let app = fixture()
         let channels = [("剧集","26647087"), ("综艺","123401"), ("动漫","123402"), ("纪录片","123403"), ("电影","26266893")]
@@ -50,13 +110,12 @@ final class SurfaceAuditTests: PandaScreenTest {
         XCTAssertTrue(app.buttons["title-8826266893"].waitForExistence(timeout: 10))
         app.buttons["channel-filters"].tap()
         captureControls("频道-筛选表单", app)
-        app.buttons["filter-类型"].tap()
-        app.buttons["科幻"].tap()
-        app.buttons["filter-年份"].tap()
-        app.buttons[String(Calendar.current.component(.year, from: Date()))].firstMatch.tap()
-        app.buttons["filter-地区"].tap()
-        app.buttons["美国"].tap()
+        let year = String(Calendar.current.component(.year, from: Date()))
+        chooseFilter("类型", value: "科幻", in: app)
+        chooseFilter("年份", value: year, in: app)
+        chooseFilter("地区", value: "美国", in: app)
         app.buttons["apply-filters"].tap()
+        XCTAssertTrue(app.staticTexts["科幻 · 美国 · \(year)"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts["这个筛选条件下没有作品"].waitForExistence(timeout: 10))
         capture("频道-空结果")
         app.buttons["channel-filters"].tap()
