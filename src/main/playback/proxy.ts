@@ -223,14 +223,18 @@ export class MediaProxy {
     return this.register({ url: url.href, kind: 'image', preserveTimeline: true, usedAt: Date.now() })
   }
 
-  registerMedia(raw: string, source: PlaySource, preserveTimeline = false): string {
-    return this.register({ url: validatePublicUrl(raw).href, source, kind: 'media', preserveTimeline, usedAt: Date.now() })
+  /**
+   * `fresh` mints a new address even for a URL that was registered before. The native media
+   * stack can keep a failed read of an address it has seen, so a retried file needs a new one.
+   */
+  registerMedia(raw: string, source: PlaySource, { preserveTimeline = false, fresh = false }: { preserveTimeline?: boolean; fresh?: boolean } = {}): string {
+    return this.register({ url: validatePublicUrl(raw).href, source, kind: 'media', preserveTimeline, usedAt: Date.now() }, fresh)
   }
 
-  private register(cap: Capability): string {
+  private register(cap: Capability, fresh = false): string {
     if (!this.origin) throw new Error('媒体服务尚未就绪')
     const identity = `${cap.kind}|${cap.source?.key ?? ''}|${cap.preserveTimeline}|${cap.url}`
-    let token = this.byTarget.get(identity)
+    let token = fresh ? undefined : this.byTarget.get(identity)
     if (token && this.capabilities.has(token)) { this.capabilities.get(token)!.usedAt = Date.now(); return `${this.origin}/asset/${token}` }
     // Bound opaque capabilities. A long movie needs thousands of segment entries.
     if (this.capabilities.size >= 40000) {
@@ -238,7 +242,8 @@ export class MediaProxy {
       for (const [id] of oldest) this.capabilities.delete(id)
       for (const [key, id] of this.byTarget) if (!this.capabilities.has(id)) this.byTarget.delete(key)
     }
-    token = randomBytes(24).toString('hex'); this.capabilities.set(token, cap); this.byTarget.set(identity, token)
+    token = randomBytes(24).toString('hex'); this.capabilities.set(token, cap)
+    if (!fresh) this.byTarget.set(identity, token)
     return `${this.origin}/asset/${token}`
   }
 
@@ -251,7 +256,7 @@ export class MediaProxy {
       const result = filterPlaylist(text, url, cap.source!, this.rules, preserve)
       const { text: filtered, ...diagnostic } = result
       this.diagnostics.set(cap.source!.key, diagnostic); this.options.onDiagnostic?.(cap.source!.key, diagnostic)
-      const body = Buffer.from(rewritePlaylist(filtered, url, upstream => this.registerMedia(upstream.href, cap.source!, preserve)))
+      const body = Buffer.from(rewritePlaylist(filtered, url, upstream => this.registerMedia(upstream.href, cap.source!, { preserveTimeline: preserve })))
       client.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl', 'Content-Length': body.length }); client.end(body)
     }
     const isPlaylist = (url: URL, type: string) => /\.m3u8(?:$|\?)/i.test(url.pathname) || /mpegurl/i.test(type)

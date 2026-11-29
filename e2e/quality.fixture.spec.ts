@@ -91,6 +91,24 @@ test('an advancing HLS playhead with a short buffer keeps its original source', 
   await expect(page.locator('.player[data-error]')).toHaveCount(0)
 })
 
+test('a preventive probe that returns the current HLS address retains its buffer', async () => {
+  const { page, network } = desktop
+  network.state.sources = { a: 'json', b: 'offline', c: 'normal' }
+  const release = network.holdSegmentsAfterFirst()
+  try {
+    await openFixturePlayer(page)
+    const video = page.locator('video')
+    const attached = await video.evaluate(v => (v as HTMLVideoElement).currentSrc)
+    const probes = () => network.calls.filter(call => call.host.startsWith('c.media.') && call.path === '/episode-1.m3u8').length
+    const before = probes()
+    await expect.poll(probes, { timeout: 20000 }).toBeGreaterThan(before)
+    release()
+    await playing(page, 4)
+    await expect(video).toHaveJSProperty('currentSrc', attached)
+    await expect(page.locator('.player[data-error]')).toHaveCount(0)
+  } finally { release() }
+})
+
 test('chapter metadata crosses the bridge and only skips the HLS credits when enabled', async () => {
   const { page, network } = desktop
   network.state.chapters = true
@@ -210,17 +228,135 @@ test('a named episode keeps its media and resume time after a late catalogue pre
   } finally { release() }
 })
 
-test('the visible retry button immediately probes a recovered source during cooldown', async () => {
+test('automatic startup retries respect cooldown and the visible retry button probes again', async () => {
   const { page, network } = desktop
   network.state.sources = { a: 'empty', b: 'empty', c: 'empty' }
   await page.evaluate(() => { location.hash = '#/play/db-1001/1' })
   const retry = page.locator('.player__error button')
   await expect(retry).toBeVisible()
+  const probes = network.calls.filter(call => call.host.includes('.media.') && call.range === 'bytes=0-16383')
+  expect(probes.map(call => call.host[0]).sort()).toEqual(['a', 'b', 'c'])
   const before = network.calls.length
   network.state.sources.b = 'normal'
   await retry.click()
   await playing(page)
   expect(network.calls.slice(before).some(call => call.host.startsWith('b.media.') && call.range === 'bytes=0-16383')).toBe(true)
+})
+
+for (const broken of [2, 3]) {
+  test(`automatic recovery tries every line when ${broken} of three pass the probe but cannot decode`, async () => {
+    const { page, network } = desktop
+    network.state.sources = { a: 'normal', b: 'normal', c: 'normal' }
+    network.state.undecodableSources = broken
+    const loaded = () => [...new Set(network.calls.filter(call => call.host.includes('.media.') &&
+      call.path.endsWith('.mp4') && call.range !== 'bytes=0-16383').map(call => call.host[0]))]
+    const releaseB = network.holdProbe('b'), releaseC = network.holdProbe('c')
+    try {
+      await page.evaluate(() => { location.hash = '#/play/db-1001/1' })
+      await expect.poll(loaded).toEqual(['a'])
+      releaseB()
+      await expect.poll(loaded).toEqual(['a', 'b'])
+      releaseC()
+      await expect.poll(loaded).toEqual(['a', 'b', 'c'])
+      const retry = page.locator('.player__error button')
+      if (broken === 3) {
+        await expect(retry).toBeVisible()
+        network.state.undecodableSources = 0
+        await retry.click()
+      } else {
+        await expect(retry).toBeHidden()
+      }
+      await playing(page)
+    } finally { releaseB(); releaseC() }
+  })
+}
+
+test('a viewer can choose another listed source after the first playback attempt fails', async () => {
+  const { page, network, dir } = desktop
+  network.state.sources = { a: 'empty', b: 'empty', c: 'empty' }
+  await page.evaluate(() => { location.hash = '#/play/db-1001/1' })
+  await expect(page.locator('.player__error button')).toBeVisible()
+  await expect(page.locator('video')).toHaveJSProperty('videoWidth', 0)
+
+  const lines = page.getByRole('button', { name: extra.line, exact: true })
+  await expect(lines).toBeVisible()
+  await lines.click()
+  const recovered = page.getByRole('menuitemradio', { name: '线路乙', exact: true })
+  await expect(recovered).toBeVisible()
+  await screenshot(page, join(dir, 'startup-error-lines.png'))
+  network.state.sources.b = 'normal'
+  await recovered.click()
+  await playing(page)
+  expect(await page.evaluate(() => window.panda.data.sources('db-1001', 1).then(s => s.current))).toBe('b')
+})
+
+test('a manual line choice takes priority while automatic recovery is probing', async () => {
+  const { page, network } = desktop
+  network.state.sources = { a: 'normal', b: 'normal', c: 'normal' }
+  network.state.undecodableSources = 1
+  const releaseB = network.holdProbe('b'), releaseC = network.holdProbe('c')
+  try {
+    await page.evaluate(() => { location.hash = '#/play/db-1001/1' })
+    // The first source passes its probe, fails in the decoder, and asks for the two
+    // remaining addresses. Their probes stay pending while the viewer chooses one.
+    await expect.poll(() => network.calls.filter(call =>
+      call.host.startsWith('b.media.') && call.range === 'bytes=0-16383').length, { timeout: 45000 }).toBeGreaterThan(1)
+    await choose(page, extra.line, '线路丙')
+    releaseB(); releaseC()
+    await playing(page)
+    expect(await page.evaluate(() => window.panda.data.sources('db-1001', 1).then(s => s.current))).toBe('c')
+    await expect(page.locator('.player__error button')).toBeHidden()
+  } finally { releaseB(); releaseC() }
+})
+
+test('HLS recovery resumes at the requested position and can reuse a repaired line after stable playback', async () => {
+  const { page, network } = desktop
+  network.state.segmentDelayMs = 800
+  await openFixturePlayer(page)
+  const current = () => page.evaluate(() => window.panda.data.sources('db-2001', 1).then(s => s.current))
+  const original = await current()
+  if (original !== 'b' && original !== 'c') throw new Error('Expected a playable fixture source')
+  const alternate = original === 'b' ? 'c' : 'b'
+  const seek = page.locator('.seek')
+  network.state.sources[original] = 'offline'
+  await seek.press('PageUp')
+  await expect.poll(current, { timeout: 65000 }).toBe(alternate)
+  await playing(page, 60)
+  network.state.sources[original] = 'normal'
+  await playing(page, 70)
+
+  // The replacement started at the requested position and has no buffer at the beginning.
+  await seek.hover()
+  network.state.sources[alternate] = 'offline'
+  await seek.press('Home')
+  await expect.poll(() => page.locator('video').evaluate(video => (video as HTMLVideoElement).currentTime)).toBeLessThan(3)
+  await expect.poll(current, { timeout: 30000 }).toBe(original)
+  await playing(page, 4)
+  expect(await page.locator('video').evaluate(video => (video as HTMLVideoElement).currentTime)).toBeLessThan(15)
+  await expect(page.locator('.player__error button')).toBeHidden()
+})
+
+test('a failed seek to zero rejects a replacement from a different cut', async () => {
+  const { page, network } = desktop
+  network.state.sources = { a: 'json', b: 'offline', c: 'normal' }
+  const [manifest] = await Promise.all([
+    page.waitForResponse(response => response.headers()['content-type']?.includes('mpegurl') === true),
+    page.evaluate(async () => {
+      await window.panda.user.dispatch({ type: 'history:record', entry: { id: 'db-2001', episode: 1, position: 68, duration: 120, at: Date.now() } })
+      location.hash = '#/play/db-2001/1'
+    }),
+  ])
+  await playing(page, 69)
+  const firstSegment = (await manifest.text()).split(/\r?\n/).find(line => line && !line.startsWith('#'))
+  if (!firstSegment) throw new Error('Expected a segment in the playing HLS playlist')
+  // The probe warmed the first segment in the proxy. Fail its request at the player boundary too.
+  await page.route(new URL(firstSegment, manifest.url()).href, route => route.fulfill({ status: 404, headers: { 'Access-Control-Allow-Origin': '*' } }))
+  network.state.sources.c = 'offline'
+  network.state.sources.b = 'normal'
+  network.state.shortPlaylist = 'b'
+  await page.locator('.seek').press('Home')
+  await expect(page.locator('.player[data-error] .empty__text')).toHaveText(extra.linesExhausted, { timeout: 45000 })
+  expect(await page.evaluate(() => window.panda.data.sources('db-2001', 1).then(lines => lines.current))).toBe('c')
 })
 
 test('actual settings, channel layout and modal controls remain readable at supported window sizes and zoom', async () => {

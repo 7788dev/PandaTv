@@ -242,8 +242,8 @@ class PlayerScreen(
     private val bufferSamples = ArrayList<BufferSample>()
     private var bufferScene = "playing"
     private val switchEvents = ArrayList<SwitchEvent>()
-    private var playingSince = 0L
-    private var autoAttempts = 0
+    private val failedCandidates = HashSet<String>()
+    private var recoveryProgressFromMs: Long? = null
     private var autoAdvanced = false
     private var upNextCancelled = false
     private var preparedNext: Int? = null
@@ -662,7 +662,7 @@ class PlayerScreen(
                     bufferScene = "seek"
                     bufferSamples.clear()
                 }
-                playingSince = if (player.isPlaying) android.os.SystemClock.elapsedRealtime() else 0L
+                recoveryProgressFromMs = null
             }
 
             override fun onRenderedFirstFrame() {
@@ -727,7 +727,6 @@ class PlayerScreen(
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (!isCurrentMedia()) return
                 resetProgressWatch()
-                if (isPlaying) playingSince = android.os.SystemClock.elapsedRealtime()
                 if (isPlaying && requestedSpeed > 1.0) measureSpeedPlayback()
                 else if (!isPlaying) resetSpeedWindow()
                 syncButtons()
@@ -793,6 +792,7 @@ class PlayerScreen(
         retryFailureKind: FailureKind? = null,
         userRetry: Boolean = false,
         retainCurrent: Boolean = false,
+        rejectedCandidates: Set<String> = emptySet(),
     ) {
         preparedNext = null
         seekCommitJob?.cancel()
@@ -865,7 +865,8 @@ class PlayerScreen(
                     for (attempt in 0 until maxTries) {
                         try {
                             candidate = playbackService.resolve(item, targetEpisode, targetQuality, retry = retry,
-                                hints = workHints, from = fromSource, retryFailureKind = retryFailureKind, switchingFrom = switchingFrom, userRetry = userRetry)
+                                hints = workHints, from = fromSource, retryFailureKind = retryFailureKind, switchingFrom = switchingFrom,
+                                userRetry = userRetry, failedCandidates = rejectedCandidates)
                             break
                         } catch (cancelled: CancellationException) {
                             throw cancelled
@@ -875,6 +876,7 @@ class PlayerScreen(
                             val finalAnswer = message in listOf(
                                 Copy.Extra.SOURCE_UNAVAILABLE, Copy.Extra.NO_EPISODE,
                                 Copy.Extra.NOT_FOUND, Copy.Extra.INVALID_INPUT, Copy.Extra.UNSUPPORTED_PLAYBACK,
+                                Copy.Extra.LINES_EXHAUSTED,
                             )
                             if (finalAnswer || attempt == maxTries - 1) break
                             delay(800L)
@@ -890,7 +892,7 @@ class PlayerScreen(
                 saveHistory()
                 sourceStarted = false
                 startedPlayback = false
-                playingSince = 0L
+                recoveryProgressFromMs = null
                 playbackData = resolved
                 val prefix = "$itemId:${resolved.sourceKey}:"
                 manualIntro = chapterPrefs.getFloat(prefix + "intro", 0f).takeIf { it > 0 }?.toDouble()
@@ -948,8 +950,6 @@ class PlayerScreen(
                 if (keepPlaying && sourceStarted && exoPlayer?.playerError == null) {
                     if (!retainCurrent) showOsd(TvIcon.REFRESH, Copy.Extra.LINE_SWITCH_FAILED)
                     scheduleIdleHide()
-                } else if (keepPicture && autoAttempts in 1 until 2) {
-                    handlePlaybackFailure(t, null)
                 } else {
                     showError(t)
                 }
@@ -1009,19 +1009,26 @@ class PlayerScreen(
     private fun resetProgressWatch() {
         bufferSamples.clear()
         progressSample = PlaybackProgressSample(exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L, android.os.SystemClock.elapsedRealtime())
-        playingSince = 0L
+        recoveryProgressFromMs = null
     }
 
     private fun handlePlaybackFailure(
         cause: Throwable,
-        kind: FailureKind? = playbackFailureKind(sourceStarted),
         retainCurrent: Boolean = false,
     ): Boolean {
-        if (destroyed || retainCurrent && loadJob?.isActive == true) return false
-        val budget = nav.app.ruleCalibration?.budget
-        val decision = budget?.let { SwitchBudgetRules.evaluateSwitch(switchEvents, System.currentTimeMillis(), it) }
-            ?: app.panda.tv.playback.SwitchDecision(autoAttempts < 2, if (autoAttempts < 2) null else "limit", autoAttempts)
-        if (retainCurrent && !decision.allowed) return false
+        if (destroyed) return false
+        if (retainCurrent) {
+            if (loadJob?.isActive == true || failedCandidates.isNotEmpty()) return false
+            val now = System.currentTimeMillis()
+            val budget = nav.app.ruleCalibration?.budget
+            val allowed = budget?.let { SwitchBudgetRules.evaluateSwitch(switchEvents, now, it).allowed } ?: (switchEvents.size < 2)
+            if (!allowed) return false
+            switchEvents.add(SwitchEvent(now, "auto"))
+        } else {
+            if (activeMediaId == null) return false
+            playbackData?.candidateId?.let(failedCandidates::add)
+            activeMediaId = null
+        }
         scrubbingOffJob?.cancel()
         scrubbing = false
         pendingRemoteSeekMs = null
@@ -1029,15 +1036,16 @@ class PlayerScreen(
         saveHistory()
         val p = exoPlayer
         if (p != null && p.duration > 0L) resumeAtSec = p.currentPosition.coerceAtLeast(0L) / 1000.0
-        Log.i("PandaTV", "[recovery] episode=$episode source=${playbackData?.sourceKey} reason=${cause.message?.take(100)} allowed=${decision.allowed} budget=${decision.reason}")
-        if (decision.allowed) {
-            switchEvents.add(SwitchEvent(System.currentTimeMillis(), "auto"))
-            autoAttempts = decision.attempts + 1
-            showOsd(TvIcon.REFRESH, Copy.Extra.RESTORING_SOURCE)
-            loadAndStart(retry = true, fromSource = null, retryFailureKind = if (retainCurrent) null else kind, retainCurrent = retainCurrent)
-        } else {
-            showError(IllegalStateException(Copy.Extra.PLAYER_RETRY, cause))
-        }
+        if (!retainCurrent) p?.pause()
+        Log.i("PandaTV", "[recovery] episode=$episode source=${playbackData?.sourceKey} reason=${cause.message?.take(100)} preventive=$retainCurrent")
+        showOsd(TvIcon.REFRESH, Copy.Extra.RESTORING_SOURCE)
+        loadAndStart(
+            retry = true,
+            fromSource = null,
+            retryFailureKind = if (retainCurrent) null else playbackFailureKind(sourceStarted),
+            retainCurrent = retainCurrent,
+            rejectedCandidates = if (retainCurrent) emptySet() else failedCandidates.toSet(),
+        )
         return true
     }
 
@@ -1060,7 +1068,7 @@ class PlayerScreen(
         errorBox.removeAllViews()
         val msg = Copy.errorText(t)
         val box = Theme.emptyOrErrorBox(ctx, msg, Copy.Action.RETRY, focusRetry = true) {
-            autoAttempts = 0
+            failedCandidates.clear()
             switchEvents.clear()
             loadAndStart(retry = true, fromSource = null, userRetry = true)
         }
@@ -1101,12 +1109,16 @@ class PlayerScreen(
                     p.playbackState != Player.STATE_IDLE && p.playbackState != Player.STATE_ENDED
                 val previousPosition = progressSample.positionMs
                 progressSample = PlaybackProgressPolicy.observe(posMs, nowMs, progressSample, monitoring)
+                val config = nav.app.ruleCalibration?.buffer
+                if (failedCandidates.isNotEmpty() && monitoring && p.isPlaying && progressSample.positionMs > previousPosition) {
+                    val from = recoveryProgressFromMs ?: posMs.also { recoveryProgressFromMs = it }
+                    if (posMs - from >= (config?.playingRiseWindowSec ?: 5.0) * 1000.0) failedCandidates.clear()
+                } else recoveryProgressFromMs = null
                 if (monitoring) {
                     val bufferedAhead = (p.bufferedPosition - posMs).coerceAtLeast(0L) / 1000.0
                     val bufferedToEnd = durMs > 0L && p.bufferedPosition >= durMs - 50L
                     bufferSamples.add(BufferSample(nowMs, bufferedAhead, posMs / 1000.0, bufferedToEnd))
                     bufferSamples.removeAll { nowMs - it.at > 30_000L }
-                    val config = nav.app.ruleCalibration?.buffer
                     val verdict = config?.let { BufferRules.shouldTakeOver(bufferScene, bufferSamples, it) }
                     if (bufferScene == "seek") bufferScene = "playing"
                     if (config != null && verdict?.takeOver == true && PlaybackProgressPolicy.needsBufferRecovery(
@@ -1129,12 +1141,6 @@ class PlayerScreen(
                         stallSeconds = if (stalling) 1.0 else 0.0,
                     )
                 }
-                if (monitoring && p.isPlaying) {
-                    if (playingSince == 0L) playingSince = nowMs
-                    if (autoAttempts > 0 && nowMs - playingSince > 60_000L) {
-                        autoAttempts = 0
-                    }
-                } else playingSince = 0L
                 if (monitoring && PlaybackProgressPolicy.isStalled(nowMs, progressSample)) {
                     progressSample = PlaybackProgressSample(posMs, nowMs)
                     handlePlaybackFailure(IllegalStateException("stall timeout"))
@@ -1408,7 +1414,7 @@ class PlayerScreen(
         episode = targetEpisode
         resumeAtSec = 0.0
         playRequested = true
-        autoAttempts = 0
+        failedCandidates.clear()
         switchEvents.clear()
         bufferSamples.clear()
         bufferScene = "playing"
@@ -1459,7 +1465,7 @@ class PlayerScreen(
                     if (index != selected) {
                         exoPlayer?.let { if (it.currentPosition > 0L) resumeAtSec = it.currentPosition / 1000.0 }
                         showOsd(TvIcon.REFRESH, Copy.Extra.SWITCHING_LINE)
-                        autoAttempts = 0
+                        failedCandidates.clear()
                         loadAndStart(retry = false, fromSource = sources.list[index].key)
                     }
                 }

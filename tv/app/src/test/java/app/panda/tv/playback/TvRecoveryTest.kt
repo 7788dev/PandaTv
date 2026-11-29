@@ -40,8 +40,66 @@ class TvRecoveryTest {
         val before = calls.get()
         assertEquals(2, before)
         offline = false
+        val ordinary = runCatching { service.resolve(admissionMovie, 1, retry = true, failedCandidates = emptySet()) }
+        assertEquals(Copy.Extra.UNAVAILABLE, ordinary.exceptionOrNull()?.message)
+        assertEquals(before, calls.get())
         assertEquals("only", service.resolve(admissionMovie, 1, retry = true, userRetry = true).sourceKey)
         assertEquals(before + 1, calls.get())
+    }
+
+    @Test fun rapidDecoderFailuresTryEveryAddressIncludingCooledAlternatives() = runBlocking {
+        val rules = admissionRules(listOf("a", "b", "c"))
+        val store = health()
+        val calls = AtomicInteger()
+        val service = PlaybackService(rules, WarmMediaCache(rules), admissionCatalogue(), health = store,
+            mediaFetcher = media { url -> calls.incrementAndGet(); admissionResponse(url).first })
+        val first = service.resolve(admissionMovie, 1, from = "a")
+        store.markCooldown("c")
+        val rejected = mutableSetOf(requireNotNull(first.candidateId))
+        val second = service.resolve(admissionMovie, 1, retry = true, retryFailureKind = FailureKind.PROBE, failedCandidates = rejected.toSet())
+        assertEquals("b", second.sourceKey)
+        rejected.add(requireNotNull(second.candidateId))
+        val third = service.resolve(admissionMovie, 1, retry = true, retryFailureKind = FailureKind.PROBE, failedCandidates = rejected.toSet())
+        assertEquals("c", third.sourceKey)
+        rejected.add(requireNotNull(third.candidateId))
+        assertEquals(3, calls.get())
+
+        val exhausted = runCatching {
+            service.resolve(admissionMovie, 1, retry = true, retryFailureKind = FailureKind.PROBE, failedCandidates = rejected.toSet())
+        }
+        assertEquals(Copy.Extra.LINES_EXHAUSTED, exhausted.exceptionOrNull()?.message)
+        assertEquals(3, calls.get())
+    }
+
+    @Test fun recoveryWaitsForAHealthyLateSourceBeforeTryingACooledMirror() = runBlocking {
+        val rules = admissionRules(listOf("early", "late"))
+        val catalogue = admissionCatalogue()
+        val late = CompletableDeferred<Unit>()
+        val earlyProbes = AtomicInteger()
+        val service = PlaybackService(rules, WarmMediaCache(rules), CatalogueFetcher { url, ms ->
+            if (url.contains("early.catalog.")) {
+                catalogue.getJson(url, ms).replace("episode-1.mp4", "episode-1.mp4#第1集\$https://early.media.example.org/mirror.mp4")
+            } else {
+                late.await()
+                catalogue.getJson(url, ms)
+            }
+        }, searchGraceMs = 20, health = health(), mediaFetcher = media { url ->
+            if (url.contains("early.media.")) earlyProbes.incrementAndGet()
+            admissionResponse(url).first
+        })
+        try {
+            val first = service.resolve(admissionMovie, 1)
+            assertEquals("early", first.sourceKey)
+            val before = earlyProbes.get()
+            assertEquals(2, before)
+            val recovery = async(start = CoroutineStart.UNDISPATCHED) {
+                service.resolve(admissionMovie, 1, retry = true, retryFailureKind = FailureKind.PROBE,
+                    failedCandidates = setOf(requireNotNull(first.candidateId)))
+            }
+            late.complete(Unit)
+            assertEquals("late", withTimeout(2000) { recovery.await() }.sourceKey)
+            assertEquals(before, earlyProbes.get())
+        } finally { late.complete(Unit) }
     }
 
     @Test fun dismissingPlayerDoesNotPoisonAnotherWork() = runBlocking {

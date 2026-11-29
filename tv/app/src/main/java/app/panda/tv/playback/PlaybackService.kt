@@ -493,7 +493,12 @@ class PlaybackService(
     private data class CachedPlayback(val value: CompletableDeferred<Playback>, val expires: Long)
     private data class SelectionIntent(val intent: Long, val key: String)
     private data class FailureState(val count: Int, val until: Long, val since: Long)
-    private data class Attempt(val source: PlaySource, val line: Line, val target: Episode)
+    private data class Attempt(val source: PlaySource, val line: Line, val target: Episode) {
+        val candidateId: String by lazy {
+            val identity = source.key + "\n" + target.url
+            MessageDigest.getInstance("SHA-256").digest(identity.toByteArray(Charsets.UTF_8)).toHexString()
+        }
+    }
     private class AlignmentMismatch : IllegalStateException(Copy.Extra.LINE_SWITCH_FAILED)
     private class Reached(
         val playback: Playback,
@@ -619,6 +624,7 @@ class PlaybackService(
         retryFailureKind: FailureKind? = null,
         switchingFrom: Playback? = null,
         userRetry: Boolean = false,
+        failedCandidates: Set<String> = emptySet(),
     ): Playback {
         require(episode in 1..10000) { "集数无效" }
         val (revision, intent) = synchronized(lock) {
@@ -650,18 +656,19 @@ class PlaybackService(
                 val cached = known.await()
                 if (cached.sourceKey?.let { health?.rankFor(it, item.id)?.cooled } != true) return cached
                 synchronized(lock) { if (resolved[key]?.value === known) resolved.remove(key) }
-                return resolve(item, episode, quality, retry, hints, from, retryFailureKind, switchingFrom, userRetry)
+                return resolve(item, episode, quality, retry, hints, from, retryFailureKind, switchingFrom, userRetry, failedCandidates)
             } catch (cancelled: CancellationException) {
                 // The preload's owner may have gone away while this screen is
                 // still awaiting its result. Only the current caller's own
                 // cancellation is terminal; otherwise create/join a fresh task.
                 currentCoroutineContext().ensureActive()
                 synchronized(lock) { if (resolved[key]?.value === known) resolved.remove(key) }
-                return resolve(item, episode, quality, retry, hints, from, retryFailureKind, switchingFrom, userRetry)
+                return resolve(item, episode, quality, retry, hints, from, retryFailureKind, switchingFrom, userRetry, failedCandidates)
             }
         }
         return try {
-            val result = choose(item, episode, quality, retry, hints, from, revision, selectionIntent, intent, retryFailureKind, switchingFrom, userRetry)
+            val result = choose(item, episode, quality, retry, hints, from, revision, selectionIntent, intent,
+                retryFailureKind, switchingFrom, userRetry, failedCandidates)
             deferred.complete(result)
             if (from != null) synchronized(lock) {
                 if (selectionIntents[selectionKey]?.intent == selectionIntent && manualIntents[item.id] == intent && preferred[item.id] == from) {
@@ -744,6 +751,7 @@ class PlaybackService(
         retryFailureKind: FailureKind?,
         switchingFrom: Playback?,
         userRetry: Boolean,
+        failedCandidates: Set<String>,
     ): Playback {
         val selectionKey = "${item.id}:${item.episodeKey(episode) ?: episode}"
         val previous = synchronized(lock) { selected[selectionKey] }
@@ -753,11 +761,14 @@ class PlaybackService(
         }
         val now = System.currentTimeMillis()
         val rawAttempts = attempts(item, episode, hints, complete = from != null)
+        val excluded = if (retry && from == null && !userRetry) failedCandidates else emptySet()
+        val recovering = excluded.isNotEmpty()
         val winner = synchronized(lock) { winners[item.id] }
         val ranks = rawAttempts.associateWith {
             health?.rankFor(it.source.key, item.id, now) ?: HealthVerdict(false, 0.5)
         }
-        val sorted = rawAttempts.filter { it.source.key == from || !ranks.getValue(it).cooled }.sortedWith(Comparator { a, b ->
+        val selectable = rawAttempts.filter { !recovering || it.candidateId !in excluded }
+        val sorted = selectable.filter { it.source.key == from || !ranks.getValue(it).cooled }.sortedWith(Comparator { a, b ->
             fun score(attempt: Attempt) = SourceOrderScore(
                 behind = synchronized(lock) { (behind[behindKey(item.id, attempt.source.key)] ?: 0L) > now } ||
                     ranks[attempt]?.cooled == true,
@@ -830,7 +841,7 @@ class PlaybackService(
                             startupSec = (finished - started).coerceAtLeast(0L) / 1000.0, quality = playback.quality)
                     }
                 }
-                winner.complete(playback)
+                winner.complete(playback.copy(candidateId = attempt.candidateId))
             }
 
             fun settleNow() {
@@ -1045,24 +1056,20 @@ class PlaybackService(
                 }
             }
         }
-        if (userRetry && from == null) {
-            val cooled = rawAttempts.filter { it !in failed && ranks.getValue(it).cooled }
-            if (cooled.isNotEmpty()) {
-                try { return contest(cooled) }
-                catch (cancelled: CancellationException) { throw cancelled }
-                catch (_: Exception) { }
-            }
-        }
         val allAttempts = attempts(item, episode, hints, complete = true)
-        val late = allAttempts.filter { it !in rawAttempts && (from == null || it.source.key == from) && (userRetry || eligible(it)) }
-        if (late.isNotEmpty()) {
-            try { return contest(late) }
+        val tried = failed.keys.mapTo(HashSet()) { it.candidateId }
+        val (healthy, cooled) = allAttempts.filter {
+            (from == null || it.source.key == from) && it.candidateId !in excluded && it.candidateId !in tried
+        }.partition(::eligible)
+        val groups = if (userRetry || recovering) listOf(healthy, cooled) else listOf(healthy)
+        for (group in groups) {
+            if (group.isEmpty()) continue
+            try { return contest(group) }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { }
         }
-        // A confirmed in-player failure on the only catalogue line can be transient. Reconnect
-        // that active work once under the player's switch budget, without bypassing cooldown for other works.
-        if (retryFailureKind != null && previous != null && allAttempts.all { it.source.key == previous }) {
+        // Callers without a rejected address can still reconnect the only catalogue source once.
+        if (!recovering && retryFailureKind != null && previous != null && allAttempts.all { it.source.key == previous }) {
             val remaining = allAttempts.filter { it !in failed }
             if (remaining.isNotEmpty()) return contest(remaining)
         }
@@ -1078,7 +1085,7 @@ class PlaybackService(
             } catch (_: Throwable) {
             }
         }
-        throw IllegalStateException(Copy.Extra.UNAVAILABLE)
+        throw IllegalStateException(if (recovering) Copy.Extra.LINES_EXHAUSTED else Copy.Extra.UNAVAILABLE)
     }
 
     private fun setBack(itemId: String, sourceKey: String) {

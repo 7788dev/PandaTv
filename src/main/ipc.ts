@@ -190,14 +190,16 @@ export async function invokeData(method: string, args: unknown[], services: Serv
       const workId = id(args[0]), episode = number(args[1])
       const input = args[2]
       if (!input || typeof input !== 'object' || Array.isArray(input)) return invalid()
-      const { quality, retry, failure, from, userRetry, episodeKey: key } = input as Record<string, unknown>
+      const { quality, retry, failure, from, userRetry, episodeKey: key, failedCandidates } = input as Record<string, unknown>
       if (!QUALITIES.includes(quality as Quality) || (retry !== undefined && typeof retry !== 'boolean')) return invalid()
       if (failure !== undefined && (retry !== true || (failure !== 'probe' && failure !== 'stall'))) return invalid()
       if (userRetry !== undefined && (typeof userRetry !== 'boolean' || (userRetry && (retry !== true || failure !== undefined)))) return invalid()
       if (from !== undefined && (typeof from !== 'string' || !/^[\w-]{1,40}$/.test(from) || retry)) return invalid()
+      if (failedCandidates !== undefined && (!Array.isArray(failedCandidates) || failedCandidates.length > 10000 ||
+        failedCandidates.some(id => typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id)))) return invalid()
       const item = await data.subject(workId)
       return playback.resolve(item, episode, quality as Quality, retry === true, hints(data, workId), from, failure, true,
-        { episodeKey: episodeKey(key), userRetry: userRetry === true })
+        { episodeKey: episodeKey(key), userRetry: userRetry === true, failedCandidates: failedCandidates as string[] | undefined })
     }
     case 'playback.acceptSwitch': {
       const selection = args[2]

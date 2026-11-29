@@ -143,6 +143,7 @@ data class Playback(
     val durationSource: String? = null,
     val manifestFingerprint: String? = null,
     val healthHint: HealthHint? = null,
+    val candidateId: String? = null,
 )
 
 data class HistoryEntry(

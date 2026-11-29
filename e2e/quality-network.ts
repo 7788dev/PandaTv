@@ -23,8 +23,9 @@ export async function qualityNetwork() {
   const media = resolve('.tmp/quality-fixtures/media')
   if (!statSync(join(media, '720/playback.mp4')).isFile()) throw new Error('Run scripts/generate-fixture-hls.py before fixture E2E')
   const calls: NetworkCall[] = []
-  const state = { metadataOffline: false, metadataDelayMs: 0, sources: { a: 'json', b: 'normal', c: 'normal' } as Record<Source, Behaviour>, holdPlayback: false, shortPlaylist: '', segmentDelayMs: 0, extendedCatalogue: '', chapters: false, episodeNumbers: undefined as number[] | undefined }
+  const state = { metadataOffline: false, metadataDelayMs: 0, sources: { a: 'json', b: 'normal', c: 'normal' } as Record<Source, Behaviour>, holdPlayback: false, shortPlaylist: '', segmentDelayMs: 0, extendedCatalogue: '', chapters: false, episodeNumbers: undefined as number[] | undefined, undecodableSources: 0 }
   const held = new Set<() => void>()
+  let segmentsAfterFirst: Promise<void> | undefined
   const probeGates = new Map<string, Promise<void>>()
   const catalogueGates = new Map<Source, Promise<void>>()
   const json = (res: ServerResponse, value: unknown, status = 200) => { const body = Buffer.from(JSON.stringify(value)); res.writeHead(status, { 'content-type': 'application/json', 'content-length': body.length }); res.end(body) }
@@ -80,8 +81,17 @@ export async function qualityNetwork() {
         res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' }); res.end(body); return
       }
       const relative = url.pathname.endsWith('.mp4') ? `${quality}/playback.mp4` : url.pathname.replace(/^\//, '')
-      if (state.segmentDelayMs && /segment-(?!000)\d+\.ts$/.test(relative)) {
-        await new Promise(resolve => setTimeout(resolve, state.segmentDelayMs))
+      // These sources pass the 16 KiB file-head probe, but the decoder receives nothing it
+      // can open. This is the failure a probe cannot predict that the player has to recover from.
+      if ('abc'.indexOf(source) < state.undecodableSources && relative.endsWith('.mp4') && req.headers.range !== 'bytes=0-16383') {
+        record.status = 200
+        res.writeHead(200, { 'content-type': 'video/mp4', 'content-length': 0 })
+        res.end()
+        return
+      }
+      if (/segment-(?!000)\d+\.ts$/.test(relative)) {
+        if (segmentsAfterFirst) await segmentsAfterFirst
+        if (state.segmentDelayMs) await new Promise(resolve => setTimeout(resolve, state.segmentDelayMs))
         if (res.destroyed) return
       }
       const file = join(media, relative)
@@ -159,6 +169,11 @@ export async function qualityNetwork() {
       let release!: () => void
       probeGates.set(source, new Promise<void>(resolve => { release = resolve }))
       return () => { probeGates.delete(source); release() }
+    },
+    holdSegmentsAfterFirst: () => {
+      let release!: () => void
+      segmentsAfterFirst = new Promise<void>(resolve => { release = resolve })
+      return () => { segmentsAfterFirst = undefined; release() }
     },
     releasePlayback: () => { state.holdPlayback = false; for (const release of [...held]) release() },
     close: async () => { for (const release of [...held]) release(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())) } }

@@ -99,6 +99,8 @@ describe('source admission and selection ownership', () => {
     transport.openPublic.mockClear()
     transport.openPublic.mockImplementation(async (url: string) => response(url))
     await expect(client.resolve(movie, 1, undefined, true)).rejects.toThrow()
+    await expect(client.resolve(movie, 1, undefined, false, {}, undefined, undefined, true, { failedCandidates: [] }))
+      .rejects.toThrow('片源暂时无法连接，请重试')
     expect(transport.openPublic).not.toHaveBeenCalled()
     const selected = await client.resolve(movie, 1, undefined, true, {}, undefined, undefined, true, { userRetry: true })
     expect(client.acceptSwitch(movie.id, 1, selected.selectionId!)).toBe(true)
@@ -389,6 +391,58 @@ describe('source admission and selection ownership', () => {
     const requested = transport.openPublic.mock.calls.map(([url]) => String(url))
     expect(requested.sort()).toEqual(['https://a.media.example.org/mirror-1.mp4', 'https://a.media.example.org/primary-1.mp4'])
     expect((await client.sources(item, 1)).current).toBe('a')
+  })
+
+  it('tries every line address the decoder rejected before reporting that none can play', async () => {
+    transport.openPublic.mockImplementation(async (url: string) => response(url))
+    const client = await service(['a', 'b', 'c'])
+    const first = await client.resolve(movie, 1)
+    const second = await client.resolve(movie, 1, undefined, true, {}, undefined, 'probe', false, { failedCandidates: [first.candidateId!] })
+    const third = await client.resolve(movie, 1, undefined, true, {}, undefined, 'probe', false, { failedCandidates: [first.candidateId!, second.candidateId!] })
+    expect([first.sourceKey, second.sourceKey, third.sourceKey]).toEqual(['a', 'b', 'c'])
+    transport.openPublic.mockClear()
+    await expect(client.resolve(movie, 1, undefined, true, {}, undefined, 'probe', false,
+      { failedCandidates: [first.candidateId!, second.candidateId!, third.candidateId!] }))
+      .rejects.toThrow('当前找到的线路都未能播放，请重试')
+    expect(transport.openPublic).not.toHaveBeenCalled()
+  })
+
+  it('tries the other mirror address of a source whose first address the decoder rejected', async () => {
+    transport.getText.mockImplementation(async (raw: string) => {
+      const url = new URL(raw), source = url.hostname.split('.')[0]
+      if (!url.hostname.includes('.catalog.')) {
+        return { url, text: '#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nfirst.ts\n#EXT-X-ENDLIST\n' }
+      }
+      const entries = source === 'a'
+        ? ['第1集$https://a.media.example.org/primary-1.mp4', '第1集$https://a.media.example.org/mirror-1.mp4', '第2集$https://a.media.example.org/primary-2.mp4']
+        : [1, 2, 3].map(number => `第${number}集$https://${source}.media.example.org/episode-${number}.mp4`)
+      return { url, text: JSON.stringify({ pagecount: 1, list: [{ vod_id: 1, vod_name: serial.title, vod_year: '2023', type_name: '电视剧', vod_play_from: 'mp4', vod_play_url: entries.join('#') }] }) }
+    })
+    transport.openPublic.mockImplementation(async (url: string) => {
+      if (url.includes('mirror-1')) await delay(10)
+      return response(url)
+    })
+    const archive = health()
+    const client = await service(['a'], { health: archive })
+    const first = await client.resolve(serial, 1)
+    expect(first.sourceKey).toBe('a')
+    transport.openPublic.mockClear()
+    const mirror = await client.resolve(serial, 1, undefined, true, {}, undefined, 'probe', false, { failedCandidates: [first.candidateId!] })
+    expect(mirror.sourceKey).toBe('a')
+    expect(mirror.candidateId).not.toBe(first.candidateId)
+    expect(transport.openPublic.mock.calls.map(([url]) => String(url))).toEqual(['https://a.media.example.org/mirror-1.mp4'])
+  })
+
+  it('mints a new proxy address when an MP4 line is asked for again after failing', async () => {
+    transport.openPublic.mockImplementation(async (url: string) => response(url))
+    const client = await service(['a'])
+    const first = await client.resolve(movie, 1)
+    transport.openPublic.mockClear()
+    const again = await client.resolve(movie, 1, undefined, true, {}, undefined, 'probe', false, { userRetry: true })
+    expect(transport.openPublic).toHaveBeenCalledTimes(1)
+    expect(again.url).not.toBe(first.url)
+    expect(again.url.split('/asset/')[1]).toMatch(/^[a-f0-9]{48}$/)
+    expect(first.url.split('/asset/')[1]).not.toBe(again.url.split('/asset/')[1])
   })
 
   it('includes production region in the candidate cache identity', async () => {

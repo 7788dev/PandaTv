@@ -12,7 +12,7 @@ import type { Availability, PlaySources } from '../shared/api'
 import type { PlaybackRuntimeRules } from '../shared/api'
 import { evaluateSwitch } from '../shared/rules/switch-budget'
 import { shouldTakeOver } from '../shared/rules/buffer'
-import type { BufferSample, BufferScene, SwitchEvent } from '../shared/rules/types'
+import type { BufferSample, BufferScene, FrameSample, SwitchEvent } from '../shared/rules/types'
 import { dataAttr, EpisodeCells, Icon, IconButton, SelectMenu } from './components'
 import { errorText, useCatalogueRevision, useNotify, useRemote, useUser } from './state'
 import { back, episodePath, go } from './router'
@@ -31,7 +31,7 @@ const STALL_MS = 20_000
 // cannot change (no source carries the work or the episode) are shown at once.
 const RESOLVE_TRIES = 2
 const RESOLVE_AGAIN_MS = 800
-const FINAL_ANSWERS: string[] = [extra.sourceUnavailable, extra.noEpisode, extra.notFound, extra.invalidInput, extra.unsupportedPlayback]
+const FINAL_ANSWERS: string[] = [extra.sourceUnavailable, extra.noEpisode, extra.notFound, extra.invalidInput, extra.unsupportedPlayback, extra.linesExhausted]
 const finalAnswer = (error: unknown) => error instanceof Error && FINAL_ANSWERS.includes(error.message)
 /** The next episode is prepared when this little of the current one is left. */
 const PREPARE_NEXT_SECONDS = 90
@@ -78,6 +78,7 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
   const handoffPending = useRef(false)
   const bridgeActive = useRef(false)
   const fallbackRequested = useRef(false)
+  // Keep the last source that showed a picture until a replacement shows one too.
   const activeSource = useRef<Playback | null>(null)
   const sourceHealthy = useRef(false)
   const playRequested = useRef(true)
@@ -88,15 +89,21 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
   const panelClose = useRef<HTMLButtonElement>(null)
   const hls = useRef<Hls | null>(null)
   const initialHistory = useRef(state.history.find(entry => entry.id === item.id))
+  // Requested playhead on the last presented source's timeline during a handoff.
   const retryPosition = useRef<number | null>(null)
-  const intended = useRef(0)
   const prepared = useRef<number | undefined>(undefined)
   const started = useRef(false)
   const savingAt = useRef(0)
   const switchEvents = useRef<SwitchEvent[]>([])
   const bufferSamples = useRef<BufferSample[]>([])
   const detachMedia = useRef<(() => void) | undefined>(undefined)
-  const installed = useRef<Playback | undefined>(undefined)
+  const installed = useRef<{ source: Playback; offset: number } | undefined>(undefined)
+  /** Addresses rejected during the current recovery, until a replacement plays steadily. */
+  const failedCandidates = useRef(new Set<string>())
+  /** The last frame a healthy source showed, for aligning a switch away from a dead one. */
+  const lastFrame = useRef<{ source: Playback; position: number; frame: FrameSample } | undefined>(undefined)
+  /** Replaces the attached source's playback after it fails; set while a source is installed. */
+  const failCurrent = useRef<(() => void) | undefined>(undefined)
   const [currentMedia, setCurrentMedia] = useState<Playback>()
   const seekRevision = useRef(0)
   const pendingSwitch = useRef<AbortController | undefined>(undefined)
@@ -113,19 +120,29 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
   const [speed, setSpeed] = useState<Speed>(activeSpeed.current)
   const [volume, setVolumeState] = useState(state.settings.volume)
   const [muted, setMuted] = useState(state.settings.muted)
-  const [request, setRequest] = useState<{ revision: number; retry: boolean; userRetry?: boolean; retryFailure?: 'probe' | 'stall'; from?: string }>({ revision: 0, retry: false })
+  const [request, setRequest] = useState<{
+    revision: number
+    retry: boolean
+    retainCurrent?: boolean
+    userRetry?: boolean
+    retryFailure?: 'probe' | 'stall'
+    from?: string
+    failedCandidates?: string[]
+  }>({ revision: 0, retry: false })
   const playback = useRemote(() => {
-    if (installed.current || request.from || request.retry) return window.panda.data.prepareSwitch(item.id, requested, {
+    if (installed.current || request.revision > 0) return window.panda.data.prepareSwitch(item.id, requested, {
       quality, episodeKey, from: request.from, retry: request.retry, userRetry: request.retry && request.userRetry, failure: request.retry ? request.retryFailure : undefined,
+      failedCandidates: request.failedCandidates,
     })
     return window.panda.data.playback(item.id, requested, quality, episodeKey)
   }, [item.id, requested, episodeKey, quality, request.revision], true, request.revision)
   const [lines, setLines] = useState<PlaySources>()
-  const [problem, setProblem] = useState<unknown>(null)
   const [resolveTries, setResolveTries] = useState(0)
   // The failure that has been asked about again; it stays on hand until the new answer is in.
   const [askedAgain, setAskedAgain] = useState<unknown>(null)
-  const resolvingAgain = Boolean(playback.error) && (playback.error === askedAgain || (!finalAnswer(playback.error) && resolveTries < RESOLVE_TRIES))
+  // A failed manual choice is the viewer's answer, not a failure to ask again by itself.
+  const manualFailed = Boolean(request.from && playback.error)
+  const resolvingAgain = !manualFailed && Boolean(playback.error) && (playback.error === askedAgain || (!finalAnswer(playback.error) && resolveTries < RESOLVE_TRIES))
   useEffect(() => { sessionPreferences.observeDefaults(state.settings) }, [state.settings])
   useEffect(() => {
     let active = true
@@ -137,7 +154,7 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
   useEffect(() => {
     if (!resolvingAgain || playback.error === askedAgain) return
     const failure = playback.error
-    const timer = setTimeout(() => { setAskedAgain(failure); setResolveTries(value => value + 1); setRequest(value => ({ ...value, userRetry: false, revision: value.revision + 1 })) }, RESOLVE_AGAIN_MS)
+    const timer = setTimeout(() => { setAskedAgain(failure); setResolveTries(value => value + 1); setRequest(value => ({ ...value, userRetry: false, retryFailure: undefined, revision: value.revision + 1 })) }, RESOLVE_AGAIN_MS)
     return () => clearTimeout(timer)
   }, [resolvingAgain, playback.error, askedAgain])
   const [paused, setPaused] = useState(false)
@@ -154,13 +171,13 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
   const [levels, setLevels] = useState<{ quality: Quality; index: number; bitrate: number }[]>([])
   const [actualQuality, setActualQuality] = useState<Quality | undefined>()
   const hasAlternative = (lines?.list.length ?? 0) > 1
-  const latest = useRef({ item, episode, settings: state.settings, panelOpen, dragPosition, problem, cancelled, volume, muted, hasAlternative })
-  latest.current = { item, episode, settings: state.settings, panelOpen, dragPosition, problem, cancelled, volume, muted, hasAlternative }
   const bridgingActiveLine = Boolean(bridgeActive.current && sourceHealthy.current && activeSource.current && started.current && video.current)
   const upcoming = nextEpisode(item, episode)
   const hasNext = upcoming !== undefined
-  const error = (resolvingAgain || bridgingActiveLine ? null : playback.error) || problem
+  const error = resolvingAgain || manualFailed || bridgingActiveLine ? null : playback.error
   const busy = (!bridgingActiveLine && playback.loading) || waiting || (resolvingAgain && !bridgingActiveLine)
+  const latest = useRef({ item, episode, settings: state.settings, panelOpen, dragPosition, error, cancelled, volume, muted, hasAlternative })
+  latest.current = { item, episode, settings: state.settings, panelOpen, dragPosition, error, cancelled, volume, muted, hasAlternative }
   const position = dragPosition ?? time.position
   const end = endPosition(currentMedia ?? {}, time.duration, state.settings)
   const upNext = time.duration > 0 ? upNextSeconds(time.position, end, { hasNext, autoNext: state.settings.autoNext, cancelled }) : null
@@ -173,7 +190,7 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
     clearTimeout(idleTimer.current)
     idleTimer.current = setTimeout(() => {
       const current = latest.current
-      const occupied = video.current?.paused || video.current?.seeking || current.panelOpen || current.dragPosition !== null || current.problem || document.querySelector('.menu') || root.current?.querySelector('.player__top:hover, .player__bottom:hover, :focus-visible')
+      const occupied = video.current?.paused || video.current?.seeking || current.panelOpen || current.dragPosition !== null || current.error || document.querySelector('.menu') || root.current?.querySelector('.player__top:hover, .player__bottom:hover, :focus-visible')
       if (occupied) wake()
       else setIdle(true)
     }, PLAYER_IDLE_MS)
@@ -214,11 +231,23 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
     setVolume(value, false, off)
     showOsd(volumeIcon(value, off), off ? t.player.mute : Math.round(value * 100) + '%')
   }
+  /** Keeps a frame from the source that is playing, to align the next one against. */
+  const captureFrame = (v = video.current) => {
+    const source = activeSource.current
+    if (!v || !source || !sourceHealthy.current) return
+    const frame = videoFrameSample(v)
+    if (frame.valid) lastFrame.current = { source, position: v.currentTime, frame }
+  }
   const seekTo = (seconds: number) => {
     const v = video.current
     if (!v || !Number.isFinite(v.duration) || v.duration <= 0) return
+    captureFrame(v)
     seekRevision.current++
     v.currentTime = clamp(seconds, 0, v.duration)
+    // A seek can arrive after metadata but before the candidate has shown its first frame.
+    const media = installed.current
+    const offset = media && media.source !== activeSource.current ? media.offset : 0
+    retryPosition.current = Math.max(0, v.currentTime - offset)
     setTime(value => ({ ...value, position: v.currentTime }))
     autoAdvanced.current = false
     wake()
@@ -236,7 +265,8 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
     }
     if (v.ended) seekTo(0)
     playRequested.current = v.paused
-    if (playRequested.current) void v.play().catch(error => { if (error.name !== 'NotAllowedError' && error.name !== 'AbortError') setProblem(new Error(extra.playerRetry)) })
+    const fail = failCurrent.current
+    if (playRequested.current) void v.play().catch(reason => { if (reason.name !== 'NotAllowedError' && reason.name !== 'AbortError') fail?.() })
     else v.pause()
     wake()
   }
@@ -252,20 +282,15 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
   // when it never showed a picture.
   const keepPosition = () => {
     const v = video.current
-    retryPosition.current = v && v.currentTime > 0 ? v.currentTime : intended.current || null
+    if (v && sourceHealthy.current) retryPosition.current = v.currentTime
   }
-  const retry = (automatic = false, failure?: 'probe' | 'stall') => {
+  // An automatic retry after a real failure is not spending a switch budget: every line
+  // address still has to be tried. Only the preventive low-buffer switch is rate-limited.
+  const retry = (automatic = false, failure?: 'probe' | 'stall', failed?: Playback) => {
     if (automatic) {
-      const allowed = playbackRules.current
-        ? evaluateSwitch(switchEvents.current, Date.now(), playbackRules.current.budget).allowed
-        : switchEvents.current.length < 2
-      if (!allowed) {
-        setProblem(new Error(extra.playerRetry)); setWaiting(false); setIdle(false)
-        return
-      }
-      switchEvents.current.push({ at: Date.now(), mode: 'auto' })
+      if (failed?.candidateId) failedCandidates.current.add(failed.candidateId)
       showOsd('refresh', extra.restoringSource)
-    }
+    } else failedCandidates.current.clear()
     pendingSwitch.current?.abort()
     keepPosition()
     void save()
@@ -273,22 +298,25 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
     // A failed candidate may have no decoded frames. Keep the snapshot from the last good line.
     handoffPending.current ||= Boolean(started.current && video.current && video.current.readyState >= 2)
     bridgeActive.current = canBridge
-    setProblem(null); setWaiting(!canBridge); setReady(canBridge); setIdle(false)
+    setWaiting(!canBridge); setReady(canBridge); setIdle(false)
     if (!automatic) setResolveTries(0)
-    setRequest(value => ({ revision: value.revision + 1, retry: true, userRetry: !automatic, retryFailure: failure }))
+    const rejected = failed?.candidateId ? [...failedCandidates.current] : undefined
+    setRequest(value => ({ revision: value.revision + 1, retry: true, retainCurrent: automatic && canBridge && !failed,
+      userRetry: !automatic, retryFailure: failure, failedCandidates: rejected }))
   }
   const changeLine = (key: string) => {
     if (key === lines?.current) return
+    failedCandidates.current.clear()
     pendingSwitch.current?.abort()
     bufferSamples.current = []
     keepPosition()
     void save()
-    playRequested.current = video.current?.paused !== true
+    if (sourceHealthy.current && video.current) playRequested.current = !video.current.paused
     const canBridge = Boolean(sourceHealthy.current && activeSource.current && started.current && video.current && video.current.readyState >= 2)
     handoffPending.current = canBridge
     bridgeActive.current = canBridge
     fallbackRequested.current = false
-    setProblem(null); setWaiting(!canBridge); setReady(canBridge); setIdle(false)
+    setWaiting(!canBridge); setReady(canBridge); setIdle(false)
     setResolveTries(0)
     showOsd('refresh', extra.switchingLine)
     setRequest(value => ({ revision: value.revision + 1, retry: false, from: key }))
@@ -297,9 +325,9 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
     pendingSwitch.current?.abort()
     sessionPreferences.quality = value
     const target = qualityLevelIndex(levels, value)
+    setRequest(request => ({ revision: request.revision, retry: false, from: request.from }))
     if (hls.current && target !== undefined && levels.length > 1) { hls.current.currentLevel = target; hls.current.autoLevelCapping = target; setActualQuality(value); setQuality(value); return }
     keepPosition()
-    setRequest(value => ({ ...value, retry: false }))
     setQuality(value)
   }
   const changeSpeed = (value: Speed) => {
@@ -327,7 +355,7 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
   controls.current = { save, saveVolume, play, seekTo, mute, next, leave, toggleFullscreen, setVolume, wake }
 
   useEffect(() => {
-    if (!bridgingActiveLine || !playback.error || resolvingAgain) return
+    if (!playback.error || resolvingAgain) return
     if (request.from) {
       if (!fallbackRequested.current) {
         fallbackRequested.current = true
@@ -337,7 +365,7 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
       }
       return
     }
-    if (notifiedSwitchFailure.current === request.revision) return
+    if (!bridgingActiveLine || notifiedSwitchFailure.current === request.revision) return
     notifiedSwitchFailure.current = request.revision
     setWaiting(false)
     setReady(true)
@@ -407,23 +435,29 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
   useEffect(() => {
     const v = video.current
     const source = playback.data
-    if (!v || !source || playback.loading || playback.error || source === installed.current) return
+    if (!v || !source || playback.loading || playback.error || source === installed.current?.source) return
     const controller = new AbortController()
     pendingSwitch.current = controller
     const { signal } = controller
     const initialize = async () => {
       const origin = activeSource.current
       const fromKey = origin?.sourceKey
+      const originAttached = origin === installed.current?.source
       let offset = 0
+      // A dead source can keep its clock but no longer seek: align against the last frame it
+      // actually decoded. A source that never showed a picture has no anchor to check.
       if (origin && fromKey && source.sourceKey && fromKey !== source.sourceKey) {
         const rules = playbackRules.current ?? await window.panda.data.playbackRules()
         // A seek during frame verification invalidates the old anchor. The old media
         // stays attached and retains its clock, event handlers and playback intent.
         for (;;) {
           signal.throwIfAborted()
-          if (v.seeking) await waitForSeek(v, signal)
+          if (v.seeking && sourceHealthy.current) await waitForSeek(v, signal)
+          // Only a source that is still healthy can be sampled now; a failed one supplies
+          // the frame it decoded last, together with the position that frame belongs to.
+          const anchor = !sourceHealthy.current && lastFrame.current?.source === origin ? lastFrame.current : undefined
           const revision = seekRevision.current
-          const position = v.currentTime
+          const position = anchor?.position ?? (originAttached ? v.currentTime : retryPosition.current ?? 0)
           const startedAt = performance.now()
           const input = {
             workId: item.id, episode, position,
@@ -436,9 +470,9 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
           signal.throwIfAborted()
           if (revision !== seekRevision.current) continue
           if (verdict.candidateOffsets?.length) {
-            const frame = videoFrameSample(v)
-            if (!frame.valid) throw new Error('frames-unavailable')
-            const samplePosition = v.currentTime
+            const frame = anchor?.frame ?? (originAttached ? videoFrameSample(v) : undefined)
+            if (!frame?.valid) throw new Error('frames-unavailable')
+            const samplePosition = anchor?.position ?? v.currentTime
             const remaining = rules.alignment.frameBudgetMs - (performance.now() - startedAt)
             if (remaining <= 0) throw new Error('over-budget')
             const samples = await scorePlaybackOffsets(source, samplePosition, verdict.candidateOffsets.slice(0, rules.alignment.sampleLimit), frame, remaining, signal)
@@ -456,22 +490,31 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
       signal.throwIfAborted()
       if (source.selectionId !== undefined && !await window.panda.data.acceptSwitch(item.id, requested, source.selectionId, episodeKey)) throw new Error(extra.lineSwitchFailed)
       signal.throwIfAborted()
-      const startAt = origin ? Math.max(0, v.currentTime + offset)
-        : (retryPosition.current ?? resumePosition(initialHistory.current, episode, episodeKey)) || startPosition(source, latest.current.settings)
+      if (request.retainCurrent && sourceHealthy.current && origin?.candidateId && origin.candidateId === source.candidateId) {
+        handoffPending.current = false
+        bridgeActive.current = false
+        setReady(true)
+        setWaiting(!v.paused && v.readyState < HTMLMediaElement.HAVE_FUTURE_DATA)
+        return
+      }
+      if (sourceHealthy.current) { captureFrame(v); keepPosition() }
+      const position = retryPosition.current
+      const startAt = position === null ? resumePosition(initialHistory.current, episode, episodeKey) || startPosition(source, latest.current.settings)
+        : Math.max(0, position + offset)
+      retryPosition.current ??= startAt
       detachMedia.current?.()
-      installed.current = source
+      installed.current = { source, offset }
       setCurrentMedia(source)
-      activeSource.current = null
       started.current = false
       sourceHealthy.current = false
-      setProblem(null); setWaiting(true); setReady(false); setPaused(!playRequested.current); setLevels([]); setActualQuality(source.quality)
+      setWaiting(true); setReady(false); setPaused(!playRequested.current); setLevels([]); setActualQuality(source.quality)
       v.volume = latest.current.volume; v.muted = latest.current.muted
       v.defaultPlaybackRate = activeSpeed.current; v.playbackRate = activeSpeed.current
       let active = true, failed = false, recovered = false, positioned = false, sourceStarted = false, progressAt = Date.now()
       bufferScene.current = 'playing'
       let frameState = createFrameRateState()
       let lastPosition = -1
-      intended.current = startAt
+      let recoveryProgressFrom: number | undefined
       let lastHealthAt = Date.now()
       let lastHealthPosition = v.currentTime
       let buffering = false
@@ -491,10 +534,13 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
       const fail = () => {
         if (!active || failed) return
         failed = true
+        captureFrame(v)
+        keepPosition()
         sourceHealthy.current = false
         v.pause()
-        retry(true, sourceStarted ? 'stall' : 'probe')
+        retry(true, sourceStarted ? 'stall' : 'probe', source)
       }
+      failCurrent.current = fail
       const startup = new StartupWatchdog(START_MS, () => { if (active && !sourceStarted && playRequested.current) fail() })
       startupWatch.current = startup
       const advance = () => {
@@ -510,7 +556,6 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
         setReady(true)
         if (!positioned) {
           positioned = true
-          retryPosition.current = null
           // hls.js has already started there; a file is moved to it here.
           if (startAt > 0 && Math.abs(v.currentTime - startAt) > 1) v.currentTime = clamp(startAt, 0, Math.max(0, v.duration - 0.1))
         }
@@ -520,8 +565,10 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
       on('durationchange', refresh); on('progress', refresh)
       on('play', () => { startup.setEnabled(playRequested.current); setPaused(false); wake() })
       const takeOver = () => {
+        if (failed) return
         startup.finish()
         sourceStarted = true; started.current = true; activeSource.current = source; sourceHealthy.current = true
+        captureFrame(v)
         bufferScene.current = 'playing'; bufferSamples.current = []
         handoffPending.current = false
         bridgeActive.current = false
@@ -541,9 +588,18 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
         } catch { frameState = createFrameRateState() }
         setPaused(false); setWaiting(false); refresh(); wake()
       })
-      on('pause', () => { startup.setEnabled(false); frameState = createFrameRateState(); setPaused(true); setWaiting(false); setIdle(false); void save() })
-      on('waiting', () => { frameState = createFrameRateState(); buffering = true; if (!v.paused) setWaiting(true) })
-      on('seeking', () => { seekRevision.current++; frameState = createFrameRateState(); bufferSamples.current = []; alive(); setWaiting(!v.paused); refresh() })
+      on('pause', () => {
+        recoveryProgressFrom = undefined
+        startup.setEnabled(false); frameState = createFrameRateState(); setPaused(true); setWaiting(false); setIdle(false); void save()
+      })
+      on('waiting', () => {
+        recoveryProgressFrom = undefined
+        frameState = createFrameRateState(); buffering = true; if (!v.paused) setWaiting(true)
+      })
+      on('seeking', () => {
+        recoveryProgressFrom = undefined
+        seekRevision.current++; frameState = createFrameRateState(); bufferSamples.current = []; alive(); setWaiting(!v.paused); refresh()
+      })
       on('seeked', () => { frameState = createFrameRateState(); buffering = false; bufferScene.current = 'seek'; setWaiting(false); refresh(); void save() })
       on('canplay', () => {
         frameState = createFrameRateState(); setWaiting(false); refresh()
@@ -559,7 +615,7 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
           void window.panda.data.playback(item.id, following, sessionPreferences.wantedQuality(current.settings), current.item.episodeKeys?.[following - 1]).catch(() => {})
         }
         if (!v.paused && current.settings.skipIntro && source.intro && v.currentTime >= source.intro.start && v.currentTime < source.intro.end) v.currentTime = Math.min(source.intro.end, v.duration)
-        if (started.current && Date.now() - savingAt.current >= HISTORY_SAVE_SECONDS * 1000) void save()
+        if (started.current && Date.now() - savingAt.current >= HISTORY_SAVE_SECONDS * 1000) { captureFrame(v); void save() }
         if (!v.paused && !v.seeking && current.settings.skipIntro && source.outro !== undefined && v.currentTime >= source.outro && v.currentTime < v.duration) {
           if (current.settings.autoNext && !current.cancelled && following !== undefined) next()
           else v.currentTime = v.duration
@@ -604,7 +660,7 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
               errorRetry: { maxNumRetry: 3, retryDelayMs: 500, maxRetryDelayMs: 8_000 },
             },
           },
-          startPosition: startAt > 0 ? startAt : -1,
+          startPosition: position !== null || startAt > 0 ? startAt : -1,
         })
         hls.current = instance
         instance.on(Hls.Events.MANIFEST_PARSED, (_event, manifest) => {
@@ -624,7 +680,7 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
         })
         instance.loadSource(source.url); instance.attachMedia(v)
       } else if (source.format === 'mp4' || v.canPlayType('application/vnd.apple.mpegurl')) v.src = source.url
-      else { setProblem(new Error(extra.unsupportedPlayback)); setWaiting(false) }
+      else fail()
       startup.setEnabled(playRequested.current)
       // A source can die in the middle of an episode without ever reporting an error.
       const watchdog = setInterval(() => {
@@ -642,13 +698,20 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
           healthPlaySeconds = 0; healthStallSeconds = 0
           void window.panda.sources.observe(source.sourceKey, play, stall).catch(() => {})
         }
-        if (v.paused || v.ended || v.seeking || latest.current.problem) {
+        if (v.paused || v.ended || v.seeking || latest.current.error) {
+          recoveryProgressFrom = undefined
           bufferSamples.current = []
           lastPosition = v.currentTime; alive(); return
         }
-        const advanced = playbackProgress(lastPosition, v.currentTime, v.seeking)
+        const previousPosition = lastPosition
+        const advanced = playbackProgress(previousPosition, v.currentTime, v.seeking)
         if (advanced !== undefined) { lastPosition = advanced; alive() }
         const rules = playbackRules.current
+        // A decoded frame alone does not finish recovery: the replacement must keep advancing.
+        if (failedCandidates.current.size && sourceHealthy.current && !buffering && lastPosition > previousPosition) {
+          recoveryProgressFrom ??= lastPosition
+          if (lastPosition - recoveryProgressFrom >= (rules?.buffer.playingRiseWindowSec ?? 5)) failedCandidates.current.clear()
+        } else recoveryProgressFrom = undefined
         if (rules) {
           const sample = { at: now, position: v.currentTime, ...playbackBuffer(v.buffered, v.currentTime, v.duration) }
           bufferSamples.current = [...bufferSamples.current.filter(value => now - value.at <= 30_000), sample]
@@ -657,10 +720,16 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
           const verdict = shouldTakeOver(scene, bufferSamples.current, rules.buffer)
           // A short HLS buffer can keep decoding at full speed. Give a waiting
           // playhead time to refill before spending an automatic switch.
+          if (verdict.reason === 'stalled') { fail(); return }
           const waitingForRefill = buffering && latest.current.hasAlternative &&
             now - progressAt >= rules.buffer.playingRiseWindowSec * 1000
-          if (verdict.reason === 'stalled' || (verdict.reason === 'low-buffer' && waitingForRefill)) {
-            alive(); fail(); return
+          // This is the one preventive switch that stays on a budget: the picture still
+          // advances, and moving too eagerly would only make the player flap between sources.
+          if (verdict.reason === 'low-buffer' && waitingForRefill && !failedCandidates.current.size && sourceHealthy.current && v.readyState >= 2 &&
+            (playbackRules.current ? evaluateSwitch(switchEvents.current, now, playbackRules.current.budget).allowed : switchEvents.current.length < 2)) {
+            switchEvents.current.push({ at: now, mode: 'auto' })
+            retry(true)
+            return
           }
         }
         if (sourceStarted && now - progressAt > (rules?.buffer.stallPositionSec ?? STALL_MS / 1000) * 1000) { alive(); fail() }
@@ -683,12 +752,12 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
       }, 2000)
       detachMedia.current = () => {
         active = false; startup.finish(); clearInterval(watchdog); clearInterval(frameMonitor)
+        if (failCurrent.current === fail) failCurrent.current = undefined
         if (source.sourceKey && (healthPlaySeconds > 0 || healthStallSeconds > 0)) {
           void window.panda.sources.observe(source.sourceKey, healthPlaySeconds, healthStallSeconds).catch(() => {})
         }
         if (startupWatch.current === startup) startupWatch.current = null
         void save(v)
-        if (handoffPending.current && v.currentTime > 0) retryPosition.current = v.currentTime
         if (handoffPending.current && v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0 && handoff.current) {
           clearTimeout(handoffTimer.current)
           try {
@@ -717,18 +786,20 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
       bridgeActive.current = false
       setWaiting(false)
       if (sourceHealthy.current) { setReady(true); notify(extra.lineSwitchFailed) }
-      else { setProblem(new Error(extra.playerRetry)); setIdle(false) }
+      // This line could not take over (its picture could not be verified, for one); keep
+      // it out of the next automatic attempt and let the player try the remaining lines.
+      else retry(true, undefined, source)
     })
     return () => controller.abort()
   }, [playback.data, playback.loading, playback.error])
 
   useEffect(() => {
-    if (!currentMedia) return
     let active = true
-    // Asked once the episode has a source, so the answer says which one that is.
+    // Also asked when the first playback failed, so the error page can still offer the
+    // other lines instead of only a retry of the same unavailable choice.
     void window.panda.data.sources(item.id, requested, episodeKey).then(value => { if (active) setLines(value) }, () => {})
     return () => { active = false }
-  }, [currentMedia, catalogueRevision])
+  }, [item.id, requested, episodeKey, catalogueRevision, currentMedia, error])
 
   const ratio = (event: PointerEvent<HTMLElement>) => {
     const bounds = event.currentTarget.getBoundingClientRect()

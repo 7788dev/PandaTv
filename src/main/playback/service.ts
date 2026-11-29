@@ -79,7 +79,12 @@ const SOURCE_GONE_AFTER = 2 * 60000
 const CATALOGUE_CONCURRENCY = 12
 const SEARCH_GRACE_MS = 1_200
 
-interface ResolveOptions { episodeKey?: string; userRetry?: boolean }
+interface ResolveOptions {
+  episodeKey?: string
+  userRetry?: boolean
+  /** Line addresses the player has already handed to its decoder and seen fail for this episode. */
+  failedCandidates?: readonly string[]
+}
 
 interface ServiceOptions {
   proxy: MediaProxy
@@ -608,7 +613,11 @@ export class PlaybackService {
         const index = positionalKeys(line).indexOf(key)
         target = index >= 0 ? line.episodes[index] : sameIssue(wanted, primary, line)
       }
-      return target ? [{ ...c, line, target }] : []
+      if (!target) return []
+      // A stable identity for one line address: mirrors of the same source list the same
+      // episode under different addresses, and each has to be tried on its own.
+      const candidateId = createHash('sha256').update(c.source.key + '\n' + target.url).digest('hex')
+      return [{ ...c, line, target, candidateId }]
     }))
   }
 
@@ -633,7 +642,11 @@ export class PlaybackService {
       attempt,
       this.options.health?.rankFor(attempt.source.key, item.id) ?? { cooled: false, rank: 0.5 },
     ]))
-    const attempts = candidates.filter(attempt => attempt.source.key === from || !healthRanks.get(attempt)!.cooled)
+    // A line address the player saw fail is not offered again; the rest of the same source's
+    // addresses stay eligible.
+    const excluded = new Set(retry && !from && !options.userRetry ? options.failedCandidates : undefined)
+    const recovering = excluded.size > 0
+    const attempts = candidates.filter(attempt => !excluded.has(attempt.candidateId) && (attempt.source.key === from || !healthRanks.get(attempt)!.cooled))
     attempts.sort((a, b) => {
       const score = (attempt: typeof a): SourceOrderScore => ({
         behind: Boolean(back(attempt.source.key)) || (healthRanks.get(attempt)?.cooled ?? false),
@@ -702,7 +715,7 @@ export class PlaybackService {
         const finished = Date.now()
         const started = startedAt.get(attempt) ?? finished
         if (isCurrent()) this.options.health?.recordSuccess(attempt.source.key, item.id, episode, finished, Math.max(0, finished - started) / 1000, playback.quality)
-        resolve(playback)
+        resolve({ ...playback, candidateId: attempt.candidateId })
       }
       /** The best picture among those held; the earliest of equals. */
       const settleNow = () => { const best = held.reduce((a, b) => compareDelivery(b.score, a.score) > 0 ? b : a); win(best.attempt, best.playback) }
@@ -794,12 +807,14 @@ export class PlaybackService {
       if (list.length) { try { return await contest(list) } catch { /* Continue with the remaining candidates. */ } }
     }
     // An early catalogue can list a broken address while a usable one is still answering.
-    const tried = new Set([...failed.keys()].map(attempt => attempt.source.key + ':' + attempt.target.url))
+    const tried = new Set([...failed.keys()].map(attempt => attempt.candidateId))
     const all = complete ? this.episodeAttempts(await complete, episode, single, episodeKey) : candidates
-    const remaining = all.filter(attempt => (!from || attempt.source.key === from) && !tried.has(attempt.source.key + ':' + attempt.target.url))
+    const remaining = all.filter(attempt => (!from || attempt.source.key === from) && !excluded.has(attempt.candidateId) && !tried.has(attempt.candidateId))
     const late = remaining.filter(eligible)
     if (late.length) { try { return await contest(late) } catch { /* Try explicitly requested recovery below. */ } }
-    if (options.userRetry) {
+    // Automatic recovery reaches the addresses that health ranking has set back, too: a line
+    // that actually failed in the player has to be used up before the player is told so.
+    if (options.userRetry || recovering) {
       const cooled = remaining.filter(attempt => !late.includes(attempt))
       if (cooled.length) { try { return await contest(cooled) } catch { /* Report the media failure. */ } }
     }
@@ -808,6 +823,7 @@ export class PlaybackService {
     // that it cannot be played, ask once more those that failed that way.
     const again = [...own, ...rest].filter(attempt => eligible(attempt) && TRANSIENT.test(reason(failed.get(attempt)))).slice(0, 3)
     if (again.length) { try { return await contest(again) } catch { /* reported below */ } }
+    if (recovering) throw new Error(extra.linesExhausted)
     throw new Error('片源暂时无法连接，请重试')
   }
 
@@ -859,7 +875,10 @@ export class PlaybackService {
           if (!isMp4Head(head)) throw new Error('媒体不可用')
         } finally { response.destroy() }
         const reading = mp4Duration(head)
-        return { playback: { url: this.options.proxy.registerMedia(episode.url, source), format: 'mp4', sourceKey: source.key, duration: reading.seconds ?? undefined, durationSource: reading.source, ...mp4Chapters(head, reading.seconds) }, whole: Promise.resolve(), margin: () => undefined, received: () => head.length }
+        // A fresh address each time: Chromium can retain a native media read that failed even
+        // for a no-store response, so reusing the same proxy URL would replay that failure.
+        const url = this.options.proxy.registerMedia(episode.url, source, { fresh: true })
+        return { playback: { url, format: 'mp4', sourceKey: source.key, duration: reading.seconds ?? undefined, durationSource: reading.source, ...mp4Chapters(head, reading.seconds) }, whole: Promise.resolve(), margin: () => undefined, received: () => head.length }
       }
       let current = episode.url; let selected: Quality | undefined; let qualities: Quality[] | undefined; let preserveTimeline = false
       for (let depth = 0; depth < 4; depth++) {
@@ -935,7 +954,7 @@ export class PlaybackService {
         const durationFields = reading.seconds !== null
           ? { duration: reading.seconds, durationSource: reading.source, ...(reading.fingerprint ? { manifestFingerprint: reading.fingerprint } : {}) }
           : { durationSource: 'missing' as const }
-        return { playback: { url: this.options.proxy.registerMedia(target, source, preserveTimeline), format: 'hls', sourceKey: source.key, ...durationFields, ...hlsChapters(filtered), ...(!preserveTimeline && label ? { quality: label } : {}), ...(!preserveTimeline && several ? { qualities } : {}) }, whole, shown: shown ?? selected, margin: () => playbackMargin(first.seconds, declared > 0 ? declared : undefined, size, (measuredUntil ?? Date.now()) - segmentStarted, complete), received: () => size }
+        return { playback: { url: this.options.proxy.registerMedia(target, source, { preserveTimeline }), format: 'hls', sourceKey: source.key, ...durationFields, ...hlsChapters(filtered), ...(!preserveTimeline && label ? { quality: label } : {}), ...(!preserveTimeline && several ? { qualities } : {}) }, whole, shown: shown ?? selected, margin: () => playbackMargin(first.seconds, declared > 0 ? declared : undefined, size, (measuredUntil ?? Date.now()) - segmentStarted, complete), received: () => size }
       }
       throw new Error('播放清单嵌套过深')
     } catch (error) { own.abort(); throw error }
