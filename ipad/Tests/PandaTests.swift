@@ -65,6 +65,68 @@ final class PandaTests: XCTestCase {
         XCTAssertTrue(invalid.isEmpty)
     }
 
+    func testSparseExplicitNumbersAndMissingResumeTarget() throws {
+        let subject = try XCTUnwrap(Subject(row))
+        let source = try XCTUnwrap(Sources.configured().first)
+        let record: JSONRow = ["vod_name":"三体", "vod_year":2023, "type_name":"国产剧",
+            "vod_play_url":"EP42$https://media.example.org/b.mp4#第40集$https://media.example.org/a.mp4"]
+        let episodes = Sources.episodes(Sources.lines(record, subject: subject, source: source))
+        XCTAssertEqual(episodes.map(\.number), [40, 42])
+        let legacy = WatchEntry(subject: subject, episode: 1, label: "第40集", seconds: 21, duration: 120, finished: false)
+        let resume = try XCTUnwrap(PlaybackRequest.continuing(subject, episodes: episodes, history: legacy, complete: true))
+        XCTAssertEqual(resume.episode.number, 40)
+        XCTAssertEqual(resume.resume, 21)
+        let missing = WatchEntry(subject: subject, episode: 41, label: "第 41 集", seconds: 53, duration: 120, finished: false)
+        XCTAssertNil(PlaybackRequest.continuing(subject, episodes: episodes, history: missing, complete: false))
+        let replacement = try XCTUnwrap(PlaybackRequest.continuing(subject, episodes: episodes, history: missing, complete: true))
+        XCTAssertEqual(replacement.episode.number, 42)
+        XCTAssertEqual(replacement.resume, 0)
+    }
+
+    @MainActor func testDamagedRowKeepsOtherLibraryEntriesAcrossWrites() throws {
+        let domain = "panda.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let key = "panda.ipad.library.v1"
+        let subject = try XCTUnwrap(Subject(row))
+        let lib = Library(defaults: defaults)
+        lib.toggle(subject)
+        lib.record(WatchEntry(subject: subject, episode: 2, label: "第 2 集", seconds: 45, duration: 180, finished: false))
+        let bytes = try XCTUnwrap(defaults.data(forKey: key))
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? JSONRow)
+        var history = try XCTUnwrap(object["history"] as? [JSONRow])
+        history.insert(["episode":"broken"], at: 0)
+        object["history"] = history
+        let damaged = try JSONSerialization.data(withJSONObject: object)
+        defaults.set(damaged, forKey: key)
+        let restored = Library(defaults: defaults)
+        restored.rememberQuery("三体")
+        XCTAssertEqual(defaults.data(forKey: key + ".recovery"), damaged)
+        let reopened = Library(defaults: defaults)
+        XCTAssertTrue(reopened.isFavorite(subject))
+        XCTAssertEqual(reopened.history.first?.seconds, 45)
+        XCTAssertEqual(reopened.queries, ["三体"])
+        reopened.rememberQuery("新片")
+        defaults.set(Data("broken".utf8), forKey: key)
+        let fromBackup = Library(defaults: defaults)
+        XCTAssertTrue(fromBackup.isFavorite(subject))
+        XCTAssertEqual(fromBackup.history.first?.episode, 2)
+    }
+
+    func testMixedChannelSortsAcrossFormatsAndPages() throws {
+        func item(_ id: String, _ kind: String, _ date: String, _ rating: Double) throws -> Subject {
+            try XCTUnwrap(Subject(row.merging(["id":id, "type":kind, "genres":["动画"], "year":String(date.prefix(4)),
+                "pubdate":[date], "rating":["value":rating]]) { _, value in value }))
+        }
+        let tv = try item("1", "tv", "2023-03-01", 8)
+        let movie = try item("2", "movie", "2023-09-01", 9)
+        let later = try item("3", "tv", "2024-01-01", 7)
+        let all = [tv, movie, tv, later]
+        XCTAssertEqual(Catalog.channelItems(all, channel: .anime, sort: "S").map(\.id), ["2", "1", "3"])
+        XCTAssertEqual(Catalog.channelItems(all, channel: .anime, sort: "R").map(\.id), ["3", "2", "1"])
+        XCTAssertEqual(Catalog.channelItems(all, channel: .anime, sort: "U").map(\.id), ["1", "2", "3"])
+    }
+
     @MainActor func testLibrarySurvivesRelaunch() throws {
         let domain = "panda.tests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))

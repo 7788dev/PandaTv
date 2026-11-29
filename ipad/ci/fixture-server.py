@@ -117,6 +117,9 @@ class Boundary(SimpleHTTPRequestHandler):
                 if scenario == "alias-series":
                     record.update(vod_name="异名", vod_play_url="第1集$https://media.example.org/480/short.m3u8#第3集$https://media.example.org/480/index.m3u8")
                     value = {"list": [record] if query.get("wd") == ["异名"] else []}
+                elif scenario == "sparse-history":
+                    numbers = [1, 42] if recovered else [40, 42]
+                    record["vod_play_url"] = "#".join(f"第{i}集$" + f"{url}?episode={i}" for i in numbers)
             else:
                 self.send_error(404)
                 return

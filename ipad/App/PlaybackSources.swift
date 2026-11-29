@@ -146,6 +146,14 @@ enum Sources {
         return url
     }
 
+    static func explicitEpisodeNumber(_ label: String) -> Int? {
+        let compact = label.replacing(#"\s+"#)
+        guard let parts = compact.groups(#"^(?:(?:第)?([0-9]{1,4})(?:集|话|回)(?:已?完结|大结局|完)?|(?:ep|e)([0-9]{1,4}))$"#),
+              let token = parts.dropFirst().first(where: { !$0.isEmpty }),
+              let number = Int(token), number > 0 else { return nil }
+        return number
+    }
+
     static func lines(_ record: JSONRow, subject: Subject, source: PlaySource) -> [Line] {
         guard let match = match(subject, record: record), let playlist = record["vod_play_url"] as? String else { return [] }
         let names = (record["vod_play_from"] as? String ?? "").components(separatedBy: "$$$")
@@ -157,13 +165,16 @@ enum Sources {
                 let label = parts.count == 2 ? String(parts[0]).trimmingCharacters(in: .whitespacesAndNewlines) : ""
                 guard let address = parts.last, let url = mediaURL(String(address)),
                       label.range(of: "预告|花絮|特辑|解说|彩蛋|幕后|速看|精彩片段", options: .regularExpression) == nil else { continue }
-                let counter = label.groups(#"^(?:第|ep|e)?0*([0-9]{1,4})(?:集|期|话|回)?(?:已?完结|大结局|完)?$"#)
+                let counter = label.replacing(#"\s+"#).groups(#"^(?:第|ep|e)?0*([0-9]{1,4})(?:集|期|话|回)?(?:已?完结|大结局|完)?$"#)
                 items.append((counter.flatMap { Int($0[1]) }, label, Stream(url: url, source: source.name, priority: source.priority, weak: match.weak)))
             }
             guard !items.isEmpty else { return nil }
             let film = subject.kind == "movie"
             let numbers = items.compactMap { $0.0 }.filter { $0 > 0 }
-            let plausible = numbers.max().map { $0 <= items.count * 3 + 10 } ?? false
+            let plausible = !numbers.isEmpty && items.allSatisfy { number, label, _ in
+                guard let number = number, number > items.count * 3 + 10 else { return true }
+                return explicitEpisodeNumber(label) == number
+            }
             let numbered = !film && plausible && numbers.count == items.count
             var occurrences: [Int: Int] = [:]
             if match.run != nil {

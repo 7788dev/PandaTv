@@ -134,15 +134,62 @@ final class SearchInput: NSObject, ObservableObject, UISearchResultsUpdating {
     }
 }
 
-private final class SubjectHost<Content: View>: UIHostingController<Content> {
-    var appearanceChanged: ((Bool) -> Void)?
+private final class SubjectHost: UIHostingController<SubjectPage> {
+    private let availability = TitleAvailability()
+    private let subject: Subject
+    private let library: Library
+    private var autoplayPending: Bool
+    private var visible = false
+    private weak var playerHost: UIViewController?
+
+    init(subject: Subject, library: Library, autoplay: Bool) {
+        self.subject = subject
+        self.library = library
+        autoplayPending = autoplay
+        weak var host: SubjectHost?
+        super.init(rootView: SubjectPage(initial: subject, availability: availability, library: library,
+            openPlayer: { host?.openPlayer($0) }, navigationTitleVisible: { host?.navigationItem.title = $0 ? subject.title : nil }))
+        host = self
+        availability.catalogueChanged = { [weak self] in
+            guard let self = self else { return }
+            self.library.refreshContinuation(for: subject.id, episodes: self.availability.episodes, complete: !self.availability.reading)
+            self.continueIfReady()
+        }
+    }
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("Use init(subject:library:autoplay:)") }
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        availability.start(subject)
+    }
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        appearanceChanged?(true)
+        visible = true
+        continueIfReady()
     }
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        appearanceChanged?(false)
+        visible = false
+    }
+
+    private func continueIfReady() {
+        guard autoplayPending, visible, navigationController?.topViewController === self,
+              let request = PlaybackRequest.continuing(availability.detail ?? subject, episodes: availability.episodes,
+                  history: library.history.first { $0.id == subject.id }, complete: !availability.reading) else { return }
+        openPlayer(request)
+    }
+
+    private func openPlayer(_ request: PlaybackRequest) {
+        guard playerHost == nil, visible else { return }
+        autoplayPending = false
+        let session = PlaybackSession(request: request, library: library)
+        let page = PlayerPage(request: request, availability: availability, session: session) { [weak self] in
+            self?.playerHost?.dismiss(animated: true) { session.stop(); self?.playerHost = nil }
+        }
+        let player = UIHostingController(rootView: page)
+        player.modalPresentationStyle = .fullScreen
+        playerHost = player
+        present(player, animated: true)
     }
 }
 
@@ -227,14 +274,7 @@ final class PandaSplitView: UISplitViewController, UISplitViewControllerDelegate
     }
 
     private func showSubject(_ subject: Subject, autoplay: Bool) {
-        weak var detail: UIViewController?
-        let presentation = PlaybackPresentation()
-        let page = SubjectPage(initial: subject, autoplay: autoplay, presentation: presentation) { show in
-            detail?.navigationItem.title = show ? subject.title : nil
-        }.environmentObject(library)
-        let controller = SubjectHost(rootView: page)
-        controller.appearanceChanged = { visible in presentation.visible = visible }
-        detail = controller
+        let controller = SubjectHost(subject: subject, library: library, autoplay: autoplay)
         controller.navigationItem.largeTitleDisplayMode = .never
         detailNavigation.pushViewController(controller, animated: true)
     }
