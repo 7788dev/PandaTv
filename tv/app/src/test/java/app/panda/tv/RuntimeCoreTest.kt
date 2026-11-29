@@ -117,8 +117,18 @@ class RuntimeCoreTest {
     @Test
     fun `bundled mozilla ca store and play sources match desktop`() {
         val pem = assetFile("cacerts.pem")
-        val (_, certCount) = pem.inputStream().use { TlsCompat.createSocketFactory(it) }
+        val (factory, certCount) = pem.inputStream().use { TlsCompat.createSocketFactory(it) }
         assertTrue("Expected >= 140 bundled Mozilla root CAs, got $certCount", certCount >= 140)
+        // Layer TLS over an actual socket without performing a remote handshake.
+        java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress()).use { listener ->
+            java.net.Socket(listener.inetAddress, listener.localPort).use { raw ->
+                (factory.createSocket(raw, "localhost", listener.localPort, false) as javax.net.ssl.SSLSocket).use { socket ->
+                    assertTrue(socket.enabledProtocols.isNotEmpty())
+                    assertTrue(socket.enabledProtocols.all { it == "TLSv1.2" || it == "TLSv1.3" })
+                    assertTrue("TLSv1.2" in socket.enabledProtocols)
+                }
+            }
+        }
 
         val tvSources = assetFile("play-sources.json")
         val desktopSources = listOf(

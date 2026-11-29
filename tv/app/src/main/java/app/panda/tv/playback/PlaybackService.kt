@@ -33,6 +33,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.net.URI
 import java.net.URLEncoder
+import java.security.MessageDigest
 import java.text.Normalizer
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
@@ -50,7 +51,21 @@ data class Episode(
 data class Line(
     val name: String,
     val episodes: List<Episode>,
-)
+) {
+    val positionalKeys: List<String> by lazy {
+        val labels = episodes.map { episode ->
+            val issue = PlaybackMatchers.issueKey(episode.title)
+            if (issue.date == null && issue.rest.isEmpty()) "" else issue.date.orEmpty() + ":" + issue.rest
+        }
+        val counts = labels.groupingBy { it }.eachCount()
+        val digest = MessageDigest.getInstance("SHA-256")
+        episodes.mapIndexed { index, episode ->
+            val label = labels[index]
+            val identity = if (label.isNotEmpty() && counts[label] == 1) "title:$label" else "media:" + episode.url
+            digest.digest(identity.toByteArray(Charsets.UTF_8)).toHexString()
+        }
+    }
+}
 
 data class WorkHints(
     val single: Boolean? = null,
@@ -557,13 +572,16 @@ class PlaybackService(
         while (iterator.hasNext()) if (iterator.next().startsWith("$work:")) iterator.remove()
     }
 
-    suspend fun prepareItem(item: MediaItem, episode: Int, hints: WorkHints = WorkHints(), resume: Boolean = false): MediaItem {
+    suspend fun prepareItem(item: MediaItem, episode: Int, hints: WorkHints = WorkHints(), resume: Boolean = false, episodeKey: String? = null): MediaItem {
         require(episode in 1..10000) { Copy.Extra.INVALID_INPUT }
         var prepared = availability(item, hints).applyTo(item)
-        if (Rules.episodeToPlay(prepared, episode) != episode) prepared = availability(item, hints, complete = true).applyTo(item)
+        if ((episodeKey != null && prepared.episodeKeys?.contains(episodeKey) != true) || Rules.episodeToPlay(prepared, episode) != episode) {
+            prepared = availability(item, hints, complete = true).applyTo(item)
+        }
+        if (!resume && episodeKey != null && prepared.episodeKeys?.contains(episodeKey) != true) throw IllegalStateException(Copy.Extra.NO_EPISODE)
         // Catalogue presence for the work is insufficient when this episode is
         // missing, especially for series that are still being released.
-        attempts(prepared, if (resume) Rules.episodeToPlay(prepared, episode) else episode, hints)
+        attempts(prepared, if (resume || episodeKey != null) Rules.episodeToPlay(prepared, episode, episodeKey) else episode, hints)
         return prepared
     }
 
@@ -573,13 +591,14 @@ class PlaybackService(
         val line = PlaybackMatchers.referenceLine(candidates.flatMap { it.lines })
             ?: throw IllegalStateException(Copy.Extra.SOURCE_UNAVAILABLE)
         val plan = PlaybackMatchers.numbering(line)
-        val result = if (single || plan.count <= 1) Availability()
+        val result = if (single || (plan.numeric && plan.count <= 1)) Availability()
         else if (plan.numeric) {
             val numbers = candidates.flatMap { it.lines }.map(PlaybackMatchers::numbering)
                 .filter { it.numeric }.flatMap { it.byNumber.keys }.toSortedSet()
             Availability(episodes = plan.count, episodeNumbers = numbers.takeIf { it.size < plan.count }?.toList())
         } else {
-            Availability(episodes = plan.count, episodeTitles = if (plan.titled) line.episodes.map { it.title } else null)
+            Availability(episodes = plan.count.takeIf { it > 1 }, episodeTitles = if (plan.titled) line.episodes.map { it.title } else null,
+                episodeKeys = line.positionalKeys)
         }
         synchronized(lock) {
             if (episodeCatalogues.size >= 512 && !episodeCatalogues.containsKey(item.id)) {
@@ -605,8 +624,8 @@ class PlaybackService(
         val (revision, intent) = synchronized(lock) {
             revisionLocked(item.id) to if (from != null) (++revisionClock).also { manualIntents[item.id] = it } else null
         }
-        val key = "${workKey(item, hints)}|$episode|${quality?.label ?: ""}|$revision"
-        val selectionKey = "${item.id}:$episode"
+        val key = "${workKey(item, hints)}|${item.episodeKey(episode) ?: episode}|${quality?.label ?: ""}|$revision"
+        val selectionKey = "${item.id}:${item.episodeKey(episode) ?: episode}"
         var selectionIntent = 0L
         val deferred = CompletableDeferred<Playback>()
         val known = synchronized(lock) {
@@ -646,7 +665,7 @@ class PlaybackService(
             deferred.complete(result)
             if (from != null) synchronized(lock) {
                 if (selectionIntents[selectionKey]?.intent == selectionIntent && manualIntents[item.id] == intent && preferred[item.id] == from) {
-                    val current = "${workKey(item, hints)}|$episode|${quality?.label ?: ""}|${revisionLocked(item.id)}"
+                    val current = "${workKey(item, hints)}|${item.episodeKey(episode) ?: episode}|${quality?.label ?: ""}|${revisionLocked(item.id)}"
                     if (resolved.size >= 64 && !resolved.containsKey(current)) resolved.keys.firstOrNull()?.let { resolved.remove(it) }
                     resolved[current] = CachedPlayback(deferred, System.currentTimeMillis() + RESOLVED_MS)
                     selectionIntents[selectionKey] = SelectionIntent(selectionIntent, current)
@@ -671,27 +690,38 @@ class PlaybackService(
             }
         }
         val list = seen.values.toList()
-        val current = synchronized(lock) { selected["${item.id}:$episode"] }
+        val current = synchronized(lock) { selected["${item.id}:${item.episodeKey(episode) ?: episode}"] }
         return PlaySources(list, current?.takeIf { cur -> list.any { it.key == cur } })
     }
 
     private suspend fun attempts(item: MediaItem, episode: Int, hints: WorkHints, complete: Boolean = false): List<Attempt> {
         val single = hints.single ?: (item.type == MediaType.MOVIE)
         val candidates = candidates(item, hints, complete)
-        val primary = PlaybackMatchers.referenceLine(candidates.flatMap { it.lines })
+        val lines = candidates.flatMap { it.lines }
+        val key = item.episodeKey(episode)
+        var primary = PlaybackMatchers.referenceLine(lines)
+        var number = episode
+        if (key != null) {
+            fun carries(line: Line) = !PlaybackMatchers.numbering(line).numeric && key in line.positionalKeys
+            primary = primary?.takeIf(::carries) ?: lines.firstOrNull(::carries)
+            number = primary?.positionalKeys?.indexOf(key)?.plus(1) ?: 0
+        }
         val plan = primary?.let { PlaybackMatchers.numbering(it) }
-        val wanted = plan?.byNumber?.get(episode)
+        val wanted = plan?.byNumber?.get(number)
         val out = ArrayList<Attempt>()
         for (c in candidates) {
             for (line in c.lines) {
                 val other = PlaybackMatchers.numbering(line)
                 val target = when {
                     single -> if (episode == 1) line.episodes.firstOrNull() else null
-                    plan?.numeric == true -> if (other.numeric) other.byNumber[episode] else null
+                    plan?.numeric == true -> if (other.numeric) other.byNumber[number] else null
                     line === primary -> wanted
-                    other.numeric || wanted == null || wanted.title.isEmpty() -> null
-                    other.byNumber[episode]?.title == wanted.title -> other.byNumber[episode]
-                    else -> PlaybackMatchers.sameIssue(wanted, primary!!, line)
+                    other.numeric || wanted == null -> null
+                    else -> {
+                        val identity = key ?: primary.positionalKeys[number - 1]
+                        val index = line.positionalKeys.indexOf(identity)
+                        line.episodes.getOrNull(index) ?: PlaybackMatchers.sameIssue(wanted, primary, line)
+                    }
                 }
                 if (target != null) out.add(Attempt(c.source, line, target))
             }
@@ -715,7 +745,7 @@ class PlaybackService(
         switchingFrom: Playback?,
         userRetry: Boolean,
     ): Playback {
-        val selectionKey = "${item.id}:$episode"
+        val selectionKey = "${item.id}:${item.episodeKey(episode) ?: episode}"
         val previous = synchronized(lock) { selected[selectionKey] }
         if (retry && previous != null) {
             setBack(item.id, previous)

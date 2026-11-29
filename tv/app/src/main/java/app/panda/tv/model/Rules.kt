@@ -24,7 +24,8 @@ object Rules {
         return (current + 1).takeIf { it <= episodeCount(item) }
     }
 
-    fun episodeToPlay(item: MediaItem, preferred: Int): Int {
+    fun episodeToPlay(item: MediaItem, preferred: Int, key: String? = null): Int {
+        if (key != null) item.episodeKeys?.indexOf(key)?.takeIf { it >= 0 }?.let { return it + 1 }
         item.episodeNumbers?.let { numbers -> return numbers.firstOrNull { it >= preferred } ?: numbers.lastOrNull() ?: 1 }
         return min(preferred, episodeCount(item))
     }
@@ -103,12 +104,15 @@ object Rules {
 
     fun playLabel(it: MediaItem, h: HistoryEntry?): String {
         if (h == null) return Copy.Action.PLAY
-        if (isSeries(it)) return Copy.fmt(Copy.Action.RESUME_EPISODE, "n" to episodeToPlay(it, h.episode), "unit" to (it.unit ?: "集"))
+        if (isSeries(it)) return Copy.fmt(Copy.Action.RESUME_EPISODE, "n" to episodeToPlay(it, h.episode, h.episodeKey), "unit" to (it.unit ?: "集"))
         return if (isFinished(h)) Copy.Action.PLAY else Copy.Action.RESUME
     }
 
-    fun resumePosition(h: HistoryEntry?, episode: Int): Double =
-        if (h != null && h.episode == episode && !isFinished(h)) h.position else 0.0
+    fun resumePosition(h: HistoryEntry?, episode: Int, key: String? = null): Double {
+        if (h == null || isFinished(h)) return 0.0
+        val same = if (key != null || h.episodeKey != null) key == h.episodeKey else h.episode == episode
+        return if (same) h.position else 0.0
+    }
 
     fun historyRecord(
         id: String,
@@ -116,11 +120,12 @@ object Rules {
         position: Double,
         duration: Double,
         next: Int?,
+        keys: List<String>? = null,
     ): HistoryEntry {
         return if (next != null && isFinished(position, duration)) {
-            HistoryEntry(id, next, 0.0, 0.0, 0L)
+            HistoryEntry(id, next, 0.0, 0.0, 0L, keys?.getOrNull(next - 1))
         } else {
-            HistoryEntry(id, episode, floor(position), duration, 0L)
+            HistoryEntry(id, episode, floor(position), duration, 0L, keys?.getOrNull(episode - 1))
         }
     }
 

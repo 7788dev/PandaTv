@@ -90,6 +90,7 @@ class UserStore(private val file: File) {
 
 
     companion object {
+        private val EPISODE_KEY = Regex("[a-f0-9]{64}")
         private val VALID_ID = Regex("^db-\\d{1,16}$")
 
         fun initialUserState(): UserState =
@@ -142,12 +143,13 @@ class UserStore(private val file: File) {
             require(VALID_ID.matches(id)) { "INVALID_INPUT" }
         }
 
-        private fun validateHistory(e: HistoryEntry): HistoryEntry {
+        private fun validateHistory(e: HistoryEntry, maxTime: Long = System.currentTimeMillis() + 60_000L): HistoryEntry {
             requireValidId(e.id)
             require(e.episode in 1..100000) { "INVALID_INPUT" }
             require(e.duration.isFinite() && e.duration in 0.0..604800.0) { "INVALID_INPUT" }
             require(e.position.isFinite() && e.position in 0.0..e.duration) { "INVALID_INPUT" }
-            require(e.at >= 0L && e.at <= System.currentTimeMillis() + 60_000L) { "INVALID_INPUT" }
+            require(e.episodeKey == null || EPISODE_KEY.matches(e.episodeKey)) { "INVALID_INPUT" }
+            require(e.at in 0L..maxTime) { "INVALID_INPUT" }
             return e
         }
 
@@ -160,7 +162,7 @@ class UserStore(private val file: File) {
             val dur = (m["duration"] as? Number)?.toDouble() ?: return null
             val at = (m["at"] as? Number)?.toLong() ?: return null
             return try {
-                validateHistory(HistoryEntry(id, ep, pos, dur, at))
+                validateHistory(HistoryEntry(id, ep, pos, dur, at, m["episodeKey"] as? String), Long.MAX_VALUE)
             } catch (_: Exception) {
                 null
             }
@@ -187,7 +189,7 @@ class UserStore(private val file: File) {
                         "position" to it.position,
                         "duration" to it.duration,
                         "at" to it.at,
-                    )
+                    ).apply { if (it.episodeKey != null) put("episodeKey", it.episodeKey) }
                 },
                 "searches" to state.searches,
                 "settings" to linkedMapOf(

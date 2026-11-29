@@ -57,6 +57,10 @@ export async function qualityNetwork() {
       const titled = title.includes('第二季')
       const numbers = !tv ? [1] : state.extendedCatalogue === source ? [1, 2, 3, 4, 5] : state.episodeNumbers ?? [1, 2, 3]
       const episodes = numbers.map(n => `${titled ? ['序章', '转折', '回家'][n - 1] : `第${n}集`}$https://${source}.media.qa.example.org/episode-${n}.${format}`)
+      if (titled && source === state.extendedCatalogue) {
+        episodes.splice(3)
+        episodes.unshift(`前情$https://${source}.media.qa.example.org/episode-4.${format}`)
+      }
       if (tv && !titled) episodes.unshift(`彩蛋$https://${source}.media.qa.example.org/bonus.mp4`, episodes[0])
       const remake = { vod_id: 2, vod_name: title, vod_year: '2023', vod_area: '美国', type_name: '欧美剧', vod_play_from: format,
         vod_play_url: Array.from({ length: 8 }, (_, i) => `第${i + 1}集$https://${source}.media.qa.example.org/episode-9.${format}`).join('#') }

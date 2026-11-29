@@ -15,7 +15,7 @@ import { GENRES, REGIONS, matchesRegion, matchesYear, yearChoices, yearSpan } fr
 import { combineHotQueries, hotQueries } from '../src/main/data/hot-search';
 import {
   classifySourceType, episodeRange, issueKey, manifestVariants,
-  matchRecord, normalizedTitle, numbering, parseLines, rank,
+  matchRecord, normalizedTitle, numbering, parseLines, positionalKeys, rank,
   referenceLine, runOf, sameIssue, searchTerms, titleKey, workTerms,
 } from '../src/main/playback/service';
 import { filterPlaylist, hasSynchronizedTracks } from '../src/main/playback/filter';
@@ -382,6 +382,16 @@ const vectors = {
       const item = { episodes: 103, episodeNumbers: [1, 3, 103] };
       return { numbers: playableEpisodes(item), ranges: episodeRanges(103, item.episodeNumbers).map(r => r.from),
         resume: episodeToPlay(item, 2), next: nextEpisode(item, 3), recorded: historyRecord('db-1', 1, 100, 100, nextEpisode(item, 1)).episode };
+    })(),
+    reorderedEpisodes: (() => {
+      const labels = ['20261127', '第20261126期', '20261125'];
+      const line = parseLines('mp4', labels.map((title, i) => title + '$https://example.com/' + i + '.mp4').join('#'))[0]!;
+      const keys = positionalKeys(line);
+      const saved = { ...sampleHistory, episode: 1, episodeKey: keys[1], position: 45, duration: 180 };
+      const episode = episodeToPlay({ episodes: keys.length, episodeKeys: keys }, saved.episode, saved.episodeKey);
+      const following = historyRecord(saved.id, episode, 180, 180, episode + 1, keys);
+      return { labels, keys, episode, position: resumePosition(saved, episode, keys[episode - 1]),
+        otherPosition: resumePosition(saved, 1, keys[0]), followingKey: following.episodeKey };
     })(),
     episodeRanges: [episodeRanges(50), episodeRanges(125)],
     clock: [clock(0), clock(307), clock(3723), clock(-5)],

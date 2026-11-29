@@ -34,6 +34,10 @@ export function back(fallback = '/') {
   else go(fallback, { replace: true })
 }
 
+export function episodePath(id: string, episode: number, key?: string) {
+  return '/play/' + id + '/' + episode + (key ? '?issue=' + key : '')
+}
+
 function subscribe(listener: () => void) {
   listeners.add(listener)
   return () => listeners.delete(listener)

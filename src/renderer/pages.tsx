@@ -202,21 +202,22 @@ export function DetailPage({ id }: { id: string }) {
   const catalogueRevision = useCatalogueRevision(id)
   const availability = useRemote(() => window.panda.data.availability(id), [id, catalogueRevision], true)
   const { state } = useUser()
-  const preferredEpisode = state.history.find(entry => entry.id === id)?.episode ?? 1
-  const historyEpisode = availability.data ? episodeToPlay(availability.data, preferredEpisode) : preferredEpisode
+  const history = state.history.find(entry => entry.id === id)
+  const preferredEpisode = history?.episode ?? 1
+  const historyEpisode = availability.data ? episodeToPlay(availability.data, preferredEpisode, history?.episodeKey) : preferredEpisode
+  const historyKey = availability.data?.episodeKeys?.[historyEpisode - 1]
   const historyQuality = state.settings.quality
   const hasAvailability = Boolean(availability.data)
   // Someone who stays on the page is likely to press play: the source for the episode they
   // would get is chosen meanwhile, so the picture comes at once. A failure here is not theirs to see.
   useEffect(() => {
     if (!hasAvailability) return
-    const timer = setTimeout(() => void window.panda.data.playback(id, historyEpisode, playbackPreferences.wantedQuality({ quality: historyQuality })).catch(() => {}), DWELL_MS)
+    const timer = setTimeout(() => void window.panda.data.playback(id, historyEpisode, playbackPreferences.wantedQuality({ quality: historyQuality }), historyKey).catch(() => {}), DWELL_MS)
     return () => clearTimeout(timer)
-  }, [id, hasAvailability, historyEpisode, historyQuality])
+  }, [id, hasAvailability, historyEpisode, historyKey, historyQuality])
   if (result.error) return <main className="page"><ErrorState error={result.error} retry={result.reload} /></main>
   if (!result.data) return <main className="page"><SkeletonGrid count={7} /></main>
   const item: Detail = { ...(enriched.data ?? result.data), ...availability.data }
-  const history = state.history.find(entry => entry.id === id)
   return <main className="page page--bleed">
     <div className="detail__backdrop"><MediaImage src={item.backdrop ?? item.poster} className="detail__bg" eager ambient={!item.backdrop} /><div className="detail__shade" /></div>
     <div className="detail__head"><PosterBox item={item} className="detail__poster" /><div className="detail__info"><h1 className="detail__title">{item.title}</h1>
@@ -225,7 +226,7 @@ export function DetailPage({ id }: { id: string }) {
       {item.synopsis && <Synopsis text={item.synopsis} />}
       {(item.directors?.length || item.cast?.length) ? <dl className="credits">{item.directors?.length ? <div><dt>{t.detail.director}</dt><dd>{item.directors.join(' / ')}</dd></div> : null}{item.cast?.length ? <div><dt>{t.detail.starring}</dt><dd>{item.cast.map(person => person.name).join(' / ')}</dd></div> : null}</dl> : null}
     </div></div>
-    {availability.loading && !availability.data && item.type !== 'movie' ? <section className="section"><Spinner /></section> : availability.error && item.type !== 'movie' ? <section className="section"><ErrorState error={availability.error} retry={availability.reload} /></section> : <EpisodeSection item={item} current={history?.episode} />}
+    {availability.loading && !availability.data && item.type !== 'movie' ? <section className="section"><Spinner /></section> : availability.error && item.type !== 'movie' ? <section className="section"><ErrorState error={availability.error} retry={availability.reload} /></section> : <EpisodeSection item={item} current={history && historyEpisode} />}
     <Cast people={item.people?.length ? item.people : item.cast} />
     {Boolean(enriched.error) && <section className="section"><ErrorState error={enriched.error} retry={enriched.reload} /></section>}
     {related.error ? <section className="section"><ErrorState error={related.error} retry={related.reload} /></section> : related.data?.length ? <Shelf title={t.detail.related}>{related.data.map(entry => <MediaCard key={entry.id} item={entry} />)}</Shelf> : null}

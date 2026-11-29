@@ -10,12 +10,13 @@ export function validId(value: unknown): asserts value is string {
   if (typeof value !== 'string' || !idPattern.test(value)) throw new Error('INVALID_INPUT')
 }
 const finite = (value: unknown, min: number, max: number): value is number => typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max
-export function validateHistory(value: unknown): HistoryEntry {
+export function validateHistory(value: unknown, maxTime = Date.now() + 60_000): HistoryEntry {
   if (!value || typeof value !== 'object') throw new Error('INVALID_INPUT')
   const e = value as HistoryEntry
   validId(e.id)
-  if (!Number.isInteger(e.episode) || !finite(e.episode, 1, 100000) || !finite(e.duration, 0, 604800) || !finite(e.position, 0, e.duration) || !finite(e.at, 0, Date.now() + 60_000)) throw new Error('INVALID_INPUT')
-  return { id: e.id, episode: e.episode, position: e.position, duration: e.duration, at: e.at }
+  if (!Number.isInteger(e.episode) || !finite(e.episode, 1, 100000) || !finite(e.duration, 0, 604800) || !finite(e.position, 0, e.duration) || !finite(e.at, 0, maxTime)) throw new Error('INVALID_INPUT')
+  if (e.episodeKey !== undefined && (typeof e.episodeKey !== 'string' || !/^[a-f0-9]{64}$/.test(e.episodeKey))) throw new Error('INVALID_INPUT')
+  return { id: e.id, episode: e.episode, position: e.position, duration: e.duration, at: e.at, ...(e.episodeKey ? { episodeKey: e.episodeKey } : {}) }
 }
 function settingsPatch(value: unknown): Partial<Settings> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('INVALID_INPUT')
@@ -45,7 +46,7 @@ function parseState(text: string): UserState {
   saved.favorites.forEach(validId)
   // A malformed row or a setting from a newer/older build must not lock the viewer out of
   // valid favourites and settings. Drop only the bad rows; whole-file corruption still fails.
-  const history = saved.history.flatMap(entry => { try { return [validateHistory(entry)] } catch { return [] } }).slice(0, 10000)
+  const history = saved.history.flatMap(entry => { try { return [validateHistory(entry, Number.MAX_SAFE_INTEGER)] } catch { return [] } }).slice(0, 10000)
   const settings = loadSettings(saved.settings)
   return { favorites: [...new Set(saved.favorites)].slice(0, 10000), history, searches: saved.searches.filter(q => typeof q === 'string' && q.length <= 200).slice(0, 8), settings: { ...DEFAULT_SETTINGS, ...settings } }
 }
@@ -66,7 +67,7 @@ export function reduceUser(state: UserState, action: StateAction): UserState {
     }
     case 'history:record':
     case 'history:restore': {
-      const entry = validateHistory(action.entry)
+      const entry = validateHistory(action.entry, action.type === 'history:restore' ? Number.MAX_SAFE_INTEGER : undefined)
       return { ...state, history: [entry, ...state.history.filter(h => h.id !== entry.id)].sort((a, b) => b.at - a.at).slice(0, 10000) }
     }
     case 'history:remove': validId(action.id); return { ...state, history: state.history.filter(h => h.id !== action.id) }

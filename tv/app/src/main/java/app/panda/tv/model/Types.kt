@@ -70,7 +70,10 @@ data class MediaItem(
     val cast: List<Person>? = null,
     val people: List<Credit>? = null,
     val episodeNumbers: List<Int>? = null,
-)
+    val episodeKeys: List<String>? = null,
+) {
+    fun episodeKey(number: Int): String? = episodeKeys?.getOrNull(number - 1)
+}
 
 data class RankBoard(
     val title: String,
@@ -148,6 +151,7 @@ data class HistoryEntry(
     val position: Double,
     val duration: Double,
     val at: Long,
+    val episodeKey: String? = null,
 )
 
 data class Settings(
@@ -170,8 +174,9 @@ data class Availability(
     val episodes: Int? = null,
     val episodeTitles: List<String>? = null,
     val episodeNumbers: List<Int>? = null,
+    val episodeKeys: List<String>? = null,
 ) {
-    fun applyTo(item: MediaItem) = item.copy(episodes = episodes, episodeTitles = episodeTitles, episodeNumbers = episodeNumbers)
+    fun applyTo(item: MediaItem) = item.copy(episodes = episodes, episodeTitles = episodeTitles, episodeNumbers = episodeNumbers, episodeKeys = episodeKeys)
 }
 
 data class SourceOption(

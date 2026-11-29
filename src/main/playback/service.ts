@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { MediaItem, MediaType, Playback, Quality } from '../../contract/types'
 import type { Availability, PlaySources } from '../../shared/api'
 import { episodeToPlay } from '../../contract/rules'
@@ -77,6 +78,8 @@ const SOURCE_GONE_AFTER = 2 * 60000
 // sources without serialising the tail of the pool behind the first batch.
 const CATALOGUE_CONCURRENCY = 12
 const SEARCH_GRACE_MS = 1_200
+
+interface ResolveOptions { episodeKey?: string; userRetry?: boolean }
 
 interface ServiceOptions {
   proxy: MediaProxy
@@ -323,6 +326,22 @@ function issues(line: Line): Issue[] {
   if (!known) { known = line.episodes.map(episode => issueKey(episode.title)); issueCache.set(line, known) }
   return known
 }
+
+const keyCache = new WeakMap<Line, string[]>()
+export function positionalKeys(line: Line): string[] {
+  const cached = keyCache.get(line)
+  if (cached) return cached
+  const labels = issues(line).map(({ date, rest }) => date || rest ? (date ?? '') + ':' + rest : '')
+  const seen = new Set<string>(), duplicates = new Set<string>()
+  for (const label of labels) { if (seen.has(label)) duplicates.add(label); seen.add(label) }
+  const keys = line.episodes.map((entry, index) => {
+    const label = labels[index]
+    const identity = label && !duplicates.has(label) ? 'title:' + label : 'media:' + entry.url
+    return createHash('sha256').update(identity).digest('hex')
+  })
+  keyCache.set(line, keys)
+  return keys
+}
 /**
  * The entry of another positional line that is the same issue as `wanted` of the reference line.
  * Sources spell issues differently and list them in different orders, so position says nothing.
@@ -404,6 +423,11 @@ export class PlaybackService {
 
   private primary(candidates: Candidate[]): Line | undefined { return referenceLine(candidates.flatMap(c => c.lines)) }
 
+  private keyAt(candidates: Candidate[], episode: number, single: boolean): string | undefined {
+    const line = !single && this.primary(candidates)
+    return line && !numbering(line).numeric ? positionalKeys(line)[episode - 1] : undefined
+  }
+
   private workKey(item: MediaItem, hints: WorkHints): string {
     return [item.id, item.title, item.year ?? '', item.type, item.region ?? '', hints.single ?? '', hints.totalEpisodes ?? '', ...(hints.aliases ?? [])].join('|')
   }
@@ -439,11 +463,12 @@ export class PlaybackService {
     for (const key of this.selected.keys()) if (key.startsWith(work + ':')) this.selected.delete(key)
   }
 
-  async availability(item: MediaItem, hints: WorkHints = {}, preferredEpisode?: number): Promise<Availability> {
+  async availability(item: MediaItem, hints: WorkHints = {}, preferredEpisode?: number, episodeKey?: string): Promise<Availability> {
     const single = hints.single ?? item.type === 'movie'
     const catalogue = await this.candidates(item, hints)
     const early = this.catalogueAvailability(catalogue.items, single)
-    if (preferredEpisode !== undefined && episodeToPlay(early, preferredEpisode) !== preferredEpisode && catalogue.complete) {
+    if (catalogue.complete && (episodeKey ? !early.episodeKeys?.includes(episodeKey)
+      : preferredEpisode !== undefined && episodeToPlay(early, preferredEpisode) !== preferredEpisode)) {
       return this.catalogueAvailability(await catalogue.complete, single)
     }
     return early
@@ -453,8 +478,9 @@ export class PlaybackService {
     const line = this.primary(candidates)
     if (!line) throw new Error(extra.sourceUnavailable)
     const plan = numbering(line)
-    if (single || plan.count <= 1) return {}
-    if (!plan.numeric) return { episodes: plan.count, ...(plan.titled ? { episodeTitles: line.episodes.map(e => e.title) } : {}) }
+    if (single) return {}
+    if (!plan.numeric) return { episodeKeys: positionalKeys(line), ...(plan.count > 1 ? { episodes: plan.count } : {}), ...(plan.titled ? { episodeTitles: line.episodes.map(e => e.title) } : {}) }
+    if (plan.count <= 1) return {}
     const numbers = new Set<number>()
     for (const candidate of candidates) for (const line of candidate.lines) {
       const other = numbering(line)
@@ -468,15 +494,21 @@ export class PlaybackService {
    * (the detail page, the episode before) makes pressing play immediate; `retry` always chooses
    * anew, and so does `from`, which names the one source the viewer asked for.
    */
-  async resolve(item: MediaItem, episode: number, quality?: Quality, retry = false, hints: WorkHints = {}, from?: string, retryFailure?: 'probe' | 'stall', propose = false): Promise<Playback> {
+  async resolve(item: MediaItem, episode: number, quality?: Quality, retry = false, hints: WorkHints = {}, from?: string, retryFailure?: 'probe' | 'stall', propose = false, options: ResolveOptions = {}): Promise<Playback> {
     if (!Number.isInteger(episode) || episode < 1 || episode > 10000) throw new Error('集数无效')
     const revision = this.revision(item.id)
     const intent = from ? ++this.revisionClock : undefined
     if (intent !== undefined) this.manualIntents.set(item.id, intent)
-    const key = [this.workKey(item, hints), episode, quality ?? '', revision].join('|')
-    const selectionKey = item.id + ':' + episode
+    const work = this.workKey(item, hints)
+    const single = hints.single ?? item.type === 'movie'
+    const catalogue = this.cache.get(work)
+    const fresh = catalogue && catalogue.expires > Date.now()
+    const identity = options.episodeKey ?? episode
+    const cacheIdentity = options.episodeKey ?? (fresh ? this.keyAt(catalogue.value.items, episode, single) : undefined) ?? episode
+    const key = [work, cacheIdentity, quality ?? '', revision].join('|')
+    const selectionKey = item.id + ':' + identity
     const known = this.resolved.get(key)
-    if (!propose && !retry && !from && known && known.expires > Date.now() && this.selectionIntents.get(selectionKey)?.key === key) {
+    if ((single || options.episodeKey || fresh) && !propose && !retry && !from && known && known.expires > Date.now() && this.selectionIntents.get(selectionKey)?.key === key) {
       const selected = this.selected.get(selectionKey)
       if (!selected || !this.options.health?.rankFor(selected, item.id).cooled) return known.value
     }
@@ -487,15 +519,15 @@ export class PlaybackService {
     while (this.selectionIntents.size > 512) this.selectionIntents.delete(this.selectionIntents.keys().next().value!)
     const isCurrent = () => this.selectionIntents.get(selectionKey)?.intent === selectionIntent &&
       (from ? this.manualIntents.get(item.id) === intent : this.preferenceRevisions.get(item.id) === revision)
-    const task = this.choose(item, episode, quality, retry, hints, from, retryFailure, isCurrent)
+    const task = this.choose(item, episode, quality, retry, hints, from, retryFailure, isCurrent, options)
     if (propose) {
       const candidate = await task
       if (isCurrent()) {
         if (this.proposals.size >= 512) this.proposals.delete(this.proposals.keys().next().value!)
         this.proposals.set(selectionKey, { id: selectionIntent, accept: () => {
           if (!isCurrent()) return false
-          this.select(item.id, episode, candidate.sourceKey!, from)
-          const current = [this.workKey(item, hints), episode, quality ?? '', this.revision(item.id)].join('|')
+          this.select(item.id, identity, candidate.sourceKey!, from)
+          const current = [work, cacheIdentity, quality ?? '', this.revision(item.id)].join('|')
           this.cachePlayback(current, task)
           this.selectionIntents.set(selectionKey, { intent: selectionIntent, key: current })
           return true
@@ -504,13 +536,13 @@ export class PlaybackService {
       return { ...candidate, selectionId: selectionIntent }
     }
     const chosen = task.then(candidate => {
-      if (isCurrent()) this.select(item.id, episode, candidate.sourceKey!, from)
+      if (isCurrent()) this.select(item.id, identity, candidate.sourceKey!, from)
       return candidate
     })
     this.cachePlayback(key, chosen)
     if (from) void chosen.then(() => {
       if (!isCurrent() || this.preferred.get(item.id) !== from) return
-      const current = [this.workKey(item, hints), episode, quality ?? '', this.revision(item.id)].join('|')
+      const current = [work, cacheIdentity, quality ?? '', this.revision(item.id)].join('|')
       this.cachePlayback(current, chosen)
       this.selectionIntents.set(selectionKey, { intent: selectionIntent, key: current })
     }, () => {})
@@ -518,15 +550,15 @@ export class PlaybackService {
     return chosen
   }
 
-  acceptSwitch(work: string, episode: number, id: number): boolean {
-    const key = work + ':' + episode
+  acceptSwitch(work: string, episode: number, id: number, episodeKey?: string): boolean {
+    const key = work + ':' + (episodeKey ?? episode)
     const proposal = this.proposals.get(key)
     if (proposal?.id !== id) return false
     this.proposals.delete(key)
     return proposal.accept()
   }
 
-  private select(work: string, episode: number, source: string, from?: string) {
+  private select(work: string, episode: number | string, source: string, from?: string) {
     if (from) this.prefer(work, from)
     if (this.selected.size > 512) this.selected.delete(this.selected.keys().next().value!)
     this.selected.set(work + ':' + episode, source)
@@ -541,40 +573,47 @@ export class PlaybackService {
   }
 
   /** The sources that carry an episode, best first, and the one it is playing from. */
-  async sources(item: MediaItem, episode: number, hints: WorkHints = {}): Promise<PlaySources> {
-    const attempts = await this.attempts(item, episode, hints)
+  async sources(item: MediaItem, episode: number, hints: WorkHints = {}, episodeKey?: string): Promise<PlaySources> {
+    const single = hints.single ?? item.type === 'movie'
+    const catalogue = await this.candidates(item, hints)
+    let attempts = this.episodeAttempts(catalogue.items, episode, single, episodeKey)
+    if (!attempts.length && catalogue.complete) attempts = this.episodeAttempts(await catalogue.complete, episode, single, episodeKey)
+    if (!attempts.length) throw new Error(extra.noEpisode)
     const list = [...new Map(attempts.map(attempt => [attempt.source.key, { key: attempt.source.key, name: attempt.source.name }])).values()]
-    const current = this.selected.get(item.id + ':' + episode)
+    const key = episodeKey ?? this.keyAt(catalogue.items, episode, single)
+    const current = (key ? this.selected.get(item.id + ':' + key) : undefined) ?? this.selected.get(item.id + ':' + episode)
     return { list, ...(current && list.some(entry => entry.key === current) ? { current } : {}) }
   }
 
-  /** Every line that lists the episode, in the order the sources rank. */
-  private async attempts(item: MediaItem, episode: number, hints: WorkHints) {
-    const single = hints.single ?? item.type === 'movie'
-    const catalogue = await this.candidates(item, hints)
-    let attempts = this.episodeAttempts(catalogue.items, episode, single)
-    if (!attempts.length && catalogue.complete) attempts = this.episodeAttempts(await catalogue.complete, episode, single)
-    if (!attempts.length) throw new Error(extra.noEpisode)
-    return attempts
-  }
-
-  private episodeAttempts(candidates: Candidate[], episode: number, single: boolean) {
-    const primary = this.primary(candidates)
+  private episodeAttempts(candidates: Candidate[], episode: number, single: boolean, episodeKey?: string) {
+    let primary = this.primary(candidates)
+    if (episodeKey) {
+      const carries = (line: Line) => !numbering(line).numeric && positionalKeys(line).includes(episodeKey)
+      if (!primary || !carries(primary)) primary = candidates.flatMap(c => c.lines).find(carries)
+      if (!primary) return []
+      episode = positionalKeys(primary).indexOf(episodeKey) + 1
+    }
     const plan = primary && numbering(primary)
     const wanted = plan?.byNumber.get(episode)
     return candidates.flatMap(c => c.lines.flatMap(line => {
       const other = numbering(line)
       // A film is its first entry on any line. Otherwise numbered lines agree by number, and a
       // positional line is only interchangeable where it lists the same issue (see sameIssue).
-      const target = single ? (episode === 1 ? line.episodes[0] : undefined)
-        : plan?.numeric ? (other.numeric ? other.byNumber.get(episode) : undefined)
-        : line === primary ? wanted : other.numeric || !wanted?.title ? undefined : other.byNumber.get(episode)?.title === wanted.title ? other.byNumber.get(episode) : sameIssue(wanted, primary!, line)
+      let target: Episode | undefined
+      if (single) target = episode === 1 ? line.episodes[0] : undefined
+      else if (plan?.numeric) target = other.numeric ? other.byNumber.get(episode) : undefined
+      else if (line === primary) target = wanted
+      else if (primary && wanted && !other.numeric) {
+        const key = episodeKey ?? positionalKeys(primary)[episode - 1]!
+        const index = positionalKeys(line).indexOf(key)
+        target = index >= 0 ? line.episodes[index] : sameIssue(wanted, primary, line)
+      }
       return target ? [{ ...c, line, target }] : []
     }))
   }
 
-  private async choose(item: MediaItem, episode: number, quality: Quality | undefined, retry: boolean, hints: WorkHints, from: string | undefined, retryFailure: 'probe' | 'stall' | undefined, isCurrent: () => boolean): Promise<Playback> {
-    const selectionKey = item.id + ':' + episode
+  private async choose(item: MediaItem, episode: number, quality: Quality | undefined, retry: boolean, hints: WorkHints, from: string | undefined, retryFailure: 'probe' | 'stall' | undefined, isCurrent: () => boolean, options: ResolveOptions): Promise<Playback> {
+    const selectionKey = item.id + ':' + (options.episodeKey ?? episode)
     const previous = this.selected.get(selectionKey)
     // The player asks again when what it was given did not play.
     if (retry && previous) {
@@ -583,7 +622,13 @@ export class PlaybackService {
     }
     const back = (key: string) => Number((this.behind.get(this.behindKey(item.id, key)) ?? 0) > Date.now())
     const winner = this.winners.get(item.id)
-    const candidates = await this.attempts(item, episode, hints)
+    const single = hints.single ?? item.type === 'movie'
+    const catalogue = await this.candidates(item, hints)
+    const complete = catalogue.complete
+    const episodeKey = options.episodeKey ?? this.keyAt(catalogue.items, episode, single)
+    let candidates = this.episodeAttempts(catalogue.items, episode, single, episodeKey)
+    if (!candidates.length && complete) candidates = this.episodeAttempts(await complete, episode, single, episodeKey)
+    if (!candidates.length) throw new Error(extra.noEpisode)
     const healthRanks = new Map(candidates.map(attempt => [
       attempt,
       this.options.health?.rankFor(attempt.source.key, item.id) ?? { cooled: false, rank: 0.5 },
@@ -606,7 +651,6 @@ export class PlaybackService {
     // The source the viewer asked for is not raced against the others: it plays if it can.
     const asked = from ?? (retry ? undefined : this.preferred.get(item.id))
     const own = asked ? attempts.filter(attempt => attempt.source.key === asked) : []
-    if (from && !own.length) throw new Error(extra.noEpisode)
     const rest = from ? [] : ordered.filter(attempt => !own.includes(attempt))
     const failed = new Map<typeof attempts[number], unknown>()
     // The picture that is enough: the one asked for, and nothing waits for more than 1080P.
@@ -749,6 +793,17 @@ export class PlaybackService {
       const list = group.filter(eligible)
       if (list.length) { try { return await contest(list) } catch { /* Continue with the remaining candidates. */ } }
     }
+    // An early catalogue can list a broken address while a usable one is still answering.
+    const tried = new Set([...failed.keys()].map(attempt => attempt.source.key + ':' + attempt.target.url))
+    const all = complete ? this.episodeAttempts(await complete, episode, single, episodeKey) : candidates
+    const remaining = all.filter(attempt => (!from || attempt.source.key === from) && !tried.has(attempt.source.key + ':' + attempt.target.url))
+    const late = remaining.filter(eligible)
+    if (late.length) { try { return await contest(late) } catch { /* Try explicitly requested recovery below. */ } }
+    if (options.userRetry) {
+      const cooled = remaining.filter(attempt => !late.includes(attempt))
+      if (cooled.length) { try { return await contest(cooled) } catch { /* Report the media failure. */ } }
+    }
+    if (from && !own.length && !all.some(attempt => attempt.source.key === from)) throw new Error(extra.noEpisode)
     // A reset connection or a deadline says nothing about the episode. Before telling the viewer
     // that it cannot be played, ask once more those that failed that way.
     const again = [...own, ...rest].filter(attempt => eligible(attempt) && TRANSIENT.test(reason(failed.get(attempt)))).slice(0, 3)

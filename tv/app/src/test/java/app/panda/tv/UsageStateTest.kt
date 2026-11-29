@@ -33,6 +33,21 @@ import java.nio.file.Files
 import java.util.concurrent.Executors
 
 class UsageStateTest {
+    @Test fun `committed history survives a clock correction and writing the next backup`() {
+        val dir = Files.createTempDirectory("panda-tv-clock").toFile()
+        try {
+            val file = File(dir, "state.json")
+            val entry = app.panda.tv.model.HistoryEntry("db-42", 2, 45.0, 180.0, System.currentTimeMillis() + 7_200_000L, "a".repeat(64))
+            file.writeText(UserStore.serialize(UserStore.initialUserState().copy(history = listOf(entry))))
+            val reopened = UserStore(file)
+            assertEquals(listOf(entry), reopened.get().history)
+            assertThrows(IllegalArgumentException::class.java) { reopened.dispatch(StateAction.RecordHistory(entry)) }
+            reopened.dispatch(StateAction.ToggleFavorite("db-1"))
+            assertEquals(listOf(entry), UserStore(file).get().history)
+            assertEquals(listOf(entry), UserStore(File(dir, "state.json.bak")).get().history)
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test
     fun `a cancelled detail leader does not cancel a still active follower`() = runBlocking {
         var calls = 0

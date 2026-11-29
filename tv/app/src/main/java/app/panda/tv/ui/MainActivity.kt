@@ -59,7 +59,7 @@ class MainActivity : Activity(), Navigator {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var playerCheckJob: Job? = null
     private var playerCheckOverlay: View? = null
-    private var playerCheckTarget: Pair<String, Int?>? = null
+    private var playerCheckTarget: Triple<String, Int?, String?>? = null
     private var playerCheckGeneration = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -132,7 +132,7 @@ class MainActivity : Activity(), Navigator {
                 key == "search" -> pushScreen(SearchScreen(this, this, route))
                 key == "settings" -> openSettings()
                 key == "player" -> {
-                    openPlayer(route.getString("id") ?: break, route.getInt("episode", 1), route)
+                    openPlayer(route.getString("id") ?: break, route.getInt("episode", 1), route.getString("episodeKey"), route)
                     break
                 }
                 else -> break
@@ -408,15 +408,16 @@ class MainActivity : Activity(), Navigator {
         pushScreen(PersonScreen(this, this, id, nameHint, photoHint))
     }
 
-    override fun openPlayer(id: String, episode: Int?) = openPlayer(id, episode, null)
+    override fun openPlayer(id: String, episode: Int?, episodeKey: String?) = openPlayer(id, episode, episodeKey, null)
 
-    private fun openPlayer(id: String, episode: Int?, restored: Bundle?) {
+    private fun openPlayer(id: String, episode: Int?, episodeKey: String?, restored: Bundle?) {
         if (app.userStore.recovery().needed) { openRecovery(); return }
-        if (playerCheckTarget == (id to episode)) return
+        val targetRequest = Triple(id, episode, episodeKey)
+        if (playerCheckTarget == targetRequest) return
         val origin = stack.lastOrNull() ?: return
         cancelPlayerCheck()
         val generation = playerCheckGeneration
-        playerCheckTarget = id to episode
+        playerCheckTarget = targetRequest
         val originFocus = currentFocus
         val cancel = Theme.pillButton(this, Copy.Action.CANCEL).apply {
             setOnClickListener { cancelPlayerCheck() }
@@ -438,14 +439,16 @@ class MainActivity : Activity(), Navigator {
         playerCheckJob = scope.launch {
             try {
                 val metadata = awaitScreenRequest(scope, timeoutMs = 22_000L) { app.douban.subject(id) }
-                val preferred = episode ?: app.userStore.get().history.firstOrNull { it.id == id }?.episode?.coerceIn(1, 10000) ?: 1
+                val history = app.userStore.get().history.firstOrNull { it.id == id }
+                val preferred = episode ?: history?.episode?.coerceIn(1, 10000) ?: 1
+                val key = if (episode == null) history?.episodeKey else episodeKey
                 val resume = episode == null || restored != null
-                val item = app.playback.prepareItem(metadata, preferred, app.douban.workHints(id), resume = resume)
-                val target = if (resume) Rules.episodeToPlay(item, preferred) else preferred
+                val item = app.playback.prepareItem(metadata, preferred, app.douban.workHints(id), resume = resume, episodeKey = key)
+                val target = if (resume || key != null) Rules.episodeToPlay(item, preferred, key) else preferred
                 coroutineContext.ensureActive()
                 if (generation != playerCheckGeneration || stack.lastOrNull() !== origin) return@launch
                 clearPlayerCheck()
-                val playerState = restored?.takeIf { target == preferred }
+                val playerState = restored?.takeIf { if (key != null) item.episodeKey(target) == key else target == preferred && item.episodeKey(target) == null }
                 pushScreen(PlayerScreen(this@MainActivity, this@MainActivity, item, target, playerState).apply { pendingFocus = playerState?.getString("focus") })
             } catch (timeout: TimeoutCancellationException) {
                 if (generation == playerCheckGeneration) toast(Copy.Extra.TIMEOUT)

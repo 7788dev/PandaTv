@@ -9,7 +9,7 @@ import { t } from '../contract/copy'
 import sprite from './icons/sprite.svg?url'
 import type { Credit } from '../shared/api'
 import { errorText, useNotify, useUser } from './state'
-import { go } from './router'
+import { episodePath, go } from './router'
 import { extra } from '../copy.extra'
 
 export const dataAttr = (on: unknown) => on ? '' : undefined
@@ -221,7 +221,7 @@ export function SelectMenu<T extends string | number>({ items, value, onChange, 
 export function EpisodeCells({ item, current, from = 1, to = item.episodes ?? 1, replace = false }: { item: MediaItem; current?: number; from?: number; to?: number; replace?: boolean }) {
   return playableEpisodes(item, from, to).map(number => {
     const state = episodeState(number, current)
-    const path = `/play/${item.id}/${number}`
+    const path = episodePath(item.id, number, item.episodeKeys?.[number - 1])
     return <a className={item.episodeTitles?.length ? 'eplist__item' : 'ep'} href={`#${path}`} key={number} aria-label={episodeLabel(item, number)} aria-current={state === 'current' ? 'true' : undefined}
       data-current={dataAttr(state === 'current')} data-watched={dataAttr(state === 'watched')} onClick={event => { if (replace) { event.preventDefault(); go(path, { replace: true }) } }}>
       {item.episodeTitles?.length ? <><span className="eplist__num">{episodeLabel(item, number)}</span><span className="eplist__title">{item.episodeTitles[number - 1]}</span></> : number}

@@ -2,7 +2,7 @@ import type { DataSource, HistoryEntry, HomeFeed, MediaItem, Page, Person, Playb
 import type { AlignInput, AlignmentResult, SourceHealthSnapshot } from './rules/types'
 import type { ResolvedAlignmentConfig, ResolvedBudgetConfig, ResolvedBufferConfig } from './rules/config'
 
-export type Availability = Pick<MediaItem, 'episodes' | 'episodeNumbers' | 'episodeTitles'>
+export type Availability = Pick<MediaItem, 'episodes' | 'episodeNumbers' | 'episodeTitles' | 'episodeKeys'>
 /** One of the people on a title's page. With an `id` their works can be listed; `photo` is absent when there is none. */
 export type Credit = Person & { id?: string; photo?: string }
 /**
@@ -42,13 +42,13 @@ export interface PandaBridge {
     person(id: string): Promise<PersonInfo>
     /** Everything the person worked on, best rated first, a page at a time. */
     personWorks(id: string, cursor?: string): Promise<Page<MediaItem>>
-    availability(id: string, preferredEpisode?: number): Promise<Availability>
+    availability(id: string, preferredEpisode?: number, episodeKey?: string): Promise<Availability>
     retryPlayback(id: string, episode: number, quality?: Quality, failure?: 'probe' | 'stall'): Promise<Playback>
     /** Which sources carry the episode; the player offers them when there is more than one. */
-    sources(id: string, episode: number): Promise<PlaySources>
+    sources(id: string, episode: number, episodeKey?: string): Promise<PlaySources>
     playbackRules(): Promise<PlaybackRuntimeRules>
-    prepareSwitch(id: string, episode: number, options: { quality: Quality; retry?: boolean; failure?: 'probe' | 'stall'; from?: string }): Promise<Playback>
-    acceptSwitch(id: string, episode: number, selectionId: number): Promise<boolean>
+    prepareSwitch(id: string, episode: number, options: { quality: Quality; retry?: boolean; userRetry?: boolean; failure?: 'probe' | 'stall'; from?: string; episodeKey?: string }): Promise<Playback>
+    acceptSwitch(id: string, episode: number, selectionId: number, episodeKey?: string): Promise<boolean>
     /** Layered time alignment for a source switch. The renderer supplies frame scores, never thresholds. */
     align(input: AlignInput): Promise<AlignmentResult>
     /** The episode from the one source the viewer picked. */

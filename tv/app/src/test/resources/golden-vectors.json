@@ -343,6 +343,22 @@
       "next": 103,
       "recorded": 3
     },
+    "reorderedEpisodes": {
+      "labels": [
+        "20261127",
+        "第20261126期",
+        "20261125"
+      ],
+      "keys": [
+        "ec6723a8a74cd18cda5f4697aa26c4f74a0b416b069b98ba6861086890899f1a",
+        "a8d1f298c92eca3e57a069c07e640aed618b3c1643d56b483a15fe0cb7468a4c",
+        "ebb8931ad01738d8c2cc5b506edd11048451aa458cfc52bc4b21d7e293ca6859"
+      ],
+      "episode": 2,
+      "position": 45,
+      "otherPosition": 0,
+      "followingKey": "ebb8931ad01738d8c2cc5b506edd11048451aa458cfc52bc4b21d7e293ca6859"
+    },
     "episodeRanges": [
       [
         {

@@ -41,6 +41,8 @@ export interface MediaItem {
   episodes?: number
   /** 有缺集时列出实际可播集号，按升序排列。省略表示从 1 连续编号。 */
   episodeNumbers?: number[]
+  /** Stable identities for lists addressed by position, including dated programmes. */
+  episodeKeys?: string[]
   /** 集数的量词，默认「集」 */
   unit?: '集' | '期'
   /** 更新状态，由数据源给出成品文字：「全24集」「更新至8期」。界面原样显示，不自己拼 */
@@ -179,7 +181,7 @@ export interface DataSource {
   /** 热搜词，最多 10 个 */
   hotSearches(): Promise<string[]>
   /** 取某一集的播放信息。quality 是用户想要的档位，没有这一档时由数据源给最接近的 */
-  playback(id: string, episode: number, quality?: Quality): Promise<Playback>
+  playback(id: string, episode: number, quality?: Quality, episodeKey?: string): Promise<Playback>
 }
 
 // ───────────────────────── 本机状态 ─────────────────────────
@@ -187,6 +189,7 @@ export interface DataSource {
 
 /** 一部片子只有一条历史：记录看到第几集的第几秒 */
 export interface HistoryEntry {
+  episodeKey?: string
   id: string
   /** 第几集，从 1 开始。单片固定为 1 */
   episode: number

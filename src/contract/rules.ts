@@ -12,7 +12,7 @@ type Progress = Pick<HistoryEntry, 'position' | 'duration'>
 /** 多集内容（剧集、综艺、动漫…）。不是多集就是单片 */
 export const isSeries = (it: MediaItem): boolean => Boolean(it.episodes)
 
-type EpisodeList = Pick<MediaItem, 'episodes' | 'episodeNumbers'>
+type EpisodeList = Pick<MediaItem, 'episodes' | 'episodeNumbers' | 'episodeKeys'>
 
 export function playableEpisodes(item: EpisodeList, from = 1, to = item.episodes ?? 1): number[] {
   return item.episodeNumbers?.filter(number => number >= from && number <= to)
@@ -24,7 +24,9 @@ export function nextEpisode(item: EpisodeList, current: number): number | undefi
   return current < (item.episodes ?? 1) ? current + 1 : undefined
 }
 
-export function episodeToPlay(item: EpisodeList, preferred: number): number {
+export function episodeToPlay(item: EpisodeList, preferred: number, episodeKey?: string): number {
+  const index = episodeKey ? item.episodeKeys?.indexOf(episodeKey) ?? -1 : -1
+  if (index >= 0) return index + 1
   if (item.episodeNumbers) return item.episodeNumbers.find(number => number >= preferred) ?? item.episodeNumbers.at(-1) ?? 1
   return Math.min(preferred, item.episodes ?? 1)
 }
@@ -94,23 +96,25 @@ export const progressText = (it: MediaItem, h: HistoryEntry): string => {
 /** 详情页主按钮上的字：播放 / 继续播放 / 继续播放 第12集 */
 export const playLabel = (it: MediaItem, h: HistoryEntry | undefined): string => {
   if (!h) return t.action.play
-  if (isSeries(it)) return fmt(t.action.resumeEpisode, { n: episodeToPlay(it, h.episode), unit: it.unit ?? '集' })
+  if (isSeries(it)) return fmt(t.action.resumeEpisode, { n: episodeToPlay(it, h.episode, h.episodeKey), unit: it.unit ?? '集' })
   return isFinished(h) ? t.action.play : t.action.resume
 }
 
 /** 进入播放页时从第几秒开始：同一集且没看完就接着看，否则从头 */
-export const resumePosition = (h: HistoryEntry | undefined, episode: number): number =>
-  h && h.episode === episode && !isFinished(h) ? h.position : 0
+export const resumePosition = (h: HistoryEntry | undefined, episode: number, episodeKey?: string): number =>
+  h && !isFinished(h) && (episodeKey || h.episodeKey ? episodeKey === h.episodeKey : h.episode === episode) ? h.position : 0
 
 /**
  * 保存进度时该写进历史的内容。
  * 看完一集且还有下一集：记成「下一集从头」，这样「继续观看」会指向下一集。
  */
-export function historyRecord(id: string, episode: number, position: number, duration: number, next: number | boolean | undefined): Omit<HistoryEntry, 'at'> {
+export function historyRecord(id: string, episode: number, position: number, duration: number, next: number | boolean | undefined, keys?: readonly string[]): Omit<HistoryEntry, 'at'> {
   const following = typeof next === 'boolean' ? (next ? episode + 1 : undefined) : next
-  return following !== undefined && isFinished({ position, duration })
+  const record = following !== undefined && isFinished({ position, duration })
     ? { id, episode: following, position: 0, duration: 0 }
     : { id, episode, position: Math.floor(position), duration }
+  const episodeKey = keys?.[record.episode - 1]
+  return episodeKey ? { ...record, episodeKey } : record
 }
 
 

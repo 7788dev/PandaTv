@@ -181,6 +181,48 @@ test('a saved missing episode resumes at the next playable number without copyin
   expect(network.calls.some(call => call.path === '/episode-3.m3u8')).toBe(true)
 })
 
+test('a named episode keeps its media and resume time after a late catalogue prepends another issue', async () => {
+  const { page, network } = desktop
+  network.state.extendedCatalogue = 'c'
+  const release = network.holdCatalogue('c')
+  try {
+    await openFixturePlayer(page, 'db-2002')
+    await expect(page.locator('.player__ep')).toContainText('第1集 · 序章')
+    const video = page.locator('.player__video')
+    const original = await video.evaluate(node => { const v = node as HTMLVideoElement; v.currentTime = 45; return v.currentSrc })
+    await playing(page, 45)
+    await clickPlayerControl(page, '暂停')
+    const saved = await page.evaluate(() => window.panda.user.get().then(s => s.history[0]!))
+    expect(saved.episode).toBe(1)
+    expect(saved.episodeKey).toMatch(/^[a-f0-9]{64}$/)
+    release()
+    await expect(page.locator('.player__ep')).toContainText('第2集 · 序章')
+    expect(await video.evaluate(v => (v as HTMLVideoElement).currentSrc)).toBe(original)
+    await clickPlayerControl(page, '返回')
+    await page.locator('.detail__actions').waitFor()
+    // Reopen the record written before the other catalogue arrived.
+    await page.evaluate(entry => window.panda.user.dispatch({ type: 'history:restore', entry }), saved)
+    await page.locator('.detail__actions a[href="#/play/db-2002"]').click()
+    await expect(page.locator('.player__ep')).toContainText('第2集 · 序章')
+    await playing(page, 44)
+    await clickPlayerControl(page, '返回')
+    await expect.poll(() => page.evaluate(() => window.panda.user.get().then(s => s.history[0]?.episode))).toBe(2)
+  } finally { release() }
+})
+
+test('the visible retry button immediately probes a recovered source during cooldown', async () => {
+  const { page, network } = desktop
+  network.state.sources = { a: 'empty', b: 'empty', c: 'empty' }
+  await page.evaluate(() => { location.hash = '#/play/db-1001/1' })
+  const retry = page.locator('.player__error button')
+  await expect(retry).toBeVisible()
+  const before = network.calls.length
+  network.state.sources.b = 'normal'
+  await retry.click()
+  await playing(page)
+  expect(network.calls.slice(before).some(call => call.host.startsWith('b.media.') && call.range === 'bytes=0-16383')).toBe(true)
+})
+
 test('actual settings, channel layout and modal controls remain readable at supported window sizes and zoom', async () => {
   const { app, page, dir } = desktop
   await page.locator('a[href="#/settings"]').click()
