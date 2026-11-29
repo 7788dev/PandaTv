@@ -5,12 +5,12 @@ struct PlayerPage: View {
     let request: PlaybackRequest
     @ObservedObject var availability: TitleAvailability
     @ObservedObject var session: PlaybackSession
-    @Environment(\.dismiss) private var dismiss
+    let close: () -> Void
 
     var body: some View {
         PlayerNavigation(session: session, subject: request.subject,
                          episodes: availability.episodes.isEmpty ? request.episodes : availability.episodes,
-                         revision: availability.revision, close: { dismiss() })
+                         revision: availability.revision, close: close)
             .ignoresSafeArea().preferredColorScheme(.dark)
             .onAppear {
                 session.updateStreams(availability.episodes, complete: !availability.reading)

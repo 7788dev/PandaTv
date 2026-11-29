@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { createPackage } from '@electron/asar';
 import { metadata, propertyValue, prepareSigning, cleanSigning, packageNames, checksums } from './ci-release.mjs';
 
 function temporary(t) {
@@ -10,6 +12,28 @@ function temporary(t) {
   t.after(() => rmSync(path, { recursive: true, force: true }));
   return path;
 }
+
+test('the ASAR gate rejects test and script directories on the packaging host', async t => {
+  const root = temporary(t);
+  const tree = join(root, 'package');
+  mkdirSync(join(tree, 'resources'), { recursive: true });
+  writeFileSync(join(tree, 'resources/search-titles.tsv'), '# Panda title index v1\n');
+  writeFileSync(join(tree, 'resources/search-initials.json'), '{"version":1}');
+  const inspect = async name => {
+    const file = join(root, name + '.asar');
+    await createPackage(tree, file);
+    return spawnSync(process.execPath, ['scripts/asar-check.cjs', file], { encoding: 'utf8' });
+  };
+  assert.equal((await inspect('clean')).status, 0);
+  for (const directory of ['tests', 'scripts']) {
+    mkdirSync(join(tree, directory));
+    writeFileSync(join(tree, directory, 'sample.txt'), 'sample');
+  }
+  const rejected = await inspect('extra');
+  assert.equal(rejected.status, 1);
+  assert.match(rejected.stderr, /\/tests\/sample\.txt/);
+  assert.match(rejected.stderr, /\/scripts\/sample\.txt/);
+});
 
 test('metadata matches independent desktop, TV and iPad versions and the release tag', () => {
   const values = metadata(resolve('.'));

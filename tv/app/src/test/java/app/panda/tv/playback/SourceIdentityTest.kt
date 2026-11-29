@@ -3,6 +3,7 @@ package app.panda.tv.playback
 import app.panda.tv.model.Json
 import app.panda.tv.model.MediaItem
 import app.panda.tv.model.MediaType
+import app.panda.tv.model.Rules
 import app.panda.tv.net.PublicResponse
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -13,6 +14,33 @@ import java.util.concurrent.atomic.AtomicInteger
 
 class SourceIdentityTest {
     private val item = MediaItem("db-26647087", "三体", MediaType.TV, emptyList(), year = 2023, region = "中国大陆")
+    @Test fun `a stored positional issue keeps its media and time after the next day's catalogue arrives`() = runBlocking {
+        val rules = admissionRules(listOf("a"))
+        fun provider(dates: List<String>): PlaybackService {
+            val fetch = CatalogueFetcher { _, _ ->
+                Json.stringify(mapOf("pagecount" to 1, "list" to listOf(mapOf("vod_id" to 1, "vod_name" to item.title,
+                    "vod_year" to "2023", "type_name" to "国产剧", "vod_play_from" to "mp4",
+                    "vod_play_url" to dates.joinToString("#") { it + "\$https://a.media.example.org/$it.mp4" }))))
+            }
+            val media = object : MediaFetcher {
+                override suspend fun text(url: String): Pair<String, String> = error("Unexpected manifest")
+                override suspend fun open(url: String, headers: Map<String, String>) = admissionResponse(url).first
+            }
+            return PlaybackService(rules, WarmMediaCache(rules), fetch, mediaFetcher = media)
+        }
+        val old = provider(listOf("20261126", "20261125")).prepareItem(item, 1)
+        val saved = Rules.historyRecord(item.id, 1, 45.0, 180.0, 2, old.episodeKeys)
+        val service = provider(listOf("20261127", "20261126", "20261125"))
+        val current = service.prepareItem(item, saved.episode, resume = true, episodeKey = saved.episodeKey)
+        val target = Rules.episodeToPlay(current, saved.episode, saved.episodeKey)
+        assertEquals(2, target)
+        assertEquals(45.0, Rules.resumePosition(saved, target, current.episodeKey(target)), 0.0)
+        assertEquals(0.0, Rules.resumePosition(saved, 1, current.episodeKey(1)), 0.0)
+        assertTrue(service.resolve(current, target).url.endsWith("/20261126.mp4"))
+        assertTrue(service.resolve(old, 1).url.endsWith("/20261126.mp4"))
+        assertTrue(service.resolve(current, 1).url.endsWith("/20261127.mp4"))
+    }
+
     private fun raw(area: String?) = RawVod("2", "三体第一季", "2023–", "欧美剧", null, null, area)
 
     @Test fun `production country conflicts exclude another adaptation despite a matching title and misreported year`() {

@@ -56,6 +56,28 @@ final class SurfaceAuditTests: PandaScreenTest {
         XCTAssertTrue(app.staticTexts["流浪地球"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["play"].waitForExistence(timeout: 10))
     }
+
+    func testMissingHighEpisodeContinuesAtNextNumberAfterRelaunch() throws {
+        _ = try String(contentsOf: URL(string: "http://127.0.0.1:18765/test/reset")!)
+        let app = fixture("sparse-history")
+        let play = app.buttons["featured-play-0"].firstMatch
+        XCTAssertTrue(play.waitForExistence(timeout: 12))
+        play.tap()
+        XCTAssertTrue(app.navigationBars["三体 · 第 40 集"].waitForExistence(timeout: 16))
+        let played = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            (try? String(contentsOf: URL(string: "http://127.0.0.1:18765/test/played")!)) == "yes"
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [played], timeout: 12), .completed)
+        RunLoop.current.run(until: Date().addingTimeInterval(3))
+        app.buttons["close-player"].tap()
+        app.terminate()
+        _ = try String(contentsOf: URL(string: "http://127.0.0.1:18765/test/recover")!)
+        app.launch()
+        let resume = app.buttons["resume-26647087"]
+        XCTAssertTrue(resume.waitForExistence(timeout: 12))
+        resume.tap()
+        XCTAssertTrue(app.navigationBars["三体 · 第 42 集"].waitForExistence(timeout: 16))
+    }
     func testLoadingStatesResolveIntoContent() throws {
         let hold = URL(string: "http://127.0.0.1:18765/test/hold")!
         let release = URL(string: "http://127.0.0.1:18765/test/release")!

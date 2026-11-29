@@ -74,6 +74,7 @@ class PlayerScreen(
         putString("page", "player")
         putString("id", itemId)
         putInt("episode", episode)
+        putString("episodeKey", mediaItem?.episodeKey(episode))
         putBoolean("play", playRequested)
         if (playingEpisode == episode && startedPlayback) exoPlayer?.let { putDouble("position", it.currentPosition / 1000.0) }
     }
@@ -917,9 +918,16 @@ class PlayerScreen(
                         val focusedSource = oldSources?.list?.getOrNull(sideGrid.selectedPosition)?.key
                         val focusedEpisode = if (panel == Panel.EPISODES && oldItem != null) Rules.playableEpisodes(oldItem).getOrNull(sideGrid.selectedPosition) else null
                         if (srcs != null) playSources = srcs
-                        if (available?.episodes != null) {
-                            mediaItem = available.applyTo(item)
-                            mediaItem?.let(::updateHeader)
+                        if (available != null) {
+                            val key = item.episodeKey(targetEpisode)
+                            val refreshed = available.applyTo(item)
+                            val hasCurrent = if (key == null) refreshed.episodeKeys == null else refreshed.episodeKeys?.contains(key) == true
+                            if (hasCurrent) {
+                                episode = Rules.episodeToPlay(refreshed, targetEpisode, key)
+                                playingEpisode = episode
+                                mediaItem = refreshed
+                                updateHeader(refreshed)
+                            }
                         }
                         syncButtons()
                         if (panel == Panel.LINES && oldSources != playSources) {
@@ -953,7 +961,7 @@ class PlayerScreen(
         val player = exoPlayer ?: return
         actualQuality = pb.quality
         val h = nav.app.userStore.get().history.firstOrNull { it.id == item.id }
-        val startSec = targetResume ?: Rules.resumePosition(h, targetEpisode).takeIf { it > 0.0 }
+        val startSec = targetResume ?: Rules.resumePosition(h, targetEpisode, item.episodeKey(targetEpisode)).takeIf { it > 0.0 }
             ?: Rules.startPosition(pb, nav.app.userStore.get().settings)
 
         val dsFactory = PandaMediaDataSource.Factory(nav.app.warmCache, nav.app.sourceRules)
@@ -1415,7 +1423,7 @@ class PlayerScreen(
         val recordedEpisode = playingEpisode ?: return
         val posSec = p.currentPosition.coerceAtLeast(0L) / 1000.0
         val durSec = p.duration / 1000.0
-        val entry = Rules.historyRecord(item.id, recordedEpisode, posSec, durSec, Rules.nextEpisode(item, recordedEpisode))
+        val entry = Rules.historyRecord(item.id, recordedEpisode, posSec, durSec, Rules.nextEpisode(item, recordedEpisode), item.episodeKeys)
             .copy(at = System.currentTimeMillis())
         lastSavedAt = System.currentTimeMillis()
         nav.saveUser(StateAction.RecordHistory(entry))

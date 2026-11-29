@@ -130,12 +130,13 @@ object TlsCompat {
     }
 
     private class ModernTlsSocketFactory(private val delegate: SSLSocketFactory) : SSLSocketFactory() {
-        private val preferred = setOf("TLSv1.3", "TLSv1.2", "TLSv1.1", "TLSv1")
+        private val preferred = setOf("TLSv1.3", "TLSv1.2")
 
         private fun configure(socket: Socket): Socket {
             if (socket is SSLSocket) {
                 val enabled = socket.supportedProtocols.filter { it in preferred }.toTypedArray()
-                if (enabled.isNotEmpty()) socket.enabledProtocols = enabled
+                if (enabled.isEmpty()) throw javax.net.ssl.SSLException("TLS 1.2 or newer is required")
+                socket.enabledProtocols = enabled
             }
             return socket
         }

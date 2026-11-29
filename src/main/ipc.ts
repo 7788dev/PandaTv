@@ -44,6 +44,10 @@ export function safeError(error: unknown, playback = false): { code: string; mes
   return { code: playback ? 'PLAYBACK' : 'INTERNAL', message: playback ? extra.playerRetry : extra.unknownError }
 }
 function invalid(): never { throw new DataError('INVALID_INPUT', 'Invalid bridge input') }
+function episodeKey(value: unknown): string | undefined {
+  if (value === undefined) return undefined
+  return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value) ? value : invalid()
+}
 function string(value: unknown, max = 100): string {
   if (typeof value !== 'string' || value.length > max) return invalid()
   return value
@@ -156,7 +160,7 @@ export async function invokeData(method: string, args: unknown[], services: Serv
     case 'data.hotSearches': return data.hotSearches()
     case 'data.availability': {
       const item = await data.subject(id(args[0]))
-      return playback.availability(item, hints(data, item.id), args[1] === undefined ? undefined : number(args[1]))
+      return playback.availability(item, hints(data, item.id), args[1] === undefined ? undefined : number(args[1]), episodeKey(args[2]))
     }
     case 'data.playback':
     case 'data.retryPlayback':
@@ -170,12 +174,13 @@ export async function invokeData(method: string, args: unknown[], services: Serv
         : undefined
       if (from !== undefined && !/^[\w-]+$/.test(from)) return invalid()
       const item = await data.subject(id(args[0]))
-      return playback.resolve(item, episode, quality as Quality | undefined, method === 'data.retryPlayback', hints(data, item.id), from, retryFailure)
+      return playback.resolve(item, episode, quality as Quality | undefined, method === 'data.retryPlayback', hints(data, item.id), from, retryFailure, false,
+        { episodeKey: method === 'data.playback' ? episodeKey(args[3]) : undefined, userRetry: method === 'data.retryPlayback' && retryFailure === undefined })
     }
     case 'data.sources': {
       const episode = number(args[1])
       const item = await data.subject(id(args[0]))
-      return playback.sources(item, episode, hints(data, item.id))
+      return playback.sources(item, episode, hints(data, item.id), episodeKey(args[2]))
     }
     case 'playback.rules': {
       if (!services.alignment || !services.buffer || !services.budget) throw new DataError('UNAVAILABLE', 'Playback rules are unavailable')
@@ -185,17 +190,19 @@ export async function invokeData(method: string, args: unknown[], services: Serv
       const workId = id(args[0]), episode = number(args[1])
       const input = args[2]
       if (!input || typeof input !== 'object' || Array.isArray(input)) return invalid()
-      const { quality, retry, failure, from } = input as Record<string, unknown>
+      const { quality, retry, failure, from, userRetry, episodeKey: key } = input as Record<string, unknown>
       if (!QUALITIES.includes(quality as Quality) || (retry !== undefined && typeof retry !== 'boolean')) return invalid()
       if (failure !== undefined && (retry !== true || (failure !== 'probe' && failure !== 'stall'))) return invalid()
+      if (userRetry !== undefined && (typeof userRetry !== 'boolean' || (userRetry && (retry !== true || failure !== undefined)))) return invalid()
       if (from !== undefined && (typeof from !== 'string' || !/^[\w-]{1,40}$/.test(from) || retry)) return invalid()
       const item = await data.subject(workId)
-      return playback.resolve(item, episode, quality as Quality, retry === true, hints(data, workId), from, failure, true)
+      return playback.resolve(item, episode, quality as Quality, retry === true, hints(data, workId), from, failure, true,
+        { episodeKey: episodeKey(key), userRetry: userRetry === true })
     }
     case 'playback.acceptSwitch': {
       const selection = args[2]
       if (typeof selection !== 'number' || !Number.isSafeInteger(selection) || selection < 1) return invalid()
-      return playback.acceptSwitch(id(args[0]), number(args[1]), selection)
+      return playback.acceptSwitch(id(args[0]), number(args[1]), selection, episodeKey(args[3]))
     }
     case 'sources.observe': {
       const sourceKey = string(args[0], 40)

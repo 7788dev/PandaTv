@@ -1,25 +1,19 @@
 import SwiftUI
 
-struct PlaybackRequest: Identifiable {
-    let id = UUID()
+struct PlaybackRequest {
     let subject: Subject
     let episode: PlayEpisode
     let episodes: [PlayEpisode]
     let resume: Double
-}
 
-/// AVKit can cover the presenting view for fullscreen, AirPlay or PiP. Only dismissing the
-/// outer playback presentation ends the session; a view disappearance is not a stop command.
-@MainActor final class PlaybackPresentation: ObservableObject {
-    @Published var request: PlaybackRequest?
-    @Published var visible = false
-    private(set) var session: PlaybackSession?
-    func open(_ request: PlaybackRequest, library: Library) {
-        session?.stop()
-        session = PlaybackSession(request: request, library: library)
-        self.request = request
+    static func continuing(_ subject: Subject, episodes: [PlayEpisode], history: WatchEntry?, complete: Bool) -> PlaybackRequest? {
+        let target: PlayEpisode?
+        if let entry = history { target = entry.playbackTarget(in: episodes, complete: complete) }
+        else { target = episodes.first }
+        guard let episode = target else { return nil }
+        let resume = history?.finished == false && history?.watched(in: episodes)?.id == episode.id ? history?.seconds ?? 0 : 0
+        return PlaybackRequest(subject: subject, episode: episode, episodes: episodes, resume: resume)
     }
-    func dismissed() { session?.stop(); session = nil }
 }
 
 private struct DetailHeaderGone: PreferenceKey {
@@ -33,6 +27,7 @@ private struct DetailHeaderGone: PreferenceKey {
     @Published private(set) var episodes: [PlayEpisode] = []
     @Published private(set) var reading = true
     @Published private(set) var revision = 0
+    var catalogueChanged: (() -> Void)?
     private var work: Task<Void, Never>?
     func start(_ initial: Subject, retry: Bool = false) {
         guard work == nil || retry else { return }
@@ -53,10 +48,15 @@ private struct DetailHeaderGone: PreferenceKey {
                         lines += result
                         self?.episodes = Sources.episodes(lines)
                         self?.revision += 1
+                        self?.catalogueChanged?()
                     }
                 }
             }
-            if !Task.isCancelled { self?.reading = false; self?.revision += 1 }
+            if !Task.isCancelled {
+                self?.reading = false
+                self?.revision += 1
+                self?.catalogueChanged?()
+            }
         }
     }
     deinit { work?.cancel() }
@@ -64,16 +64,14 @@ private struct DetailHeaderGone: PreferenceKey {
 
 struct SubjectPage: View {
     let initial: Subject
-    let autoplay: Bool
-    @ObservedObject var presentation: PlaybackPresentation
+    @ObservedObject var availability: TitleAvailability
+    @ObservedObject var library: Library
+    let openPlayer: (PlaybackRequest) -> Void
     let navigationTitleVisible: (Bool) -> Void
-    @EnvironmentObject private var library: Library
     @Environment(\.sizeCategory) private var textSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @StateObject private var availability = TitleAvailability()
     @State private var still: URL?
     @State private var credits: [Catalog.Credit] = []
-    @State private var autoOpened = false
     @State private var expanded = false
     @State private var group = 0
     private var subject: Subject { availability.detail ?? initial }
@@ -81,13 +79,7 @@ struct SubjectPage: View {
     private var reading: Bool { availability.reading }
     private var last: WatchEntry? { library.history.first { $0.id == initial.id } }
     private var watched: PlayEpisode? { last?.watched(in: episodes) }
-    private var next: PlayEpisode? {
-        if let last = last, let previous = watched {
-            if last.finished { return episodes.first { $0.number > previous.number } ?? previous }
-            return previous
-        }
-        return episodes.first
-    }
+    private var next: PlayEpisode? { PlaybackRequest.continuing(subject, episodes: episodes, history: last, complete: !reading)?.episode }
     private var resuming: Bool { last?.finished == false && watched != nil }
     private var groups: [Int] { Array(Set(episodes.map { ($0.number - 1) / 20 })).sorted() }
     private var selectedGroup: Int { groups.contains(group) ? group : groups.first ?? 0 }
@@ -160,18 +152,9 @@ struct SubjectPage: View {
         .onPreferenceChange(DetailHeaderGone.self, perform: navigationTitleVisible)
         .onAppear {
             if let entry = last { group = max(0, (entry.episode - 1) / 20) }
-            availability.start(initial)
         }
-        .onChange(of: availability.revision) { _ in
-            library.refreshContinuation(for: initial.id, episodes: episodes, complete: !reading)
-            autoplayIfReady()
-        }
-        .onChange(of: presentation.visible) { _ in autoplayIfReady() }
         .task { if initial.backdrop == nil { still = try? await Catalog.still(initial) } }
         .task { if credits.isEmpty { credits = (try? await Catalog.credits(initial)) ?? [] } }
-        .fullScreenCover(item: $presentation.request, onDismiss: presentation.dismissed) { request in
-            if let session = presentation.session { PlayerPage(request: request, availability: availability, session: session) }
-        }
     }
 
     private var information: some View {
@@ -246,15 +229,9 @@ struct SubjectPage: View {
         value.backdrop = artwork
         return value
     }
-    private func autoplayIfReady() {
-        // Cached catalogues can finish during the UIKit push. Both arrival orders must present once.
-        guard autoplay, !autoOpened, presentation.visible, let episode = next else { return }
-        if last == nil || resuming || (last?.finished == true && !reading && watched != nil) { play(episode) }
-    }
     private func play(_ episode: PlayEpisode) {
-        autoOpened = true
         let resume = last?.finished == false && watched?.id == episode.id ? last?.seconds ?? 0 : 0
-        presentation.open(PlaybackRequest(subject: savedSubject, episode: episode, episodes: episodes, resume: resume), library: library)
+        openPlayer(PlaybackRequest(subject: savedSubject, episode: episode, episodes: episodes, resume: resume))
     }
 
     private func synopsisNeedsExpansion(width: CGFloat) -> Bool {

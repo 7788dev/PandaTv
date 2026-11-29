@@ -97,16 +97,17 @@ struct ChannelPage: View {
             // Commit each combined page together so retrying cannot skip a failed lane.
             do {
                 var next: [String: Int] = [:], batch: [Subject] = []
+                let sort = ["最新":"R","评分":"S"][current.sort] ?? "U"
                 for kind in channel.kinds {
                     guard let start = starts[kind] else { continue }
                     let page = try await Catalog.channel(channel, kind: kind, tags: current.tags,
-                        sort: ["最新":"R","评分":"S"][current.sort] ?? "U", start: start)
+                        sort: sort, start: start)
                     next[kind] = page.next
                     batch += page.items
                 }
                 try Task.checkCancellation()
                 guard filters == current else { return }
-                items = Catalog.unique(items + batch)
+                items = Catalog.channelItems(items + batch, channel: channel, sort: sort)
                 offsets = next
             } catch { if !Task.isCancelled { failed = true } }
             if !Task.isCancelled { busy = false }

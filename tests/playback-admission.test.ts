@@ -72,6 +72,40 @@ afterEach(async () => {
 })
 
 describe('source admission and selection ownership', () => {
+  it('waits for a late working catalogue after the early address fails, probing each address once', async () => {
+    let release!: () => void, probed!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const firstProbe = new Promise<void>(resolve => { probed = resolve })
+    const fetchCatalogue = transport.getText.getMockImplementation()!
+    transport.getText.mockImplementation(async (url: URL) => {
+      if (url.hostname.startsWith('b.')) await gate
+      return fetchCatalogue(url)
+    })
+    transport.openPublic.mockImplementation(async (url: string) => {
+      probed()
+      return response(url, url.includes('a.media') ? Buffer.alloc(0) : mp4)
+    })
+    const client = await service(['a', 'b'])
+    const pending = client.resolve(movie, 1)
+    try { await firstProbe } finally { release() }
+    expect((await pending).sourceKey).toBe('b')
+    expect(transport.openPublic.mock.calls.map(([url]) => new URL(url).hostname)).toEqual(['a.media.example.org', 'b.media.example.org'])
+  })
+
+  it('permits one explicit retry of a repaired sole source while automatic requests observe cooldown', async () => {
+    const client = await service(['a'], { health: health() })
+    transport.openPublic.mockImplementation(async (url: string) => response(url, Buffer.alloc(0)))
+    await expect(client.resolve(movie, 1)).rejects.toThrow()
+    transport.openPublic.mockClear()
+    transport.openPublic.mockImplementation(async (url: string) => response(url))
+    await expect(client.resolve(movie, 1, undefined, true)).rejects.toThrow()
+    expect(transport.openPublic).not.toHaveBeenCalled()
+    const selected = await client.resolve(movie, 1, undefined, true, {}, undefined, undefined, true, { userRetry: true })
+    expect(client.acceptSwitch(movie.id, 1, selected.selectionId!)).toBe(true)
+    expect(transport.openPublic).toHaveBeenCalledTimes(1)
+    expect((await client.sources(movie, 1)).current).toBe('a')
+  })
+
   it('excludes only the recorded ad-bearing catalogue edition before taking four candidates', async () => {
     const config = rules(['hongniu'])
     config.sources[0].excludedRecordIds = loadSourceRules().sources.find(source => source.key === 'hongniu')!.excludedRecordIds

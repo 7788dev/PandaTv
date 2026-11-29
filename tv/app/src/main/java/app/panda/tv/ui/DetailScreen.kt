@@ -487,14 +487,14 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
         sec.visibility = View.VISIBLE
         sec.addView(Theme.sectionHeader(ctx, Copy.Detail.EPISODES, m.pageH, Theme.dp(ctx, 8)))
 
-        val currentEp = nav.app.userStore.get().history.firstOrNull { it.id == item.id }?.episode
+        val currentEp = nav.app.userStore.get().history.firstOrNull { it.id == item.id }?.let { Rules.episodeToPlay(item, it.episode, it.episodeKey) }
         val ranges = Rules.episodeRanges(count, item.episodeNumbers)
         var activeRange = Rules.rangeOf(ranges, focusedEpisode ?: focusedRange?.from ?: currentEp) ?: ranges.first()
 
         val epGrid = Theme.horizontalGrid(ctx).apply {
             setItemSpacing(Theme.dp(ctx, 12))
         }
-        val epAdapter = EpisodeAdapter(item, currentEp) { ep -> nav.openPlayer(item.id, ep) }
+        val epAdapter = EpisodeAdapter(item, currentEp) { ep -> nav.openPlayer(item.id, ep, item.episodeKey(ep)) }
         epGrid.adapter = epAdapter
 
         if (ranges.size > 1) {

@@ -148,6 +148,17 @@ class GoldenParityTest {
         }
         assertEquals(epRanges[0], Rules.episodeRanges(50))
         assertEquals(epRanges[1], Rules.episodeRanges(125))
+        val reordered = Json.row(r["reorderedEpisodes"])
+        val labels = Json.list(reordered["labels"]).map { it as String }
+        val line = PlaybackMatchers.parseLines("mp4", labels.mapIndexed { i, title -> title + "\$https://example.com/$i.mp4" }.joinToString("#")).first()
+        val keys = line.positionalKeys
+        assertEquals(Json.list(reordered["keys"]), keys)
+        val history = sampleH.copy(episode = 1, episodeKey = keys[1], position = 45.0, duration = 180.0)
+        val episode = Rules.episodeToPlay(base.copy(episodes = keys.size, episodeKeys = keys), history.episode, history.episodeKey)
+        assertEquals((reordered["episode"] as Number).toInt(), episode)
+        assertEquals((reordered["position"] as Number).toDouble(), Rules.resumePosition(history, episode, keys[episode - 1]), 0.0)
+        assertEquals((reordered["otherPosition"] as Number).toDouble(), Rules.resumePosition(history, 1, keys[0]), 0.0)
+        assertEquals(reordered["followingKey"], Rules.historyRecord(base.id, episode, 180.0, 180.0, episode + 1, keys).episodeKey)
         val sparse = Json.row(r["sparseEpisodes"])
         val item = base.copy(episodes = 103, episodeNumbers = listOf(1, 3, 103))
         assertEquals(Json.list(sparse["numbers"]).map { (it as Number).toInt() }, Rules.playableEpisodes(item))

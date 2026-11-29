@@ -59,6 +59,7 @@ struct Subject: Identifiable, Codable, Hashable {
     let poster: URL?
     var backdrop: URL?
     let rating: Double?
+    let releaseDate: String?
     let expectedEpisodes: Int?
 
     var subtitle: String {
@@ -88,6 +89,10 @@ struct Subject: Identifiable, Codable, Hashable {
         else if genres.contains("纪录片") { channel = .doc }
         else { channel = kind == "movie" ? .movie : .tv }
         year = string(row["year"]) ?? (row["year"] as? NSNumber)?.stringValue ?? subtitleYear ?? ""
+        let dates = row["pubdate"] as? [String] ?? [string(row["pubdate"])].compactMap { $0 }
+        releaseDate = dates.compactMap { date in
+            date.range(of: #"^\d{4}-\d{2}-\d{2}"#, options: .regularExpression).map { String(date[$0]) }
+        }.min()
         region = string((row["countries"] as? [String])?.joined(separator: " / ")) ?? parts.first ?? ""
         synopsis = string(row["intro"]) ?? string(row["comment"]) ?? ""
         aliases = Array((row["aka"] as? [String] ?? []).prefix(30))
@@ -242,6 +247,16 @@ enum Catalog {
     static func unique(_ subjects: [Subject]) -> [Subject] {
         var seen = Set<String>()
         return subjects.filter { seen.insert($0.id).inserted }
+    }
+
+    static func channelItems(_ items: [Subject], channel: Channel, sort: String) -> [Subject] {
+        let values = unique(items)
+        guard channel.kinds.count > 1 else { return values }
+        switch sort {
+        case "S": return values.sorted { ($0.rating ?? -1) > ($1.rating ?? -1) }
+        case "R": return values.sorted { ($0.releaseDate ?? $0.year) > ($1.releaseDate ?? $1.year) }
+        default: return values
+        }
     }
 
     static func initialsResults(_ suggestedTerms: [String]) async throws -> [Subject] {

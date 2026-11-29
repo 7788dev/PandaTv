@@ -8,14 +8,14 @@ import { HISTORY_SAVE_SECONDS, OSD_MS, PLAYER_IDLE_MS, QUALITIES, SEEK_STEP_SECO
 import { clock, endPosition, episodeHeading, episodeToPlay, nextEpisode, resumePosition, showSkipIntro, speedButtonLabel, speedLabel, startPosition, upNextSeconds, volumeIcon } from '../contract/rules'
 import { fmt, t } from '../contract/copy'
 import { extra } from '../copy.extra'
-import type { PlaySources } from '../shared/api'
+import type { Availability, PlaySources } from '../shared/api'
 import type { PlaybackRuntimeRules } from '../shared/api'
 import { evaluateSwitch } from '../shared/rules/switch-budget'
 import { shouldTakeOver } from '../shared/rules/buffer'
 import type { BufferSample, BufferScene, SwitchEvent } from '../shared/rules/types'
 import { dataAttr, EpisodeCells, Icon, IconButton, SelectMenu } from './components'
 import { errorText, useCatalogueRevision, useNotify, useRemote, useUser } from './state'
-import { back, go } from './router'
+import { back, episodePath, go } from './router'
 import { bufferedRanges, playbackBuffer, playbackHistory, playbackProgress, qualityLevelIndex, resolutionQuality } from './player-model'
 import { createFrameRateState, sampleFrameRate } from './playback-adaptation'
 import { playbackPreferences as sessionPreferences } from './playback-preferences'
@@ -38,26 +38,37 @@ const PREPARE_NEXT_SECONDS = 90
 const clamp = (value: number, min = 0, max = 1) => Math.min(max, Math.max(min, value))
 type ClockState = { position: number; duration: number; buffered: { start: number; end: number }[] }
 
-export default function Player({ id, episode: requested }: { id: string; episode: number }) {
+export default function Player({ id, episode: requested, requestedKey }: { id: string; episode: number; requestedKey?: string }) {
   const { state } = useUser()
-  const historyEpisode = useRef(Math.min(state.history.find(entry => entry.id === id)?.episode ?? 1, 10000))
+  const history = useRef(state.history.find(entry => entry.id === id))
+  const preferred = requested || Math.min(history.current?.episode ?? 1, 10000)
+  const preferredKey = requested ? requestedKey : history.current?.episodeKey
   const item = useRemote(() => window.panda.data.subject(id), [id])
   const catalogueRevision = useCatalogueRevision(id)
-  const availability = useRemote(() => window.panda.data.availability(id, requested ? undefined : historyEpisode.current), [id, catalogueRevision, requested], true)
-  const [initial, setInitial] = useState<number>()
+  const availability = useRemote(() => window.panda.data.availability(id, preferred, preferredKey), [id, catalogueRevision, preferred, preferredKey], true)
+  const [initial, setInitial] = useState<{ number: number; key?: string; catalogue?: Availability }>()
   useEffect(() => {
-    if (!requested && initial === undefined && availability.data) setInitial(episodeToPlay(availability.data, historyEpisode.current))
-  }, [requested, initial, availability.data])
-  const episode = requested || initial || (availability.error ? historyEpisode.current : undefined)
-  if (!item.data || !episode) return <main className="player" aria-busy="true" data-error={dataAttr(item.error)} data-waiting={dataAttr(!item.error)}>
+    if (initial || (!availability.data && !availability.error)) return
+    const catalogue = availability.data
+    const number = requested || (catalogue ? episodeToPlay(catalogue, preferred, preferredKey) : preferred)
+    const key = requestedKey ?? (catalogue ? catalogue.episodeKeys?.[number - 1] : preferredKey)
+    setInitial({ number, key, catalogue })
+  }, [initial, requested, requestedKey, preferred, preferredKey, availability.data, availability.error])
+  if (!item.data || !initial) return <main className="player" aria-busy="true" data-error={dataAttr(item.error)} data-waiting={dataAttr(!item.error)}>
     <header className="player__top"><IconButton name="arrow-left" className="icon-btn--lg" label={t.action.back} onClick={() => back('/detail/' + id)} /></header>
     <div className="player__center"><span className="spinner" role="status" aria-label={extra.loading} /><div className="player__error empty" role="alert"><Icon name="alert" size="xl" /><p className="empty__text">{errorText(item.error)}</p><button className="btn" onClick={item.reload}>{t.action.retry}</button></div></div>
   </main>
-  const media: MediaItem = { ...item.data, ...availability.data, ...(item.data.type === 'variety' ? { unit: '期' as const } : {}) }
-  return <PlayerMedia key={id + ':' + episode} item={media} episode={episode} catalogueRevision={catalogueRevision} />
+  // A refresh can replace the reference line. Keep showing the last known episode when its
+  // identity disappears, until the viewer explicitly picks another entry.
+  const incompatible = initial.key ? !availability.data?.episodeKeys?.includes(initial.key)
+    : initial.catalogue && availability.data?.episodeKeys !== undefined
+  const catalogue = incompatible ? initial.catalogue : availability.data
+  const media: MediaItem = { ...item.data, ...catalogue, ...(item.data.type === 'variety' ? { unit: '期' as const } : {}) }
+  return <PlayerMedia item={media} requested={initial.number} episodeKey={initial.key} catalogueRevision={catalogueRevision} />
 }
 
-function PlayerMedia({ item, episode, catalogueRevision }: { item: MediaItem; episode: number; catalogueRevision: number }) {
+function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item: MediaItem; requested: number; episodeKey?: string; catalogueRevision: number }) {
+  const episode = episodeKey ? episodeToPlay(item, requested, episodeKey) : requested
   const { state, dispatch } = useUser()
 
   const notify = useNotify()
@@ -102,13 +113,13 @@ function PlayerMedia({ item, episode, catalogueRevision }: { item: MediaItem; ep
   const [speed, setSpeed] = useState<Speed>(activeSpeed.current)
   const [volume, setVolumeState] = useState(state.settings.volume)
   const [muted, setMuted] = useState(state.settings.muted)
-  const [request, setRequest] = useState<{ revision: number; retry: boolean; retryFailure?: 'probe' | 'stall'; from?: string }>({ revision: 0, retry: false })
+  const [request, setRequest] = useState<{ revision: number; retry: boolean; userRetry?: boolean; retryFailure?: 'probe' | 'stall'; from?: string }>({ revision: 0, retry: false })
   const playback = useRemote(() => {
-    if (installed.current || request.from || request.retry) return window.panda.data.prepareSwitch(item.id, episode, {
-      quality, from: request.from, retry: request.retry, failure: request.retry ? request.retryFailure : undefined,
+    if (installed.current || request.from || request.retry) return window.panda.data.prepareSwitch(item.id, requested, {
+      quality, episodeKey, from: request.from, retry: request.retry, userRetry: request.retry && request.userRetry, failure: request.retry ? request.retryFailure : undefined,
     })
-    return window.panda.data.playback(item.id, episode, quality)
-  }, [item.id, episode, quality, request.revision], true, request.revision)
+    return window.panda.data.playback(item.id, requested, quality, episodeKey)
+  }, [item.id, requested, episodeKey, quality, request.revision], true, request.revision)
   const [lines, setLines] = useState<PlaySources>()
   const [problem, setProblem] = useState<unknown>(null)
   const [resolveTries, setResolveTries] = useState(0)
@@ -126,7 +137,7 @@ function PlayerMedia({ item, episode, catalogueRevision }: { item: MediaItem; ep
   useEffect(() => {
     if (!resolvingAgain || playback.error === askedAgain) return
     const failure = playback.error
-    const timer = setTimeout(() => { setAskedAgain(failure); setResolveTries(value => value + 1); setRequest(value => ({ ...value, revision: value.revision + 1 })) }, RESOLVE_AGAIN_MS)
+    const timer = setTimeout(() => { setAskedAgain(failure); setResolveTries(value => value + 1); setRequest(value => ({ ...value, userRetry: false, revision: value.revision + 1 })) }, RESOLVE_AGAIN_MS)
     return () => clearTimeout(timer)
   }, [resolvingAgain, playback.error, askedAgain])
   const [paused, setPaused] = useState(false)
@@ -143,8 +154,8 @@ function PlayerMedia({ item, episode, catalogueRevision }: { item: MediaItem; ep
   const [levels, setLevels] = useState<{ quality: Quality; index: number; bitrate: number }[]>([])
   const [actualQuality, setActualQuality] = useState<Quality | undefined>()
   const hasAlternative = (lines?.list.length ?? 0) > 1
-  const latest = useRef({ item, settings: state.settings, panelOpen, dragPosition, problem, cancelled, volume, muted, hasAlternative })
-  latest.current = { item, settings: state.settings, panelOpen, dragPosition, problem, cancelled, volume, muted, hasAlternative }
+  const latest = useRef({ item, episode, settings: state.settings, panelOpen, dragPosition, problem, cancelled, volume, muted, hasAlternative })
+  latest.current = { item, episode, settings: state.settings, panelOpen, dragPosition, problem, cancelled, volume, muted, hasAlternative }
   const bridgingActiveLine = Boolean(bridgeActive.current && sourceHealthy.current && activeSource.current && started.current && video.current)
   const upcoming = nextEpisode(item, episode)
   const hasNext = upcoming !== undefined
@@ -173,8 +184,10 @@ function PlayerMedia({ item, episode, catalogueRevision }: { item: MediaItem; ep
   }
   const save = async (v = video.current) => {
     if (!v || !started.current) return
-    const entry = playbackHistory(item.id, episode, v.currentTime, v.duration, nextEpisode(latest.current.item, episode))
+    const current = latest.current
+    const entry = playbackHistory(item.id, current.episode, v.currentTime, v.duration, nextEpisode(current.item, current.episode), Date.now(), current.item.episodeKeys)
     if (!entry) return
+    if (episodeKey && entry.episode === current.episode) entry.episodeKey = episodeKey
     savingAt.current = Date.now()
     try { await dispatch({ type: 'history:record', entry }) }
     catch (error) { if (mounted.current) notify(errorText(error)) }
@@ -228,11 +241,12 @@ function PlayerMedia({ item, episode, catalogueRevision }: { item: MediaItem; ep
     wake()
   }
   const next = () => {
-    const target = nextEpisode(latest.current.item, episode)
+    const current = latest.current
+    const target = nextEpisode(current.item, current.episode)
     if (target === undefined || autoAdvanced.current) return
     autoAdvanced.current = true
     void save()
-    go('/play/' + item.id + '/' + target, { replace: true })
+    go(episodePath(item.id, target, current.item.episodeKeys?.[target - 1]), { replace: true })
   }
   // Where the next source takes over: where this one got to, or where it was meant to start
   // when it never showed a picture.
@@ -261,7 +275,7 @@ function PlayerMedia({ item, episode, catalogueRevision }: { item: MediaItem; ep
     bridgeActive.current = canBridge
     setProblem(null); setWaiting(!canBridge); setReady(canBridge); setIdle(false)
     if (!automatic) setResolveTries(0)
-    setRequest(value => ({ revision: value.revision + 1, retry: true, retryFailure: failure, from: undefined }))
+    setRequest(value => ({ revision: value.revision + 1, retry: true, userRetry: !automatic, retryFailure: failure }))
   }
   const changeLine = (key: string) => {
     if (key === lines?.current) return
@@ -440,10 +454,10 @@ function PlayerMedia({ item, episode, catalogueRevision }: { item: MediaItem; ep
         }
       }
       signal.throwIfAborted()
-      if (source.selectionId !== undefined && !await window.panda.data.acceptSwitch(item.id, episode, source.selectionId)) throw new Error(extra.lineSwitchFailed)
+      if (source.selectionId !== undefined && !await window.panda.data.acceptSwitch(item.id, requested, source.selectionId, episodeKey)) throw new Error(extra.lineSwitchFailed)
       signal.throwIfAborted()
       const startAt = origin ? Math.max(0, v.currentTime + offset)
-        : (retryPosition.current ?? resumePosition(initialHistory.current, episode)) || startPosition(source, latest.current.settings)
+        : (retryPosition.current ?? resumePosition(initialHistory.current, episode, episodeKey)) || startPosition(source, latest.current.settings)
       detachMedia.current?.()
       installed.current = source
       setCurrentMedia(source)
@@ -539,10 +553,10 @@ function PlayerMedia({ item, episode, catalogueRevision }: { item: MediaItem; ep
         refresh()
         const current = latest.current
         // The next episode's source is chosen before this one ends, so it starts without a wait.
-        const following = nextEpisode(current.item, episode)
+        const following = nextEpisode(current.item, current.episode)
         if (following !== undefined && prepared.current !== following && v.duration > 0 && v.duration - v.currentTime <= PREPARE_NEXT_SECONDS) {
           prepared.current = following
-          void window.panda.data.playback(item.id, following, sessionPreferences.wantedQuality(current.settings)).catch(() => {})
+          void window.panda.data.playback(item.id, following, sessionPreferences.wantedQuality(current.settings), current.item.episodeKeys?.[following - 1]).catch(() => {})
         }
         if (!v.paused && current.settings.skipIntro && source.intro && v.currentTime >= source.intro.start && v.currentTime < source.intro.end) v.currentTime = Math.min(source.intro.end, v.duration)
         if (started.current && Date.now() - savingAt.current >= HISTORY_SAVE_SECONDS * 1000) void save()
@@ -712,7 +726,7 @@ function PlayerMedia({ item, episode, catalogueRevision }: { item: MediaItem; ep
     if (!currentMedia) return
     let active = true
     // Asked once the episode has a source, so the answer says which one that is.
-    void window.panda.data.sources(item.id, episode).then(value => { if (active) setLines(value) }, () => {})
+    void window.panda.data.sources(item.id, requested, episodeKey).then(value => { if (active) setLines(value) }, () => {})
     return () => { active = false }
   }, [currentMedia, catalogueRevision])
 
