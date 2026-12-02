@@ -30,16 +30,16 @@ it('looks across pages for the highest uploaded stable Windows installer', async
   const first = [...Array(27).fill(irrelevant), { ...release(asset('Panda-9.0.0-Setup.exe')), draft: true },
     { ...release(asset('Panda-8.0.0-Setup.exe')), prerelease: true }, release(asset('Panda-1.2.9-Setup.exe'))]
   const read = vi.spyOn(network, 'getText').mockResolvedValueOnce(reply(first)).mockResolvedValueOnce(reply([release(asset('Panda-1.10.0-Setup.exe'))]))
-  await expect(checkUpdate('1.4.0', '')).resolves.toEqual({ status: 'available', version: '1.10.0', canOpenReleases: true })
+  await expect(checkUpdate('1.4.0', '', 'win32')).resolves.toEqual({ status: 'available', version: '1.10.0', canOpenReleases: true })
   expect(String(read.mock.calls[1]?.[0])).toMatch(/page=2$/)
 })
 
 it('distinguishes a current version, no Windows releases and a failed response', async () => {
   vi.spyOn(network, 'getText').mockResolvedValueOnce(reply([release(asset('Panda-1.1.4-Setup.exe'))]))
     .mockResolvedValueOnce(reply([])).mockResolvedValueOnce(reply({ message: 'unavailable' }))
-  await expect(checkUpdate('1.1.4', '')).resolves.toMatchObject({ status: 'current', version: '1.1.4' })
-  await expect(checkUpdate('1.1.4', '')).resolves.toEqual({ status: 'unpublished' })
-  await expect(checkUpdate('1.1.4', '')).rejects.toThrow(extra.updateFailed)
+  await expect(checkUpdate('1.1.4', '', 'win32')).resolves.toMatchObject({ status: 'current', version: '1.1.4' })
+  await expect(checkUpdate('1.1.4', '', 'win32')).resolves.toEqual({ status: 'unpublished' })
+  await expect(checkUpdate('1.1.4', '', 'win32')).rejects.toThrow(extra.updateFailed)
 })
 
 it('keeps custom HTTPS version manifests independent from GitHub releases', async () => {
@@ -56,9 +56,9 @@ it('only offers accelerated download for an asset whose URL and digest come from
     .mockResolvedValueOnce(reply([{ ...record, assets: [clean] }]))
     .mockResolvedValueOnce(reply([{ ...record, assets: [{ ...clean, browser_download_url: 'https://example.org/file.exe' }] }]))
     .mockResolvedValueOnce({ ...reply([{ ...record, assets: [clean] }]), url: new URL('https://ghfast.top') })
-  await expect(checkUpdate('1.1.5', '')).resolves.toMatchObject({ status: 'available', canDownload: true, asset: verified })
-  await expect(checkUpdate('1.1.5', '')).resolves.toEqual({ status: 'available', version: '1.2.0', canOpenReleases: true })
-  await expect(checkUpdate('1.1.5', '')).rejects.toThrow(extra.updateFailed)
+  await expect(checkUpdate('1.1.5', '', 'win32')).resolves.toMatchObject({ status: 'available', canDownload: true, asset: verified })
+  await expect(checkUpdate('1.1.5', '', 'win32')).resolves.toEqual({ status: 'available', version: '1.2.0', canOpenReleases: true })
+  await expect(checkUpdate('1.1.5', '', 'win32')).rejects.toThrow(extra.updateFailed)
 })
 
 it('falls back through both mirrors to the official file after a bad hash and a network failure', async () => {
@@ -119,13 +119,20 @@ it('launches a verified installer with interactive upgrade flags and rejects tam
       launched.push({ filePath, args })
       const child = Object.assign(new EventEmitter(), { pid: 4321, unref }) as unknown as ChildProcess
       return child
-    })
+    }, 'win32')
     expect(installerArgs('C:\\Apps\\Panda')).toEqual(['--updated', '--currentuser', '/D=C:\\Apps\\Panda'])
     expect(launched).toEqual([{ filePath: destination, args: ['--updated', '--currentuser', '/D=C:\\Users\\demo\\AppData\\Local\\Programs\\Panda'] }])
     expect(unref).toHaveBeenCalledTimes(1)
 
+    const macLaunched: Array<{ filePath: string; args: string[] }> = []
+    await launchUpdateInstaller(destination, verified, undefined, (filePath, args) => {
+      macLaunched.push({ filePath, args })
+      return Object.assign(new EventEmitter(), { pid: 4322, unref }) as unknown as ChildProcess
+    }, 'darwin')
+    expect(macLaunched).toEqual([{ filePath: 'open', args: [destination] }])
+
     writeFileSync(destination, 'tampered')
-    await expect(launchUpdateInstaller(destination, verified)).rejects.toThrow(extra.updateInstallFailed)
+    await expect(launchUpdateInstaller(destination, verified, undefined, undefined, 'win32')).rejects.toThrow(extra.updateInstallFailed)
   } finally { rmSync(directory, { recursive: true, force: true }) }
 })
 
@@ -133,12 +140,12 @@ it('selects platform-specific macOS and Linux release assets', async () => {
   expect(matchDesktopAssetVersion('Panda-1.3.0-mac-arm64.dmg', 'darwin', 'arm64')).toEqual({ version: '1.3.0', priority: 2 })
   expect(matchDesktopAssetVersion('Panda-1.3.0-mac-x64.dmg', 'darwin', 'arm64')).toBeUndefined()
   expect(matchDesktopAssetVersion('Panda-1.3.0-mac-universal.dmg', 'darwin', 'arm64')).toEqual({ version: '1.3.0', priority: 1 })
-  expect(matchDesktopAssetVersion('Panda-1.3.0-linux-x64.AppImage', 'linux', 'x64')).toEqual({ version: '1.3.0', priority: 2 })
+  expect(matchDesktopAssetVersion('Panda-1.3.0-linux-x86_64.AppImage', 'linux', 'x64')).toEqual({ version: '1.3.0', priority: 2 })
   expect(matchDesktopAssetVersion('Panda-1.3.0-linux-amd64.deb', 'linux', 'x64')).toEqual({ version: '1.3.0', priority: 1 })
 
   const macName = 'Panda-1.3.0-mac-arm64.dmg'
   const macUrl = `https://github.com/7788dev/PandaTv/releases/download/v1.3.0/${macName}`
-  const linuxName = 'Panda-1.3.0-linux-x64.AppImage'
+  const linuxName = 'Panda-1.3.0-linux-x86_64.AppImage'
   const linuxUrl = `https://github.com/7788dev/PandaTv/releases/download/v1.3.0/${linuxName}`
   const releaseEntry = {
     draft: false,

@@ -91,7 +91,7 @@ test('release requires all seven nonempty packages and hashes the exact bytes', 
   const names = packageNames(values);
   const [windows, linuxAppImage, linuxDeb, macArm64, macX64, tv, ipad] = names;
   assert.equal(ipad, 'Panda-iPad-7.8.9-unsigned.ipa');
-  assert.equal(linuxAppImage, 'Panda-1.2.3-linux-x64.AppImage');
+  assert.equal(linuxAppImage, 'Panda-1.2.3-linux-x86_64.AppImage');
   assert.equal(linuxDeb, 'Panda-1.2.3-linux-amd64.deb');
   assert.equal(macArm64, 'Panda-1.2.3-mac-arm64.dmg');
   assert.equal(macX64, 'Panda-1.2.3-mac-x64.dmg');

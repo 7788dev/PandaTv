@@ -80,7 +80,7 @@ export function cleanSigning(directory) {
 export function packageNames(values, signed = true) {
   return [
     `Panda-${values.desktop_version}-Setup.exe`,
-    `Panda-${values.desktop_version}-linux-x64.AppImage`,
+    `Panda-${values.desktop_version}-linux-x86_64.AppImage`,
     `Panda-${values.desktop_version}-linux-amd64.deb`,
     `Panda-${values.desktop_version}-mac-arm64.dmg`,
     `Panda-${values.desktop_version}-mac-x64.dmg`,
@@ -141,17 +141,23 @@ function main(command) {
     }
     case 'collect-linux': {
       mkdirSync(output, { recursive: true });
-      const appImage = `Panda-${values.desktop_version}-linux-x64.AppImage`;
+      const appImageCandidates = [
+        `Panda-${values.desktop_version}-linux-x86_64.AppImage`,
+        `Panda-${values.desktop_version}-linux-x64.AppImage`,
+      ];
       const debCandidates = [
         `Panda-${values.desktop_version}-linux-amd64.deb`,
         `Panda-${values.desktop_version}-linux-x64.deb`,
       ];
-      copyFileSync(join(root, 'release', appImage), join(output, appImage));
+      const appImageSrc = appImageCandidates.find(c => existsSync(join(root, 'release', c)));
+      if (!appImageSrc) throw new Error(`Missing Linux AppImage package in release/ (${appImageCandidates.join(', ')})`);
+      const appImageTarget = `Panda-${values.desktop_version}-linux-x86_64.AppImage`;
+      copyFileSync(join(root, 'release', appImageSrc), join(output, appImageTarget));
       const debSrc = debCandidates.find(c => existsSync(join(root, 'release', c)));
       if (!debSrc) throw new Error(`Missing Linux deb package in release/ (${debCandidates.join(', ')})`);
       const debTarget = `Panda-${values.desktop_version}-linux-amd64.deb`;
       copyFileSync(join(root, 'release', debSrc), join(output, debTarget));
-      console.log(`Collected ${appImage}, ${debTarget}`);
+      console.log(`Collected ${appImageTarget}, ${debTarget}`);
       break;
     }
     case 'collect-macos': {

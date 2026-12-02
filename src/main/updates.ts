@@ -18,9 +18,9 @@ const releaseTag = /^[a-z0-9][a-z0-9._-]{0,127}$/i
 
 const WIN_INSTALLER = /^Panda-(\d{1,6}\.\d{1,6}\.\d{1,6})-Setup\.exe$/
 const MAC_DMG = /^Panda-(\d{1,6}\.\d{1,6}\.\d{1,6})-mac-(arm64|x64|universal)\.dmg$/
-const LINUX_APPIMAGE = /^Panda-(\d{1,6}\.\d{1,6}\.\d{1,6})-linux-(x64|arm64)\.AppImage$/
+const LINUX_APPIMAGE = /^Panda-(\d{1,6}\.\d{1,6}\.\d{1,6})-linux-(x86_64|x64|arm64)\.AppImage$/
 const LINUX_DEB = /^Panda-(\d{1,6}\.\d{1,6}\.\d{1,6})-linux-(x64|amd64|arm64)\.deb$/
-const ANY_DESKTOP_INSTALLER = /^Panda-\d{1,6}\.\d{1,6}\.\d{1,6}-(?:Setup\.exe|mac-(?:arm64|x64|universal)\.dmg|linux-(?:x64|amd64|arm64)\.(?:AppImage|deb))$/
+const ANY_DESKTOP_INSTALLER = /^Panda-\d{1,6}\.\d{1,6}\.\d{1,6}-(?:Setup\.exe|mac-(?:arm64|x64|universal)\.dmg|linux-(?:x86_64|x64|amd64|arm64)\.(?:AppImage|deb))$/
 
 export interface UpdateAsset {
   name: string
@@ -54,7 +54,9 @@ export function matchDesktopAssetVersion(
   if (platform === 'linux') {
     const wanted = arch === 'arm64' ? 'arm64' : 'x64'
     const appImage = LINUX_APPIMAGE.exec(name)
-    if (appImage?.[1] && appImage[2] === wanted) return { version: appImage[1], priority: 2 }
+    if (appImage?.[1] && (appImage[2] === wanted || (wanted === 'x64' && appImage[2] === 'x86_64'))) {
+      return { version: appImage[1], priority: 2 }
+    }
     const deb = LINUX_DEB.exec(name)
     if (deb?.[1] && (deb[2] === wanted || (wanted === 'x64' && deb[2] === 'amd64'))) {
       return { version: deb[1], priority: 1 }
