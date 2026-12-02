@@ -19,6 +19,88 @@ it('keeps the first usable TV shelf when the new-movie collection is missing on 
   expect(feed.shelves.some(shelf => shelf.id === 'hot-tv')).toBe(true)
   expect(feed.shelves.some(shelf => shelf.id === 'new-movie')).toBe(false)
 })
+it('accepts stable warm Douban listings that omit a few filtered titles and enriches hero movie backdrops', async () => {
+  const tvRows = Array.from({ length: 27 }, (_, i) => ({
+    id: String(100 + i), title: `剧集${i}`, type: 'tv', genres: ['剧情'],
+    cover_url: `https://img1.doubanio.com/view/tv-${i}.jpg`,
+    photos: [`https://img1.doubanio.com/view/tv-still-${i}.jpg`],
+  }))
+  const movieRows = Array.from({ length: 3 }, (_, i) => ({
+    id: String(200 + i), title: `电影${i}`, type: 'movie', genres: ['剧情'],
+    cover_url: `https://img1.doubanio.com/view/mv-${i}.jpg`,
+  }))
+  const source = new DoubanDataSource({
+    imageUrl: url => url,
+    homeRetryMs: [],
+    partialWaitMs: 0,
+    fetch: async input => {
+      const url = String(input)
+      if (url.includes('/movie/200/photos')) {
+        return Response.json({
+          photos: [{ image: { large: { url: 'https://img1.doubanio.com/view/mv-200-wide.jpg', width: 1920, height: 1080 } } }],
+        })
+      }
+      if (url.includes('/movie_latest/')) {
+        return Response.json({ total: 20, count: 20, subject_collection_items: movieRows })
+      }
+      if (url.includes('/subject_collection/')) {
+        return Response.json({ total: 1, count: 1, subject_collection_items: [tvRows[0]] })
+      }
+      // Simulates Douban warm filter returning 27/30 items on a total=500 listing
+      return Response.json({ total: 500, count: 30, items: tvRows })
+    },
+  })
+  const feed = await source.home()
+  expect(feed.shelves.some(shelf => shelf.id === 'hot-tv')).toBe(true)
+  expect(feed.hero.length).toBeGreaterThanOrEqual(4)
+  const heroMovie = feed.hero.find(h => h.id === 'db-200')
+  expect(heroMovie?.backdrop).toBe('https://img1.doubanio.com/view/mv-200-wide.jpg')
+})
+it('secondary channels retry patient timeouts, keep partial filtered pages, and fall back to subject_collection when recommend times out', async () => {
+  const movieRows = Array.from({ length: 17 }, (_, i) => ({
+    id: String(300 + i), title: `动作片${i}`, type: 'movie', genres: ['动作'],
+    cover_url: `https://img1.doubanio.com/view/act-${i}.jpg`,
+  }))
+  let recommendAttempts = 0
+  // 1) Filtered query returning 17/30 after 1 transient timeout still succeeds without split-storm timeout
+  const partialSource = new DoubanDataSource({
+    imageUrl: url => url,
+    partialWaitMs: 0,
+    fetch: async input => {
+      const url = String(input)
+      if (url.includes('/movie/recommend')) {
+        recommendAttempts++
+        if (recommendAttempts === 1) throw new DOMException('Timed out', 'TimeoutError')
+        return Response.json({ total: 126, count: 30, items: movieRows })
+      }
+      return Response.json({ items: [], total: 0, count: 0 })
+    },
+  })
+  const filtered = await partialSource.channel('movie', { sort: 'hot', genre: '动作' })
+  expect(filtered.items.length).toBe(17)
+  expect(filtered.items[0]?.id).toBe('db-300')
+
+  // 2) Default unfiltered channel falls back to fast subject_collection when recommend completely times out
+  const fallbackSource = new DoubanDataSource({
+    imageUrl: url => url,
+    partialWaitMs: 0,
+    fetch: async input => {
+      const url = String(input)
+      if (url.includes('/movie/recommend')) throw new DOMException('Timed out', 'TimeoutError')
+      if (url.includes('/subject_collection/movie_hot_gaia/')) {
+        return Response.json({ total: 324, count: 30, subject_collection_items: movieRows })
+      }
+      return new Response('{}', { status: 404 })
+    },
+  })
+  const recovered = await fallbackSource.channel('movie', { sort: 'hot' })
+  expect(recovered.items.length).toBe(17)
+  expect(recovered.items[0]?.id).toBe('db-300')
+  expect(fallbackSource.getWarnings().some(w => w.operation === 'channel:movie:fallback')).toBe(true)
+
+  // 3) Filtered query with completely dead recommend still surfaces TIMEOUT instead of substituting unfiltered movies
+  await expect(fallbackSource.channel('movie', { sort: 'hot', genre: '动作' })).rejects.toMatchObject({ code: 'TIMEOUT' })
+})
 const rows = (value: unknown) => {
   const data = value as { items?: unknown }
   if (!Array.isArray(data.items)) throw new DataError('INVALID_RESPONSE', 'Missing array')

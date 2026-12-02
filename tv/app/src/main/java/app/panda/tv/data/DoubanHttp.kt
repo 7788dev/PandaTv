@@ -57,7 +57,7 @@ fun interface MetadataFetcher {
 class DoubanHttp(
     private val fetcher: MetadataFetcher? = null,
     private val timeoutMs: Int = 8500,
-    private val patientTimeoutMs: Int = 20000,
+    private val patientTimeoutMs: Int = 12000,
     private val intervalMs: Long = 180L,
     maxConcurrent: Int = 4,
     burst: Int = 4,
@@ -220,7 +220,7 @@ class DoubanHttp(
             } finally {
                 semaphore.release()
             }
-            if (!last.retryable || attempt == retries || (patient && last.code == DataErrorCode.TIMEOUT)) {
+            if (!last.retryable || attempt == retries) {
                 throw last
             }
             delay(retryDelay)
@@ -246,7 +246,7 @@ class DoubanHttp(
                     app.panda.tv.net.TlsCompat.currentSocketFactory()?.let { sslSocketFactory = it }
                     requestMethod = "GET"
                     instanceFollowRedirects = false
-                    connectTimeout = timeoutMs
+                    connectTimeout = minOf(timeoutMs, 6_000)
                     readTimeout = timeoutMs
                     setRequestProperty("User-Agent", PublicNetwork.USER_AGENT)
                     setRequestProperty("Referer", "https://$host/")

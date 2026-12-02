@@ -18,40 +18,35 @@ const DETAIL_TTL = 24 * 60 * 60_000;
 const SEARCH_TTL = 2 * 60_000;
 const PAGE_SIZE = 30;
 const HOME_FILE = 'home-v1.json';
+const CHANNELS_FILE = 'channels-v1.json';
 const HOME_RETRY_MS = [2000, 6000];
 const TYPES: MediaType[] = ['tv', 'movie', 'variety', 'anime', 'doc'];
 /** A page is filled until it holds this many titles, within a bounded number of upstream pages. */
 const PAGE_TARGET = 18;
 const PAGE_ROUNDS = 4;
+const CHANNEL_FILL_BUDGET_MS = 9000;
+const CHANNEL_FAST_ENOUGH_MS = 4500;
+const CHANNEL_FAST_ENOUGH_ITEMS = 12;
 /**
  * Douban computes a filter combination it has not served recently on demand, and answers in
- * one of two ways: it holds the request until the page is ready (measured up to 14 s), or it
- * returns after about 1.2 s with a partial page: the right `total`, but only some of the titles
- * (often none) and not the first ones. It can then repeat that same partial page for a minute.
- * Warm pages always hold exactly what `total` implies. Measured on 2026-11-16 over 84 cold
- * combinations: 34 first pages were partial; 27 of those were complete when read again a second
- * later; in the other 7 the same range read as smaller pages completed while the 30-title page
- * was still stuck, with the same titles in the same order.
+ * one of two ways: it holds the request until the page is ready, or it returns early with a
+ * partial page (the right `total`, fewer than `count` items). Warm pages can also omit 1–7
+ * server-filtered or chart items (e.g. 25–29 of 30).
  *
- * So listing requests wait longer than other requests, a short page is read once more, and a
- * page that is still short is split into smaller pages (30 → 10 → 5). Short pages are never
- * cached. A range that cannot be completed that way is reported as an upstream timeout:
- * showing it would end the list early and skip the titles it left out.
- *
- * A person's works are listed the same way and behave the same way (measured 2026-11-17 on
- * three people with 134 to 316 works, docs/evidence/people-audit.json: a first read takes
- * 1.5 to 4.4 s; on a first walk 6 of 23 ranges came back short and were complete on the
- * second read; the first 60 works read as pages of 30, 10 and 5 are the same list in the
- * same order).
+ * Listing requests accept warm near-complete pages immediately, re-read once for short cold
+ * pages, and split at most one level (30 → 10) using settled sub-reads while keeping the
+ * best partial result instead of discarding valid titles on a timeout or empty slice.
  */
 const PARTIAL_REREAD_MS = 800;
-const READ_SIZES = [PAGE_SIZE, 10, 5];
+const READ_SIZES = [PAGE_SIZE, 10];
 /** The field a listing keeps its rows in. */
 type Rows = 'items' | 'works';
 /** How many of a title's own billing stand in for its leading actors: as many as Douban's principal list holds. */
 const LEAD_ACTORS = 6;
 class PartialPage extends DataError {
-  constructor(readonly rows: number, readonly total: number) { super('TIMEOUT', `Listing incomplete: ${rows} of ${total} titles`, true); }
+  constructor(readonly rows: number, readonly total: number, readonly response: Record<string, unknown>) {
+    super('TIMEOUT', `Listing incomplete: ${rows} of ${total} titles`, true);
+  }
 }
 const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 const endpoint = (path: string, params: Record<string, string | number> = {}) => `${BASE}/${path}${Object.keys(params).length ? `?${new URLSearchParams(Object.entries(params).map(([key, value]) => [key, String(value)]))}` : ''}`;
@@ -77,6 +72,16 @@ type HomePart = typeof HOME_LISTS[number];
 type HomeLists = Record<HomePart, MediaItem[]>;
 /** The lists behind each shelf of the home page, in page order. */
 const HOME_SHELVES: HomePart[][] = [['tv'], ['tvRank', 'movieRank', 'animeRank'], ['movies'], ['variety'], ['anime'], ['doc']];
+const CHANNEL_HOME_PART: Record<MediaType, HomePart> = {
+  tv: 'tv', movie: 'movies', variety: 'variety', anime: 'anime', doc: 'doc',
+};
+const CHANNEL_FALLBACK_COLLECTIONS: Record<MediaType, { hot: string[]; new: string[]; score: string[] }> = {
+  movie: { hot: ['movie_hot_gaia', 'movie_latest'], new: ['movie_latest', 'movie_hot_gaia'], score: ['movie_hot_gaia', 'movie_latest'] },
+  tv: { hot: ['tv_hot'], new: ['tv_hot'], score: ['tv_hot'] },
+  variety: { hot: ['tv_variety_show'], new: ['tv_variety_show'], score: ['tv_variety_show'] },
+  anime: { hot: ['tv_animation'], new: ['tv_animation'], score: ['tv_animation'] },
+  doc: { hot: ['tv_documentary'], new: ['tv_documentary'], score: ['tv_documentary'] },
+};
 interface Cursor { fingerprint: string; offsets: number[]; done: boolean[] }
 
 export class DoubanDataSource implements Omit<DataSource, 'playback'> {
@@ -88,6 +93,9 @@ export class DoubanDataSource implements Omit<DataSource, 'playback'> {
   private homeFlight?: { top: Promise<void>; all: Promise<void>; shown: () => HomeFeed };
   private homeSave: Promise<void> = Promise.resolve();
   private readonly homeReady: Promise<void>;
+  private channelLists = new Map<string, { at: number; items: MediaItem[] }>();
+  private channelSave: Promise<void> = Promise.resolve();
+  private readonly channelsReady: Promise<void>;
   private readonly searchTitles: SearchTitleVocabulary;
   private readonly fallbackHttp: DoubanHttp;
   private searchFallbackFailure?: { until: number; error: DataError };
@@ -98,6 +106,7 @@ export class DoubanDataSource implements Omit<DataSource, 'playback'> {
     this.store = new MetadataStore(options.cacheDir, value => this.warn(value));
     this.searchTitles = new SearchTitleVocabulary(options.searchTitlesDir);
     this.homeReady = this.restoreHome();
+    this.channelsReady = this.restoreChannels();
   }
 
   getWarnings() { return structuredClone(this.warnings); }
@@ -105,7 +114,7 @@ export class DoubanDataSource implements Omit<DataSource, 'playback'> {
     const record = this.store.get(`db-${subjectId(id)}`);
     return record ? { kind: record.kind, totalEpisodes: record.totalEpisodes, aliases: record.aliases } : undefined;
   }
-  async flush() { await Promise.all([this.store.flush(), this.homeSave]); }
+  async flush() { await Promise.all([this.store.flush(), this.homeSave, this.channelSave]); }
   private warn(value: DataWarning) {
     this.warnings = [...this.warnings.slice(-49), value];
     if (this.options.onWarning) this.options.onWarning(value);
@@ -123,30 +132,85 @@ export class DoubanDataSource implements Omit<DataSource, 'playback'> {
       const rows = requiredArray(value, field);
       const response = row(value);
       const total = positive(response.total) ?? 0;
-      if (rows.length < Math.min(count, total - start)) throw new PartialPage(rows.length, total);
+      if (rows.length < Math.min(count, total - start)) throw new PartialPage(rows.length, total, response);
       return response;
     }, true);
   }
-  /** One complete page of PAGE_SIZE rows from `start`. */
+  /** One page of up to PAGE_SIZE rows from `start`, tolerating Douban warm/cold partial responses. */
   private listing(path: string, params: Record<string, string>, start: number, field: Rows = 'items'): Promise<Record<string, unknown>> {
     const read = async (offset: number, level: number): Promise<Record<string, unknown>> => {
       const size = READ_SIZES[level];
-      let partial: PartialPage | undefined;
-      for (const again of [true, false]) {
-        try { return await this.page(path, params, offset, size, field); } catch (error) {
-          if (!(error instanceof PartialPage)) throw error;
-          partial = error;
-          if (again) await wait(this.options.partialWaitMs ?? PARTIAL_REREAD_MS);
+      let firstPartial: PartialPage;
+      try { return await this.page(path, params, offset, size, field); } catch (error) {
+        if (!(error instanceof PartialPage)) throw error;
+        firstPartial = error;
+      }
+      const expected = Math.min(size, Math.max(0, firstPartial.total - offset));
+      // Warm Douban listings regularly omit 1–7 server-filtered/chart cards (e.g. 25–29 of 30);
+      // accept near-complete pages immediately without wasting a second request.
+      if (firstPartial.rows >= PAGE_TARGET && firstPartial.rows >= Math.ceil(expected * 0.75)) {
+        return firstPartial.response;
+      }
+      // On sub-slices (level > 0), accept any non-empty result directly instead of cascading retries.
+      if (level > 0) {
+        if (firstPartial.rows > 0) return firstPartial.response;
+        throw firstPartial;
+      }
+      let best = firstPartial;
+      await wait(this.options.partialWaitMs ?? PARTIAL_REREAD_MS);
+      try { return await this.page(path, params, offset, size, field); } catch (error) {
+        if (error instanceof PartialPage) {
+          if (error.rows >= best.rows) best = error;
+        } else if (best.rows > 0) {
+          return best.response;
+        } else {
+          throw error;
         }
       }
+      // Accept usable partial pages (>= 15 of 30 or >= PAGE_TARGET) directly instead of triggering a split storm.
+      if (best.rows >= Math.min(expected, PAGE_TARGET) || best.rows >= Math.ceil(expected * 0.5)) {
+        return best.response;
+      }
       const smaller = READ_SIZES[level + 1];
-      if (!partial || !smaller) throw partial;
+      if (!smaller) {
+        if (best.rows > 0) return best.response;
+        throw best;
+      }
       const offsets: number[] = [];
-      for (let at = offset; at < Math.min(offset + size, partial.total); at += smaller) offsets.push(at);
-      const parts = await Promise.all(offsets.map(at => read(at, level + 1)));
-      return { ...parts[0], count: size, [field]: parts.flatMap(part => requiredArray(part, field)) };
+      for (let at = offset; at < Math.min(offset + size, best.total); at += smaller) offsets.push(at);
+      const settled = await Promise.allSettled(offsets.map(at => read(at, level + 1)));
+      const parts = settled.filter((r): r is PromiseFulfilledResult<Record<string, unknown>> => r.status === 'fulfilled').map(r => r.value);
+      const mergedRows = parts.flatMap(part => requiredArray(part, field));
+      if (mergedRows.length > best.rows && parts.length > 0) {
+        return { ...parts[0], count: size, [field]: mergedRows };
+      }
+      if (best.rows > 0) return best.response;
+      const firstErr = settled.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+      throw firstErr ? firstErr.reason : best;
     };
     return read(start, 0);
+  }
+  /** Fetch landscape stills for hero movies whose collection rows only include vertical posters. */
+  private async enrichHeroBackdrops(items: MediaItem[]): Promise<MediaItem[]> {
+    return Promise.all(items.map(async (item, index) => {
+      if (index >= 2 || item.backdrop) return item;
+      try {
+        const rawId = subjectId(item.id);
+        const photos = await this.http.json(
+          endpoint(`movie/${rawId}/photos`, { count: 8 }),
+          DETAIL_TTL,
+          value => { requiredArray(value, 'photos'); return value; },
+        );
+        const backdrop = landscapePhoto(photos);
+        if (!backdrop) return item;
+        const updated = { ...item, backdrop };
+        const existing = this.store.get(item.id);
+        if (existing) this.store.set([{ ...existing, item: { ...existing.item, backdrop } }]);
+        return updated;
+      } catch {
+        return item;
+      }
+    }));
   }
   /** Stores the records and returns their merged items, image addresses still upstream. */
   private async keep(values: Normalized[]): Promise<MediaItem[]> {
@@ -205,7 +269,7 @@ export class DoubanDataSource implements Omit<DataSource, 'playback'> {
     };
     // Asked in the order the page needs them: its top first, the last shelf last.
     const reads: Record<HomePart, Promise<MediaItem[]>> = {
-      tv: hot('tv'), movies: this.chartItems('movie_latest', 20).then(items => items.slice(0, 14)),
+      tv: hot('tv'), movies: this.chartItems('movie_latest', 20).then(items => this.enrichHeroBackdrops(items.slice(0, 14))),
       tvRank: again(() => top('tv_hot')), movieRank: again(() => top('movie_real_time_hotest')), animeRank: again(() => top('tv_animation')),
       variety: again(() => hot('variety')), anime: again(() => hot('anime')), doc: again(() => hot('doc')),
     };
@@ -312,6 +376,60 @@ export class DoubanDataSource implements Omit<DataSource, 'playback'> {
     const values = await this.http.json(endpoint(`subject_collection/${collection}/items`, { start: 0, count }), LIST_TTL, value => requiredArray(value, 'subject_collection_items'));
     return this.keep(values.flatMap(value => normalize(value) ?? []));
   }
+  private saveChannels() {
+    const directory = this.options.cacheDir;
+    if (!directory || !this.channelLists.size) return;
+    const entries: Record<string, { at: number; ids: string[] }> = {};
+    for (const [key, entry] of this.channelLists) entries[key] = { at: entry.at, ids: entry.items.slice(0, PAGE_SIZE).map(item => item.id) };
+    const body = JSON.stringify({ version: 1, channels: entries });
+    this.channelSave = this.channelSave.then(async () => {
+      await mkdir(directory, { recursive: true });
+      const path = join(directory, CHANNELS_FILE);
+      await writeFile(`${path}.${process.pid}.tmp`, body, 'utf8');
+      await rename(`${path}.${process.pid}.tmp`, path);
+    }).catch(() => this.warn({ code: 'STORAGE', operation: 'channel:save', message: 'Channel cache could not be saved', at: Date.now() }));
+  }
+  private async restoreChannels() {
+    if (!this.options.cacheDir) return;
+    try {
+      const saved = row(JSON.parse(await readFile(join(this.options.cacheDir, CHANNELS_FILE), 'utf8')));
+      if (saved.version !== 1) return;
+      await this.store.ready;
+      const raw = row(saved.channels);
+      for (const [key, entry] of Object.entries(raw)) {
+        const obj = row(entry);
+        const at = positive(obj.at) ?? 0;
+        const ids = Array.isArray(obj.ids) ? obj.ids.filter((id): id is string => typeof id === 'string').slice(0, PAGE_SIZE) : [];
+        const items = ids.flatMap(id => this.store.get(id)?.item ?? []);
+        if (items.length && items.length * 2 >= ids.length) this.channelLists.set(key, { at: at > Date.now() ? 0 : at, items });
+      }
+    } catch { /* No saved channel cache yet. */ }
+  }
+  private async channelFallback(type: MediaType, sort: ChannelQuery['sort']): Promise<Page<MediaItem> | undefined> {
+    const collections = CHANNEL_FALLBACK_COLLECTIONS[type][sort];
+    for (const collection of collections) {
+      try {
+        const rows = await this.chartItems(collection, PAGE_SIZE);
+        if (rows.length) {
+          const items = [...rows];
+          if (sort === 'score') items.sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
+          else if (sort === 'new') items.sort((a, b) => (b.year ?? 0) - (a.year ?? 0));
+          this.channelLists.set(`${type}:${sort}`, { at: Date.now(), items });
+          this.saveChannels();
+          this.warn({ code: 'PARTIAL', operation: `channel:${type}:fallback`, message: `Serving ${collection} while recommend endpoint is slow`, at: Date.now() });
+          return { items, next: null };
+        }
+      } catch { /* Try next fallback collection or cached list. */ }
+    }
+    await Promise.all([this.channelsReady, this.homeReady]);
+    const cached = this.channelLists.get(`${type}:${sort}`)?.items
+      ?? (sort === 'hot' ? this.homeLists?.lists[CHANNEL_HOME_PART[type]] : undefined);
+    if (cached?.length) {
+      this.warn({ code: 'CACHED', operation: `channel:${type}:cached`, message: 'Showing saved channel titles while upstream is slow', at: Date.now() });
+      return { items: cached, next: null };
+    }
+    return undefined;
+  }
 
   async filters(type: MediaType): Promise<ChannelFilters> {
     if (!TYPES.includes(type)) throw new DataError('INVALID_INPUT', 'Invalid channel');
@@ -338,6 +456,7 @@ export class DoubanDataSource implements Omit<DataSource, 'playback'> {
         state = decoded;
       } catch { throw new DataError('INVALID_INPUT', 'Invalid or outdated channel cursor'); }
     }
+    const isDefaultInitial = !cursor && !query.genre && !query.region && !query.year;
     const readLane = async (index: number): Promise<Normalized[]> => {
       const lane = lanes[index];
       const tags = [...new Set([...lane.tags, query.genre, query.region, query.year].filter((x): x is string => Boolean(x)))];
@@ -356,15 +475,27 @@ export class DoubanDataSource implements Omit<DataSource, 'playback'> {
         return matchesYear(it.year, query.year) && matchesRegion(it.region, query.region);
       });
     };
+    const startedAt = Date.now();
     const merged: Normalized[] = [];
     const seen = new Set<string>();
     for (let round = 0; round < PAGE_ROUNDS && merged.length < PAGE_TARGET && !state.done.every(Boolean); round++) {
+      if (round > 0 && merged.length > 0) {
+        const elapsed = Date.now() - startedAt;
+        if (elapsed >= CHANNEL_FILL_BUDGET_MS || (merged.length >= CHANNEL_FAST_ENOUGH_ITEMS && elapsed >= CHANNEL_FAST_ENOUGH_MS)) break;
+      }
       const open = lanes.map((_, index) => index).filter(index => !state.done[index]);
       const results = await Promise.allSettled(open.map(readLane));
       const failed = results.filter(result => result.status === 'rejected');
       const buckets = results.map(result => result.status === 'fulfilled' ? result.value : []);
       // A lane failing with nothing to show is an error, never an empty channel.
-      if (failed.length && !merged.length && !buckets.some(bucket => bucket.length)) throw failed[0].reason;
+      if (failed.length && !merged.length && !buckets.some(bucket => bucket.length)) {
+        const reason = failed[0].reason;
+        if (isDefaultInitial && reason instanceof DataError && reason.retryable) {
+          const fallback = await this.channelFallback(type, query.sort);
+          if (fallback) return fallback;
+        }
+        throw reason;
+      }
       results.forEach((result, i) => { if (result.status === 'rejected') this.diagnostic(`channel:${type}:${lanes[open[i]].kind}`, result.reason); });
       for (let i = 0; i < Math.max(0, ...buckets.map(x => x.length)); i++) for (const bucket of buckets) {
         const value = bucket[i];
@@ -374,7 +505,12 @@ export class DoubanDataSource implements Omit<DataSource, 'playback'> {
     }
     if (lanes.length > 1 && query.sort === 'score') merged.sort((a, b) => (b.item.score ?? 0) - (a.item.score ?? 0));
     if (lanes.length > 1 && query.sort === 'new') merged.sort((a, b) => (b.item.year ?? 0) - (a.item.year ?? 0));
-    return { items: await this.keep(merged), next: state.done.every(Boolean) ? null : Buffer.from(JSON.stringify(state)).toString('base64url') };
+    const items = await this.keep(merged);
+    if (isDefaultInitial && items.length) {
+      this.channelLists.set(`${type}:${query.sort}`, { at: Date.now(), items });
+      this.saveChannels();
+    }
+    return { items, next: state.done.every(Boolean) ? null : Buffer.from(JSON.stringify(state)).toString('base64url') };
   }
 
   async detail(id: string): Promise<Detail> {

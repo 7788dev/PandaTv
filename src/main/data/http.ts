@@ -53,7 +53,7 @@ export class DoubanHttp {
   constructor(options: HttpOptions = {}) {
     this.fetcher = options.fetch ?? globalThis.fetch;
     this.timeoutMs = options.timeoutMs ?? 8500;
-    this.patientTimeoutMs = options.patientTimeoutMs ?? 20000;
+    this.patientTimeoutMs = options.patientTimeoutMs ?? 12000;
     this.intervalMs = options.intervalMs ?? 180;
     this.maxConcurrent = options.maxConcurrent ?? 4;
     this.burst = Math.max(1, options.burst ?? 4);
@@ -211,7 +211,7 @@ export class DoubanHttp {
           error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError') ? 'Metadata request timed out' : 'Metadata network unavailable', true,
         );
       } finally { this.release(); }
-      if (!last.retryable || attempt === this.retries || (patient && last.code === 'TIMEOUT')) throw last;
+      if (!last.retryable || attempt === this.retries) throw last;
       await wait(retryDelay, cancellation);
     }
     throw last;

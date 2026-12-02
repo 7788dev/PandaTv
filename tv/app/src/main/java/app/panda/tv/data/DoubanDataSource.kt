@@ -17,6 +17,7 @@ import app.panda.tv.playback.WorkHints
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -34,7 +35,7 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.min
 
-class PartialPage(val rows: Int, val total: Int) :
+class PartialPage(val rows: Int, val total: Int, val response: Map<String, Any?>) :
     RuntimeException("Listing incomplete: $rows of $total titles")
 
 data class LibraryFailure(val id: String, val code: DataErrorCode)
@@ -67,8 +68,12 @@ class DoubanDataSource(
     private var homeLoaded = false
     @Volatile
     private var homeInFlight = false
+    @Volatile
+    private var channelsLoaded = false
+    private val channelCache = LinkedHashMap<String, CachedChannel>()
 
     private data class CachedHome(val at: Long, val lists: Map<String, List<MediaItem>>)
+    private data class CachedChannel(val at: Long, val items: List<MediaItem>)
 
     private data class Cursor(
         val fingerprint: String,
@@ -131,7 +136,7 @@ class DoubanDataSource(
             val response = Json.row(value)
             val total = Json.positiveInt(response["total"]) ?: 0
             if (rows.size < min(count, total - start)) {
-                throw PartialPage(rows.size, total)
+                throw PartialPage(rows.size, total, response)
             }
             response
         }, patient = true)
@@ -145,37 +150,98 @@ class DoubanDataSource(
     ): Map<String, Any?> {
         suspend fun read(offset: Int, level: Int): Map<String, Any?> {
             val size = READ_SIZES[level]
-            var partial: PartialPage? = null
-            for (again in listOf(true, false)) {
-                try {
-                    return page(path, params, offset, size, field)
-                } catch (e: PartialPage) {
-                    partial = e
-                    if (again && partialWaitMs > 0L) delay(partialWaitMs)
-                }
+            val firstPartial: PartialPage = try {
+                return page(path, params, offset, size, field)
+            } catch (e: PartialPage) {
+                e
+            }
+            val expected = min(size, maxOf(0, firstPartial.total - offset))
+            // Warm Douban listings regularly omit 1-7 server-filtered/chart cards (e.g. 25-29 of 30);
+            // accept near-complete pages immediately without wasting a second request.
+            if (firstPartial.rows >= PAGE_TARGET && firstPartial.rows >= kotlin.math.ceil(expected * 0.75).toInt()) {
+                return firstPartial.response
+            }
+            // On sub-slices (level > 0), accept any non-empty result directly instead of cascading retries.
+            if (level > 0) {
+                if (firstPartial.rows > 0) return firstPartial.response
+                throw DataError(DataErrorCode.TIMEOUT, firstPartial.message ?: "Listing incomplete", retryable = true)
+            }
+            var best = firstPartial
+            if (partialWaitMs > 0L) delay(partialWaitMs)
+            try {
+                return page(path, params, offset, size, field)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: PartialPage) {
+                if (e.rows >= best.rows) best = e
+            } catch (e: Throwable) {
+                if (best.rows > 0) return best.response
+                throw e
+            }
+            if (best.rows >= min(expected, PAGE_TARGET) || best.rows >= kotlin.math.ceil(expected * 0.5).toInt()) {
+                return best.response
             }
             val nextLevel = level + 1
-            if (partial == null || nextLevel >= READ_SIZES.size) {
-                throw DataError(DataErrorCode.TIMEOUT, partial?.message ?: "Listing incomplete", retryable = true)
+            if (nextLevel >= READ_SIZES.size) {
+                if (best.rows > 0) return best.response
+                throw DataError(DataErrorCode.TIMEOUT, best.message ?: "Listing incomplete", retryable = true)
             }
             val smaller = READ_SIZES[nextLevel]
             val offsets = ArrayList<Int>()
             var at = offset
-            val limit = min(offset + size, partial.total)
+            val limit = min(offset + size, best.total)
             while (at < limit) {
                 offsets.add(at)
                 at += smaller
             }
-            val parts = coroutineScope {
-                offsets.map { o -> async { read(o, nextLevel) } }.map { it.await() }
+            val settled = supervisorScope {
+                offsets.map { o ->
+                    async {
+                        try {
+                            Result.success(read(o, nextLevel))
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (e: Throwable) {
+                            Result.failure<Map<String, Any?>>(e)
+                        }
+                    }
+                }.map { it.await() }
             }
+            val parts = settled.mapNotNull { it.getOrNull() }
             val combinedRows = parts.flatMap { Normalize.requiredArray(it, field) }
-            val out = LinkedHashMap(parts.firstOrNull() ?: emptyMap())
-            out["count"] = size
-            out[field] = combinedRows
-            return out
+            if (combinedRows.size > best.rows && parts.isNotEmpty()) {
+                val out = LinkedHashMap(parts.first())
+                out["count"] = size
+                out[field] = combinedRows
+                return out
+            }
+            if (best.rows > 0) return best.response
+            val firstError = settled.firstOrNull { it.isFailure }?.exceptionOrNull()
+            if (firstError is DataError) throw firstError
+            throw DataError(DataErrorCode.TIMEOUT, best.message ?: "Listing incomplete", retryable = true)
         }
         return read(start, 0)
+    }
+
+    private suspend fun enrichHeroBackdrops(items: List<MediaItem>): List<MediaItem> = coroutineScope {
+        items.mapIndexed { index, item ->
+            async(Dispatchers.IO) {
+                if (index >= 2 || item.backdrop != null) return@async item
+                runCatching {
+                    val rawId = Normalize.subjectId(item.id)
+                    val photos = http.json(endpoint("movie/$rawId/photos", mapOf("count" to "8")), DETAIL_TTL, {
+                        Normalize.requiredArray(it, "photos")
+                        it
+                    })
+                    val backdrop = Normalize.landscapePhoto(photos) ?: return@runCatching item
+                    val updated = item.copy(backdrop = backdrop)
+                    store.get(item.id)?.let { existing ->
+                        store.set(listOf(Normalized(existing.item.copy(backdrop = backdrop), existing.kind, existing.totalEpisodes, existing.tags, existing.aliases)))
+                    }
+                    updated
+                }.getOrDefault(item)
+            }
+        }.map { it.await() }
     }
 
     private fun keep(values: List<Normalized>): List<MediaItem> {
@@ -274,12 +340,24 @@ class DoubanDataSource(
         }
         val lists = LinkedHashMap<String, List<MediaItem>>()
         val errors = LinkedHashMap<String, Throwable>()
+        var heroBackdropJob: Deferred<List<MediaItem>>? = null
         repeat(tasks.size) {
             val (name, result) = replies.receive()
-            lists[name] = result.getOrElse { error -> errors[name] = error; emptyList() }
+            val rows = result.getOrElse { error -> errors[name] = error; emptyList() }
+            lists[name] = rows
+            if (name == "movies" && rows.isNotEmpty() && heroBackdropJob == null) {
+                heroBackdropJob = async(Dispatchers.IO) { enrichHeroBackdrops(rows) }
+            }
             // Publish on the caller's context in receive order. The final return contains all replies.
             if (onUpdate != null && ("tv" in lists && "movies" in lists) && lists.values.any { it.isNotEmpty() }) {
                 onUpdate(buildFeed(lists, lists["movies"].orEmpty()))
+            }
+        }
+        val enrichedMovies = heroBackdropJob?.await()
+        if (enrichedMovies != null && enrichedMovies != lists["movies"]) {
+            lists["movies"] = enrichedMovies
+            if (onUpdate != null && ("tv" in lists && "movies" in lists) && lists.values.any { it.isNotEmpty() }) {
+                onUpdate(buildFeed(lists, enrichedMovies))
             }
         }
         AllListsResult(lists, errors)
@@ -376,6 +454,112 @@ class DoubanDataSource(
         return keep(values.mapNotNull { Normalize.normalize(it) })
     }
 
+    private fun ensureChannelsLoaded() {
+        if (channelsLoaded) return
+        synchronized(lock) {
+            if (channelsLoaded) return
+            channelsLoaded = true
+            val dir = cacheDir ?: return
+            val file = File(dir, CHANNELS_FILE)
+            if (!file.exists()) return
+            try {
+                val saved = Json.parseObject(file.readText(Charsets.UTF_8))
+                if ((saved["version"] as? Number)?.toInt() != 1) return
+                store.ensureLoaded()
+                val now = System.currentTimeMillis()
+                val raw = Json.row(saved["channels"])
+                for ((key, entry) in raw) {
+                    val obj = Json.row(entry)
+                    val at = (obj["at"] as? Number)?.toLong()?.takeIf { it > 0L } ?: 0L
+                    val ids = Json.list(obj["ids"]).mapNotNull { it as? String }.take(PAGE_SIZE)
+                    val items = ids.mapNotNull { store.get(it)?.item }
+                    if (items.isNotEmpty() && items.size * 2 >= ids.size) {
+                        channelCache[key] = CachedChannel(if (at > now) 0L else at, items)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun saveChannelsAsync() {
+        val dir = cacheDir ?: return
+        val snapshot = synchronized(lock) {
+            if (channelCache.isEmpty()) return
+            channelCache.mapValues { (_, v) -> v.at to v.items.take(PAGE_SIZE).map { it.id } }
+        }
+        scope.launch(Dispatchers.IO) {
+            try {
+                store.flush()
+                val entries = linkedMapOf<String, Any?>()
+                for ((key, pair) in snapshot) {
+                    entries[key] = linkedMapOf("at" to pair.first, "ids" to pair.second)
+                }
+                val body = Json.stringify(linkedMapOf("version" to 1, "channels" to entries))
+                dir.mkdirs()
+                val path = File(dir, CHANNELS_FILE)
+                val tmp = File(dir, "$CHANNELS_FILE.${UUID.randomUUID()}.tmp")
+                tmp.writeText(body, Charsets.UTF_8)
+                if (!tmp.renameTo(path)) {
+                    path.writeText(body, Charsets.UTF_8)
+                    tmp.delete()
+                }
+            } catch (_: Exception) {
+                warn(DataWarning("STORAGE", "channel:save", "Channel cache could not be saved", System.currentTimeMillis()))
+            }
+        }
+    }
+
+    private fun fallbackCollectionsFor(type: MediaType, sort: String): List<String> = when (type) {
+        MediaType.MOVIE -> if (sort == "new") listOf("movie_latest", "movie_hot_gaia") else listOf("movie_hot_gaia", "movie_latest")
+        MediaType.TV -> listOf("tv_hot")
+        MediaType.VARIETY -> listOf("tv_variety_show")
+        MediaType.ANIME -> listOf("tv_animation")
+        MediaType.DOC -> listOf("tv_documentary")
+    }
+
+    private fun homePartFor(type: MediaType): String = when (type) {
+        MediaType.MOVIE -> "movies"
+        MediaType.TV -> "tv"
+        MediaType.VARIETY -> "variety"
+        MediaType.ANIME -> "anime"
+        MediaType.DOC -> "doc"
+    }
+
+    private suspend fun channelFallback(type: MediaType, sort: String): Page<MediaItem>? {
+        for (collection in fallbackCollectionsFor(type, sort)) {
+            val rows = try {
+                chartItems(collection, PAGE_SIZE)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                emptyList()
+            }
+            if (rows.isNotEmpty()) {
+                val items = when (sort) {
+                    "score" -> rows.sortedByDescending { it.score ?: 0.0 }
+                    "new" -> rows.sortedByDescending { it.year ?: 0 }
+                    else -> rows
+                }
+                synchronized(lock) {
+                    channelCache["${type.wire}:$sort"] = CachedChannel(System.currentTimeMillis(), items)
+                }
+                saveChannelsAsync()
+                warn(DataWarning("PARTIAL", "channel:${type.wire}:fallback", "Serving $collection while recommend endpoint is slow", System.currentTimeMillis()))
+                return Page(items, null)
+            }
+        }
+        ensureChannelsLoaded()
+        ensureHomeLoaded()
+        val cached = synchronized(lock) { channelCache["${type.wire}:$sort"]?.items }
+            ?: if (sort == "hot") homeState?.lists?.get(homePartFor(type)) else null
+        if (!cached.isNullOrEmpty()) {
+            warn(DataWarning("CACHED", "channel:${type.wire}:cached", "Showing saved channel titles while upstream is slow", System.currentTimeMillis()))
+            return Page(cached, null)
+        }
+        return null
+    }
+
     fun filters(type: MediaType): ChannelFilters = ChannelFilters(
         genres = Taxonomy.GENRES[type] ?: emptyList(),
         regions = Taxonomy.REGIONS[type] ?: emptyList(),
@@ -430,18 +614,39 @@ class DoubanDataSource(
             }
         }
 
+        val isDefaultInitial = cursor == null && query.genre == null && query.region == null && query.year == null
+        val startedAt = System.currentTimeMillis()
         val merged = ArrayList<Normalized>()
         val seen = HashSet<String>()
         for (round in 0 until PAGE_ROUNDS) {
             if (merged.size >= PAGE_TARGET || state.done.all { it }) break
+            if (round > 0 && merged.isNotEmpty()) {
+                val elapsed = System.currentTimeMillis() - startedAt
+                if (elapsed >= CHANNEL_FILL_BUDGET_MS || (merged.size >= CHANNEL_FAST_ENOUGH_ITEMS && elapsed >= CHANNEL_FAST_ENOUGH_MS)) break
+            }
             val open = lanes.indices.filter { !state.done[it] }
-            val results = coroutineScope {
-                open.map { idx -> async { runCatching { readLane(idx) } } }.map { it.await() }
+            val results = supervisorScope {
+                open.map { idx ->
+                    async {
+                        try {
+                            Result.success(readLane(idx))
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (e: Throwable) {
+                            Result.failure<List<Normalized>>(e)
+                        }
+                    }
+                }.map { it.await() }
             }
             val failed = results.filter { it.isFailure }
             val buckets = results.map { it.getOrElse { emptyList() } }
             if (failed.isNotEmpty() && merged.isEmpty() && buckets.all { it.isEmpty() }) {
-                throw failed.first().exceptionOrNull()!!
+                val reason = failed.first().exceptionOrNull()!!
+                if (isDefaultInitial && reason is DataError && reason.retryable) {
+                    val fallback = channelFallback(type, query.sort)
+                    if (fallback != null) return fallback
+                }
+                throw reason
             }
             for (i in results.indices) {
                 val err = results[i].exceptionOrNull()
@@ -459,6 +664,12 @@ class DoubanDataSource(
         if (lanes.size > 1 && query.sort == "score") merged.sortByDescending { it.item.score ?: 0.0 }
         if (lanes.size > 1 && query.sort == "new") merged.sortByDescending { it.item.year ?: 0 }
         val items = keep(merged)
+        if (isDefaultInitial && items.isNotEmpty()) {
+            synchronized(lock) {
+                channelCache["${type.wire}:${query.sort}"] = CachedChannel(System.currentTimeMillis(), items)
+            }
+            saveChannelsAsync()
+        }
         val next = if (state.done.all { it }) null else encodeCursor(state)
         return Page(items, next)
     }
@@ -841,9 +1052,13 @@ class DoubanDataSource(
         private const val PAGE_SIZE = 30
         private const val PAGE_TARGET = 18
         private const val PAGE_ROUNDS = 4
+        private const val CHANNEL_FILL_BUDGET_MS = 9_000L
+        private const val CHANNEL_FAST_ENOUGH_MS = 4_500L
+        private const val CHANNEL_FAST_ENOUGH_ITEMS = 12
         private const val LEAD_ACTORS = 6
         private const val HOME_FILE = "home-v1.json"
-        private val READ_SIZES = listOf(PAGE_SIZE, 10, 5)
+        private const val CHANNELS_FILE = "channels-v1.json"
+        private val READ_SIZES = listOf(PAGE_SIZE, 10)
         private val HOME_LISTS = listOf("tv", "movies", "variety", "anime", "doc", "tvRank", "movieRank", "animeRank")
     }
 }

@@ -393,7 +393,7 @@ class ChannelScreen(ctx: Context, nav: Navigator, val type: MediaType, restoredP
                 val mediaType = type
                 val requestQuery = query
                 val cursor = if (initial) null else nextCursor
-                val page = awaitScreenRequest(scope) { data.channel(mediaType, requestQuery, cursor) }
+                val page = awaitScreenRequest(scope, timeoutMs = 30_000L) { data.channel(mediaType, requestQuery, cursor) }
                 if (destroyed) return@launch
                 val seen = items.map { it.id }.toHashSet()
                 val added = page.items.filter { seen.add(it.id) }
