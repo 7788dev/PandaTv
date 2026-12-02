@@ -6,16 +6,16 @@
 
 推送 `master` 或提交 Pull Request 自动运行 [CI](../.github/workflows/ci.yml)，复用同一份[构建流程](../.github/workflows/build.yml)：
 
-- Windows 使用 Node 24，依次检查锁文件安装、TypeScript、规则参数、单元测试和发布脚本，构建 NSIS x64 安装包并核验 asar。随后用 FFmpeg 生成音视频素材，在编译后的 Electron 应用中运行离线交互和布局测试。
+- 桌面端（Windows / Linux / macOS）并行执行：Ubuntu runner 运行 TypeScript、规则参数、单元测试和发布脚本；Windows、Ubuntu 与 macOS runner 分别打包 NSIS `.exe`、Linux `.AppImage` + `.deb` 与 macOS `arm64` / `x64` `.dmg`，核验 asar，并在编译后的 Electron 应用中运行离线交互、弹幕与远程更新下载回归。
 - TV：JDK 21、从项目读取的 Gradle / Android SDK 版本、双端黄金向量一致性、单测、兼容性 lint、release APK。保持 `minSdk = 22`。
 - iPad：使用 Xcode 构建兼容 iPadOS 15.0+ 的未签名 arm64 真机 IPA。在模拟器运行导航、播放和无障碍回归。
-- 安装包上传到该次 Actions 运行的 Artifacts。Windows 和 TV 安装包保留 14 天，IPA 与其 SHA-256 保留 30 天，测试诊断和截图保留 7 天。自动 CI 的 TV 包标为 `-unsigned.apk`，仅供编译检查，不能作为正常安装包使用。
+- 安装包上传到该次 Actions 运行的 Artifacts（`windows-dist`、`linux-dist`、`macos-dist`、`tv-dist` 保留 14 天，`Panda-iPad-unsigned` 保留 30 天，测试诊断和截图保留 7 天）。自动 CI 的 TV 包标为 `-unsigned.apk`，仅供编译检查，不能作为正常安装包使用。
 
 云端安装依赖使用官方 npm、Google Maven、Maven Central 与 Gradle 分发服务。只在临时 runner 上调整镜像地址，不修改仓库的本机镜像配置；npm 版本和 integrity 校验值沿用锁文件。
 
 ## 手动获取新包
 
-GitHub → Actions → **CI** → **Run workflow**，选择分支，保留 **signed-tv** 勾选以使用现有 TV 签名。成功后下载 `windows-dist`、`tv-dist` 和 `Panda-iPad-unsigned`。iPad IPA 需要签名后才能在真机安装。这个操作只生成本次运行的构建产物。
+GitHub → Actions → **CI** → **Run workflow**，选择分支，保留 **signed-tv** 勾选以使用现有 TV 签名。成功后下载 `windows-dist`、`linux-dist`、`macos-dist`、`tv-dist` 和 `Panda-iPad-unsigned`。iPad IPA 需要签名后才能在真机安装。这个操作只生成本次运行的构建产物。
 
 等价命令（在已有新代码的分支上）：
 
@@ -40,9 +40,9 @@ gh run download <run-id> --dir release/cloud
    if ($LASTEXITCODE -eq 0) { git push origin "v$releaseVersion" }
    ```
 
-4. [Release 工作流](../.github/workflows/release.yml)重新执行全部云端检查和构建，验证 TV v1/v2 签名及现有证书指纹，核对 IPA 的 SHA-256，为三个安装包生成 `SHA256SUMS.txt`，再创建 GitHub Release。
+4. [Release 工作流](../.github/workflows/release.yml)重新执行全部云端检查和构建，验证 TV v1/v2 签名及现有证书指纹，核对 IPA 的 SHA-256，为全部七个安装包生成 `SHA256SUMS.txt`，再创建 GitHub Release。
 
-Release 附件为 `Panda-<桌面版本>-Setup.exe`、`Panda-TV-<TV版本>.apk`、`Panda-iPad-<iPad版本>-unsigned.ipa` 和 `SHA256SUMS.txt`。标签与源码版本不符、任一构建或检查失败、缺少 TV 签名密钥、证书不同或缺少附件时均不能发布。先上传到草稿，全部上传成功后公开。已公开的版本不自动覆盖。
+Release 附件为 `Panda-<桌面版本>-Setup.exe`、`Panda-<桌面版本>-linux-x86_64.AppImage`、`Panda-<桌面版本>-linux-amd64.deb`、`Panda-<桌面版本>-mac-arm64.dmg`、`Panda-<桌面版本>-mac-x64.dmg`、`Panda-TV-<TV版本>.apk`、`Panda-iPad-<iPad版本>-unsigned.ipa` 和 `SHA256SUMS.txt`。标签与源码版本不符、任一构建或检查失败、缺少 TV 签名密钥、证书不同或缺少附件时均不能发布。先上传到草稿，全部上传成功后公开。已公开的版本不自动覆盖。
 
 失败时先修正外部配置或网络问题，在 Actions 重跑该次失败任务。也可以选择已有版本标签手动运行 **Release**：
 
@@ -65,7 +65,7 @@ gh workflow run release.yml --ref v1.1.4
 
 必须复用原密钥。工作流核对既有证书 SHA256 `d49e8eaee47712b2dac54444ef627d53fd2bf302ddc67ecdcbd3d8d695073fcd`，以保持覆盖升级能力；不生成新的发行密钥。签名配置只存在于本次 runner，结束时清理，不上传到 artifact。普通自动 CI 不使用签名密钥，外部 fork PR 也不需要 secret。
 
-Windows 和 TV 的“检查更新”通过 GitHub REST API 读取公开的稳定 Release，分别匹配 Windows 安装程序和已签名的 TV APK。选择“下载更新”后，按 `ghfast.top`、`gh-proxy.com`、GitHub 源站的顺序尝试。应用用 GitHub 元数据中的大小和 SHA-256 验证完整文件。Windows 将安装包下载到应用缓存目录，验证通过后弹窗确认；确认后以覆盖更新模式（`--updated`）启动安装程序并退出当前版本。TV 将验证后的 APK 交给系统安装器，由用户确认安装。
+Windows、macOS、Linux 和 TV 的“检查更新”通过 GitHub REST API 读取公开的稳定 Release，分别匹配对应平台的安装包（Windows `.exe`、macOS `arm64`/`x64` `.dmg`、Linux `.AppImage` / `.deb`、已签名的 TV `.apk`）。选择“下载更新”后，按 `ghfast.top`、`gh-proxy.com`、GitHub 源站的顺序尝试。应用用 GitHub 元数据中的大小和 SHA-256 验证完整文件。Windows 下载验证完成后以覆盖更新模式（`--updated`）启动安装程序并退出；Linux AppImage 支持原地替换并重启，`.deb` 与 macOS `.dmg` 直接调用系统安装器 / 镜像挂载；TV 将验证后的 APK 交给系统安装器，由用户确认安装。
 
 桌面 NSIS 安装程序目前未做代码签名。Windows 仍可通过 `PANDA_UPDATE_URL` 使用自有 HTTPS 版本清单。iPad IPA 通过 Releases 提供。
 
