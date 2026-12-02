@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test'
 import { join } from 'node:path'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { choose, clickPlayerControl, clickPlayerLocator, contrast, fixtureDesktop, openFixturePlayer, playing, resize, screenshot } from './quality-desktop'
 import { t } from '../src/contract/copy'
 import { extra } from '../src/copy.extra'
@@ -61,23 +61,31 @@ test('home carousel keeps the selected film and an explicit pause through feed r
   await expect(page.locator('.hero__title')).toHaveText(feed.hero[0]!.title)
 })
 
-test('settings checks and downloads the published Windows installer through the production bridge', async () => {
+test('settings checks and downloads the published platform installer through the production bridge', async () => {
   const { app, page, network, dir } = desktop
-  const destination = join(dir, 'user-data', 'updates', 'Panda-1.2.0-Setup.exe')
+  const isWin = process.platform === 'win32'
+  const expectedAsset = isWin
+    ? 'Panda-9.9.0-Setup.exe'
+    : process.platform === 'darwin'
+      ? `Panda-9.9.0-mac-${process.arch === 'arm64' ? 'arm64' : 'x64'}.dmg`
+      : (!process.env.APPIMAGE && existsSync('/usr/bin/dpkg') ? 'Panda-9.9.0-linux-amd64.deb' : 'Panda-9.9.0-linux-x86_64.AppImage')
+  const destination = join(dir, 'user-data', 'updates', expectedAsset)
   await page.locator('a[href="#/settings"]').click()
   await page.getByRole('button', { name: t.settings.checkUpdate }).click()
-  await expect(page.getByText('发现新版本 1.2.0')).toBeVisible({ timeout: 5000 })
+  await expect(page.getByText('发现新版本 9.9.0')).toBeVisible({ timeout: 5000 })
   await expect(page.getByRole('button', { name: extra.openReleases })).toBeVisible()
   await screenshot(page, join(dir, 'settings-update.png'), app)
   await page.getByRole('button', { name: extra.updateDownload }).click()
   const dialog = page.getByRole('alertdialog')
-  await expect(dialog.getByText('新版本 1.2.0 已就绪，是否立即退出并更新？')).toBeVisible()
-  await expect(dialog.getByRole('button', { name: extra.updateInstallNow })).toBeVisible()
+  const readyConfirm = isWin ? '新版本 9.9.0 已就绪，是否立即退出并更新？' : '新版本 9.9.0 已下载，是否立即打开安装包？'
+  const actionLabel = isWin ? extra.updateInstallNow : extra.updateOpenPackage
+  await expect(dialog.getByText(readyConfirm)).toBeVisible()
+  await expect(dialog.getByRole('button', { name: actionLabel })).toBeVisible()
   expect(readFileSync(destination, 'utf8')).toBe('Panda update download fixture\n')
-  expect(network.calls.filter(call => call.path.endsWith('Panda-1.2.0-Setup.exe')).map(call => call.host)).toEqual(['ghfast.top'])
+  expect(network.calls.filter(call => call.path.endsWith(expectedAsset)).map(call => call.host)).toEqual(['ghfast.top'])
   await dialog.getByRole('button', { name: t.action.cancel }).click()
   await expect(dialog).toBeHidden()
-  await expect(page.getByRole('button', { name: extra.updateInstallNow })).toBeVisible()
+  await expect(page.getByRole('button', { name: actionLabel })).toBeVisible()
 })
 
 test('an advancing HLS playhead with a short buffer keeps its original source', async () => {
@@ -690,11 +698,12 @@ test('desktop player loads danmu through the core bridge, renders on canvas, and
   const { app, page, dir } = desktop
   const uiDir = process.env.PANDA_UI_SHOTS_DIR
   const saveUi = async (name: string) => {
-    await screenshot(page, join(dir, name), app)
+    const localPath = join(dir, name)
+    await screenshot(page, localPath, app)
     if (uiDir) {
-      const { mkdirSync } = await import('node:fs')
+      const { copyFileSync, mkdirSync } = await import('node:fs')
       mkdirSync(uiDir, { recursive: true })
-      await screenshot(page, join(uiDir, name), app)
+      copyFileSync(localPath, join(uiDir, name))
     }
   }
   await page.locator('.hero__title').waitFor()

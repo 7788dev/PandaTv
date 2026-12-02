@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { createReadStream, createWriteStream } from 'node:fs'
-import { chmod, mkdir, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { createReadStream, createWriteStream, existsSync } from 'node:fs'
+import { chmod, copyFile, mkdir, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -34,10 +34,18 @@ export type WindowsUpdateAsset = UpdateAsset
 type CheckedUpdate = UpdateResult & { asset?: UpdateAsset }
 type LaunchInstaller = (filePath: string, args: string[]) => ChildProcess
 
+export function detectLinuxPreferDeb(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return platform === 'linux' && !env.APPIMAGE && existsSync('/usr/bin/dpkg')
+}
+
 export function matchDesktopAssetVersion(
   name: string,
   platform: NodeJS.Platform = process.platform,
   arch: string = process.arch,
+  preferDeb = false,
 ): { version: string; priority: number } | undefined {
   if (platform === 'win32') {
     const m = WIN_INSTALLER.exec(name)
@@ -55,11 +63,11 @@ export function matchDesktopAssetVersion(
     const wanted = arch === 'arm64' ? 'arm64' : 'x64'
     const appImage = LINUX_APPIMAGE.exec(name)
     if (appImage?.[1] && (appImage[2] === wanted || (wanted === 'x64' && appImage[2] === 'x86_64'))) {
-      return { version: appImage[1], priority: 2 }
+      return { version: appImage[1], priority: preferDeb ? 1 : 2 }
     }
     const deb = LINUX_DEB.exec(name)
     if (deb?.[1] && (deb[2] === wanted || (wanted === 'x64' && deb[2] === 'amd64'))) {
-      return { version: deb[1], priority: 1 }
+      return { version: deb[1], priority: preferDeb ? 2 : 1 }
     }
   }
   return undefined
@@ -81,8 +89,9 @@ export async function checkUpdate(
   endpoint = process.env.PANDA_UPDATE_URL,
   platform: NodeJS.Platform = process.platform,
   arch: string = process.arch,
+  preferDeb: boolean = detectLinuxPreferDeb(platform),
 ): Promise<CheckedUpdate> {
-  const signal = AbortSignal.timeout(8000)
+  const signal = AbortSignal.timeout(12000)
   try {
     if (endpoint) {
       const url = validatePublicUrl(endpoint)
@@ -104,7 +113,7 @@ export async function checkUpdate(
           const asset = row(entry)
           const { name, size, digest, browser_download_url: downloadUrl } = asset
           if (asset.state !== 'uploaded' || typeof size !== 'number' || !Number.isSafeInteger(size) || size <= 0 || typeof name !== 'string') continue
-          const matched = matchDesktopAssetVersion(name, platform, arch)
+          const matched = matchDesktopAssetVersion(name, platform, arch, preferDeb)
           if (!matched) continue
           if (latest) {
             const cmp = updateResult(latest.version, matched.version).status
@@ -242,6 +251,7 @@ export async function launchUpdateInstaller(
   installDir?: string,
   launcher?: LaunchInstaller,
   platform: NodeJS.Platform = process.platform,
+  appImagePath: string | undefined = platform === 'linux' ? process.env.APPIMAGE : undefined,
 ): Promise<void> {
   if (!await verifyUpdateFile(installerPath, asset)) throw new Error(extra.updateInstallFailed)
   const effectiveLauncher: LaunchInstaller = launcher ?? ((filePath, args) => spawn(filePath, args, {
@@ -249,10 +259,25 @@ export async function launchUpdateInstaller(
     stdio: 'ignore',
     windowsHide: false,
   }))
+  let launchTarget = installerPath
+  if (platform === 'linux' && asset.name.endsWith('.AppImage')) {
+    await chmod(installerPath, 0o755).catch(() => {})
+    if (appImagePath) {
+      const staged = `${appImagePath}.panda-new-${randomUUID()}`
+      try {
+        await copyFile(installerPath, staged)
+        await chmod(staged, 0o755).catch(() => {})
+        await rename(staged, appImagePath)
+        launchTarget = appImagePath
+      } catch {
+        await rm(staged, { force: true }).catch(() => {})
+      }
+    }
+  }
   const [command, args]: [string, string[]] = platform === 'darwin'
     ? ['open', [installerPath]]
     : platform === 'linux'
-      ? (asset.name.endsWith('.AppImage') ? [installerPath, []] : ['xdg-open', [dirname(installerPath)]])
+      ? (asset.name.endsWith('.AppImage') ? [launchTarget, []] : ['xdg-open', [installerPath]])
       : [installerPath, installerArgs(installDir)]
 
   await new Promise<void>((resolve, reject) => {

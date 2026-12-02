@@ -158,5 +158,59 @@ it('selects platform-specific macOS and Linux release assets', async () => {
   }
   vi.spyOn(network, 'getText').mockResolvedValue(reply([releaseEntry]))
   await expect(checkUpdate('1.2.0', '', 'darwin', 'arm64')).resolves.toMatchObject({ status: 'available', version: '1.3.0', canDownload: true, asset: { name: macName } })
-  await expect(checkUpdate('1.2.0', '', 'linux', 'x64')).resolves.toMatchObject({ status: 'available', version: '1.3.0', canDownload: true, asset: { name: linuxName } })
+  await expect(checkUpdate('1.2.0', '', 'linux', 'x64', false)).resolves.toMatchObject({ status: 'available', version: '1.3.0', canDownload: true, asset: { name: linuxName } })
+
+  const debName = 'Panda-1.3.0-linux-amd64.deb'
+  const debUrl = `https://github.com/7788dev/PandaTv/releases/download/v1.3.0/${debName}`
+  const linuxBoth = {
+    ...releaseEntry,
+    assets: [
+      ...releaseEntry.assets,
+      { ...asset(debName, 'uploaded', content.length), browser_download_url: debUrl, digest: `sha256:${sha256}` },
+    ],
+  }
+  vi.spyOn(network, 'getText').mockResolvedValue(reply([linuxBoth]))
+  await expect(checkUpdate('1.2.0', '', 'linux', 'x64', true)).resolves.toMatchObject({ status: 'available', version: '1.3.0', canDownload: true, asset: { name: debName } })
+  await expect(checkUpdate('1.2.0', '', 'linux', 'x64', false)).resolves.toMatchObject({ status: 'available', version: '1.3.0', canDownload: true, asset: { name: linuxName } })
+})
+
+it('replaces a writable Linux AppImage in place and launches .deb packages directly with xdg-open', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'panda-linux-update-'))
+  try {
+    const appImageName = 'Panda-1.3.0-linux-x86_64.AppImage'
+    const appImageAsset = {
+      name: appImageName,
+      url: `https://github.com/7788dev/PandaTv/releases/download/v1.3.0/${appImageName}`,
+      size: content.length,
+      sha256,
+    }
+    const downloaded = join(directory, appImageName)
+    const installedAppImage = join(directory, 'Panda.AppImage')
+    writeFileSync(downloaded, content)
+    writeFileSync(installedAppImage, 'old appimage')
+    const launched: Array<{ filePath: string; args: string[] }> = []
+    const unref = vi.fn()
+    await launchUpdateInstaller(downloaded, appImageAsset, undefined, (filePath, args) => {
+      launched.push({ filePath, args })
+      return Object.assign(new EventEmitter(), { pid: 5001, unref }) as unknown as ChildProcess
+    }, 'linux', installedAppImage)
+    expect(launched).toEqual([{ filePath: installedAppImage, args: [] }])
+    expect(readFileSync(installedAppImage)).toEqual(content)
+
+    const debName = 'Panda-1.3.0-linux-amd64.deb'
+    const debAsset = {
+      name: debName,
+      url: `https://github.com/7788dev/PandaTv/releases/download/v1.3.0/${debName}`,
+      size: content.length,
+      sha256,
+    }
+    const debPath = join(directory, debName)
+    writeFileSync(debPath, content)
+    const debLaunched: Array<{ filePath: string; args: string[] }> = []
+    await launchUpdateInstaller(debPath, debAsset, undefined, (filePath, args) => {
+      debLaunched.push({ filePath, args })
+      return Object.assign(new EventEmitter(), { pid: 5002, unref }) as unknown as ChildProcess
+    }, 'linux')
+    expect(debLaunched).toEqual([{ filePath: 'xdg-open', args: [debPath] }])
+  } finally { rmSync(directory, { recursive: true, force: true }) }
 })

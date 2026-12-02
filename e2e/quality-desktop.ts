@@ -107,14 +107,17 @@ export async function screenshot(page: Page, path: string, app?: ElectronApplica
   if (app) {
     // Capture the whole window surface at its native scale. A CSS viewport
     // screenshot can crop the right and bottom edges when Electron is zoomed.
-    const png = await app.evaluate(async ({ BrowserWindow }) => {
-      const view = BrowserWindow.getAllWindows()[0].webContents
-      const image = await view.capturePage(undefined, { stayHidden: true })
-      if (image.isEmpty()) throw new Error('Empty Electron window capture')
-      return image.toPNG().toString('base64')
-    })
-    writeFileSync(path, Buffer.from(png, 'base64'))
-    return
+    // Headless Xvfb compositors on Linux can throw UnknownVizError here; fall through to Playwright/CDP.
+    try {
+      const png = await app.evaluate(async ({ BrowserWindow }) => {
+        const view = BrowserWindow.getAllWindows()[0].webContents
+        const image = await view.capturePage(undefined, { stayHidden: true })
+        if (image.isEmpty()) throw new Error('Empty Electron window capture')
+        return image.toPNG().toString('base64')
+      })
+      writeFileSync(path, Buffer.from(png, 'base64'))
+      return
+    } catch { /* fall through to page.screenshot / CDP */ }
   }
   try {
     await page.screenshot({ path, timeout: 10000 })

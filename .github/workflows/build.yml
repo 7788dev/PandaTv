@@ -180,11 +180,11 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/fixture-tools"
           "$RUNNER_TEMP/fixture-tools/bin/pip" --disable-pip-version-check -q install imageio-ffmpeg==0.6.0
           "$RUNNER_TEMP/fixture-tools/bin/python" scripts/generate-fixture-hls.py
-      - name: Verify native Linux Electron launch and danmu playback
-        run: xvfb-run -a npx playwright test --project=desktop-fixture -g "desktop player loads danmu"
+      - name: Verify native Linux Electron launch, danmu playback and updates
+        run: xvfb-run -a npx playwright test --project=desktop-fixture -g "desktop player loads danmu|settings checks and downloads"
         env:
           PANDA_E2E_SILENT_OUTPUT: '2'
-          PANDA_E2E_EXTRA_ARGS: '--no-sandbox --disable-gpu-sandbox'
+          PANDA_E2E_EXTRA_ARGS: '--no-sandbox --disable-gpu --disable-gpu-sandbox'
           PANDA_UI_SHOTS_DIR: .tmp/ui-screenshots/linux
       - name: Upload Linux UI screenshots
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -261,8 +261,8 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/fixture-tools"
           "$RUNNER_TEMP/fixture-tools/bin/pip" --disable-pip-version-check -q install imageio-ffmpeg==0.6.0
           "$RUNNER_TEMP/fixture-tools/bin/python" scripts/generate-fixture-hls.py
-      - name: Verify native macOS Electron launch and danmu playback
-        run: npx playwright test --project=desktop-fixture -g "desktop player loads danmu"
+      - name: Verify native macOS Electron launch, danmu playback and updates
+        run: npx playwright test --project=desktop-fixture -g "desktop player loads danmu|settings checks and downloads"
         env:
           PANDA_E2E_SILENT_OUTPUT: '2'
           PANDA_UI_SHOTS_DIR: .tmp/ui-screenshots/macos

@@ -165,7 +165,7 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                 updateLabel.setText(R.string.update_checking)
                 updateJob = scope.launch {
                     try {
-                        val release = awaitScreenRequest(scope, 15_000L) { TvUpdates.latest() }
+                        val release = awaitScreenRequest(scope, 20_000L) { TvUpdates.latest() }
                         if (release == null) {
                             updateLabel.setText(R.string.update_no_release)
                         } else if (TvUpdates.compareVersions(release.version, verName) <= 0) {
@@ -200,7 +200,7 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         label.setText(R.string.update_downloading)
         updateJob = scope.launch {
             try {
-                val archive = awaitScreenRequest(scope, 90_000L) {
+                val archive = awaitScreenRequest(scope, 300_000L) {
                     TvUpdates.download(asset, File(ctx.cacheDir, "updates"))
                 }
                 label.setText(R.string.update_downloaded)
@@ -209,7 +209,7 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                     ctx.startActivity(Intent(Intent.ACTION_VIEW).apply {
                         setDataAndType(uri, "application/vnd.android.package-archive")
                         clipData = ClipData.newRawUri(archive.name, uri)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
                     })
                 }
             } catch (cancelled: CancellationException) {

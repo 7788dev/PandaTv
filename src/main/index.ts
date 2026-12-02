@@ -265,8 +265,11 @@ async function createWindow() {
             installingUpdate = false
             throw error
           }
-          if (process.platform === 'win32') setImmediate(() => mainWindow?.close())
-          else installingUpdate = false
+          if (process.platform === 'win32' || (process.platform === 'linux' && ready.asset.name.endsWith('.AppImage'))) {
+            setImmediate(() => mainWindow?.close())
+          } else {
+            installingUpdate = false
+          }
           return
         }
         case 'app.openReleases': return shell.openExternal(RELEASE_PAGE)

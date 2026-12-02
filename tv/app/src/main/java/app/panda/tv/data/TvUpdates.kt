@@ -30,11 +30,22 @@ object TvUpdates {
     }
 
     fun latest(readPage: (Int) -> String = { page ->
-        val (text, finalUrl) = PublicNetwork.getText("$RELEASES?per_page=$PAGE_SIZE&page=$page",
-            headers = mapOf("Accept" to "application/vnd.github+json"),
-            connectTimeoutMs = 5000, readTimeoutMs = 6000, limitBytes = 2 * 1024 * 1024)
-        check(PublicNetwork.originOf(URI(finalUrl)) == "https://api.github.com")
-        text
+        var lastErr: Exception? = null
+        var result: String? = null
+        for (attempt in 0..1) {
+            try {
+                val (text, finalUrl) = PublicNetwork.getText("$RELEASES?per_page=$PAGE_SIZE&page=$page",
+                    headers = mapOf("Accept" to "application/vnd.github+json"),
+                    connectTimeoutMs = 8000, readTimeoutMs = 10000, limitBytes = 2 * 1024 * 1024)
+                check(PublicNetwork.originOf(URI(finalUrl)) == "https://api.github.com")
+                result = text
+                break
+            } catch (e: Exception) {
+                lastErr = e
+                if (attempt == 0) Thread.sleep(300)
+            }
+        }
+        result ?: throw (lastErr ?: IOException("检查更新失败"))
     }): TvRelease? {
         var page = 1
         var latest: TvRelease? = null
@@ -64,15 +75,46 @@ object TvUpdates {
         return latest
     }
 
+    fun verifyFile(file: File, asset: TvUpdateAsset): Boolean {
+        if (!file.isFile || file.length() != asset.size) return false
+        return try {
+            val hash = MessageDigest.getInstance("SHA-256")
+            val buffer = ByteArray(64 * 1024)
+            file.inputStream().use { input ->
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    hash.update(buffer, 0, read)
+                }
+            }
+            hash.digest().joinToString("") { "%02x".format(it) } == asset.sha256
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun cleanupCache(directory: File, keepName: String? = null) {
+        val entries = directory.listFiles() ?: return
+        for (entry in entries) {
+            val name = entry.name
+            if (name == keepName) continue
+            if (apk.matches(name) || name.startsWith("panda-update-")) {
+                entry.delete()
+            }
+        }
+    }
+
     suspend fun download(
         asset: TvUpdateAsset,
         directory: File,
-        open: (String) -> PublicResponse = { PublicNetwork.openPublic(it, connectTimeoutMs = 6000) },
+        open: (String) -> PublicResponse = { PublicNetwork.openPublic(it, connectTimeoutMs = 8000, readTimeoutMs = 15000) },
     ): File {
         val cancellation = currentCoroutineContext()
         if (!directory.isDirectory && !directory.mkdirs()) throw IOException("无法创建更新缓存")
-        val temporary = File.createTempFile("panda-update-", ".part", directory)
+        cleanupCache(directory, keepName = asset.name)
         val destination = File(directory, asset.name)
+        if (verifyFile(destination, asset)) return destination
+        val temporary = File.createTempFile("panda-update-", ".part", directory)
         try {
             for (prefix in downloadPrefixes) {
                 cancellation.ensureActive()
@@ -82,6 +124,7 @@ object TvUpdates {
                     continue
                 }
                 cancellation.ensureActive()
+                if (destination.exists()) destination.delete()
                 if (!temporary.renameTo(destination)) throw IOException("无法保存更新安装包")
                 return destination
             }

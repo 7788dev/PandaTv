@@ -56,6 +56,123 @@ class HomeAndUpdatesTest {
         assertFalse(feed.shelves.any { it.id == "new-movie" })
     }
 
+    @Test fun warmStablePartialListingAndHeroMovieBackdropEnrichmentWork() = runBlocking {
+        val tvRows = (0 until 27).map { i ->
+            mapOf(
+                "id" to (100 + i).toString(),
+                "title" to "剧集$i",
+                "type" to "tv",
+                "genres" to listOf("剧情"),
+                "cover_url" to "https://img1.doubanio.com/view/tv-$i.jpg",
+                "photos" to listOf("https://img1.doubanio.com/view/tv-still-$i.jpg"),
+            )
+        }
+        val movieRows = (0 until 3).map { i ->
+            mapOf(
+                "id" to (200 + i).toString(),
+                "title" to "电影$i",
+                "type" to "movie",
+                "genres" to listOf("剧情"),
+                "cover_url" to "https://img1.doubanio.com/view/mv-$i.jpg",
+            )
+        }
+        val source = DoubanDataSource(
+            fetcher = MetadataFetcher { raw, _ ->
+                val url = URLDecoder.decode(raw, "UTF-8")
+                when {
+                    url.contains("movie/200/photos") -> HttpReply(
+                        200,
+                        Json.stringify(
+                            mapOf(
+                                "photos" to listOf(
+                                    mapOf(
+                                        "image" to mapOf(
+                                            "large" to mapOf(
+                                                "url" to "https://img1.doubanio.com/view/mv-200-wide.jpg",
+                                                "width" to 1920,
+                                                "height" to 1080,
+                                            )
+                                        )
+                                    )
+                                )
+                            )
+                        ),
+                    )
+                    url.contains("subject_collection/movie_latest/") -> HttpReply(
+                        200,
+                        Json.stringify(mapOf("subject_collection_items" to movieRows, "total" to 20, "count" to 20)),
+                    )
+                    url.contains("subject_collection/") -> HttpReply(
+                        200,
+                        Json.stringify(mapOf("subject_collection_items" to listOf(tvRows.first()), "total" to 1, "count" to 1)),
+                    )
+                    else -> HttpReply(
+                        200,
+                        Json.stringify(mapOf("items" to tvRows, "total" to 500, "count" to 30)),
+                    )
+                }
+            },
+            partialWaitMs = 0L,
+            homeRetryMs = emptyList(),
+        )
+        val feed = source.home()
+        assertTrue(feed.shelves.any { it.id == "hot-tv" })
+        assertTrue(feed.hero.size >= 4)
+        val heroMovie = feed.hero.firstOrNull { it.id == "db-200" }
+        assertEquals("https://img1.doubanio.com/view/mv-200-wide.jpg", heroMovie?.backdrop)
+    }
+
+    @Test fun secondaryChannelRetriesPatientTimeoutKeepsPartialPageAndFallsBackToCollection() = runBlocking {
+        val movieRows = (0 until 17).map { i ->
+            mapOf(
+                "id" to (300 + i).toString(),
+                "title" to "电影$i",
+                "type" to "movie",
+                "genres" to listOf("动作"),
+                "cover_url" to "https://img1.doubanio.com/view/mv-$i.jpg",
+            )
+        }
+        var recommendCalls = 0
+        val partialSource = DoubanDataSource(
+            fetcher = MetadataFetcher { raw, _ ->
+                if (raw.contains("movie/recommend")) {
+                    recommendCalls++
+                    if (recommendCalls == 1) throw java.net.SocketTimeoutException("Read timed out")
+                    HttpReply(200, Json.stringify(mapOf("items" to movieRows, "total" to 126, "count" to 30)))
+                } else {
+                    HttpReply(404, "{}")
+                }
+            },
+            partialWaitMs = 0L,
+            homeRetryMs = emptyList(),
+        )
+        val filtered = partialSource.channel(app.panda.tv.model.MediaType.MOVIE, app.panda.tv.model.ChannelQuery(sort = "hot", genre = "动作"))
+        assertEquals(17, filtered.items.size)
+        assertEquals("db-300", filtered.items.first().id)
+
+        val fallbackSource = DoubanDataSource(
+            fetcher = MetadataFetcher { raw, _ ->
+                when {
+                    raw.contains("movie/recommend") -> throw java.net.SocketTimeoutException("Read timed out")
+                    raw.contains("subject_collection/movie_hot_gaia/") ->
+                        HttpReply(200, Json.stringify(mapOf("subject_collection_items" to movieRows, "total" to 324, "count" to 30)))
+                    else -> HttpReply(404, "{}")
+                }
+            },
+            partialWaitMs = 0L,
+            homeRetryMs = emptyList(),
+        )
+        val recovered = fallbackSource.channel(app.panda.tv.model.MediaType.MOVIE, app.panda.tv.model.ChannelQuery(sort = "hot"))
+        assertEquals(17, recovered.items.size)
+        assertEquals("db-300", recovered.items.first().id)
+        assertTrue(fallbackSource.getWarnings().any { it.operation == "channel:movie:fallback" })
+
+        val filteredErr = runCatching {
+            fallbackSource.channel(app.panda.tv.model.MediaType.MOVIE, app.panda.tv.model.ChannelQuery(sort = "hot", genre = "动作"))
+        }.exceptionOrNull()
+        assertTrue(filteredErr is DataError && filteredErr.code == DataErrorCode.TIMEOUT)
+    }
+
     @Test fun updateUsesTheSignedTvAssetFromPublishedStableReleases() {
         val origin = "https://github.com/7788dev/PandaTv/releases/download/v3.0.1/"
         val digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
@@ -95,5 +212,18 @@ class HomeAndUpdatesTest {
         assertEquals(listOf("https://ghfast.top/$origin", "https://gh-proxy.com/$origin", origin), calls)
         assertEquals(listOf(name), directory.list()?.toList())
         assertEquals("abc", apk.readText())
+
+        // Reuses previously verified APK without hitting network again, and removes stale APK/part files.
+        java.io.File(directory, "Panda-TV-1.0.9.apk").writeText("stale")
+        java.io.File(directory, "panda-update-old.part").writeText("partial")
+        java.io.File(directory, "keep.txt").writeText("unrelated")
+        val secondCalls = mutableListOf<String>()
+        val reused = TvUpdates.download(TvUpdateAsset(name, origin, 3, digest), directory) { url ->
+            secondCalls.add(url)
+            throw IOException("should not re-download verified APK")
+        }
+        assertTrue(secondCalls.isEmpty())
+        assertEquals(apk.absolutePath, reused.absolutePath)
+        assertEquals(listOf(name, "keep.txt").sorted(), directory.list()?.sorted())
     }
 }
