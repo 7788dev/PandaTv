@@ -6,7 +6,25 @@
 @layer components {
   .topbar, .player__top { -webkit-app-region: drag; }
   .topbar a, .topbar button, .topbar input, .topbar .search,
-  .player__top button, .winctl, .menu, .dialog, .toast { -webkit-app-region: no-drag; }
+  .player__top button, .winctl, .menu, .dialog, .toast, .danmu-pop { -webkit-app-region: no-drag; }
+  /* macOS native traffic-light inset (hidden in fullscreen). */
+  .app[data-platform='darwin']:not([data-fullscreen]) .topbar {
+    padding-left: calc(var(--gutter) + 56px);
+    padding-right: var(--gutter);
+  }
+  .app[data-platform='darwin'][data-fullscreen] .topbar {
+    padding-right: var(--gutter);
+  }
+  .app[data-platform='darwin']:not([data-fullscreen]) .player__top {
+    padding-left: calc(var(--gutter) + 56px);
+    padding-right: var(--gutter);
+  }
+  .app[data-platform='darwin'][data-fullscreen] .player__top {
+    padding-right: var(--gutter);
+  }
+  .app[data-platform='darwin'] .scroll--page > .scroll__bar {
+    margin-top: var(--sp-05);
+  }
   .search__panel .empty { padding: var(--sp-6) var(--sp-3); }
   .search__panel .empty > .icon { width: var(--sp-6); height: var(--sp-6); }
   .search__panel .list-loading { padding: var(--sp-4); }

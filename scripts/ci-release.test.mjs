@@ -85,13 +85,17 @@ test('unsigned CI APK cannot pass the release artifact gate', t => {
   assert.throws(() => checksums(directory, values), /signed TV APK/);
 });
 
-test('release requires all three nonempty packages and hashes the exact bytes', t => {
+test('release requires all seven nonempty packages and hashes the exact bytes', t => {
   const directory = temporary(t);
   const values = { desktop_version: '1.2.3', tv_version: '4.5.6', ipad_version: '7.8.9' };
-  const [windows, tv, ipad] = packageNames(values);
+  const names = packageNames(values);
+  const [windows, linuxAppImage, linuxDeb, macArm64, macX64, tv, ipad] = names;
   assert.equal(ipad, 'Panda-iPad-7.8.9-unsigned.ipa');
-  writeFileSync(join(directory, windows), 'abc');
-  writeFileSync(join(directory, tv), 'abc');
+  assert.equal(linuxAppImage, 'Panda-1.2.3-linux-x64.AppImage');
+  assert.equal(linuxDeb, 'Panda-1.2.3-linux-amd64.deb');
+  assert.equal(macArm64, 'Panda-1.2.3-mac-arm64.dmg');
+  assert.equal(macX64, 'Panda-1.2.3-mac-x64.dmg');
+  for (const name of [windows, linuxAppImage, linuxDeb, macArm64, macX64, tv]) writeFileSync(join(directory, name), 'abc');
   assert.throws(() => checksums(directory, values), /unsigned iPad IPA/);
   const wrongIpad = join(directory, 'Panda-iPad-7.8.8-unsigned.ipa');
   writeFileSync(wrongIpad, 'hello');
@@ -105,6 +109,8 @@ test('release requires all three nonempty packages and hashes the exact bytes', 
   writeFileSync(join(directory, tv), 'abc');
   const output = checksums(directory, values);
   assert.ok(output.includes(`ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  ${windows}\n`));
+  assert.ok(output.includes(`ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  ${linuxAppImage}\n`));
+  assert.ok(output.includes(`ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  ${macArm64}\n`));
   assert.ok(output.includes(`2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824  ${ipad}\n`));
   assert.equal(readFileSync(join(directory, 'SHA256SUMS.txt'), 'utf8'), output);
   assert.equal(checksums(directory, values), output);

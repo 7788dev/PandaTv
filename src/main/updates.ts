@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
-import { mkdir, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -14,29 +14,72 @@ export const RELEASE_PAGE = 'https://github.com/7788dev/PandaTv/releases'
 const RELEASES_API = 'https://api.github.com/repos/7788dev/PandaTv/releases'
 const DOWNLOAD_PREFIXES = ['https://ghfast.top/', 'https://gh-proxy.com/', '']
 const PAGE_SIZE = 30
-const installer = /^Panda-(\d{1,6}\.\d{1,6}\.\d{1,6})-Setup\.exe$/
 const releaseTag = /^[a-z0-9][a-z0-9._-]{0,127}$/i
 
-export interface WindowsUpdateAsset {
+const WIN_INSTALLER = /^Panda-(\d{1,6}\.\d{1,6}\.\d{1,6})-Setup\.exe$/
+const MAC_DMG = /^Panda-(\d{1,6}\.\d{1,6}\.\d{1,6})-mac-(arm64|x64|universal)\.dmg$/
+const LINUX_APPIMAGE = /^Panda-(\d{1,6}\.\d{1,6}\.\d{1,6})-linux-(x64|arm64)\.AppImage$/
+const LINUX_DEB = /^Panda-(\d{1,6}\.\d{1,6}\.\d{1,6})-linux-(x64|amd64|arm64)\.deb$/
+const ANY_DESKTOP_INSTALLER = /^Panda-\d{1,6}\.\d{1,6}\.\d{1,6}-(?:Setup\.exe|mac-(?:arm64|x64|universal)\.dmg|linux-(?:x64|amd64|arm64)\.(?:AppImage|deb))$/
+
+export interface UpdateAsset {
   name: string
   url: string
   size: number
   sha256: string
 }
 
-type CheckedUpdate = UpdateResult & { asset?: WindowsUpdateAsset }
+export type WindowsUpdateAsset = UpdateAsset
+
+type CheckedUpdate = UpdateResult & { asset?: UpdateAsset }
 type LaunchInstaller = (filePath: string, args: string[]) => ChildProcess
+
+export function matchDesktopAssetVersion(
+  name: string,
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+): { version: string; priority: number } | undefined {
+  if (platform === 'win32') {
+    const m = WIN_INSTALLER.exec(name)
+    return m?.[1] ? { version: m[1], priority: 2 } : undefined
+  }
+  if (platform === 'darwin') {
+    const m = MAC_DMG.exec(name)
+    if (!m?.[1] || !m[2]) return undefined
+    const wanted = arch === 'arm64' ? 'arm64' : 'x64'
+    if (m[2] === wanted) return { version: m[1], priority: 2 }
+    if (m[2] === 'universal') return { version: m[1], priority: 1 }
+    return undefined
+  }
+  if (platform === 'linux') {
+    const wanted = arch === 'arm64' ? 'arm64' : 'x64'
+    const appImage = LINUX_APPIMAGE.exec(name)
+    if (appImage?.[1] && appImage[2] === wanted) return { version: appImage[1], priority: 2 }
+    const deb = LINUX_DEB.exec(name)
+    if (deb?.[1] && (deb[2] === wanted || (wanted === 'x64' && deb[2] === 'amd64'))) {
+      return { version: deb[1], priority: 1 }
+    }
+  }
+  return undefined
+}
 
 export function versionParts(value: unknown): number[] {
   if (typeof value !== 'string' || !/^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(value)) throw new Error(extra.updateFailed)
   return value.split('.').map(Number)
 }
+
 export function updateResult(current: string, published: unknown): Extract<UpdateResult, { version: string }> {
   const a = versionParts(current), b = versionParts(published)
   const first = a.findIndex((part, i) => part !== b[i])
-  return { status: first >= 0 && b[first] > a[first] ? 'available' : 'current', version: String(published) }
+  return { status: first >= 0 && b[first]! > a[first]! ? 'available' : 'current', version: String(published) }
 }
-export async function checkUpdate(current: string, endpoint = process.env.PANDA_UPDATE_URL): Promise<CheckedUpdate> {
+
+export async function checkUpdate(
+  current: string,
+  endpoint = process.env.PANDA_UPDATE_URL,
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+): Promise<CheckedUpdate> {
   const signal = AbortSignal.timeout(8000)
   try {
     if (endpoint) {
@@ -45,7 +88,7 @@ export async function checkUpdate(current: string, endpoint = process.env.PANDA_
       const { text } = await getText(url, { signal }, 16384)
       return updateResult(current, row(JSON.parse(text)).version)
     }
-    let latest: { version: string; asset?: WindowsUpdateAsset } | undefined
+    let latest: { version: string; priority: number; asset?: UpdateAsset } | undefined
     for (let page = 1; ; page++) {
       const { text, url } = await getText(`${RELEASES_API}?per_page=${PAGE_SIZE}&page=${page}`,
         { signal, headers: { Accept: 'application/vnd.github+json' } }, 2 * 1024 * 1024)
@@ -59,12 +102,21 @@ export async function checkUpdate(current: string, endpoint = process.env.PANDA_
           const asset = row(entry)
           const { name, size, digest, browser_download_url: downloadUrl } = asset
           if (asset.state !== 'uploaded' || typeof size !== 'number' || !Number.isSafeInteger(size) || size <= 0 || typeof name !== 'string') continue
-          const version = installer.exec(name)?.[1]
-          if (!version || (latest && updateResult(latest.version, version).status !== 'available')) continue
+          const matched = matchDesktopAssetVersion(name, platform, arch)
+          if (!matched) continue
+          if (latest) {
+            const cmp = updateResult(latest.version, matched.version).status
+            const same = latest.version === matched.version
+            if (cmp !== 'available' && !(same && matched.priority > latest.priority)) continue
+          }
           const tag = release.tag_name
           const sha256 = typeof digest === 'string' ? /^sha256:([0-9a-f]{64})$/.exec(digest)?.[1] : undefined
-          const url = typeof tag === 'string' && releaseTag.test(tag) ? `${RELEASE_PAGE}/download/${tag}/${name}` : undefined
-          latest = { version, asset: url && url === downloadUrl && sha256 ? { name, url, size, sha256 } : undefined }
+          const assetUrl = typeof tag === 'string' && releaseTag.test(tag) ? `${RELEASE_PAGE}/download/${tag}/${name}` : undefined
+          latest = {
+            version: matched.version,
+            priority: matched.priority,
+            asset: assetUrl && assetUrl === downloadUrl && sha256 ? { name, url: assetUrl, size, sha256 } : undefined,
+          }
         }
       }
       if (releases.length < PAGE_SIZE) break
@@ -78,7 +130,7 @@ export async function checkUpdate(current: string, endpoint = process.env.PANDA_
   } catch { throw new Error(extra.updateFailed) }
 }
 
-export async function verifyUpdateFile(filePath: string, asset: WindowsUpdateAsset): Promise<boolean> {
+export async function verifyUpdateFile(filePath: string, asset: UpdateAsset): Promise<boolean> {
   try {
     const info = await stat(filePath)
     if (!info.isFile() || info.size !== asset.size) return false
@@ -97,14 +149,14 @@ export async function cleanupUpdateCache(directory: string, keepName?: string): 
   try { entries = await readdir(directory) } catch { return }
   await Promise.all(entries.map(async name => {
     if (name === keepName) return
-    if (!installer.test(name) && !name.startsWith('.panda-update-')) return
+    if (!ANY_DESKTOP_INSTALLER.test(name) && !name.startsWith('.panda-update-')) return
     await rm(join(directory, name), { force: true }).catch(() => {})
   }))
 }
 
 async function writeUpdate(
   url: string,
-  asset: WindowsUpdateAsset,
+  asset: UpdateAsset,
   temporary: string,
   onProgress?: (progress: UpdateDownloadProgress) => void,
 ): Promise<void> {
@@ -142,7 +194,7 @@ async function writeUpdate(
 }
 
 export async function downloadUpdate(
-  asset: WindowsUpdateAsset,
+  asset: UpdateAsset,
   destination: string,
   onProgress?: (progress: UpdateDownloadProgress) => void,
 ): Promise<void> {
@@ -160,9 +212,10 @@ export async function downloadUpdate(
         await rm(temporary, { force: true })
         continue
       }
-      // Preserve Windows' Internet-zone handling for the downloaded installer on NTFS.
       if (process.platform === 'win32') {
         await writeFile(`${temporary}:Zone.Identifier`, '[ZoneTransfer]\r\nZoneId=3\r\n').catch(() => {})
+      } else if (process.platform === 'linux' && asset.name.endsWith('.AppImage')) {
+        await chmod(temporary, 0o755).catch(() => {})
       }
       await rename(temporary, destination)
       return
@@ -183,16 +236,23 @@ export function installerArgs(installDir?: string): string[] {
 
 export async function launchUpdateInstaller(
   installerPath: string,
-  asset: WindowsUpdateAsset,
+  asset: UpdateAsset,
   installDir?: string,
-  launcher: LaunchInstaller = (filePath, args) => spawn(filePath, args, {
+  launcher?: LaunchInstaller,
+  platform: NodeJS.Platform = process.platform,
+): Promise<void> {
+  if (!await verifyUpdateFile(installerPath, asset)) throw new Error(extra.updateInstallFailed)
+  const effectiveLauncher: LaunchInstaller = launcher ?? ((filePath, args) => spawn(filePath, args, {
     detached: true,
     stdio: 'ignore',
     windowsHide: false,
-  }),
-): Promise<void> {
-  if (!await verifyUpdateFile(installerPath, asset)) throw new Error(extra.updateInstallFailed)
-  const args = installerArgs(installDir)
+  }))
+  const [command, args]: [string, string[]] = platform === 'darwin'
+    ? ['open', [installerPath]]
+    : platform === 'linux'
+      ? (asset.name.endsWith('.AppImage') ? [installerPath, []] : ['xdg-open', [dirname(installerPath)]])
+      : [installerPath, installerArgs(installDir)]
+
   await new Promise<void>((resolve, reject) => {
     let settled = false
     const finish = (error?: Error) => {
@@ -201,7 +261,7 @@ export async function launchUpdateInstaller(
       error ? reject(error) : resolve()
     }
     try {
-      const child = launcher(installerPath, args)
+      const child = effectiveLauncher(command, args)
       child.once('error', () => finish(new Error(extra.updateInstallFailed)))
       child.once('spawn', () => {
         child.unref()

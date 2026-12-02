@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, screen, session, shell, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, screen, session, shell, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
@@ -7,6 +7,7 @@ import { t } from '../contract/copy'
 import { extra } from '../copy.extra'
 import { DoubanDataSource } from './data/douban'
 import { createTransport } from './data/transport'
+import { DanmuService } from './danmu/service'
 import { MediaProxy } from './playback/proxy'
 import { PlaybackService } from './playback/service'
 import { resolveSourceRules, SOURCE_RULES_FILE } from './playback/sources'
@@ -15,24 +16,27 @@ import { SourceHealthStore } from './health/store'
 import { OffsetCache } from './playback/offset-cache'
 import { UserStore } from './state'
 import { invokeData, rpc, type Services } from './ipc'
-import { checkUpdate, cleanupUpdateCache, downloadUpdate, launchUpdateInstaller, RELEASE_PAGE, type WindowsUpdateAsset } from './updates'
+import { checkUpdate, cleanupUpdateCache, downloadUpdate, launchUpdateInstaller, RELEASE_PAGE, type UpdateAsset } from './updates'
+import type { DesktopPlatform } from '../shared/api'
 
 if (process.env.PANDA_USER_DATA_DIR) app.setPath('userData', resolve(process.env.PANDA_USER_DATA_DIR))
 app.setName('Panda')
-app.setAppUserModelId('com.panda.desktop')
+if (process.platform === 'win32') app.setAppUserModelId('com.panda.desktop')
 
+const desktopPlatform: DesktopPlatform = process.platform === 'darwin' ? 'darwin' : process.platform === 'linux' ? 'linux' : 'win32'
 const rendererPath = join(__dirname, '../renderer/index.html')
 const devUrl = !app.isPackaged ? process.env.ELECTRON_RENDERER_URL : undefined
 let mainWindow: BrowserWindow | undefined
 let data: DoubanDataSource | undefined
 let proxy: MediaProxy | undefined
 let health: SourceHealthStore | undefined
+let danmu: DanmuService | undefined
 let closingNonce: string | undefined
 let closeTimer: ReturnType<typeof setTimeout> | undefined
 let boundsTimer: ReturnType<typeof setTimeout> | undefined
 let canClose = false
-let checkedUpdateAsset: WindowsUpdateAsset | undefined
-let downloadedUpdate: { asset: WindowsUpdateAsset; filePath: string } | undefined
+let checkedUpdateAsset: UpdateAsset | undefined
+let downloadedUpdate: { asset: UpdateAsset; filePath: string } | undefined
 let downloadingUpdate = false
 let installingUpdate = false
 // Automated UI replay must not take focus away from the person using the machine.
@@ -165,12 +169,14 @@ async function createWindow() {
   let user: UserStore | undefined
   const userPath = join(app.getPath('userData'), 'user-v1.json')
   const getUser = () => user ??= new UserStore(userPath)
+  danmu = new DanmuService()
   const services: Services = {
     data,
     playback: new PlaybackService({ proxy, rules, health,
       onSourceFailure: (source, reason, ms) => console.info('[source]', source, reason, ms + 'ms'),
       onCatalogueUpdate: id => mainWindow?.webContents.send('panda:catalogue', id),
     }),
+    danmu,
     health,
     offsets,
     alignment: calibration?.alignment,
@@ -181,9 +187,13 @@ async function createWindow() {
     recovery: () => UserStore.recovery(userPath),
     recover: restoreBackup => { user = UserStore.recover(userPath, restoreBackup); return user.get() }
   }
+  const isMac = process.platform === 'darwin'
   mainWindow = new BrowserWindow({
     width: 1440, height: 900, minWidth: 1080, minHeight: 640, ...restoredWindow.bounds,
-    frame: false, show: false, backgroundColor: '#0e0d0b',
+    ...(isMac
+      ? { frame: true, titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 16, y: 22 } }
+      : { frame: false }),
+    show: false, backgroundColor: '#0e0d0b',
     autoHideMenuBar: true, title: t.app.name,
     icon: join(app.getAppPath(), 'resources/app-icon.png'),
     webPreferences: {
@@ -193,7 +203,15 @@ async function createWindow() {
     }
   })
   if (restoredWindow.maximized) mainWindow.maximize()
-  mainWindow.setMenu(null)
+  if (isMac) {
+    Menu.setApplicationMenu(Menu.buildFromTemplate([
+      { role: 'appMenu' },
+      { role: 'editMenu' },
+      { role: 'windowMenu' },
+    ]))
+  } else {
+    mainWindow.setMenu(null)
+  }
   session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
   session.defaultSession.setPermissionCheckHandler(() => false)
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -210,7 +228,7 @@ async function createWindow() {
         case 'window.fullscreen':
           if (typeof args[0] !== 'boolean') throw new Error('INVALID_INPUT')
           mainWindow!.setFullScreen(args[0]); return
-        case 'app.info': return { version: app.getVersion() }
+        case 'app.info': return { version: app.getVersion(), platform: desktopPlatform, arch: process.arch }
         case 'app.checkUpdate': {
           checkedUpdateAsset = undefined
           const { asset, ...result } = await checkUpdate(app.getVersion())
@@ -247,7 +265,8 @@ async function createWindow() {
             installingUpdate = false
             throw error
           }
-          setImmediate(() => mainWindow?.close())
+          if (process.platform === 'win32') setImmediate(() => mainWindow?.close())
+          else installingUpdate = false
           return
         }
         case 'app.openReleases': return shell.openExternal(RELEASE_PAGE)
@@ -287,7 +306,13 @@ async function createWindow() {
     mainWindow!.webContents.send('panda:closing', closingNonce)
     closeTimer = setTimeout(() => void finishClose(), 2000)
   })
-  mainWindow.on('closed', () => { services.libraryRequests?.forEach(controller => controller.abort()); mainWindow = undefined; void proxy?.close() })
+  mainWindow.on('closed', () => {
+    services.libraryRequests?.forEach(controller => controller.abort())
+    danmu?.clear()
+    danmu = undefined
+    mainWindow = undefined
+    void proxy?.close()
+  })
   await loadRenderer(mainWindow)
 }
 
@@ -297,6 +322,13 @@ else {
     if (mainWindow?.isMinimized()) mainWindow.restore()
     if (showInactive) { mainWindow?.showInactive(); return }
     mainWindow?.show(); mainWindow?.focus()
+  })
+  app.on('activate', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore()
+      mainWindow.show()
+      mainWindow.focus()
+    }
   })
   app.whenReady().then(createWindow).catch(async error => {
     if (closingNonce || canClose) { await proxy?.close(); return }

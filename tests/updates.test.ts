@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { extra } from '../src/copy.extra'
 import * as network from '../src/main/playback/network'
-import { checkUpdate, cleanupUpdateCache, downloadUpdate, installerArgs, launchUpdateInstaller } from '../src/main/updates'
+import { checkUpdate, cleanupUpdateCache, downloadUpdate, installerArgs, launchUpdateInstaller, matchDesktopAssetVersion } from '../src/main/updates'
 
 const reply = (value: unknown) => ({ text: JSON.stringify(value), url: new URL('https://api.github.com') })
 const asset = (name: string, state = 'uploaded', size = 100) => ({ name, state, size })
@@ -127,4 +127,29 @@ it('launches a verified installer with interactive upgrade flags and rejects tam
     writeFileSync(destination, 'tampered')
     await expect(launchUpdateInstaller(destination, verified)).rejects.toThrow(extra.updateInstallFailed)
   } finally { rmSync(directory, { recursive: true, force: true }) }
+})
+
+it('selects platform-specific macOS and Linux release assets', async () => {
+  expect(matchDesktopAssetVersion('Panda-1.3.0-mac-arm64.dmg', 'darwin', 'arm64')).toEqual({ version: '1.3.0', priority: 2 })
+  expect(matchDesktopAssetVersion('Panda-1.3.0-mac-x64.dmg', 'darwin', 'arm64')).toBeUndefined()
+  expect(matchDesktopAssetVersion('Panda-1.3.0-mac-universal.dmg', 'darwin', 'arm64')).toEqual({ version: '1.3.0', priority: 1 })
+  expect(matchDesktopAssetVersion('Panda-1.3.0-linux-x64.AppImage', 'linux', 'x64')).toEqual({ version: '1.3.0', priority: 2 })
+  expect(matchDesktopAssetVersion('Panda-1.3.0-linux-amd64.deb', 'linux', 'x64')).toEqual({ version: '1.3.0', priority: 1 })
+
+  const macName = 'Panda-1.3.0-mac-arm64.dmg'
+  const macUrl = `https://github.com/7788dev/PandaTv/releases/download/v1.3.0/${macName}`
+  const linuxName = 'Panda-1.3.0-linux-x64.AppImage'
+  const linuxUrl = `https://github.com/7788dev/PandaTv/releases/download/v1.3.0/${linuxName}`
+  const releaseEntry = {
+    draft: false,
+    prerelease: false,
+    tag_name: 'v1.3.0',
+    assets: [
+      { ...asset(macName, 'uploaded', content.length), browser_download_url: macUrl, digest: `sha256:${sha256}` },
+      { ...asset(linuxName, 'uploaded', content.length), browser_download_url: linuxUrl, digest: `sha256:${sha256}` },
+    ],
+  }
+  vi.spyOn(network, 'getText').mockResolvedValue(reply([releaseEntry]))
+  await expect(checkUpdate('1.2.0', '', 'darwin', 'arm64')).resolves.toMatchObject({ status: 'available', version: '1.3.0', canDownload: true, asset: { name: macName } })
+  await expect(checkUpdate('1.2.0', '', 'linux', 'x64')).resolves.toMatchObject({ status: 'available', version: '1.3.0', canDownload: true, asset: { name: linuxName } })
 })

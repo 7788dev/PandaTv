@@ -80,6 +80,10 @@ export function cleanSigning(directory) {
 export function packageNames(values, signed = true) {
   return [
     `Panda-${values.desktop_version}-Setup.exe`,
+    `Panda-${values.desktop_version}-linux-x64.AppImage`,
+    `Panda-${values.desktop_version}-linux-amd64.deb`,
+    `Panda-${values.desktop_version}-mac-arm64.dmg`,
+    `Panda-${values.desktop_version}-mac-x64.dmg`,
     `Panda-TV-${values.tv_version}${signed ? '' : '-unsigned'}.apk`,
     `Panda-iPad-${values.ipad_version}-unsigned.ipa`,
   ];
@@ -89,7 +93,7 @@ export function checksums(directory, values) {
   const expected = packageNames(values);
   const actual = readdirSync(directory).filter(name => name !== 'SHA256SUMS.txt').sort();
   if (JSON.stringify(actual) !== JSON.stringify([...expected].sort())) {
-    throw new Error('A release must contain exactly the Windows installer, signed TV APK and unsigned iPad IPA');
+    throw new Error('A release must contain exactly the Windows, Linux, macOS, signed TV APK and unsigned iPad IPA packages');
   }
   const lines = expected.map(name => {
     const data = readFileSync(join(directory, name));
@@ -128,12 +132,47 @@ function main(command) {
     case 'clean-signing':
       cleanSigning(root);
       break;
-    case 'collect-windows':
+    case 'collect-windows': {
+      const name = `Panda-${values.desktop_version}-Setup.exe`;
+      mkdirSync(output, { recursive: true });
+      copyFileSync(join(root, 'release', name), join(output, name));
+      console.log(`Collected ${name}`);
+      break;
+    }
+    case 'collect-linux': {
+      mkdirSync(output, { recursive: true });
+      const appImage = `Panda-${values.desktop_version}-linux-x64.AppImage`;
+      const debCandidates = [
+        `Panda-${values.desktop_version}-linux-amd64.deb`,
+        `Panda-${values.desktop_version}-linux-x64.deb`,
+      ];
+      copyFileSync(join(root, 'release', appImage), join(output, appImage));
+      const debSrc = debCandidates.find(c => existsSync(join(root, 'release', c)));
+      if (!debSrc) throw new Error(`Missing Linux deb package in release/ (${debCandidates.join(', ')})`);
+      const debTarget = `Panda-${values.desktop_version}-linux-amd64.deb`;
+      copyFileSync(join(root, 'release', debSrc), join(output, debTarget));
+      console.log(`Collected ${appImage}, ${debTarget}`);
+      break;
+    }
+    case 'collect-macos': {
+      mkdirSync(output, { recursive: true });
+      const archFilter = process.env.PANDA_MAC_ARCH;
+      const targets = archFilter
+        ? [`Panda-${values.desktop_version}-mac-${archFilter}.dmg`]
+        : [
+            `Panda-${values.desktop_version}-mac-arm64.dmg`,
+            `Panda-${values.desktop_version}-mac-x64.dmg`,
+          ];
+      for (const name of targets) {
+        copyFileSync(join(root, 'release', name), join(output, name));
+        console.log(`Collected ${name}`);
+      }
+      break;
+    }
     case 'collect-tv': {
       const signed = process.env.PANDA_SIGNED_TV === 'true';
-      const windows = command === 'collect-windows';
-      const name = packageNames(values, signed)[windows ? 0 : 1];
-      const source = windows ? join(root, 'release', name) : join(root, 'tv/app/build/outputs/apk/release', signed ? 'app-release.apk' : 'app-release-unsigned.apk');
+      const name = `Panda-TV-${values.tv_version}${signed ? '' : '-unsigned'}.apk`;
+      const source = join(root, 'tv/app/build/outputs/apk/release', signed ? 'app-release.apk' : 'app-release-unsigned.apk');
       mkdirSync(output, { recursive: true });
       copyFileSync(source, join(output, name));
       console.log(`Collected ${name}`);
