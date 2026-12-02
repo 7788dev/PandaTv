@@ -60,6 +60,8 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     private lateinit var skipIntroSwitch: SwitchView
     private lateinit var qualityValueTv: TextView
     private lateinit var speedValueTv: TextView
+    private lateinit var tvBoxValueTv: TextView
+    private lateinit var cloudValueTv: TextView
     private lateinit var firstRow: LinearLayout
 
     override val view: View get() = scroll
@@ -128,6 +130,16 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                 val idx = Constants.SPEEDS.indexOf(it.settings.speed)
                 StateAction.UpdateSettings(speed = Constants.SPEEDS[(idx + 1) % Constants.SPEEDS.size])
             }) { syncValues() }
+        })
+
+        col.addView(sectionLabel("自定义线路与网盘"))
+        tvBoxValueTv = Theme.label(ctx, "未配置", sp = 14f, color = Theme.BAMBOO_400, bold = true, maxLines = 1)
+        col.addView(rowShell("TVBox 自定义线路 / 同 WiFi 扫码推送", trailing = tvBoxValueTv) {
+            nav.openTvBoxConfig()
+        })
+        cloudValueTv = Theme.label(ctx, "未登录", sp = 14f, color = Theme.PAPER_70, bold = true, maxLines = 1)
+        col.addView(rowShell("网盘登录管理（夸克 / UC / 阿里云盘 / 115）", trailing = cloudValueTv) {
+            nav.openCloudDrives()
         })
 
         col.addView(sectionLabel(Copy.SettingsCopy.DATA))
@@ -223,6 +235,10 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         skipIntroSwitch.setChecked(s.skipIntro)
         qualityValueTv.text = s.quality.label
         speedValueTv.text = Rules.speedLabel(s.speed)
+        val activeRoute = nav.app.tvBox.routeStore.get().activeRoute()
+        tvBoxValueTv.text = activeRoute?.name ?: "扫码 / 手动添加"
+        val cloudCount = nav.app.tvBox.cloudStore.all().size
+        cloudValueTv.text = if (cloudCount > 0) "已登录 $cloudCount 个网盘" else "未登录"
     }
 
     private fun sectionLabel(title: String): TextView {

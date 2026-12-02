@@ -18,6 +18,10 @@ import app.panda.tv.model.MediaType
 import app.panda.tv.model.Rules
 import app.panda.tv.model.StateAction
 import app.panda.tv.model.UserState
+import app.panda.tv.tvbox.TvBoxPlayLine
+import app.panda.tv.tvbox.TvBoxRemoteEvent
+import app.panda.tv.tvbox.TvBoxSite
+import app.panda.tv.tvbox.TvBoxVod
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -98,6 +102,26 @@ class MainActivity : Activity(), Navigator {
         if (rootLayout.isAttachedToWindow) bindFocusMemory()
 
         rootLayout.viewTreeObserver.addOnGlobalLayoutListener { stack.lastOrNull()?.restoreRouteFocus() }
+        app.tvBox.onRemoteEvent = { event ->
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                when (event) {
+                    is TvBoxRemoteEvent.RoutePushed -> toast("已收到推送线路：${event.route.name}")
+                    is TvBoxRemoteEvent.RouteActivated -> toast("已切换 TVBox 线路")
+                    is TvBoxRemoteEvent.RouteDeleted -> toast("已删除 TVBox 线路")
+                    is TvBoxRemoteEvent.CloudUpdated -> toast("${event.account.provider.displayName}凭证已同步")
+                    is TvBoxRemoteEvent.CloudRemoved -> toast("已退出 ${event.provider.displayName}")
+                    is TvBoxRemoteEvent.SearchPushed -> {
+                        toast("收到搜索推送：${event.query}")
+                        if (app.tvBox.routeStore.get().activeRoute() != null) {
+                            openTvBoxBrowser(event.query)
+                        } else {
+                            openSearch()
+                        }
+                    }
+                }
+            }
+        }
         if (app.userStore.recovery().needed) openRecovery()
         else if (!restoreNavigation(savedInstanceState?.getBundle("navigation"))) openHome()
     }
@@ -131,6 +155,9 @@ class MainActivity : Activity(), Navigator {
                 key == "person" -> openPerson(route.getString("id") ?: break, route.getString("name"), route.getString("photo"))
                 key == "search" -> pushScreen(SearchScreen(this, this, route))
                 key == "settings" -> openSettings()
+                key == "tvbox" -> openTvBoxConfig()
+                key == "tvbox-browser" -> openTvBoxBrowser()
+                key == "cloud" -> openCloudDrives()
                 key == "player" -> {
                     openPlayer(route.getString("id") ?: break, route.getInt("episode", 1), route.getString("episodeKey"), route)
                     break
@@ -161,6 +188,7 @@ class MainActivity : Activity(), Navigator {
 
     override fun onDestroy() {
         super.onDestroy()
+        app.tvBox.onRemoteEvent = null
         cancelPlayerCheck()
         scope.cancel()
         toastHideRunnable?.let { handler.removeCallbacks(it) }
@@ -297,17 +325,25 @@ class MainActivity : Activity(), Navigator {
 
         bar.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
 
-        val searchBtn = Theme.pillButton(this, Copy.Search.LABEL, icon = TvIcon.SEARCH, padH = 15, padV = 7, sp = 13.5f).apply {
+        val tvBoxBtn = Theme.pillButton(this, "线路", icon = TvIcon.LINE, padH = 12, padV = 7, sp = 13f).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                rightMargin = Theme.dp(this@MainActivity, 10)
+                rightMargin = Theme.dp(this@MainActivity, 8)
+            }
+            setOnClickListener { openTvBoxConfig() }
+        }
+        val searchBtn = Theme.pillButton(this, Copy.Search.LABEL, icon = TvIcon.SEARCH, padH = 13, padV = 7, sp = 13f).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                rightMargin = Theme.dp(this@MainActivity, 8)
             }
             setOnClickListener { openSearch() }
         }
-        val settingsBtn = Theme.pillButton(this, Copy.Nav.SETTINGS, icon = TvIcon.SETTINGS, padH = 15, padV = 7, sp = 13.5f).apply {
+        val settingsBtn = Theme.pillButton(this, Copy.Nav.SETTINGS, icon = TvIcon.SETTINGS, padH = 13, padV = 7, sp = 13f).apply {
             setOnClickListener { openSettings() }
         }
+        bar.addView(tvBoxBtn)
         bar.addView(searchBtn)
         bar.addView(settingsBtn)
+        launchers["tvbox"] = tvBoxBtn
         launchers["search"] = searchBtn
         launchers["settings"] = settingsBtn
         wrap.addView(bar)
@@ -396,6 +432,28 @@ class MainActivity : Activity(), Navigator {
         if (app.userStore.recovery().needed) { openRecovery(); return }
         if (stack.lastOrNull() is SettingsScreen) return
         pushScreen(SettingsScreen(this, this))
+    }
+
+    override fun openTvBoxConfig() {
+        if (app.userStore.recovery().needed) { openRecovery(); return }
+        if (stack.lastOrNull() is TvBoxConfigScreen) return
+        pushScreen(TvBoxConfigScreen(this, this))
+    }
+
+    override fun openTvBoxBrowser(initialQuery: String?) {
+        if (app.userStore.recovery().needed) { openRecovery(); return }
+        pushScreen(TvBoxBrowserScreen(this, this, initialQuery))
+    }
+
+    override fun openCloudDrives() {
+        if (app.userStore.recovery().needed) { openRecovery(); return }
+        if (stack.lastOrNull() is CloudDriveScreen) return
+        pushScreen(CloudDriveScreen(this, this))
+    }
+
+    override fun openTvBoxPlayer(site: TvBoxSite, vod: TvBoxVod, lines: List<TvBoxPlayLine>, lineIndex: Int, episodeIndex: Int) {
+        if (app.userStore.recovery().needed) { openRecovery(); return }
+        pushScreen(TvBoxPlayerScreen(this, this, site, vod, lines, lineIndex, episodeIndex))
     }
 
     override fun openDetail(id: String) {

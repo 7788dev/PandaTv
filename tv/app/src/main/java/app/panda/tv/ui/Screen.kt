@@ -11,6 +11,9 @@ import app.panda.tv.PandaTvApp
 import app.panda.tv.model.MediaType
 import app.panda.tv.model.StateAction
 import app.panda.tv.model.UserState
+import app.panda.tv.tvbox.TvBoxPlayLine
+import app.panda.tv.tvbox.TvBoxSite
+import app.panda.tv.tvbox.TvBoxVod
 
 interface Navigator {
     val app: PandaTvApp
@@ -19,6 +22,10 @@ interface Navigator {
     fun openMe()
     fun openSearch()
     fun openSettings()
+    fun openTvBoxConfig()
+    fun openTvBoxBrowser(initialQuery: String? = null)
+    fun openCloudDrives()
+    fun openTvBoxPlayer(site: TvBoxSite, vod: TvBoxVod, lines: List<TvBoxPlayLine>, lineIndex: Int, episodeIndex: Int)
     fun openDetail(id: String)
     fun openPerson(id: String, nameHint: String? = null, photoHint: String? = null)
     fun openPlayer(id: String, episode: Int? = null, episodeKey: String? = null)

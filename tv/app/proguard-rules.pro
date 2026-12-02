@@ -13,3 +13,17 @@
 -keepclassmembers class androidx.media3.exoplayer.mediacodec.MediaCodecRenderer {
     androidx.media3.exoplayer.DecoderCounters decoderCounters;
 }
+
+# Preserve CatVod/TVBox Spider host ABI and runtime libraries invoked by dynamic DEX jars.
+-keep class com.github.catvod.** { *; }
+-keep class okhttp3.** { *; }
+-keep class okio.** { *; }
+-keep class com.google.gson.** { *; }
+-keep class com.google.zxing.** { *; }
+-keep class org.slf4j.** { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn org.slf4j.**
+-dontwarn org.conscrypt.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.openjsse.**

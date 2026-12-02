@@ -16,6 +16,7 @@ import app.panda.tv.state.SourceHealthStore
 import app.panda.tv.state.UserStore
 import app.panda.tv.state.UserStateWriter
 import app.panda.tv.model.StateAction
+import app.panda.tv.tvbox.TvBoxManager
 import app.panda.tv.ui.PlaybackPreferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -41,6 +42,8 @@ class PandaTvApp : Application() {
     var ruleCalibration: RuleCalibration? = null
         private set
     lateinit var images: ImageLoader
+        private set
+    lateinit var tvBox: TvBoxManager
         private set
 
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -84,6 +87,7 @@ class PandaTvApp : Application() {
             Log.i("PandaTV", "[source] $src (${ms}ms): $reason")
         }
         images = ImageLoader(this)
+        tvBox = TvBoxManager(this, filesDir)
     }
 
     fun flushAll() {

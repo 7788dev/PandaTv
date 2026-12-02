@@ -1,0 +1,143 @@
+package app.panda.tv.tvbox
+
+data class TvBoxSubRoute(
+    val name: String,
+    val url: String,
+)
+
+data class TvBoxRouteEntry(
+    val id: String,
+    val name: String,
+    val url: String,
+    val rawJson: String? = null,
+    val isMultiRepo: Boolean = false,
+    val subRoutes: List<TvBoxSubRoute> = emptyList(),
+    val activeSubRouteUrl: String? = null,
+    val siteCount: Int = 0,
+    val updatedAt: Long = System.currentTimeMillis(),
+) {
+    fun effectiveUrl(): String = if (isMultiRepo && !activeSubRouteUrl.isNullOrBlank()) activeSubRouteUrl else url
+}
+
+data class TvBoxSite(
+    val key: String,
+    val name: String,
+    val type: Int, // 0 = XML CMS, 1 = JSON CMS, 3 = Spider JAR/JS, 4 = Remote HTTP Spider
+    val api: String,
+    val searchable: Boolean = true,
+    val quickSearch: Boolean = true,
+    val filterable: Boolean = false,
+    val ext: String = "",
+    val jar: String = "",
+    val playerType: Int = 0,
+    val headers: Map<String, String> = emptyMap(),
+)
+
+data class TvBoxParse(
+    val name: String,
+    val type: Int,
+    val url: String,
+    val headers: Map<String, String> = emptyMap(),
+)
+
+data class TvBoxHostHeader(
+    val host: String,
+    val headers: Map<String, String>,
+)
+
+data class TvBoxConfig(
+    val sourceUrl: String,
+    val spider: String = "",
+    val spiderMd5: String = "",
+    val wallpaper: String = "",
+    val logo: String = "",
+    val danmaku: String = "",
+    val sites: List<TvBoxSite> = emptyList(),
+    val parses: List<TvBoxParse> = emptyList(),
+    val hostHeaders: List<TvBoxHostHeader> = emptyList(),
+)
+
+sealed class ParsedTvBoxPayload {
+    data class MultiRepo(val subRoutes: List<TvBoxSubRoute>) : ParsedTvBoxPayload()
+    data class SingleConfig(val config: TvBoxConfig) : ParsedTvBoxPayload()
+}
+
+data class TvBoxCategory(
+    val id: String,
+    val name: String,
+)
+
+data class TvBoxVod(
+    val id: String,
+    val name: String,
+    val pic: String = "",
+    val remarks: String = "",
+    val year: String = "",
+    val area: String = "",
+    val typeName: String = "",
+    val content: String = "",
+    val actor: String = "",
+    val director: String = "",
+    val playFrom: String = "",
+    val playUrl: String = "",
+    val tag: String = "",
+    val siteKey: String = "",
+)
+
+data class TvBoxHomeResult(
+    val categories: List<TvBoxCategory>,
+    val items: List<TvBoxVod>,
+)
+
+data class TvBoxPlayLine(
+    val flag: String,
+    val episodes: List<TvBoxPlayEpisode>,
+)
+
+data class TvBoxPlayEpisode(
+    val name: String,
+    val url: String,
+)
+
+data class TvBoxPlayResult(
+    val url: String,
+    val headers: Map<String, String> = emptyMap(),
+    val parse: Boolean = false,
+    val jx: Boolean = false,
+    val danmaku: String = "",
+)
+
+enum class CloudDriveProvider(
+    val id: String,
+    val displayName: String,
+    val credentialKind: String,
+    val supportsQrLogin: Boolean,
+    val spiderFileNames: List<String>,
+) {
+    QUARK("quark", "夸克网盘", "Cookie", true, listOf("quark_cookie.txt", "quark.txt")),
+    UC("uc", "UC网盘", "Cookie", true, listOf("uc_cookie.txt", "uc.txt")),
+    ALIPAN("alipan", "阿里云盘", "Refresh Token", true, listOf("token.txt", "ali_token.txt", "alipan_token.txt")),
+    PAN115("pan115", "115网盘", "Cookie", true, listOf("115_cookie.txt", "115.txt")),
+    BAIDU("baidu", "百度网盘", "Cookie", false, listOf("baidu_cookie.txt", "baidu.txt")),
+    TIANYI("tianyi", "天翼云盘", "Cookie", false, listOf("tianyi_cookie.txt", "189_cookie.txt")),
+    PAN123("pan123", "123云盘", "Token / Cookie", false, listOf("123_cookie.txt", "pan123.txt")),
+    PIKPAK("pikpak", "PikPak", "Token / 账号", false, listOf("pikpak.txt")),
+    MOBILE("mobile", "移动云盘", "Cookie / Authorization", false, listOf("yd_cookie.txt", "mobile_cookie.txt"));
+
+    companion object {
+        fun fromId(id: String?): CloudDriveProvider? = values().firstOrNull { it.id.equals(id, ignoreCase = true) }
+    }
+}
+
+data class CloudDriveAccount(
+    val provider: CloudDriveProvider,
+    val credential: String,
+    val userName: String = "",
+    val updatedAt: Long = System.currentTimeMillis(),
+) {
+    fun maskedCredential(): String {
+        val clean = credential.trim()
+        if (clean.length <= 12) return "••••••••"
+        return "${clean.take(6)}••••••${clean.takeLast(4)}"
+    }
+}
