@@ -115,7 +115,7 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             }
         }
         leftHeader.addView(
-            Theme.label(ctx, "TVBox 自定义线路", sp = 22f, color = Theme.PAPER_100, bold = true),
+            Theme.label(ctx, "播放线路配置", sp = 22f, color = Theme.PAPER_100, bold = true),
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
         )
         val backBtn = Theme.pillButton(ctx, Copy.Action.BACK, icon = TvIcon.BACK, padH = 14, padV = 7, sp = 13f).apply {
@@ -149,28 +149,15 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             }
             setOnClickListener { openAddRouteModal() }
         }
-        val browseBtn = Theme.pillButton(ctx, "进入线路片库", icon = TvIcon.PLAY, padH = 16, padV = 9, sp = 13.5f).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                rightMargin = Theme.dp(ctx, 10)
-            }
-            setOnClickListener {
-                if (nav.app.tvBox.routeStore.get().activeRoute() == null) {
-                    nav.toast("请先扫码推送或手动添加一条 TVBox 线路")
-                } else {
-                    nav.openTvBoxBrowser()
-                }
-            }
-        }
         val cloudBtn = Theme.pillButton(ctx, "网盘登录管理", icon = TvIcon.SETTINGS, padH = 16, padV = 9, sp = 13.5f).apply {
             setOnClickListener { nav.openCloudDrives() }
         }
         actionsRow.addView(addBtn)
-        actionsRow.addView(browseBtn)
         actionsRow.addView(cloudBtn)
         leftCol.addView(actionsRow)
 
         leftCol.addView(
-            Theme.label(ctx, "已保存的 TVBox 仓库线路", sp = 13.5f, color = Theme.BAMBOO_400, bold = true).apply {
+            Theme.label(ctx, "播放线路（默认内置，启用自定义后自动替换）", sp = 13.5f, color = Theme.BAMBOO_400, bold = true).apply {
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                     bottomMargin = Theme.dp(ctx, 10)
                 }
@@ -238,25 +225,28 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     private fun renderRoutes(state: TvBoxStoreState) {
         routesBox.removeAllViews()
         val active = state.activeRoute()
+        val builtInCount = nav.app.sourceRules.sources.count { it.enabled }
         activeInfoTv.text = if (active == null) {
-            "支持 TVBox 单仓 / 多仓 JSON 线路与 Spider JAR，可手动输入或使用右侧二维码推送。"
+            "当前使用：内置默认线路（$builtInCount 条片源）· 首页、分类、搜索点片直接播放；配置自定义线路后将自动替换内置线路。"
         } else {
             val subInfo = if (active.isMultiRepo) "多仓 · ${active.subRoutes.size} 条子线路" else "共 ${active.siteCount} 个站点"
-            "当前启用：${active.name}（$subInfo）"
+            "当前使用：${active.name}（$subInfo）· 已替换内置线路，返回首页或分类点片即走此自定义线路播放。"
         }
 
+        routesBox.addView(buildBuiltInRow(isActive = active == null, builtInCount = builtInCount))
+
         if (state.routes.isEmpty()) {
-            val emptyCard = LinearLayout(ctx).apply {
+            val hintCard = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(Theme.dp(ctx, 20), Theme.dp(ctx, 20), Theme.dp(ctx, 20), Theme.dp(ctx, 20))
+                setPadding(Theme.dp(ctx, 18), Theme.dp(ctx, 16), Theme.dp(ctx, 18), Theme.dp(ctx, 16))
                 background = Theme.box(Theme.INK_900, Theme.LINE, radiusDp = 14, ctx = ctx)
             }
-            emptyCard.addView(Theme.label(ctx, "暂未添加自定义线路", sp = 15f, color = Theme.PAPER_100, bold = true))
-            emptyCard.addView(
+            hintCard.addView(Theme.label(ctx, "暂未添加自定义线路", sp = 14.5f, color = Theme.PAPER_100, bold = true))
+            hintCard.addView(
                 Theme.label(
                     ctx,
-                    "点击上方「手动添加线路」，或用手机扫描右侧二维码推送 TVBox 仓库链接。",
-                    sp = 13f,
+                    "不配置也可直接使用上方内置线路；如需替换为自己的 TVBox 仓库，点击「手动添加线路」或扫描右侧二维码推送。",
+                    sp = 12.5f,
                     color = Theme.PAPER_70,
                     maxLines = 3,
                 ).apply {
@@ -265,7 +255,7 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                     }
                 }
             )
-            routesBox.addView(emptyCard)
+            routesBox.addView(hintCard)
             return
         }
 
@@ -273,6 +263,44 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             val isActive = route.id == state.activeRouteId
             routesBox.addView(buildRouteRow(route, isActive))
         }
+    }
+
+    private fun buildBuiltInRow(isActive: Boolean, builtInCount: Int): View {
+        val card = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(Theme.dp(ctx, 16), Theme.dp(ctx, 14), Theme.dp(ctx, 16), Theme.dp(ctx, 14))
+            background = Theme.box(
+                if (isActive) Theme.BAMBOO_SOFT else Theme.INK_900,
+                if (isActive) Theme.BAMBOO_LINE else Theme.LINE,
+                radiusDp = 14,
+                ctx = ctx,
+            )
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = Theme.dp(ctx, 10)
+            }
+        }
+        val infoCol = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = Theme.dp(ctx, 12)
+            }
+        }
+        val titleText = if (isActive) "内置默认线路  [当前使用]" else "内置默认线路"
+        infoCol.addView(Theme.label(ctx, titleText, sp = 15f, color = if (isActive) Theme.BAMBOO_300 else Theme.PAPER_100, bold = true, maxLines = 1))
+        infoCol.addView(Theme.label(ctx, "开箱即用 · $builtInCount 条内置高速线路（未启用自定义线路时默认使用）", sp = 12f, color = Theme.PAPER_70, maxLines = 2))
+        card.addView(infoCol)
+
+        if (!isActive) {
+            val switchBtn = Theme.pillButton(ctx, "切回内置", primary = true, padH = 12, padV = 6, sp = 12.5f).apply {
+                setOnClickListener {
+                    nav.app.tvBox.useBuiltInRoutes()
+                    nav.toast("已切回内置默认线路")
+                }
+            }
+            card.addView(switchBtn)
+        }
+        return card
     }
 
     private fun buildRouteRow(route: TvBoxRouteEntry, isActive: Boolean): View {
@@ -312,16 +340,15 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             gravity = Gravity.CENTER_VERTICAL
             clipChildren = false
         }
-        val useBtn = Theme.pillButton(ctx, if (isActive) "浏览" else "启用", primary = isActive, padH = 12, padV = 6, sp = 12.5f).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                rightMargin = Theme.dp(ctx, 8)
+        if (!isActive) {
+            val useBtn = Theme.pillButton(ctx, "启用", primary = true, padH = 12, padV = 6, sp = 12.5f).apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    rightMargin = Theme.dp(ctx, 8)
+                }
+                setOnClickListener { activateRoute(route.id, null) }
             }
-            setOnClickListener {
-                if (isActive) nav.openTvBoxBrowser()
-                else activateRoute(route.id, null)
-            }
+            btnCol.addView(useBtn)
         }
-        btnCol.addView(useBtn)
 
         if (route.isMultiRepo && route.subRoutes.size > 1) {
             val subBtn = Theme.pillButton(ctx, "子仓", padH = 12, padV = 6, sp = 12.5f).apply {
@@ -336,7 +363,7 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         val delBtn = Theme.pillButton(ctx, "删除", danger = true, padH = 12, padV = 6, sp = 12.5f).apply {
             setOnClickListener {
                 nav.confirm("删除线路「${route.name}」？", "删除", destructive = true) {
-                    nav.app.tvBox.routeStore.deleteRoute(route.id)
+                    nav.app.tvBox.deleteRoute(route.id)
                     nav.toast("已删除线路")
                 }
             }

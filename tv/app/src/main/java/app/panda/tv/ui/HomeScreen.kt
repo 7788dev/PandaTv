@@ -445,8 +445,7 @@ class HomeScreen(ctx: Context, nav: Navigator, saved: android.os.Bundle? = null)
             col.addView(metaRow)
 
             synTv.layoutParams = LinearLayout.LayoutParams((m.innerW * 0.54f).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = Theme.dp(ctx, 7)
-                bottomMargin = Theme.dp(ctx, 14)
+                topMargin = Theme.dp(ctx, 8)
             }
             col.addView(synTv)
 
@@ -456,7 +455,7 @@ class HomeScreen(ctx: Context, nav: Navigator, saved: android.os.Bundle? = null)
                 clipChildren = false
                 clipToPadding = false
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    topMargin = Theme.dp(ctx, 2)
+                    topMargin = Theme.dp(ctx, 18)
                 }
             }
             primaryButton.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {

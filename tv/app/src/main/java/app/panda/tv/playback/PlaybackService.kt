@@ -14,6 +14,11 @@ import app.panda.tv.model.SourceOption
 import app.panda.tv.data.Taxonomy
 import app.panda.tv.net.PublicNetwork
 import app.panda.tv.state.SourceHealthStore
+import app.panda.tv.tvbox.CloudDriveProvider
+import app.panda.tv.tvbox.CustomRouteResolver
+import app.panda.tv.tvbox.TvBoxSite
+import app.panda.tv.tvbox.TvBoxSpiderRuntime
+import app.panda.tv.tvbox.TvBoxVod
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -44,8 +49,11 @@ import kotlin.math.max
 data class Episode(
     val title: String,
     val url: String,
-    val format: String, // "hls" | "mp4"
+    val format: String, // "hls" | "mp4" | "tvbox"
     val number: Int? = null,
+    val tvBoxSiteKey: String? = null,
+    val tvBoxPlayFlag: String? = null,
+    val tvBoxRawId: String? = null,
 )
 
 data class Line(
@@ -125,6 +133,13 @@ object PlaybackMatchers {
     private val SEARCH_CHUNK_RE = Regex("[\\s·・:：!！?？,，。.'\"“”‘’《》【】\\[\\]（）()_\\-—~△]+")
     private val CJK_CHAR_RE = Regex("[\\u3400-\\u9fff]")
     private val EP_TRAILER_RE = Regex("预告|花絮|特辑|解说|彩蛋|幕后|速看|精彩片段")
+    private val TVBOX_SIZE_TAG_RE = Regex("\\s*[\\[【（(]\\s*\\d+(?:\\.\\d+)?\\s*[KMGT]i?B?\\s*[\\]】）)]\\s*$", RegexOption.IGNORE_CASE)
+    private val TVBOX_EXT_RE = Regex("\\.(?:mp4|mkv|avi|ts|flv|mov|wmv|rmvb|webm|m3u8)$", RegexOption.IGNORE_CASE)
+    private val TVBOX_SXXEXX_RE = Regex("S\\d{1,2}\\s*E(\\d{1,4})(?!\\d)", RegexOption.IGNORE_CASE)
+    private val TVBOX_CN_EP_RE = Regex("第\\s*(\\d{1,4})\\s*[集话期]")
+    private val TVBOX_EP_TOKEN_RE = Regex("(?:^|[\\s._\\-\\[\\(（【])(?:EP?|E)(\\d{1,4})(?=[\\s._\\-\\]\\)）】]|$)", RegexOption.IGNORE_CASE)
+    private val TVBOX_TRAILING_NUM_RE = Regex("(?:^|[\\s._\\-\\[\\(（【])(\\d{1,4})$")
+    private val TVBOX_RES_NUMS = setOf(360, 480, 540, 720, 1080, 1440, 2160, 4320)
     private val EP_NUM_CN_RE = Regex("^(?:第)?0*(\\d+)(?:集|期|话|回)?(?:已?完结|大结局|完)?$")
     private val EP_NUM_EN_RE = Regex("^(?:EP|E)0*(\\d+)$", RegexOption.IGNORE_CASE)
     private val COUNTER_RE = Regex("^(?:第)?\\d{1,4}(?:集|期|话|回)?$|^(?:EP|E)\\d+$", RegexOption.IGNORE_CASE)
@@ -334,6 +349,145 @@ object PlaybackMatchers {
         return out
     }
 
+    private val TVBOX_CLOUD_PREFIX_RE = Regex("^(?:[QUABM]\\s+|(?:UC|115|123|夸克|阿里|百度|天翼|迅雷)\\s*[:：\\-|┃/]?\\s*|[【\\[（(][^】\\]）)]{1,18}[】\\]）)]\\s*)+", RegexOption.IGNORE_CASE)
+    private val TVBOX_CLOUD_SUFFIX_RE = Regex("\\s*(?:[（(\\[【]?\\s*(?:19|20)\\d{2}\\s*[）)\\]】]?|(?:4K|2160[Pp]|1080[Pp]|720[Pp]|HDR\\S*|DV|杜比\\S*|高码率?|原盘|蓝光|单集\\S+|国语\\S*|粤语\\S*|中字\\S*|双语\\S*|全\\s*\\d+\\s*集|更新至\\S+|已?完结|HD中字|HD国语|BD\\S*)).*$", RegexOption.IGNORE_CASE)
+    private val TVBOX_CLOUD_YEAR_RE = Regex("[（(\\[【\\s.]((?:19|20)\\d{2})(?:[）)\\]】\\s.]|$)")
+
+    fun stripTvBoxCloudTitleNoise(raw: String): String {
+        var s = raw.trim()
+        if (s.isEmpty()) return ""
+        s = TVBOX_CLOUD_PREFIX_RE.replace(s, "").trim()
+        s = TVBOX_CLOUD_SUFFIX_RE.replace(s, "").trim()
+        return s.trimEnd('-', '_', '.', '/', '|', '┃', ' ')
+    }
+
+    fun matchTvBoxTitleLoose(item: MediaItem, raw: RawVod, hints: WorkHints = WorkHints()): RecordMatch? {
+        val strict = matchRecord(item, raw, hints)
+        if (strict != null) return strict
+        val vodName = raw.vodName?.takeIf { it.isNotEmpty() } ?: return null
+        val typeName = raw.typeName ?: ""
+        if (NOT_FEATURE_RE.containsMatchIn(vodName) || NOT_FEATURE_RE.containsMatchIn(typeName) || Adult.shelf(typeName)) return null
+
+        val cleanedName = stripTvBoxCloudTitleNoise(vodName)
+        val inferredYear = Regex("^\\d+").find(raw.vodYear?.trim() ?: "")?.value?.toIntOrNull()
+            ?: TVBOX_CLOUD_YEAR_RE.find(vodName)?.groupValues?.get(1)?.toIntOrNull()
+        if (cleanedName.isNotEmpty() && cleanedName != vodName) {
+            val cleanedRaw = raw.copy(
+                vodName = cleanedName,
+                vodYear = raw.vodYear?.takeIf { it.isNotBlank() } ?: inferredYear?.toString(),
+            )
+            matchRecord(item, cleanedRaw, hints)?.let { return it }
+        }
+
+        val year = inferredYear
+        val type = classifySourceType(typeName)
+        if (item.year != null && year != null && abs(item.year - year) > 1) return null
+        if (type != null && type != item.type) return null
+        val wantedCountries = countries(item.region)
+        val sourceCountries = countries(raw.vodArea)
+        if (wantedCountries.isNotEmpty() && sourceCountries.isNotEmpty() && wantedCountries.none { it in sourceCountries }) return null
+
+        val effectiveName = cleanedName.ifEmpty { vodName }
+        val key = titleKey(effectiveName)
+        if (key.base.isEmpty()) return null
+        fun named(title: String): Boolean {
+            val wanted = titleKey(title)
+            return key.base == wanted.base && key.season == wanted.season
+        }
+        if (named(item.title)) return RecordMatch()
+        val aliases = hints.aliases ?: emptyList()
+        if (aliases.any { episodeRange(it) == null && named(REGION_NOTE_RE.replace(it, "")) }) return RecordMatch(weak = true)
+        return null
+    }
+
+    fun extractTvBoxEpisodeNumber(title: String): Int? {
+        val raw = title.trim()
+        if (raw.isEmpty()) return null
+        val strict = EP_NUM_CN_RE.matchEntire(raw) ?: EP_NUM_EN_RE.matchEntire(raw)
+        strict?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 1..9999 }?.let { return it }
+
+        var cleaned = TVBOX_SIZE_TAG_RE.replace(raw, "").trim()
+        cleaned = TVBOX_EXT_RE.replace(cleaned, "").trim()
+        TVBOX_SXXEXX_RE.find(cleaned)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 1..9999 }?.let { return it }
+        TVBOX_CN_EP_RE.find(cleaned)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 1..9999 }?.let { return it }
+        TVBOX_EP_TOKEN_RE.find(cleaned)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 1..9999 }?.let { return it }
+        val tail = TVBOX_TRAILING_NUM_RE.find(cleaned)?.groupValues?.get(1)?.toIntOrNull()
+        if (tail != null && tail in 1..9999 && tail !in 1900..2099 && tail !in TVBOX_RES_NUMS) {
+            return tail
+        }
+        return null
+    }
+
+    fun classifyCloudDrive(label: String): CloudDriveProvider? {
+        val lower = label.lowercase(Locale.US)
+        return when {
+            lower.contains("quark") || lower.contains("夸克") -> CloudDriveProvider.QUARK
+            lower.contains("优汐") || lower.contains("feimaouc") || Regex("(^|[^a-z0-9])uc([^a-z0-9]|4k|原画|网盘|线路|$)").containsMatchIn(lower) -> CloudDriveProvider.UC
+            lower.contains("alipan") || lower.contains("阿里") || Regex("(^|[^a-z0-9])ali([^a-z0-9]|4k|原画|盘|$)").containsMatchIn(lower) -> CloudDriveProvider.ALIPAN
+            lower.contains("115") -> CloudDriveProvider.PAN115
+            lower.contains("baidu") || lower.contains("百度") -> CloudDriveProvider.BAIDU
+            lower.contains("tianyi") || lower.contains("天翼") || Regex("(^|[^0-9])189([^0-9]|$)").containsMatchIn(lower) -> CloudDriveProvider.TIANYI
+            lower.contains("pan123") || lower.contains("123云") || lower.contains("123盘") -> CloudDriveProvider.PAN123
+            lower.contains("pikpak") -> CloudDriveProvider.PIKPAK
+            lower.contains("移动云") || lower.contains("移动盘") || lower.contains("和彩云") || Regex("(^|[^a-z0-9])yd([^a-z0-9]|$)").containsMatchIn(lower) -> CloudDriveProvider.MOBILE
+            else -> null
+        }
+    }
+
+    fun tvBoxPlayLineScore(flag: String, loggedIn: Set<CloudDriveProvider>): Int {
+        val drive = classifyCloudDrive(flag) ?: return 2 // Direct-play / non-cloud line
+        return if (drive in loggedIn) 3 else 0
+    }
+
+    fun parseTvBoxLines(
+        siteKey: String,
+        playFrom: String,
+        playUrl: String,
+        loggedInDrives: Set<CloudDriveProvider> = emptySet(),
+    ): List<Line> {
+        val parsed = TvBoxSpiderRuntime.parsePlayLines(playFrom, playUrl)
+            .withIndex()
+            .sortedByDescending { (idx, line) -> tvBoxPlayLineScore(line.flag, loggedInDrives) * 1000 - idx }
+            .map { it.value }
+        val out = ArrayList<Line>()
+        for (line in parsed) {
+            val episodes = ArrayList<Episode>()
+            for (ep in line.episodes) {
+                val title = ep.name.trim()
+                val rawId = ep.url.trim()
+                if (rawId.isEmpty()) continue
+                if (title.isNotEmpty() && EP_TRAILER_RE.containsMatchIn(title)) continue
+                val number = extractTvBoxEpisodeNumber(title)
+                episodes.add(
+                    Episode(
+                        title = title,
+                        url = rawId,
+                        format = "tvbox",
+                        number = number,
+                        tvBoxSiteKey = siteKey,
+                        tvBoxPlayFlag = line.flag,
+                        tvBoxRawId = rawId,
+                    )
+                )
+            }
+            if (episodes.isEmpty()) continue
+            val numbered = episodes.all { hasEpisodeNumber(it, episodes.size) }
+            if (!numbered) {
+                out.add(Line(line.flag, episodes))
+                continue
+            }
+            val mirrors = ArrayList<LinkedHashMap<Int, Episode>>()
+            val seen = HashSet<String>()
+            for (episode in episodes) {
+                if (!seen.add("${episode.number}:${episode.url}")) continue
+                val mirror = mirrors.firstOrNull { !it.containsKey(episode.number!!) }
+                if (mirror != null) mirror[episode.number!!] = episode else mirrors.add(linkedMapOf(episode.number!! to episode))
+            }
+            out.addAll(mirrors.map { Line(line.flag, it.values.toList()) })
+        }
+        return out
+    }
+
     fun numbering(line: Line): Numbering {
         val numbers = line.episodes.map { it.number }
         val nonNull = numbers.filterNotNull()
@@ -487,6 +641,7 @@ class PlaybackService(
     private val alignment: AlignmentConfig? = null,
     private val catalogueTimeoutMs: Int = 9000,
     private val catalogueClock: () -> Long = System::currentTimeMillis,
+    private val customRoutes: CustomRouteResolver? = null,
     private val onFailureLog: (String, String, Long) -> Unit = { _, _, _ -> },
 ) {
     private data class CachedCandidates(val value: List<Candidate>, val expires: Long)
@@ -533,10 +688,32 @@ class PlaybackService(
     private val probeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val searchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    @Volatile
+    var routeVersion: Long = 0L
+        private set
+
+    fun invalidateCaches() {
+        synchronized(lock) {
+            routeVersion++
+            cache.clear()
+            inflight.clear()
+            resolved.clear()
+            failures.clear()
+            selected.clear()
+            preferred.clear()
+            preferenceRevisions.clear()
+            manualIntents.clear()
+            selectionIntents.clear()
+            winners.clear()
+            episodeCatalogues.clear()
+            behind.clear()
+        }
+    }
+
     fun knownAvailability(itemId: String): Availability? = synchronized(lock) { episodeCatalogues[itemId] }
 
     private fun workKey(item: MediaItem, hints: WorkHints): String = listOf(
-        item.id, item.title, item.year?.toString().orEmpty(), item.type.wire, item.region.orEmpty(),
+        "v$routeVersion", item.id, item.title, item.year?.toString().orEmpty(), item.type.wire, item.region.orEmpty(),
         hints.single?.toString().orEmpty(), hints.totalEpisodes?.toString().orEmpty(),
         *(hints.aliases?.toTypedArray() ?: emptyArray()),
     ).joinToString("|")
@@ -719,15 +896,23 @@ class PlaybackService(
         for (c in candidates) {
             for (line in c.lines) {
                 val other = PlaybackMatchers.numbering(line)
+                val isTvBox = line.episodes.firstOrNull()?.format == "tvbox"
                 val target = when {
                     single -> if (episode == 1) line.episodes.firstOrNull() else null
-                    plan?.numeric == true -> if (other.numeric) other.byNumber[number] else null
+                    plan?.numeric == true -> when {
+                        other.numeric -> other.byNumber[number]
+                        isTvBox && number in 1..line.episodes.size -> line.episodes[number - 1]
+                        else -> null
+                    }
                     line === primary -> wanted
-                    other.numeric || wanted == null -> null
+                    other.numeric -> if (isTvBox) other.byNumber[number] else null
+                    wanted == null -> null
                     else -> {
                         val identity = key ?: primary.positionalKeys[number - 1]
                         val index = line.positionalKeys.indexOf(identity)
-                        line.episodes.getOrNull(index) ?: PlaybackMatchers.sameIssue(wanted, primary, line)
+                        line.episodes.getOrNull(index)
+                            ?: PlaybackMatchers.sameIssue(wanted, primary, line)
+                            ?: if (isTvBox && number in 1..line.episodes.size) line.episodes[number - 1] else null
                     }
                 }
                 if (target != null) out.add(Attempt(c.source, line, target))
@@ -1108,6 +1293,36 @@ class PlaybackService(
         cancellation: MediaRequestCancellation,
     ): Reached = withTimeout(REACH_MS) {
         if (cancellation.cancelled) throw CancellationException("请求已取消")
+        if (episode.tvBoxSiteKey != null && customRoutes != null) {
+            return@withTimeout withTimeout(15_000L) {
+                val cfg = customRoutes.loadActiveConfig() ?: throw IllegalStateException(Copy.Extra.SOURCE_UNAVAILABLE)
+                val site = cfg.sites.firstOrNull { it.key == episode.tvBoxSiteKey }
+                    ?: throw IllegalStateException(Copy.Extra.SOURCE_UNAVAILABLE)
+                val result = withContext(Dispatchers.IO) {
+                    customRoutes.play(site, episode.tvBoxPlayFlag.orEmpty(), episode.tvBoxRawId ?: episode.url)
+                }
+                val resolvedUrl = result.url.trim()
+                if (!resolvedUrl.startsWith("http://", ignoreCase = true) && !resolvedUrl.startsWith("https://", ignoreCase = true)) {
+                    throw IllegalStateException("自定义线路未返回有效播放地址")
+                }
+                val detectedFormat = if (resolvedUrl.contains(".m3u8", ignoreCase = true) || resolvedUrl.contains("/hls/", ignoreCase = true)) {
+                    "hls"
+                } else {
+                    "mp4"
+                }
+                Reached(
+                    Playback(
+                        url = resolvedUrl,
+                        format = detectedFormat,
+                        sourceKey = source.key,
+                        headers = result.headers,
+                    ),
+                    CompletableDeferred(Unit),
+                    shown = null,
+                    received = { 1L },
+                )
+            }
+        }
         if (episode.format == "mp4") {
             val resp = mediaFetcher?.open(episode.url, mapOf("Range" to "bytes=0-16383")) ?: withContext(Dispatchers.IO) {
                 PublicNetwork.openPublic(
@@ -1328,6 +1543,7 @@ class PlaybackService(
     }
 
     private suspend fun candidates(item: MediaItem, hints: WorkHints, complete: Boolean): List<Candidate> {
+        val version = routeVersion
         val key = workKey(item, hints)
         var start = false
         val lookup = synchronized(lock) {
@@ -1338,14 +1554,16 @@ class PlaybackService(
             try {
                 val found = searchCandidates(item, hints) { early -> lookup.first.complete(early) }
                 synchronized(lock) {
-                    if (cache.size >= 128 && key !in cache) cache.remove(cache.keys.first())
-                    cache[key] = CachedCandidates(found, System.currentTimeMillis() + if (found.isEmpty()) 20_000L else 5 * 60_000L)
-                    inflight.remove(key)
+                    if (routeVersion == version) {
+                        if (cache.size >= 128 && key !in cache) cache.remove(cache.keys.first())
+                        cache[key] = CachedCandidates(found, System.currentTimeMillis() + if (found.isEmpty()) 20_000L else 5 * 60_000L)
+                    }
+                    if (inflight[key] === lookup) inflight.remove(key)
                 }
                 lookup.first.complete(found)
                 lookup.complete.complete(found)
             } catch (error: Throwable) {
-                synchronized(lock) { inflight.remove(key) }
+                synchronized(lock) { if (inflight[key] === lookup) inflight.remove(key) }
                 lookup.first.completeExceptionally(error)
                 lookup.complete.completeExceptionally(error)
             }
@@ -1431,6 +1649,225 @@ class PlaybackService(
     }
 
     private suspend fun searchCandidates(
+        item: MediaItem,
+        hints: WorkHints,
+        early: (List<Candidate>) -> Unit,
+    ): List<Candidate> {
+        val resolver = customRoutes
+        if (resolver != null && resolver.hasActiveRoute()) {
+            return searchCustomRouteCandidates(resolver, item, hints, early)
+        }
+        return searchBuiltInCandidates(item, hints, early)
+    }
+
+    private fun isUtilityTvBoxSite(site: TvBoxSite): Boolean {
+        val text = "${site.key} ${site.name} ${site.api}".lowercase(Locale.US)
+        return text.contains("push_agent") ||
+            text.contains("csp_config") ||
+            text.contains("panconfig") ||
+            text.contains("mypan") ||
+            text.contains("panmarket") ||
+            text.contains("douban") ||
+            text.contains("csp_ygp") ||
+            text.contains("alllive") ||
+            text.contains("kugou") ||
+            text.contains("tingshu") ||
+            text.contains("bookai") ||
+            text.contains("配置┃中心") ||
+            text.contains("我的┃网盘") ||
+            text.contains("网盘┃应用") ||
+            text.contains("明星┃mv") ||
+            text.contains("哔哩┃合集") ||
+            text.contains("csp_bili")
+    }
+
+    private fun isCloudDriveTvBoxSite(site: TvBoxSite): Boolean {
+        val text = "${site.key} ${site.name} ${site.api}".lowercase(Locale.US)
+        return text.contains("duopan") ||
+            text.contains("wangpan") ||
+            text.contains("4k") ||
+            text.contains("玩偶") ||
+            text.contains("蜡笔") ||
+            text.contains("木偶") ||
+            text.contains("花卷") ||
+            text.contains("观影") ||
+            text.contains("七味") ||
+            text.contains("盘库") ||
+            text.contains("虎斑") ||
+            text.contains("多多") ||
+            text.contains("立播") ||
+            text.contains("原盘") ||
+            text.contains("蜗牛") ||
+            text.contains("盘迷") ||
+            text.contains("优汐") ||
+            text.contains("夸克") ||
+            text.contains("阿里") ||
+            text.contains("网盘") ||
+            PlaybackMatchers.classifyCloudDrive(text) != null
+    }
+
+    private fun selectTvBoxSites(all: List<TvBoxSite>, loggedInDrives: Set<CloudDriveProvider>): List<TvBoxSite> {
+        val eligible = all.filter { it.searchable && it.type in setOf(0, 1, 3, 4) && !isUtilityTvBoxSite(it) }
+            .ifEmpty { all.filter { it.searchable && it.type in setOf(0, 1, 3, 4) && !it.key.equals("push_agent", ignoreCase = true) } }
+        if (eligible.isEmpty()) return emptyList()
+
+        val cloudMatched = ArrayList<TvBoxSite>()
+        val directSites = ArrayList<TvBoxSite>()
+        val cloudUnmatched = ArrayList<TvBoxSite>()
+        for (site in eligible) {
+            val exclusiveDrive = PlaybackMatchers.classifyCloudDrive("${site.key} ${site.name}")
+            when {
+                exclusiveDrive != null && exclusiveDrive !in loggedInDrives -> cloudUnmatched.add(site)
+                isCloudDriveTvBoxSite(site) -> if (loggedInDrives.isNotEmpty()) cloudMatched.add(site) else cloudUnmatched.add(site)
+                else -> directSites.add(site)
+            }
+        }
+        val selected = ArrayList<TvBoxSite>(16)
+        if (loggedInDrives.isNotEmpty()) {
+            // Prioritize logged-in cloud drive sites (4K Quark/UC/Ali) + balanced fast direct-play sites.
+            selected.addAll(cloudMatched.take(8))
+            selected.addAll(directSites.take(16 - selected.size))
+            if (selected.size < 16) selected.addAll(cloudMatched.drop(8).take(16 - selected.size))
+            if (selected.size < 16) selected.addAll(cloudUnmatched.take(16 - selected.size))
+        } else {
+            selected.addAll(directSites.take(12))
+            if (selected.size < 16) selected.addAll(cloudUnmatched.take(16 - selected.size))
+        }
+        return selected
+    }
+
+    private suspend fun searchCustomRouteCandidates(
+        resolver: CustomRouteResolver,
+        item: MediaItem,
+        hints: WorkHints,
+        early: (List<Candidate>) -> Unit,
+    ): List<Candidate> = coroutineScope {
+        val cfg = resolver.loadActiveConfig() ?: throw IllegalStateException(Copy.Extra.UNAVAILABLE)
+        val loggedInDrives = resolver.configuredCloudProviders()
+        val sites = selectTvBoxSites(cfg.sites, loggedInDrives)
+        if (sites.isEmpty()) throw IllegalStateException(Copy.Extra.SOURCE_UNAVAILABLE)
+
+        val terms = PlaybackMatchers.workTerms(item.title, hints.aliases ?: emptyList())
+        val headReady = CompletableDeferred<List<Candidate>?>()
+        val headLock = Any()
+        val got = ArrayList<Candidate>()
+        var graceJob: kotlinx.coroutines.Job? = null
+        var remaining = sites.size
+        var successes = 0
+
+        fun toRawVod(vod: TvBoxVod): RawVod = RawVod(
+            vodId = vod.id,
+            vodName = vod.name,
+            vodYear = vod.year.ifBlank { null },
+            typeName = vod.typeName.ifBlank { null },
+            vodPlayFrom = vod.playFrom.ifBlank { null },
+            vodPlayUrl = vod.playUrl.ifBlank { null },
+            vodArea = vod.area.ifBlank { null },
+        )
+
+        suspend fun querySite(site: TvBoxSite, priority: Int): List<Candidate> {
+            val asked = catalogueClock()
+            val sourceKey = "tvbox:${site.key}"
+            return try {
+                val found = ArrayList<Candidate>()
+                val seen = HashSet<String>()
+                withTimeout(catalogueTimeoutMs.toLong()) {
+                    searchLoop@ for (term in terms) {
+                        val list = resolver.search(site, term, quick = true)
+                        synchronized(lock) { successes++ }
+                        val matching = list.asSequence()
+                            .filter { PlaybackMatchers.matchTvBoxTitleLoose(item, toRawVod(it), hints) != null }
+                            .take(3)
+                            .toList()
+                        for (vod in matching) {
+                            if (vod.id.isBlank() || !seen.add(vod.id)) continue
+                            val fullVod = if (vod.playUrl.isNotBlank()) vod else (resolver.detail(site, vod.id) ?: continue)
+                            val raw = toRawVod(fullVod)
+                            val match = PlaybackMatchers.matchTvBoxTitleLoose(item, raw, hints) ?: continue
+                            val range = match.range
+                            val parsedLines = if (site.type == 0 || site.type == 1) {
+                                PlaybackMatchers.parseLines(fullVod.playFrom, fullVod.playUrl)
+                                    .ifEmpty { PlaybackMatchers.parseTvBoxLines(site.key, fullVod.playFrom, fullVod.playUrl, loggedInDrives) }
+                            } else {
+                                PlaybackMatchers.parseTvBoxLines(site.key, fullVod.playFrom, fullVod.playUrl, loggedInDrives)
+                            }
+                            val lines = parsedLines.mapNotNull { l -> if (range != null) PlaybackMatchers.runOf(l, range) else l }
+                            if (lines.isNotEmpty()) {
+                                val bestLineScore = lines.maxOf { PlaybackMatchers.tvBoxPlayLineScore(it.name, loggedInDrives) }
+                                val syntheticSource = PlaySource(
+                                    key = sourceKey,
+                                    name = site.name.ifBlank { site.key },
+                                    api = site.api,
+                                    enabled = true,
+                                    priority = bestLineScore * 1000 + priority,
+                                    adPaths = emptyList(),
+                                    fingerprints = emptyList(),
+                                )
+                                found.add(
+                                    Candidate(
+                                        source = syntheticSource,
+                                        vodId = fullVod.id,
+                                        lines = lines,
+                                        dubbed = PlaybackMatchers.titleKey(fullVod.name).dubbed,
+                                        weak = match.weak,
+                                        run = range?.let { it.last - it.first + 1 },
+                                    )
+                                )
+                            }
+                        }
+                        if (found.isNotEmpty()) break@searchLoop
+                    }
+                }
+                found
+            } catch (t: Throwable) {
+                if (t is CancellationException && t !is TimeoutCancellationException) throw t
+                onFailureLog(sourceKey, "tvbox-search: ${t.message}", catalogueClock() - asked)
+                throw t
+            }
+        }
+
+        val jobs = sites.mapIndexed { index, site ->
+            async(Dispatchers.IO) {
+                val res = runCatching { querySite(site, 100 - index) }
+                currentCoroutineContext().ensureActive()
+                var completeWith: List<Candidate>? = null
+                synchronized(headLock) {
+                    remaining--
+                    val value = res.getOrNull()
+                    if (value != null && value.isNotEmpty()) {
+                        got.addAll(value)
+                        if (graceJob == null && !headReady.isCompleted) {
+                            graceJob = launch {
+                                delay(searchGraceMs)
+                                val snap = synchronized(headLock) { got.toList() }
+                                headReady.complete(snap)
+                            }
+                        }
+                    }
+                    if (remaining == 0 && !headReady.isCompleted) {
+                        completeWith = got.takeIf { it.isNotEmpty() }?.toList()
+                        if (completeWith == null) headReady.complete(null)
+                    }
+                }
+                completeWith?.let {
+                    graceJob?.cancel()
+                    headReady.complete(it)
+                }
+                res
+            }
+        }
+
+        val head = headReady.await()
+        if (head != null) early(PlaybackMatchers.rank(head))
+        val results = jobs.map { it.await() }
+        val found = results.flatMap { it.getOrElse { emptyList() } }
+        if (found.isEmpty() && synchronized(lock) { successes == 0 }) {
+            throw IllegalStateException(Copy.Extra.UNAVAILABLE)
+        }
+        PlaybackMatchers.rank(found)
+    }
+
+    private suspend fun searchBuiltInCandidates(
         item: MediaItem,
         hints: WorkHints,
         early: (List<Candidate>) -> Unit,

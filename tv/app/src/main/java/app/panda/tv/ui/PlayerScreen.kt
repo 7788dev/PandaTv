@@ -24,11 +24,13 @@ import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.recyclerview.widget.RecyclerView
 import app.panda.tv.model.Constants
@@ -964,13 +966,26 @@ class PlayerScreen(
         val startSec = targetResume ?: Rules.resumePosition(h, targetEpisode, item.episodeKey(targetEpisode)).takeIf { it > 0.0 }
             ?: Rules.startPosition(pb, nav.app.userStore.get().settings)
 
-        val dsFactory = PandaMediaDataSource.Factory(nav.app.warmCache, nav.app.sourceRules)
         val mediaId = "$itemId:$targetEpisode:$generation"
         val m3Item = Media3Item.Builder().setUri(pb.url).setMediaId(mediaId).build()
-        val source = if (pb.format == "hls") {
-            HlsMediaSource.Factory(dsFactory).createMediaSource(m3Item)
+        val source = if (pb.headers.isNotEmpty() || pb.sourceKey?.startsWith("tvbox:") == true) {
+            val ua = pb.headers.entries.firstOrNull { it.key.equals("user-agent", ignoreCase = true) }?.value
+                ?: "Mozilla/5.0 (Linux; Android 11) PandaTV/1.0"
+            val extraHeaders = pb.headers.filterKeys { !it.equals("user-agent", ignoreCase = true) }
+            val httpFactory = DefaultHttpDataSource.Factory()
+                .setAllowCrossProtocolRedirects(true)
+                .setConnectTimeoutMs(15_000)
+                .setReadTimeoutMs(25_000)
+                .setUserAgent(ua)
+                .setDefaultRequestProperties(extraHeaders)
+            DefaultMediaSourceFactory(httpFactory).createMediaSource(m3Item)
         } else {
-            ProgressiveMediaSource.Factory(dsFactory).createMediaSource(m3Item)
+            val dsFactory = PandaMediaDataSource.Factory(nav.app.warmCache, nav.app.sourceRules)
+            if (pb.format == "hls") {
+                HlsMediaSource.Factory(dsFactory).createMediaSource(m3Item)
+            } else {
+                ProgressiveMediaSource.Factory(dsFactory).createMediaSource(m3Item)
+            }
         }
         playingEpisode = targetEpisode
         activeMediaId = mediaId

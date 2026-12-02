@@ -1,6 +1,7 @@
 package app.panda.tv
 
 import android.app.Application
+import android.system.Os
 import android.util.Log
 import app.panda.tv.data.DoubanDataSource
 import app.panda.tv.data.TitleSearchIndex
@@ -50,6 +51,8 @@ class PandaTvApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // Prevent Go c-shared spider proxy libs (soproxy/libwexproxy) from crashing Android ART threads with SIGURG / sigaltstack fatal errors.
+        runCatching { Os.setenv("GODEBUG", "asyncpreemptoff=1", false) }
         TlsCompat.installAsync(this)
 
         val metaDir = File(filesDir, "cache").apply { mkdirs() }
@@ -83,11 +86,18 @@ class PandaTvApp : Application() {
                 onWriteFailure = { message -> Log.w("PandaTV", "[health] $message") },
             )
         }
-        playback = PlaybackService(sourceRules, warmCache, health = sourceHealth, alignment = ruleCalibration?.alignment) { src, reason, ms ->
+        tvBox = TvBoxManager(this, filesDir)
+        playback = PlaybackService(
+            sourceRules,
+            warmCache,
+            health = sourceHealth,
+            alignment = ruleCalibration?.alignment,
+            customRoutes = tvBox,
+        ) { src, reason, ms ->
             Log.i("PandaTV", "[source] $src (${ms}ms): $reason")
         }
+        tvBox.onActiveRouteChanged = { playback.invalidateCaches() }
         images = ImageLoader(this)
-        tvBox = TvBoxManager(this, filesDir)
     }
 
     fun flushAll() {

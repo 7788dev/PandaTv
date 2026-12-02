@@ -30,7 +30,12 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-class SearchScreen(ctx: Context, nav: Navigator, saved: android.os.Bundle? = null) : Screen(ctx, nav) {
+class SearchScreen(
+    ctx: Context,
+    nav: Navigator,
+    saved: android.os.Bundle? = null,
+    initialQuery: String? = null,
+) : Screen(ctx, nav) {
     override val chromeFocusKey = "search"
 
     private val m = Theme.metrics(ctx)
@@ -136,12 +141,16 @@ class SearchScreen(ctx: Context, nav: Navigator, saved: android.os.Bundle? = nul
         root.addView(bodyBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         showDiscovery()
         loadHot()
-        val query = saved?.getString("query").orEmpty()
+        val query = initialQuery?.trim()?.takeIf { it.isNotEmpty() } ?: saved?.getString("query").orEmpty()
         if (query.isNotEmpty()) {
             input.setText(query)
             input.setSelection(query.length)
-            if (saved?.getBoolean("results") == true) submit(query, remember = false,
-                filter = MediaType.fromWire(saved.getString("type")), position = saved.getInt("position", 0))
+            if (!initialQuery.isNullOrBlank()) {
+                submit(query, remember = true)
+            } else if (saved?.getBoolean("results") == true) {
+                submit(query, remember = false,
+                    filter = MediaType.fromWire(saved.getString("type")), position = saved.getInt("position", 0))
+            }
         }
         input.post {
             input.requestFocus()

@@ -10,7 +10,7 @@ data class TvBoxStoreState(
     val activeRouteId: String? = null,
     val activeSiteKey: String? = null,
 ) {
-    fun activeRoute(): TvBoxRouteEntry? = routes.firstOrNull { it.id == activeRouteId } ?: routes.firstOrNull()
+    fun activeRoute(): TvBoxRouteEntry? = activeRouteId?.let { id -> routes.firstOrNull { it.id == id } }
 }
 
 /**
@@ -61,7 +61,7 @@ class TvBoxStore(private val file: File) {
                 updatedAt = now,
             )
             val updatedList = (listOf(savedEntry) + state.routes.filter { it.id != savedEntry.id }).take(MAX_ROUTES)
-            val nextActiveId = if (activate || state.activeRouteId == null) savedEntry.id else state.activeRouteId
+            val nextActiveId = if (activate) savedEntry.id else state.activeRouteId
             state = state.copy(
                 routes = updatedList,
                 activeRouteId = nextActiveId,
@@ -86,6 +86,19 @@ class TvBoxStore(private val file: File) {
             }
             if (updatedRoutes.none { it.id == routeId }) return state
             state = state.copy(routes = updatedRoutes, activeRouteId = routeId, activeSiteKey = null)
+            persistLocked(state)
+            snapshot = state
+            targets = listeners.toList()
+        }
+        for (l in targets) l(snapshot)
+        return snapshot
+    }
+
+    fun useBuiltIn(): TvBoxStoreState {
+        val snapshot: TvBoxStoreState
+        val targets: List<(TvBoxStoreState) -> Unit>
+        synchronized(lock) {
+            state = state.copy(activeRouteId = null, activeSiteKey = null)
             persistLocked(state)
             snapshot = state
             targets = listeners.toList()
@@ -132,7 +145,6 @@ class TvBoxStore(private val file: File) {
             val root = Json.parseObject(file.readText(Charsets.UTF_8))
             val routes = Json.list(root["routes"]).mapNotNull { parseRoute(it) }
             val activeRouteId = Json.text(root["activeRouteId"])?.takeIf { id -> routes.any { it.id == id } }
-                ?: routes.firstOrNull()?.id
             val activeSiteKey = Json.text(root["activeSiteKey"])
             TvBoxStoreState(routes, activeRouteId, activeSiteKey)
         } catch (_: Exception) {

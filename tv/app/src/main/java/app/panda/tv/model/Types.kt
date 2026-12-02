@@ -144,6 +144,7 @@ data class Playback(
     val manifestFingerprint: String? = null,
     val healthHint: HealthHint? = null,
     val candidateId: String? = null,
+    val headers: Map<String, String> = emptyMap(),
 )
 
 data class HistoryEntry(

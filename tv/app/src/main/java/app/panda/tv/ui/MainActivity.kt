@@ -18,10 +18,7 @@ import app.panda.tv.model.MediaType
 import app.panda.tv.model.Rules
 import app.panda.tv.model.StateAction
 import app.panda.tv.model.UserState
-import app.panda.tv.tvbox.TvBoxPlayLine
 import app.panda.tv.tvbox.TvBoxRemoteEvent
-import app.panda.tv.tvbox.TvBoxSite
-import app.panda.tv.tvbox.TvBoxVod
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -106,18 +103,15 @@ class MainActivity : Activity(), Navigator {
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 when (event) {
-                    is TvBoxRemoteEvent.RoutePushed -> toast("已收到推送线路：${event.route.name}")
-                    is TvBoxRemoteEvent.RouteActivated -> toast("已切换 TVBox 线路")
-                    is TvBoxRemoteEvent.RouteDeleted -> toast("已删除 TVBox 线路")
+                    is TvBoxRemoteEvent.RoutePushed -> toast("已启用自定义线路：${event.route.name}")
+                    is TvBoxRemoteEvent.RouteActivated -> toast("已切换自定义播放线路")
+                    is TvBoxRemoteEvent.BuiltInActivated -> toast("已切回内置默认播放线路")
+                    is TvBoxRemoteEvent.RouteDeleted -> toast("已删除自定义线路")
                     is TvBoxRemoteEvent.CloudUpdated -> toast("${event.account.provider.displayName}凭证已同步")
                     is TvBoxRemoteEvent.CloudRemoved -> toast("已退出 ${event.provider.displayName}")
                     is TvBoxRemoteEvent.SearchPushed -> {
                         toast("收到搜索推送：${event.query}")
-                        if (app.tvBox.routeStore.get().activeRoute() != null) {
-                            openTvBoxBrowser(event.query)
-                        } else {
-                            openSearch()
-                        }
+                        openSearch(event.query)
                     }
                 }
             }
@@ -156,7 +150,6 @@ class MainActivity : Activity(), Navigator {
                 key == "search" -> pushScreen(SearchScreen(this, this, route))
                 key == "settings" -> openSettings()
                 key == "tvbox" -> openTvBoxConfig()
-                key == "tvbox-browser" -> openTvBoxBrowser()
                 key == "cloud" -> openCloudDrives()
                 key == "player" -> {
                     openPlayer(route.getString("id") ?: break, route.getInt("episode", 1), route.getString("episodeKey"), route)
@@ -422,10 +415,10 @@ class MainActivity : Activity(), Navigator {
         replaceRoot("me") { MeScreen(this, this) }
     }
 
-    override fun openSearch() {
+    override fun openSearch(initialQuery: String?) {
         if (app.userStore.recovery().needed) { openRecovery(); return }
-        if (stack.lastOrNull() is SearchScreen) return
-        pushScreen(SearchScreen(this, this))
+        if (initialQuery.isNullOrBlank() && stack.lastOrNull() is SearchScreen) return
+        pushScreen(SearchScreen(this, this, initialQuery = initialQuery))
     }
 
     override fun openSettings() {
@@ -440,20 +433,10 @@ class MainActivity : Activity(), Navigator {
         pushScreen(TvBoxConfigScreen(this, this))
     }
 
-    override fun openTvBoxBrowser(initialQuery: String?) {
-        if (app.userStore.recovery().needed) { openRecovery(); return }
-        pushScreen(TvBoxBrowserScreen(this, this, initialQuery))
-    }
-
     override fun openCloudDrives() {
         if (app.userStore.recovery().needed) { openRecovery(); return }
         if (stack.lastOrNull() is CloudDriveScreen) return
         pushScreen(CloudDriveScreen(this, this))
-    }
-
-    override fun openTvBoxPlayer(site: TvBoxSite, vod: TvBoxVod, lines: List<TvBoxPlayLine>, lineIndex: Int, episodeIndex: Int) {
-        if (app.userStore.recovery().needed) { openRecovery(); return }
-        pushScreen(TvBoxPlayerScreen(this, this, site, vod, lines, lineIndex, episodeIndex))
     }
 
     override fun openDetail(id: String) {

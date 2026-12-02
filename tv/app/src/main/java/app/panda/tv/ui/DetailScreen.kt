@@ -61,6 +61,7 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
     }
     private var detailItem: MediaItem? = null
     private var availability: Availability? = null
+    private var loadedRouteVersion: Long = -1L
     private var relatedItems: List<MediaItem> = emptyList()
     private var loadJob: Job? = null
     private var availabilityJob: Job? = null
@@ -81,7 +82,13 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
     }
 
     override fun onShown() {
-        detailItem?.let { refreshStateViews(it) }
+        detailItem?.let { item ->
+            refreshStateViews(item)
+            if (loadedRouteVersion != nav.app.playback.routeVersion) {
+                availability = null
+                loadAvailability(item)
+            }
+        }
     }
 
     override fun onDestroy() {
@@ -155,6 +162,7 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
 
     private fun loadAvailability(item: MediaItem) {
         availabilityJob?.cancel()
+        loadedRouteVersion = nav.app.playback.routeVersion
         if (item.type == MediaType.MOVIE) {
             episodeSection?.apply {
                 removeAllViews()

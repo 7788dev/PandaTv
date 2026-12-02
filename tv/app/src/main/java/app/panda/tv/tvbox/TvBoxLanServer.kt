@@ -26,6 +26,7 @@ class TvBoxLanServer(
     private val cloudStore: CloudDriveStore,
     private val onPushRoute: (name: String, url: String, rawJson: String?) -> TvBoxRouteEntry,
     private val onActivateRoute: (routeId: String, subRouteUrl: String?) -> Unit = { _, _ -> },
+    private val onUseBuiltIn: () -> Unit = {},
     private val onDeleteRoute: (routeId: String) -> Unit = {},
     private val onCloudSaved: (provider: CloudDriveProvider, credential: String, userName: String) -> Unit = { _, _, _ -> },
     private val onCloudDeleted: (provider: CloudDriveProvider) -> Unit = {},
@@ -188,6 +189,10 @@ class TvBoxLanServer(
                 onActivateRoute(id, subUrl)
                 writeJson(out, 200, linkedMapOf("ok" to true))
             }
+            req.path == "/api/route/builtin" && req.method == "POST" -> {
+                onUseBuiltIn()
+                writeJson(out, 200, linkedMapOf("ok" to true))
+            }
             req.path == "/api/route/delete" && req.method == "POST" -> {
                 val body = Json.parseObject(req.body.toString(Charsets.UTF_8))
                 val id = Json.text(body["id"]).orEmpty().trim()
@@ -225,6 +230,9 @@ class TvBoxLanServer(
             req.path == "/proxy" -> {
                 val params = LinkedHashMap<String, String>(req.query)
                 for ((k, v) in req.headers) params[k] = v
+                req.headers["range"]?.let { params["Range"] = it }
+                req.headers["user-agent"]?.let { params["User-Agent"] = it }
+                req.headers["referer"]?.let { params["Referer"] = it }
                 if (req.body.isNotEmpty()) params["postData"] = req.body.toString(Charsets.UTF_8)
                 val result = onProxyRequest(params)
                 if (result == null || result.size < 3) {
@@ -241,11 +249,16 @@ class TvBoxLanServer(
                         if (k != null && v != null) extraHeaders[k.toString()] = v.toString()
                     }
                 }
-                when (payload) {
-                    is InputStream -> streamResponse(out, code, mime, payload, extraHeaders)
-                    is ByteArray -> writeResponse(out, code, mime, payload, extraHeaders)
-                    is String -> writeResponse(out, code, mime, payload.toByteArray(Charsets.UTF_8), extraHeaders)
-                    else -> writeResponse(out, code, mime, ByteArray(0), extraHeaders)
+                if (req.method == "HEAD") {
+                    if (payload is InputStream) runCatching { payload.close() }
+                    writeResponse(out, code, mime, ByteArray(0), extraHeaders)
+                } else {
+                    when (payload) {
+                        is InputStream -> streamResponse(out, code, mime, payload, extraHeaders)
+                        is ByteArray -> writeResponse(out, code, mime, payload, extraHeaders)
+                        is String -> writeResponse(out, code, mime, payload.toByteArray(Charsets.UTF_8), extraHeaders)
+                        else -> writeResponse(out, code, mime, ByteArray(0), extraHeaders)
+                    }
                 }
             }
             else -> writeResponse(out, 404, "text/plain; charset=utf-8", "Not Found".toByteArray(), corsHeaders())
@@ -299,13 +312,17 @@ class TvBoxLanServer(
             }
             sb.append("\r\n")
             out.write(sb.toString().toByteArray(Charsets.US_ASCII))
-            val buf = ByteArray(16 * 1024)
-            while (true) {
-                val n = input.read(buf)
-                if (n < 0) break
-                if (n > 0) out.write(buf, 0, n)
+            val buf = ByteArray(32 * 1024)
+            try {
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    if (n > 0) out.write(buf, 0, n)
+                }
+                out.flush()
+            } catch (_: Exception) {
+                // Client closed range stream early (normal during ExoPlayer seek/probe).
             }
-            out.flush()
         }
     }
 
@@ -526,8 +543,11 @@ async function loadStatus(){
 }
 function renderRoutes(){
   const box = document.getElementById('routeList');
-  if(!statusData || !statusData.routes.length){ box.innerHTML='<div class="item-meta">暂无自定义线路</div>'; return; }
-  box.innerHTML = statusData.routes.map(r=>{
+  if(!statusData){ box.innerHTML='<div class="item-meta">加载中…</div>'; return; }
+  const isBuiltIn = !statusData.activeRouteId;
+  const builtInRow = '<div class="item"><div><div class="item-title">内置默认线路'+(isBuiltIn?'<span class="badge">当前使用</span>':'')+'</div><div class="item-meta">默认播放片源，未启用自定义线路时自动使用</div></div>'
+    + '<div style="display:flex;gap:6px">'+(isBuiltIn?'':'<button class="btn btn-ghost" onclick="useBuiltIn()">切回内置</button>')+'</div></div>';
+  const customRows = (statusData.routes||[]).map(r=>{
     const active = r.id === statusData.activeRouteId;
     const sub = r.isMultiRepo ? ('多仓 · ' + (r.subRoutes||[]).length + ' 条线路') : ('站点数 ' + (r.siteCount||0));
     return '<div class="item"><div><div class="item-title">'+esc(r.name)+(active?'<span class="badge">当前使用</span>':'')+'</div><div class="item-meta">'+esc(r.url||'本地 JSON')+' · '+sub+'</div></div>'
@@ -535,6 +555,7 @@ function renderRoutes(){
       + (active?'':'<button class="btn btn-ghost" onclick="activateRoute(\''+esc(r.id)+'\')">启用</button>')
       + '<button class="btn btn-danger" onclick="deleteRoute(\''+esc(r.id)+'\')">删除</button></div></div>';
   }).join('');
+  box.innerHTML = builtInRow + customRows;
 }
 function renderClouds(){
   const sel = document.getElementById('cloudProvider');
@@ -560,6 +581,10 @@ async function pushRoute(){
 async function activateRoute(id){
   await fetch('/api/route/activate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})});
   toast('已切换线路'); loadStatus();
+}
+async function useBuiltIn(){
+  await fetch('/api/route/builtin',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+  toast('已切回内置默认线路'); loadStatus();
 }
 async function deleteRoute(id){
   await fetch('/api/route/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})});

@@ -12,6 +12,7 @@ import java.io.File
 class CloudDriveStore(
     private val file: File,
     private val spiderSyncDirs: List<File> = emptyList(),
+    private val onSpiderSync: ((Map<CloudDriveProvider, CloudDriveAccount>) -> Unit)? = null,
 ) {
     private val lock = Any()
     private val listeners = ArrayList<(Map<CloudDriveProvider, CloudDriveAccount>) -> Unit>()
@@ -139,5 +140,6 @@ class CloudDriveStore(
                 // Best-effort mirror; primary store in `file` remains authoritative.
             }
         }
+        runCatching { onSpiderSync?.invoke(LinkedHashMap(accounts)) }
     }
 }

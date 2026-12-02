@@ -19,10 +19,12 @@
 -keep class okhttp3.** { *; }
 -keep class okio.** { *; }
 -keep class com.google.gson.** { *; }
+-keep class org.jsoup.** { *; }
 -keep class com.google.zxing.** { *; }
 -keep class org.slf4j.** { *; }
 -dontwarn okhttp3.**
 -dontwarn okio.**
+-dontwarn org.jsoup.**
 -dontwarn org.slf4j.**
 -dontwarn org.conscrypt.**
 -dontwarn org.bouncycastle.**

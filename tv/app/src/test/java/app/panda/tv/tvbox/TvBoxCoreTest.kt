@@ -1,5 +1,14 @@
 package app.panda.tv.tvbox
 
+import app.panda.tv.model.MediaItem
+import app.panda.tv.model.MediaType
+import app.panda.tv.playback.CatalogueFetcher
+import app.panda.tv.playback.PlaySource
+import app.panda.tv.playback.PlaybackMatchers
+import app.panda.tv.playback.PlaybackService
+import app.panda.tv.playback.SourceRules
+import app.panda.tv.playback.WarmMediaCache
+import kotlinx.coroutines.runBlocking
 import okio.ByteString.Companion.encodeUtf8
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -154,21 +163,36 @@ class TvBoxCoreTest {
         reloaded.deleteRoute(r2.id)
         assertEquals(r1.id, reloaded.get().activeRouteId)
 
+        reloaded.useBuiltIn()
+        assertNull(reloaded.get().activeRouteId)
+        assertNull(reloaded.get().activeRoute())
+        val afterBuiltIn = TvBoxStore(routeFile)
+        assertNull(afterBuiltIn.get().activeRouteId)
+        assertNull(afterBuiltIn.get().activeRoute())
+        assertEquals(1, afterBuiltIn.get().routes.size)
+
         val syncDir = tempFolder.newFolder("spider-sync")
         val cloudFile = File(tempFolder.root, "cloud-drives.json")
-        val cloudStore = CloudDriveStore(cloudFile, listOf(syncDir))
+        val syncedSnapshots = ArrayList<Set<CloudDriveProvider>>()
+        val cloudStore = CloudDriveStore(cloudFile, listOf(syncDir)) { syncedSnapshots.add(it.keys.toSet()) }
         cloudStore.save(CloudDriveProvider.QUARK, "__pus=abc123; __puus=xyz789", "测试用户")
         cloudStore.save(CloudDriveProvider.ALIPAN, "refresh-token-1234567890", "阿里用户")
 
         assertEquals("__pus=abc123; __puus=xyz789", File(syncDir, "TV/quark_cookie.txt").readText())
+        assertEquals("__pus=abc123; __puus=xyz789", File(syncDir, ".quark").readText())
+        assertEquals("__pus=abc123; __puus=xyz789", File(syncDir, "TV/.quark").readText())
         assertEquals("refresh-token-1234567890", File(syncDir, "TV/token.txt").readText())
+        assertEquals("refresh-token-1234567890", File(syncDir, ".aliyun").readText())
         assertTrue(File(syncDir, "TV/cloud_drives.json").readText().contains("refresh-token-1234567890"))
+        assertTrue(syncedSnapshots.last().containsAll(setOf(CloudDriveProvider.QUARK, CloudDriveProvider.ALIPAN)))
 
         val reloadedCloud = CloudDriveStore(cloudFile, listOf(syncDir))
         assertEquals("测试用户", reloadedCloud.get(CloudDriveProvider.QUARK)?.userName)
         reloadedCloud.remove(CloudDriveProvider.QUARK)
         assertNull(reloadedCloud.get(CloudDriveProvider.QUARK))
         assertFalse(File(syncDir, "TV/quark_cookie.txt").exists())
+        assertFalse(File(syncDir, ".quark").exists())
+        assertFalse(File(syncDir, "TV/.quark").exists())
     }
 
     @Test
@@ -202,6 +226,7 @@ class TvBoxCoreTest {
             onPushRoute = { name, url, rawJson ->
                 routeStore.upsertRoute(name = name, url = url, rawJson = rawJson, siteCount = 40)
             },
+            onUseBuiltIn = { routeStore.useBuiltIn() },
             onCloudSaved = { provider, cred, user -> cloudStore.save(provider, cred, user) },
             onCloudDeleted = { provider -> cloudStore.remove(provider) },
             onProxyRequest = { params ->
@@ -236,13 +261,167 @@ class TvBoxCoreTest {
             assertTrue(status.contains("facat.json"))
             assertFalse(status.contains("__pus=hello_world_123"))
 
-            // 5. Local CatVod spider /proxy bridge
+            // 5. Switch back to built-in default route
+            val builtInRes = httpPost("http://127.0.0.1:$port/api/route/builtin", "{}")
+            assertTrue(builtInRes.contains("\"ok\":true"))
+            assertNull(routeStore.get().activeRoute())
+
+            // 6. Local CatVod spider /proxy bridge
             val proxyOut = httpGet("http://127.0.0.1:$port/proxy?do=ping")
             assertEquals("pong", proxyOut)
             assertNotNull(server.pushUrl("cloud=quark"))
         } finally {
             server.stop()
         }
+    }
+
+    @Test
+    fun `PlaybackService defaults to built-in routes and replaces them when a custom TVBox route is active`() = runBlocking {
+        val rules = SourceRules(
+            version = 7,
+            verifiedAt = "2026-12-02",
+            maxDropRatio = 0.15,
+            foreignBlockMaxSeconds = 60.0,
+            sources = listOf(
+                PlaySource(
+                    key = "builtin1",
+                    name = "内置一线",
+                    api = "https://builtin.example.org/api",
+                    enabled = true,
+                    priority = 90,
+                    adPaths = emptyList(),
+                    fingerprints = emptyList(),
+                )
+            ),
+        )
+        val item = MediaItem(id = "db-999", title = "魔卡少女樱", type = MediaType.ANIME, year = 1998, genres = listOf("动画"), poster = "")
+        var builtInCalls = 0
+        var customActive = false
+        val site = TvBoxSite(key = "custom_pan", name = "自定义网盘站", type = 3, api = "csp_Custom", searchable = true)
+        val resolver = object : CustomRouteResolver {
+            override fun hasActiveRoute(): Boolean = customActive
+            override suspend fun loadActiveConfig(): TvBoxConfig = TvBoxConfig(sourceUrl = "https://custom.example/tvbox.json", sites = listOf(site))
+            override fun search(site: TvBoxSite, keyword: String, quick: Boolean): List<TvBoxVod> = listOf(
+                TvBoxVod(id = "v100", name = "魔卡少女樱", siteKey = site.key)
+            )
+            override fun detail(site: TvBoxSite, vodId: String): TvBoxVod = TvBoxVod(
+                id = "v100",
+                name = "魔卡少女樱",
+                year = "1998",
+                typeName = "动漫",
+                playFrom = "夸克4K",
+                playUrl = "第1集${'$'}quark://ep1#第2集${'$'}quark://ep2#第3集${'$'}quark://ep3",
+                siteKey = site.key,
+            )
+            override fun play(site: TvBoxSite, flag: String, id: String): TvBoxPlayResult = TvBoxPlayResult(
+                url = "https://cdn.custom.example/sakura-1.m3u8",
+                headers = mapOf("Referer" to "https://custom.example/", "User-Agent" to "CustomTV/1.0"),
+            )
+        }
+        val builtInFetcher = CatalogueFetcher { _, _ ->
+            builtInCalls++
+            """{"list":[{"vod_id":"b1","vod_name":"魔卡少女樱","vod_year":"1998","type_name":"动漫","vod_play_from":"m3u8","vod_play_url":"第1集${'$'}https://builtin.example.org/1.m3u8#第2集${'$'}https://builtin.example.org/2.m3u8"}]}"""
+        }
+        val playback = PlaybackService(
+            rules = rules,
+            warmCache = WarmMediaCache(rules),
+            catalogueFetcher = builtInFetcher,
+            searchGraceMs = 20L,
+            customRoutes = resolver,
+        )
+
+        // 1. Default (no active custom route): uses built-in source
+        val builtInAvail = playback.availability(item)
+        assertEquals(2, builtInAvail.episodes)
+        assertEquals(listOf("builtin1"), playback.sources(item, 1).list.map { it.key })
+        assertTrue(builtInCalls > 0)
+
+        // 2. Enable custom TVBox route + invalidate caches: replaces built-in sources seamlessly
+        val beforeCalls = builtInCalls
+        customActive = true
+        playback.invalidateCaches()
+        val customAvail = playback.availability(item)
+        assertEquals(3, customAvail.episodes)
+        assertEquals(listOf("tvbox:custom_pan"), playback.sources(item, 1).list.map { it.key })
+        assertEquals(beforeCalls, builtInCalls) // built-in catalogue was NOT queried
+
+        val resolved = playback.resolve(item, 1)
+        assertEquals("https://cdn.custom.example/sakura-1.m3u8", resolved.url)
+        assertEquals("hls", resolved.format)
+        assertEquals("tvbox:custom_pan", resolved.sourceKey)
+        assertEquals("https://custom.example/", resolved.headers["Referer"])
+
+        // 3. Switch back to built-in + invalidate caches: seamlessly falls back to built-in
+        customActive = false
+        playback.invalidateCaches()
+        assertEquals(2, playback.availability(item).episodes)
+        assertEquals(listOf("builtin1"), playback.sources(item, 1).list.map { it.key })
+    }
+
+    @Test
+    fun `extracts episode numbers from cloud drive filenames and prioritizes logged-in Quark lines`() = runBlocking {
+        assertEquals(1, PlaybackMatchers.extractTvBoxEpisodeNumber("庆余年.Qing.Yu.Nian.2019.S01E01.4K.2160P.WEB-DL.H265.AAC-DHTCLUB.mp4[1.45GB]"))
+        assertEquals(12, PlaybackMatchers.extractTvBoxEpisodeNumber("庆余年 第12集 4K.mkv[2.1GB]"))
+        assertEquals(7, PlaybackMatchers.extractTvBoxEpisodeNumber("S01.EP07.2160p.mp4"))
+        assertEquals(3, PlaybackMatchers.extractTvBoxEpisodeNumber("庆余年_03.mp4"))
+        assertNull(PlaybackMatchers.extractTvBoxEpisodeNumber("2019.2160P.HDR.mp4"))
+
+        val sep = "$$$"
+        val lines = PlaybackMatchers.parseTvBoxLines(
+            siteKey = "csp_Duopan",
+            playFrom = "UC4K${sep}夸克4K${sep}阿里4K",
+            playUrl = "S01E01.mp4[1GB]${'$'}uc1#S01E02.mp4[1GB]${'$'}uc2${sep}" +
+                "庆余年.2019.S01E01.4K.mp4[1.4GB]${'$'}qk1#庆余年.2019.S01E02.4K.mp4[1.4GB]${'$'}qk2${sep}" +
+                "S01E01.mp4${'$'}ali1#S01E02.mp4${'$'}ali2",
+            loggedInDrives = setOf(CloudDriveProvider.QUARK),
+        )
+        assertEquals("夸克4K", lines.first().name)
+        assertEquals(listOf(1, 2), lines.first().episodes.map { it.number })
+
+        val rules = SourceRules(7, "2026-12-02", 0.15, 60.0, emptyList())
+        val item = MediaItem(id = "db-qyn", title = "庆余年", type = MediaType.TV, year = 2019, genres = listOf("剧情"), poster = "")
+        val ucSite = TvBoxSite(key = "csp_FeiMaoUC", name = "闪电优汐", type = 3, api = "csp_FeiMaoUC", searchable = true)
+        val duoSite = TvBoxSite(key = "csp_Duopan", name = "多多盘", type = 3, api = "csp_Duopan", searchable = true)
+        val resolver = object : CustomRouteResolver {
+            override fun hasActiveRoute(): Boolean = true
+            override fun configuredCloudProviders(): Set<CloudDriveProvider> = setOf(CloudDriveProvider.QUARK)
+            override suspend fun loadActiveConfig(): TvBoxConfig = TvBoxConfig(
+                sourceUrl = "https://6296.kstore.vip/facat.json",
+                sites = listOf(ucSite, duoSite),
+            )
+            override fun search(site: TvBoxSite, keyword: String, quick: Boolean): List<TvBoxVod> =
+                listOf(TvBoxVod(id = "${site.key}-1", name = "庆余年", siteKey = site.key))
+            override fun detail(site: TvBoxSite, vodId: String): TvBoxVod = when (site.key) {
+                "csp_FeiMaoUC" -> TvBoxVod(
+                    id = vodId,
+                    name = "庆余年",
+                    playFrom = "优汐原画",
+                    playUrl = "庆余年.2019.S01E01.4K.mp4[1.4GB]${'$'}uc_ep1#庆余年.2019.S01E02.4K.mp4[1.4GB]${'$'}uc_ep2",
+                    siteKey = site.key,
+                )
+                else -> TvBoxVod(
+                    id = vodId,
+                    name = "庆余年",
+                    playFrom = "UC4K${sep}夸克4K",
+                    playUrl = "S01E01.mp4${'$'}uc_dup1#S01E02.mp4${'$'}uc_dup2${sep}庆余年.2019.S01E01.4K.mp4[1.4GB]${'$'}quark_ep1#庆余年.2019.S01E02.4K.mp4[1.4GB]${'$'}quark_ep2",
+                    siteKey = site.key,
+                )
+            }
+            override fun play(site: TvBoxSite, flag: String, id: String): TvBoxPlayResult = when (id) {
+                "quark_ep1" -> TvBoxPlayResult(url = "http://127.0.0.1:9978/proxy?do=quark&id=1", headers = mapOf("User-Agent" to "Quark/1.0"))
+                else -> TvBoxPlayResult(url = "")
+            }
+        }
+        val playback = PlaybackService(
+            rules = rules,
+            warmCache = WarmMediaCache(rules),
+            catalogueFetcher = CatalogueFetcher { _, _ -> "{}" },
+            searchGraceMs = 20L,
+            customRoutes = resolver,
+        )
+        val resolved = playback.resolve(item, 1)
+        assertEquals("http://127.0.0.1:9978/proxy?do=quark&id=1", resolved.url)
+        assertEquals("tvbox:csp_Duopan", resolved.sourceKey)
     }
 
     private fun httpGet(url: String): String {

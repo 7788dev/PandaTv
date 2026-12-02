@@ -171,93 +171,101 @@ export async function getIqiyiEpisodes(candidate: DanmuCandidate, signal?: Abort
     }
 
     const extra = candidate.extra as { qipuId?: string } | undefined
-    const entityId = extra?.qipuId && /^\d+$/.test(extra.qipuId)
-      ? extra.qipuId
-      : await decodeIqiyiTvid(candidate.mediaId, signal)
-    if (!entityId) return []
+    const decodedId = await decodeIqiyiTvid(candidate.mediaId, signal)
+    const fallbackId = extra?.qipuId && /^\d+$/.test(extra.qipuId) ? extra.qipuId : null
+    const entityIds = [...new Set([decodedId, fallbackId].filter((id): id is string => Boolean(id && /^\d+$/.test(id))))]
+    if (!entityIds.length) return []
 
-    const params: Record<string, string> = {
-      entity_id: entityId,
-      device_id: 'qd5fwuaj4hunxxdgzwkcqmefeb3ww5hx',
-      auth_cookie: '',
-      user_id: '0',
-      vip_type: '-1',
-      vip_status: '0',
-      conduit_id: '',
-      pcv: '13.082.22866',
-      app_version: '13.082.22866',
-      ext: '',
-      app_mode: 'standard',
-      scale: '100',
-      timestamp: String(Date.now()),
-      src: 'pca_tvg',
-      os: '',
-      ad_ext: '{"r":"2.2.0-ares6-pure"}',
-    }
-    params.sign = createIqiyiSign(params)
+    const fetchEpisodesByEntityId = async (entityId: string): Promise<DanmuEpisodeLink[]> => {
+      const params: Record<string, string> = {
+        entity_id: entityId,
+        device_id: 'qd5fwuaj4hunxxdgzwkcqmefeb3ww5hx',
+        auth_cookie: '',
+        user_id: '0',
+        vip_type: '-1',
+        vip_status: '0',
+        conduit_id: '',
+        pcv: '13.082.22866',
+        app_version: '13.082.22866',
+        ext: '',
+        app_mode: 'standard',
+        scale: '100',
+        timestamp: String(Date.now()),
+        src: 'pca_tvg',
+        os: '',
+        ad_ext: '{"r":"2.2.0-ares6-pure"}',
+      }
+      params.sign = createIqiyiSign(params)
 
-    const { data } = await danmuGetJson<{
-      status_code?: number
-      data?: {
-        template?: {
-          tabs?: Array<{
-            blocks?: Array<{
-              bk_type?: string
-              tag?: string
-              data?: { data?: unknown[] }
+      const { data } = await danmuGetJson<{
+        status_code?: number
+        data?: {
+          template?: {
+            tabs?: Array<{
+              blocks?: Array<{
+                bk_type?: string
+                tag?: string
+                data?: { data?: unknown[] }
+              }>
             }>
-          }>
+          }
         }
-      }
-    }>(`https://www.iqiyi.com/prelw/tvg/v2/lw/base_info?${buildQueryString(params)}`, {
-      signal,
-      timeoutMs: 6000,
-      headers: { Referer: 'https://www.iqiyi.com/' },
-    })
-
-    if (!data || data.status_code !== 0) return []
-    const blocks = data.data?.template?.tabs?.[0]?.blocks ?? []
-    const out: DanmuEpisodeLink[] = []
-    const seen = new Set<string>()
-
-    const pushEpisode = (epData: Record<string, unknown>) => {
-      if (epData.content_type !== 1) return
-      const playUrl = String(epData.play_url ?? '')
-      const tvidMatch = playUrl.match(/tvid=(\d+)/)
-      const pageUrl = String(epData.page_url ?? '')
-      const id = tvidMatch?.[1] ?? pageUrl.match(/v_(\w+)/)?.[1]
-      if (!id || seen.has(id)) return
-      seen.add(id)
-      const title = String(epData.short_display_name || epData.title || '')
-      const orderNum = Number(epData.album_order)
-      const num = Number.isInteger(orderNum) && orderNum > 0 ? orderNum : extractEpisodeNumberFromTitle(title)
-      out.push({
-        number: num,
-        title: title || (num ? `第${num}集` : `第${out.length + 1}集`),
-        url: pageUrl || `https://www.iqiyi.com/v_${id}.html`,
+      }>(`https://www.iqiyi.com/prelw/tvg/v2/lw/base_info?${buildQueryString(params)}`, {
+        signal,
+        timeoutMs: 6000,
+        headers: { Referer: 'https://www.iqiyi.com/' },
       })
-    }
 
-    for (const block of blocks) {
-      if (block.bk_type === 'video_list' && block.tag?.includes('episodes') && Array.isArray(block.data?.data)) {
-        for (const group of block.data.data as Array<{ videos?: Array<{ data?: Array<Record<string, unknown>> }> }>) {
-          for (const vg of group.videos ?? []) {
-            for (const ep of vg.data ?? []) pushEpisode(ep)
+      if (!data || data.status_code !== 0) return []
+      const blocks = data.data?.template?.tabs?.[0]?.blocks ?? []
+      const out: DanmuEpisodeLink[] = []
+      const seen = new Set<string>()
+
+      const pushEpisode = (epData: Record<string, unknown>) => {
+        if (epData.content_type !== 1) return
+        const playUrl = String(epData.play_url ?? '')
+        const tvidMatch = playUrl.match(/tvid=(\d+)/)
+        const pageUrl = String(epData.page_url ?? '')
+        const id = tvidMatch?.[1] ?? pageUrl.match(/v_(\w+)/)?.[1]
+        if (!id || seen.has(id)) return
+        seen.add(id)
+        const title = String(epData.short_display_name || epData.title || '')
+        const orderNum = Number(epData.album_order)
+        const num = Number.isInteger(orderNum) && orderNum > 0 ? orderNum : extractEpisodeNumberFromTitle(title)
+        out.push({
+          number: num,
+          title: title || (num ? `第${num}集` : `第${out.length + 1}集`),
+          url: pageUrl || `https://www.iqiyi.com/v_${id}.html`,
+        })
+      }
+
+      for (const block of blocks) {
+        if (block.bk_type === 'video_list' && block.tag?.includes('episodes') && Array.isArray(block.data?.data)) {
+          for (const group of block.data.data as Array<{ videos?: Array<{ data?: Array<Record<string, unknown>> }> }>) {
+            for (const vg of group.videos ?? []) {
+              for (const ep of vg.data ?? []) pushEpisode(ep)
+            }
           }
-        }
-      } else if (block.bk_type === 'album_episodes' && Array.isArray(block.data?.data)) {
-        const groups = block.data.data as Array<{ videos?: Record<string, unknown> | string }>
-        const inline = groups.find(g => g.videos && typeof g.videos === 'object')
-        const videosObj = inline?.videos as Record<string, unknown> | undefined
-        if (videosObj?.feature_paged && typeof videosObj.feature_paged === 'object') {
-          for (const arr of Object.values(videosObj.feature_paged as Record<string, unknown[]>)) {
-            if (Array.isArray(arr)) for (const ep of arr) if (ep && typeof ep === 'object') pushEpisode(ep as Record<string, unknown>)
+        } else if (block.bk_type === 'album_episodes' && Array.isArray(block.data?.data)) {
+          const groups = block.data.data as Array<{ videos?: Record<string, unknown> | string }>
+          const inline = groups.find(g => g.videos && typeof g.videos === 'object')
+          const videosObj = inline?.videos as Record<string, unknown> | undefined
+          if (videosObj?.feature_paged && typeof videosObj.feature_paged === 'object') {
+            for (const arr of Object.values(videosObj.feature_paged as Record<string, unknown[]>)) {
+              if (Array.isArray(arr)) for (const ep of arr) if (ep && typeof ep === 'object') pushEpisode(ep as Record<string, unknown>)
+            }
           }
         }
       }
+
+      return out
     }
 
-    return out
+    for (const entityId of entityIds) {
+      const episodes = await fetchEpisodesByEntityId(entityId)
+      if (episodes.length > 0) return episodes
+    }
+    return []
   } catch {
     return []
   }
