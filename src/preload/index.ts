@@ -1,6 +1,8 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { PandaBridge } from '../shared/api'
+import type { DesktopPlatform, PandaBridge } from '../shared/api'
 import { unwrap } from '../shared/rpc'
+
+const desktopPlatform: DesktopPlatform = process.platform === 'darwin' ? 'darwin' : process.platform === 'linux' ? 'linux' : 'win32'
 
 async function call<T>(method: string, ...args: unknown[]): Promise<T> { return unwrap(await ipcRenderer.invoke('panda:invoke', method, args)) }
 function subscribe<T>(channel: string, callback: (value: T) => void): () => void {
@@ -35,12 +37,17 @@ const bridge: PandaBridge = {
     health: workId => call('sources.health', workId),
     observe: (sourceKey, playSeconds, stallSeconds) => call('sources.observe', sourceKey, playSeconds, stallSeconds),
   },
+  danmu: {
+    fetch: input => call('danmu.fetch', input),
+    cancel: requestKey => call('danmu.cancel', requestKey),
+  },
   user: {
     get: () => call('user.get'), dispatch: action => call('user.dispatch', action), subscribe: callback => subscribe('panda:user', callback),
     recovery: () => call('user.recovery'), recover: restoreBackup => call('user.recover', restoreBackup), exportRecovery: () => call('user.exportRecovery')
   },
   window: { minimize: () => call('window.minimize'), maximize: () => call('window.maximize'), close: () => call('window.close'), fullscreen: value => call('window.fullscreen', value), getState: () => call('window.state'), subscribe: callback => subscribe('panda:window', callback) },
   app: {
+    platform: desktopPlatform,
     info: () => call('app.info'), checkUpdate: () => call('app.checkUpdate'), downloadUpdate: () => call('app.downloadUpdate'),
     installUpdate: () => call('app.installUpdate'), onUpdateProgress: callback => subscribe('panda:update-progress', callback),
     openReleases: () => call('app.openReleases'),

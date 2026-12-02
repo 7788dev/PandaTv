@@ -1,6 +1,19 @@
 import type { DataSource, HistoryEntry, HomeFeed, MediaItem, Page, Person, Playback, Quality, Settings, UserState } from '../contract/types'
 import type { AlignInput, AlignmentResult, SourceHealthSnapshot } from './rules/types'
 import type { ResolvedAlignmentConfig, ResolvedBudgetConfig, ResolvedBufferConfig } from './rules/config'
+import type { DanmuCandidateSummary, DanmuFetchResult, DanmuPlatform, DanmuTuple } from '../main/danmu/types'
+
+export type { DanmuCandidateSummary, DanmuFetchResult, DanmuPlatform, DanmuTuple }
+export type DesktopPlatform = 'win32' | 'darwin' | 'linux'
+export interface DanmuRequestInput {
+  id: string
+  episode: number
+  episodeTitle?: string
+  keyword?: string
+  platform?: DanmuPlatform
+  candidateId?: string
+  requestKey?: string
+}
 
 export type Availability = Pick<MediaItem, 'episodes' | 'episodeNumbers' | 'episodeTitles' | 'episodeKeys'>
 /** One of the people on a title's page. With an `id` their works can be listed; `photo` is absent when there is none. */
@@ -62,6 +75,10 @@ export interface PandaBridge {
     health(workId?: string): Promise<SourceHealthSnapshot>
     observe(sourceKey: string, playSeconds: number, stallSeconds: number): Promise<void>
   }
+  danmu: {
+    fetch(input: DanmuRequestInput): Promise<DanmuFetchResult>
+    cancel(requestKey?: string): Promise<void>
+  }
   user: {
     get(): Promise<UserState>
     dispatch(action: StateAction): Promise<UserState>
@@ -79,7 +96,8 @@ export interface PandaBridge {
     subscribe(listener: (state: WindowState) => void): () => void
   }
   app: {
-    info(): Promise<{ version: string }>
+    platform: DesktopPlatform
+    info(): Promise<{ version: string; platform: DesktopPlatform; arch: string }>
     checkUpdate(): Promise<UpdateResult>
     downloadUpdate(): Promise<boolean>
     installUpdate(): Promise<void>

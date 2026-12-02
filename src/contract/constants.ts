@@ -11,6 +11,21 @@ export const QUALITIES = ['4K', '1080P', '720P', '480P'] as const
 /** 倍速 */
 export const SPEEDS = [0.75, 1, 1.25, 1.5, 2] as const
 
+/** 弹幕显示区域选项 */
+export const DANMU_AREAS = [0.25, 0.5, 0.75, 1] as const
+
+/** 弹幕速度选项 */
+export const DANMU_SPEEDS = [0.75, 1, 1.25, 1.5] as const
+
+/** 弹幕默认设置 */
+export const DEFAULT_DANMU = {
+  enabled: true,
+  opacity: 0.85,
+  fontSize: 22,
+  area: 0.5,
+  speed: 1,
+} as const
+
 /** 第一次启动时的设置 */
 export const DEFAULT_SETTINGS: Settings = {
   autoNext: true,

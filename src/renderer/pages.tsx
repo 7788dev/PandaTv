@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Switch } from '@base-ui/react/switch'
 import type { ChannelFilters, ChannelQuery, ChannelSort, HistoryEntry, HomeFeed, MediaItem, MediaType, Page, Settings } from '../contract/types'
-import { QUALITIES, SPEEDS } from '../contract/constants'
+import { DEFAULT_DANMU, QUALITIES, SPEEDS } from '../contract/constants'
 import { avatarText, continuing, episodeRanges, episodeToPlay, groupHistory, playLabel, rangeOf, rankSub, speedLabel } from '../contract/rules'
 import { fmt, t } from '../contract/copy'
 import logo from './brand/logo-mark.svg?url'
@@ -366,11 +366,15 @@ export function SettingsPage() {
     } catch (error) { setUpdate({ message: errorText(error) }) }
     finally { setChecking(false) }
   }
+  const isWindows = (info.data?.platform ?? window.panda?.app.platform ?? 'win32') === 'win32'
   const installReady = async (version?: string) => {
-    if (!await confirm({ title: fmt(extra.updateReadyConfirm, { v: version ?? '' }), confirm: extra.updateInstallNow })) return
+    const title = fmt(isWindows ? extra.updateReadyConfirm : extra.updateReadyOpenConfirm, { v: version ?? '' })
+    const confirmLabel = isWindows ? extra.updateInstallNow : extra.updateOpenPackage
+    if (!await confirm({ title, confirm: confirmLabel })) return
     setInstalling(true)
     try { await window.panda.app.installUpdate() }
     catch (error) { setInstalling(false); notify(errorText(error)) }
+    finally { if (!isWindows) setInstalling(false) }
   }
   const download = async () => {
     if (update?.downloaded) { await installReady(update.version); return }
@@ -386,10 +390,11 @@ export function SettingsPage() {
   }
   const downloadLabel = downloading
     ? (downloadPercent !== undefined && downloadPercent > 0 ? fmt(extra.updateDownloadingProgress, { percent: downloadPercent }) : extra.updateDownloading)
-    : update?.downloaded ? extra.updateInstallNow : extra.updateDownload
+    : update?.downloaded ? (isWindows ? extra.updateInstallNow : extra.updateOpenPackage) : extra.updateDownload
   return <main className="page"><header className="page__head"><h1 className="page__title">{t.settings.title}</h1></header><div className="settings__body">
     <section className="setgroup"><h2 className="setgroup__label">{t.settings.playback}</h2>
       {(['autoNext', 'skipIntro'] as const).map(key => <div className="setrow" key={key}><span className="setrow__label">{t.settings[key]}</span><Switch.Root className="switch" checked={state.settings[key]} onCheckedChange={value => change({ [key]: value })} aria-label={t.settings[key]}><Switch.Thumb className="switch__thumb" /></Switch.Root></div>)}
+      <div className="setrow"><span className="setrow__label">{extra.danmuDefaultEnabled}</span><Switch.Root className="switch" checked={state.settings.danmuEnabled ?? DEFAULT_DANMU.enabled} onCheckedChange={value => change({ danmuEnabled: value })} aria-label={extra.danmuDefaultEnabled}><Switch.Thumb className="switch__thumb" /></Switch.Root></div>
       <div className="setrow"><span className="setrow__label">{t.settings.quality}</span><SelectMenu label={t.settings.quality} items={QUALITIES.map(value => ({ value, label: value }))} value={state.settings.quality} onChange={quality => change({ quality })}><span>{state.settings.quality}</span><Icon name="chevron-down" size="sm" /></SelectMenu></div>
       <div className="setrow"><span className="setrow__label">{t.settings.speed}</span><SelectMenu label={t.settings.speed} items={SPEEDS.map(value => ({ value, label: speedLabel(value) }))} value={state.settings.speed} onChange={speed => change({ speed })}><span>{speedLabel(state.settings.speed)}</span><Icon name="chevron-down" size="sm" /></SelectMenu></div>
     </section>

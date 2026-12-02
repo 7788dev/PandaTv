@@ -685,3 +685,19 @@ test('repeated actual playback exits release video nodes and keep document and w
       scope: 'Same renderer, alternating episodes, native cleanup and explicit GC. Finite retention evidence, not proof of all-duration memory behavior.' }, null, 2))
   } finally { await cdp.detach() }
 })
+
+test('desktop player loads danmu through the core bridge, renders on canvas, and toggles cleanly', async () => {
+  const { page, dir } = desktop
+  await openFixturePlayer(page)
+  await playing(page, 2)
+  const canvas = page.locator('canvas.player__danmu')
+  await expect(canvas).toHaveAttribute('data-enabled', '')
+  await clickPlayerLocator(page, page.locator('.player__danmu-cfg'))
+  await expect(page.locator('.danmu-pop')).toBeVisible()
+  await expect(page.locator('.danmu-pop__status')).toContainText('腾讯视频', { timeout: 10000 })
+  await expect(page.locator('.danmu-pop__status')).toContainText('3 条弹幕')
+  await screenshot(page, join(dir, 'danmu-panel.png'))
+  await clickPlayerLocator(page, page.locator('.player__danmu-btn'))
+  await expect(canvas).not.toHaveAttribute('data-enabled', '')
+  await expect(page.locator('.danmu-pop')).toBeHidden()
+})

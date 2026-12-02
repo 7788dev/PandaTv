@@ -215,6 +215,16 @@ export interface Settings {
   /** 音量 0–1 */
   volume: number
   muted: boolean
+  /** 是否默认开启弹幕（桌面端） */
+  danmuEnabled?: boolean
+  /** 弹幕不透明度 0.2–1 */
+  danmuOpacity?: number
+  /** 弹幕字号（px，16–32） */
+  danmuFontSize?: number
+  /** 弹幕显示区域比例（0.25 / 0.5 / 0.75 / 1） */
+  danmuArea?: number
+  /** 弹幕速度倍率（0.75 / 1 / 1.25 / 1.5） */
+  danmuSpeed?: number
 }
 
 export interface UserState {

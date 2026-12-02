@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, unlinkSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { DEFAULT_SETTINGS, QUALITIES, SPEEDS } from '../contract/constants'
+import { DANMU_AREAS, DANMU_SPEEDS, DEFAULT_SETTINGS, QUALITIES, SPEEDS } from '../contract/constants'
 import type { HistoryEntry, Settings, UserState } from '../contract/types'
 import type { StateAction, StateRecovery } from '../shared/api'
 
@@ -22,8 +22,12 @@ function settingsPatch(value: unknown): Partial<Settings> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('INVALID_INPUT')
   const result: Record<string, unknown> = {}
   for (const [key, field] of Object.entries(value)) {
-    const valid = ['autoNext', 'skipIntro', 'muted'].includes(key) ? typeof field === 'boolean'
+    const valid = ['autoNext', 'skipIntro', 'muted', 'danmuEnabled'].includes(key) ? typeof field === 'boolean'
       : key === 'volume' ? finite(field, 0, 1)
+      : key === 'danmuOpacity' ? finite(field, 0.2, 1)
+      : key === 'danmuFontSize' ? finite(field, 14, 36) && Number.isInteger(field)
+      : key === 'danmuArea' ? (DANMU_AREAS as readonly number[]).includes(field as number)
+      : key === 'danmuSpeed' ? (DANMU_SPEEDS as readonly number[]).includes(field as number)
       : key === 'speed' ? SPEEDS.includes(field as Settings['speed'])
       : key === 'quality' ? QUALITIES.includes(field as Settings['quality']) : false
     if (!valid) throw new Error('INVALID_INPUT')

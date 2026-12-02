@@ -10,14 +10,18 @@ import type { PlaybackService, WorkHints } from './playback/service'
 import { UserStore, validId } from './state'
 import type { SourceHealthStore } from './health/store'
 import type { OffsetCache } from './playback/offset-cache'
+import type { DanmuService } from './danmu/service'
+import type { DanmuPlatform } from './danmu/types'
 import { align } from './playback/alignment-engine'
 import type { ResolvedAlignmentConfig, ResolvedBudgetConfig, ResolvedBufferConfig } from '../shared/rules/config'
 import type { AlignEndpoint, DurationSource, ScoredSample } from '../shared/rules/types'
 
 const types = ['tv', 'movie', 'variety', 'anime', 'doc']
+const danmuPlatforms: DanmuPlatform[] = ['tencent', 'iqiyi', 'youku', 'mango', 'bilibili']
 export interface Services {
   data: DoubanDataSource
   playback: PlaybackService
+  danmu?: DanmuService
   health?: SourceHealthStore
   offsets?: OffsetCache
   alignment?: ResolvedAlignmentConfig
@@ -236,6 +240,42 @@ export async function invokeData(method: string, args: unknown[], services: Serv
         samples: alignSamples(input.samples),
         elapsedMs: input.elapsedMs === undefined ? invalid() : decimal(input.elapsedMs),
       }, { offsets, config: alignment })
+    }
+    case 'danmu.fetch': {
+      if (!services.danmu) return { comments: [], candidates: [], totalRaw: 0 }
+      const raw = args[0]
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return invalid()
+      const input = raw as Record<string, unknown>
+      const workId = id(input.id)
+      const episode = number(input.episode)
+      const episodeTitle = input.episodeTitle === undefined ? undefined : string(input.episodeTitle, 120)
+      const keyword = input.keyword === undefined ? undefined : string(input.keyword, 100)
+      const platform = input.platform === undefined ? undefined
+        : typeof input.platform === 'string' && danmuPlatforms.includes(input.platform as DanmuPlatform)
+          ? input.platform as DanmuPlatform : invalid()
+      const candidateId = input.candidateId === undefined ? undefined : string(input.candidateId, 120)
+      const requestKey = input.requestKey === undefined ? undefined : string(input.requestKey, 80)
+      const item = await data.subject(workId)
+      const meta = data.getMetadata(workId)
+      return services.danmu.fetch({
+        workId,
+        title: item.title,
+        originalTitle: item.originalTitle,
+        aliases: meta?.aliases,
+        year: item.year,
+        type: item.type,
+        episode,
+        episodeTitle,
+        keyword,
+        platform,
+        candidateId,
+        requestKey,
+      })
+    }
+    case 'danmu.cancel': {
+      const requestKey = args[0] === undefined ? undefined : string(args[0], 80)
+      services.danmu?.cancel(requestKey)
+      return
     }
     case 'user.get': return services.user().get()
     case 'user.recovery': return services.recovery?.() ?? invalid()

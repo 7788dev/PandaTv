@@ -48,6 +48,68 @@ export async function qualityNetwork() {
       res.end(installer)
       return
     }
+    if (host === 'pbaccess.video.qq.com') {
+      if (url.pathname.includes('MbSearch')) {
+        json(res, {
+          ret: 0,
+          data: {
+            areaBoxList: [{
+              boxId: 'MainNeed',
+              itemList: [{
+                doc: { id: 'cid_fixture_1' },
+                videoInfo: {
+                  title: '回归剧集', year: 2023, typeName: '电视剧',
+                  playSites: [{ enName: 'qq' }], subjectDoc: { videoNum: 3 },
+                },
+              }, {
+                doc: { id: 'cid_fixture_movie' },
+                videoInfo: {
+                  title: '回归影片', year: 2023, typeName: '电影',
+                  playSites: [{ enName: 'qq' }],
+                },
+              }],
+            }],
+          },
+        })
+        return
+      }
+      json(res, {
+        ret: 0,
+        data: {
+          module_list_datas: [{
+            module_datas: [{
+              item_data_lists: {
+                item_datas: [
+                  { item_params: { vid: 'vid_fixture_ep1', title: '1', play_title: '回归剧集 第1集', is_trailer: '0' } },
+                  { item_params: { vid: 'vid_fixture_ep2', title: '2', play_title: '回归剧集 第2集', is_trailer: '0' } },
+                ],
+              },
+            }],
+          }],
+        },
+      })
+      return
+    }
+    if (host === 'dm.video.qq.com') {
+      if (url.pathname.startsWith('/barrage/base/')) {
+        json(res, { segment_index: { '0': { segment_name: '0/30000', segment_start: 0 } } })
+        return
+      }
+      json(res, {
+        barrage_list: [
+          { time_offset: 500, content: '离线回归弹幕一', content_style: JSON.stringify({ color: '#79d4a1' }), up_count: 12 },
+          { time_offset: 1500, content: '离线回归弹幕二', content_style: JSON.stringify({ color: '#ffffff', position: 2 }), up_count: 5 },
+          { time_offset: 3000, content: '离线回归弹幕三', content_style: '', up_count: 1 },
+        ],
+      })
+      return
+    }
+    if (['mesh.if.iqiyi.com', 'www.iqiyi.com', 'pcw-api.iq.com', 'pcw-api.iqiyi.com', 'cmts.iqiyi.com',
+      'search.youku.com', 'openapi.youku.com', 'acs.youku.com',
+      'mobileso.bz.mgtv.com', 'pcweb.api.mgtv.com', 'galaxy.bz.mgtv.com', 'api.bilibili.com'].includes(host)) {
+      json(res, { code: 0, data: {} })
+      return
+    }
     if (host.includes('.catalog.qa.')) {
       const source = host[0] as Source
       await catalogueGates.get(source)
