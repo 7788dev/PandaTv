@@ -185,6 +185,14 @@ jobs:
         env:
           PANDA_E2E_SILENT_OUTPUT: '2'
           PANDA_E2E_EXTRA_ARGS: '--no-sandbox --disable-gpu-sandbox'
+          PANDA_UI_SHOTS_DIR: .tmp/ui-screenshots/linux
+      - name: Upload Linux UI screenshots
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-ui-screenshots
+          path: .tmp/ui-screenshots/linux/*.png
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Collect Linux packages
         run: node scripts/ci-release.mjs collect-linux
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -257,6 +265,14 @@ jobs:
         run: npx playwright test --project=desktop-fixture -g "desktop player loads danmu"
         env:
           PANDA_E2E_SILENT_OUTPUT: '2'
+          PANDA_UI_SHOTS_DIR: .tmp/ui-screenshots/macos
+      - name: Upload macOS UI screenshots
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-ui-screenshots
+          path: .tmp/ui-screenshots/macos/*.png
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Collect macOS DMGs
         run: node scripts/ci-release.mjs collect-macos
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

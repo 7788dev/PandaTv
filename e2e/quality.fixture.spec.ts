@@ -687,7 +687,21 @@ test('repeated actual playback exits release video nodes and keep document and w
 })
 
 test('desktop player loads danmu through the core bridge, renders on canvas, and toggles cleanly', async () => {
-  const { page, dir } = desktop
+  const { app, page, dir } = desktop
+  const uiDir = process.env.PANDA_UI_SHOTS_DIR
+  const saveUi = async (name: string) => {
+    await screenshot(page, join(dir, name), app)
+    if (uiDir) {
+      const { mkdirSync } = await import('node:fs')
+      mkdirSync(uiDir, { recursive: true })
+      await screenshot(page, join(uiDir, name), app)
+    }
+  }
+  await page.locator('.hero__title').waitFor()
+  await saveUi('desktop-home.png')
+  await page.locator('a[href="#/settings"]').click()
+  await page.getByRole('heading', { name: '设置', exact: true }).waitFor()
+  await saveUi('desktop-settings.png')
   await openFixturePlayer(page)
   await playing(page, 2)
   const canvas = page.locator('canvas.player__danmu')
@@ -695,8 +709,9 @@ test('desktop player loads danmu through the core bridge, renders on canvas, and
   await clickPlayerLocator(page, page.locator('.player__danmu-cfg'))
   await expect(page.locator('.danmu-pop')).toBeVisible()
   await expect(page.locator('.danmu-pop__status')).toContainText('腾讯视频', { timeout: 10000 })
-  await expect(page.locator('.danmu-pop__status')).toContainText('3 条弹幕')
-  await screenshot(page, join(dir, 'danmu-panel.png'))
+  await expect(page.locator('.danmu-pop__status')).toContainText('6 条弹幕')
+  await page.waitForTimeout(400)
+  await saveUi('desktop-player-danmu.png')
   await clickPlayerLocator(page, page.locator('.player__danmu-btn'))
   await expect(canvas).not.toHaveAttribute('data-enabled', '')
   await expect(page.locator('.danmu-pop')).toBeHidden()
