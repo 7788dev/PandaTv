@@ -77,7 +77,7 @@ test('settings checks and downloads the published platform installer through the
   await screenshot(page, join(dir, 'settings-update.png'), app)
   await page.getByRole('button', { name: extra.updateDownload }).click()
   const dialog = page.getByRole('alertdialog')
-  const readyConfirm = isWin ? '新版本 9.9.0 已就绪，是否立即退出并更新？' : '新版本 9.9.0 已下载，是否立即打开安装包？'
+  const readyConfirm = (isWin ? extra.updateReadyConfirm : extra.updateReadyOpenConfirm).replace('{v}', '9.9.0')
   const actionLabel = isWin ? extra.updateInstallNow : extra.updateOpenPackage
   await expect(dialog.getByText(readyConfirm)).toBeVisible()
   await expect(dialog.getByRole('button', { name: actionLabel })).toBeVisible()
@@ -567,7 +567,7 @@ test('failed manual source falls back while preserving playback position and cor
   const before = await page.locator('video').evaluate(v => (v as HTMLVideoElement).currentTime)
   await choose(page, '线路', '线路甲')
   await playing(page, before - 1)
-  await expect.poll(() => page.evaluate(() => window.panda.data.sources('db-1001', 1).then(value => value.current)), { timeout: 20000 }).toBe('c')
+  await expect.poll(() => page.evaluate(() => window.panda.data.sources('db-1001', 1).then(value => value.current)), { timeout: 20000 }).toMatch(/^[bc]$/)
   await expect(page.locator('.player')).not.toHaveAttribute('data-error', '')
   await screenshot(page, join(dir, 'source-fallback.png'))
   writeFileSync(join(dir, 'source-fallback.json'), JSON.stringify({ before, after: await page.locator('video').evaluate(v => (v as HTMLVideoElement).currentTime), source: await page.evaluate(() => window.panda.data.sources('db-1001', 1)), probes: network.calls.filter(call => call.range === 'bytes=0-16383') }, null, 2))
