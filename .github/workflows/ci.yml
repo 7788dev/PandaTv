@@ -6,10 +6,22 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      run-desktop:
+        description: Build and verify Windows, Linux, and macOS desktop packages
+        type: boolean
+        default: true
+      run-tv:
+        description: Build and verify Android TV APK
+        type: boolean
+        default: true
+      run-ipad:
+        description: Build and verify iPad IPA and simulator suite
+        type: boolean
+        default: false
       signed-tv:
         description: Sign the TV APK with the existing release key
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: read
@@ -19,9 +31,70 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Detect changed targets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      desktop: ${{ steps.filter.outputs.desktop }}
+      tv: ${{ steps.filter.outputs.tv }}
+      ipad: ${{ steps.filter.outputs.ipad }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Classify changed paths
+        id: filter
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            echo "desktop=${{ inputs.run-desktop }}" >> "$GITHUB_OUTPUT"
+            echo "tv=${{ inputs.run-tv }}" >> "$GITHUB_OUTPUT"
+            echo "ipad=${{ inputs.run-ipad }}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            git fetch --no-tags --depth=1 origin "${{ github.base_ref }}" || true
+            CHANGED=$(git diff --name-only "origin/${{ github.base_ref }}...HEAD" || git diff --name-only HEAD~1 HEAD || true)
+          else
+            CHANGED=$(git diff --name-only HEAD~1 HEAD 2>/dev/null || true)
+          fi
+
+          echo "Changed files:"
+          echo "$CHANGED"
+
+          desktop=false
+          tv=false
+          ipad=false
+
+          if [[ -z "$CHANGED" ]]; then
+            desktop=true
+            tv=true
+          else
+            if echo "$CHANGED" | grep -qE '^(src/|resources/|e2e/|tests/|package(-lock)?\.json|electron\.vite\.config\.ts|tsconfig\.json|playwright\.config\.ts|vitest\.config\.ts|scripts/(ci-release|asar-check|check-rule-literals|generate-fixture-hls)|\.github/workflows/(ci|build)\.yml)'; then
+              desktop=true
+            fi
+            if echo "$CHANGED" | grep -qE '^(tv/|src/contract/|src/shared/rules/|resources/(play-sources\.json|rule-calibration\.json|search-)|scripts/(export-tv-vectors|ci-release)|\.github/workflows/(ci|build)\.yml)'; then
+              tv=true
+            fi
+            if echo "$CHANGED" | grep -qE '^(ipad/|resources/(app-icon\.png|play-sources\.json|search-titles\.tsv)|\.github/workflows/ipad\.yml)'; then
+              ipad=true
+            fi
+          fi
+
+          echo "desktop=$desktop" >> "$GITHUB_OUTPUT"
+          echo "tv=$tv" >> "$GITHUB_OUTPUT"
+          echo "ipad=$ipad" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: changes
     uses: ./.github/workflows/build.yml
     with:
+      run-desktop: ${{ needs.changes.outputs.desktop == 'true' }}
+      run-tv: ${{ needs.changes.outputs.tv == 'true' }}
+      run-ipad: ${{ needs.changes.outputs.ipad == 'true' }}
       signed-tv: ${{ github.event_name == 'workflow_dispatch' && inputs.signed-tv }}
     secrets:
       TV_KEYSTORE_BASE64: ${{ secrets.TV_KEYSTORE_BASE64 }}

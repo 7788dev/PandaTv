@@ -26,6 +26,9 @@ jobs:
     uses: ./.github/workflows/build.yml
     with:
       release-tag: ${{ github.ref_name }}
+      run-desktop: true
+      run-tv: true
+      run-ipad: true
       signed-tv: true
     secrets:
       TV_KEYSTORE_BASE64: ${{ secrets.TV_KEYSTORE_BASE64 }}
@@ -53,6 +56,14 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-dist
+          path: .tmp/ci-dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-dist
+          path: .tmp/ci-dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-dist
           path: .tmp/ci-dist
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
