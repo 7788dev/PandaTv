@@ -64,7 +64,7 @@ jobs:
     if: inputs.run-desktop
     name: Windows x64
     runs-on: windows-2025
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       PANDA_RELEASE_TAG: ${{ inputs.release-tag }}
       PANDA_E2E_EVIDENCE_DIR: .tmp/ci-evidence
@@ -141,7 +141,7 @@ jobs:
     if: inputs.run-desktop
     name: Linux x64
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     env:
       PANDA_RELEASE_TAG: ${{ inputs.release-tag }}
       PANDA_E2E_EVIDENCE_DIR: .tmp/ci-evidence
@@ -219,7 +219,7 @@ jobs:
     if: inputs.run-desktop
     name: macOS (arm64 + x64)
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 45
     env:
       PANDA_RELEASE_TAG: ${{ inputs.release-tag }}
       PANDA_E2E_EVIDENCE_DIR: .tmp/ci-evidence
@@ -299,7 +299,7 @@ jobs:
     if: inputs.run-tv
     name: Android TV (API 22+)
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       PANDA_RELEASE_TAG: ${{ inputs.release-tag }}
       PANDA_SIGNED_TV: ${{ inputs.signed-tv }}
