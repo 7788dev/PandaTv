@@ -95,17 +95,17 @@
 
 ## 支持本项目
 
-PandaTv 的日常功能迭代、跨平台适配、问题排查与持续维护，深度依托 **[AgentRouter](https://agentrouter.org/register?aff=7Oga)** 公益站提供的 AI 算力支持。
+PandaTv 的日常功能迭代、跨平台适配与问题排查，依托 **[AgentRouter](https://agentrouter.org/register?aff=7Oga)** 公益站提供的 AI 算力持续维护。
 
-如果你也在寻找稳定好用的大模型 API 服务，欢迎免费注册体验 **[AgentRouter](https://agentrouter.org/register?aff=7Oga)**：
+**[AgentRouter](https://agentrouter.org/register?aff=7Oga)** 是一家**纯免费的大模型 API 公益站，全站无任何充值与付费入口**，面向开发者零门槛开放：
 
-- **注册即领 `$50` 免费体验额度**
-- **每日签到再送 `$25` 额度**
-- **支持免费体验 GPT、Claude 等主流顶尖模型**
+- **纯免费零套路**：平台不设任何充值入口，无隐藏付费门槛
+- **持续免费额度**：注册即领 `$50` 体验额度，每日签到再送 `$25` 额度
+- **主流前沿模型**：支持免费使用 GPT、Claude 等主流顶尖模型
 
-> 立即体验：**[点此免费注册 AgentRouter 领取额度 →](https://agentrouter.org/register?aff=7Oga)**
+> 立即体验：**[前往 AgentRouter 免费注册领取额度 →](https://agentrouter.org/register?aff=7Oga)**
 
-通过上方入口注册不产生任何费用，既可领取丰厚免费模型额度，也能为 PandaTv 带来持续开发与维护的算力支持。衷心感谢每一位使用、反馈、Star 与支持本项目的朋友！
+通过上方入口注册无需任何费用，您可零成本获取稳定的大模型 API 额度，同时也能为 PandaTv 补充持续开发与维护所需的公益算力。衷心感谢每一位使用、反馈、Star 与支持本项目的朋友！
 
 ---
 
