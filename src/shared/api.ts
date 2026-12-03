@@ -5,6 +5,8 @@ import type { DanmuCandidateSummary, DanmuFetchResult, DanmuPlatform, DanmuTuple
 
 export type { DanmuCandidateSummary, DanmuFetchResult, DanmuPlatform, DanmuTuple }
 export type DesktopPlatform = 'win32' | 'darwin' | 'linux'
+export type MobilePlatform = 'ios' | 'ipados' | 'android'
+export type AppPlatform = DesktopPlatform | MobilePlatform
 export interface DanmuRequestInput {
   id: string
   episode: number
@@ -96,8 +98,8 @@ export interface PandaBridge {
     subscribe(listener: (state: WindowState) => void): () => void
   }
   app: {
-    platform: DesktopPlatform
-    info(): Promise<{ version: string; platform: DesktopPlatform; arch: string }>
+    platform: AppPlatform
+    info(): Promise<{ version: string; platform: AppPlatform; arch: string }>
     checkUpdate(): Promise<UpdateResult>
     downloadUpdate(): Promise<boolean>
     installUpdate(): Promise<void>
@@ -107,4 +109,9 @@ export interface PandaBridge {
     onBeforeClose(listener: () => void | Promise<void>): () => void
   }
 }
-declare global { interface Window { panda: PandaBridge } }
+declare global {
+  interface Window {
+    panda: PandaBridge
+    __pandaHandleBack?: () => 'handled' | 'default'
+  }
+}

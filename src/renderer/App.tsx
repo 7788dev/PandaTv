@@ -10,7 +10,8 @@ import { dataAttr, EmptyState, ErrorState, Icon, IconButton, Spinner, Tip, Toolt
 import { errorText, UiProvider, useNotify, useRemote, UserProvider, useUser, useWindowControlsContainer } from './state'
 import { back, go, onRouteLeave, useRoute } from './router'
 import { pageMemory, pageMemoryKey } from './page-memory'
-import { ChannelPage, DetailPage, HomePage, LibraryPage, mediaTypes, PersonPage, RecoveryPage, SearchPage, SettingsPage } from './pages'
+import { ChannelPage, DetailPage, HomePage, LibraryPage, mediaTypes, PersonPage, PhoneWatchPage, RecoveryPage, SearchPage, SettingsPage } from './pages'
+import { isMobilePlatform, useDeviceLayout, type FormFactor } from './device'
 const Player = lazy(() => import('./Player'))
 
 function WindowControls({ state }: { state: WindowState }) {
@@ -94,7 +95,7 @@ function SearchBox({ currentQuery, routeKey }: { currentQuery: string; routeKey:
           } else if (event.key === 'Enter') { event.preventDefault(); if (open && targets[active]) choose(active); else if (query) go(`/search?q=${encodeURIComponent(query)}`) }
           else if (event.key === 'Escape' && open) { event.preventDefault(); close() }
         }} />
-      <kbd className="kbd field__hint">{window.panda?.app.platform === 'darwin' ? '⌘ K' : 'Ctrl K'}</kbd><button className="field__clear" type="button" aria-label={t.action.clearInput} tabIndex={-1} onClick={() => { setActive(-1); setValue(''); input.current?.focus(); setOpen(true) }}><Icon name="close" size="sm" /></button>
+      {!isMobilePlatform(window.panda?.app.platform) && <kbd className="kbd field__hint">{window.panda?.app.platform === 'darwin' ? '⌘ K' : 'Ctrl K'}</kbd>}<button className="field__clear" type="button" aria-label={t.action.clearInput} tabIndex={-1} onClick={() => { setActive(-1); setValue(''); input.current?.focus(); setOpen(true) }}><Icon name="close" size="sm" /></button>
     </label>
     <div id="search-suggestions" className="search__panel" ref={panel} role={query && !waiting && !results.error && (titles.length > 0 || suggestions.length > 0) ? 'listbox' : undefined} aria-label={query ? t.search.label : undefined} inert={!open || !hasPanel} data-open={dataAttr(open && hasPanel)} onMouseDown={event => event.preventDefault()} onPointerMove={event => { if (event.movementX || event.movementY) setActive(-1) }}>
       {query ? waiting ? <Spinner /> : results.error ? <ErrorState error={results.error} retry={results.reload} /> : titles.length > 0 ? titles.map((title, index) => <a className="suggest__item" role="option" aria-selected={active === index} id={`search-item-${index}`} key={title} href={`#/search?q=${encodeURIComponent(title)}`} data-highlighted={dataAttr(active === index)} onClick={() => { void dispatch({ type: 'search:add', query: title }).catch(error => notify(errorText(error))) }}><Icon name="search" size="sm" /><span className="suggest__text">{title}</span></a>) : suggestions.length > 0 ? suggestions.map((item, index) => <a className="suggest__item" role="option" aria-selected={active === index} id={`search-item-${index}`} key={item.id} href={`#/detail/${item.id}`} data-highlighted={dataAttr(active === index)} onClick={() => { void dispatch({ type: 'search:add', query: item.title }).catch(error => notify(errorText(error))) }}><Icon name="search" size="sm" /><span className="suggest__text"><Highlight title={item.title} query={query} /></span><span className="suggest__type">{t.nav[item.type]}</span></a>) : open ? <EmptyState icon="search-x" text={t.search.empty} /> : null : <>
@@ -105,8 +106,10 @@ function SearchBox({ currentQuery, routeKey }: { currentQuery: string; routeKey:
   </div>
 }
 
-function Topbar({ path, query, routeKey, scrolled }: { path: string; query: string; routeKey: string; scrolled: boolean }) {
-  const isChannel = path === '/' || path.startsWith('/channel/')
+function Topbar({ path, query, routeKey, scrolled, formFactor }: { path: string; query: string; routeKey: string; scrolled: boolean; formFactor: FormFactor }) {
+  const isPhone = formFactor === 'phone'
+  const showPhoneTabs = isPhone && (path === '/' || path.startsWith('/channel/'))
+  const isRootTab = path === '/' || path.startsWith('/channel/') || (isPhone && (path === '/me' || path === '/me/favorites' || path === '/me/history' || path === '/settings'))
   const nav = useRef<HTMLElement>(null)
   const indicator = useRef<HTMLSpanElement>(null)
   useLayoutEffect(() => {
@@ -118,13 +121,40 @@ function Topbar({ path, query, routeKey, scrolled }: { path: string; query: stri
     if (nav.current) observer.observe(nav.current)
     sync(); void document.fonts.ready.then(sync)
     return () => observer.disconnect()
-  }, [path])
+  }, [path, formFactor])
+  if (isPhone) {
+    const phoneChannels = [{ path: '/', label: extra.navRecommend }, ...mediaTypes.map(type => ({ path: `/channel/${type}`, label: t.nav[type] }))]
+    return <header className="topbar" data-scrolled={dataAttr(scrolled)} data-has-tabs={dataAttr(showPhoneTabs)}>
+      <div className="topbar__row">
+        {isRootTab ? <a className="topbar__logo" href="#/" aria-label={t.nav.home}><img src={logo} alt="" /></a> : <IconButton name="arrow-left" label={t.action.back} className="topbar__back" onClick={() => back()} />}
+        <SearchBox currentQuery={query} routeKey={routeKey} />
+      </div>
+      {showPhoneTabs && <nav className="topbar__tabs" aria-label={extra.channelSwitcher}>
+        {phoneChannels.map(entry => <a className="topbar__tab" key={entry.path} href={`#${entry.path}`} aria-current={entry.path === path ? 'page' : undefined}>{entry.label}</a>)}
+      </nav>}
+    </header>
+  }
   return <header className="topbar" data-scrolled={dataAttr(scrolled)}>
-    {isChannel ? <a className="topbar__logo" href="#/" aria-label={t.nav.home}><img src={logo} alt="" /></a> : <IconButton name="arrow-left" label={t.action.back} className="topbar__back" onClick={() => back()} />}
+    {isRootTab ? <a className="topbar__logo" href="#/" aria-label={t.nav.home}><img src={logo} alt="" /></a> : <IconButton name="arrow-left" label={t.action.back} className="topbar__back" onClick={() => back()} />}
     <nav className="nav" ref={nav}>{[{ path: '/', label: t.nav.home }, ...mediaTypes.map(type => ({ path: `/channel/${type}`, label: t.nav[type] }))].map(entry => <a className="nav__item" key={entry.path} href={`#${entry.path}`} aria-current={entry.path === path ? 'page' : undefined}>{entry.label}</a>)}<span className="nav__indicator" ref={indicator} /></nav>
     <div className="topbar__spacer" /><SearchBox currentQuery={query} routeKey={routeKey} />
     <div className="topbar__actions"><Tip label={t.nav.me}><a className="icon-btn" href="#/me" aria-label={t.nav.me} aria-current={path.startsWith('/me') ? 'page' : undefined}><Icon name="user" /></a></Tip><Tip label={t.nav.settings}><a className="icon-btn" href="#/settings" aria-label={t.nav.settings} aria-current={path === '/settings' ? 'page' : undefined}><Icon name="settings" /></a></Tip></div>
   </header>
+}
+
+function BottomNav({ path }: { path: string }) {
+  const tabs: Array<{ href: string; label: string; icon: 'film' | 'tv' | 'user' | 'settings'; active: boolean }> = [
+    { href: '#/', label: t.nav.home, icon: 'film', active: path === '/' },
+    { href: '#/channel/tv', label: extra.navChannels, icon: 'tv', active: path.startsWith('/channel/') },
+    { href: '#/me', label: t.nav.me, icon: 'user', active: path.startsWith('/me') },
+    { href: '#/settings', label: t.nav.settings, icon: 'settings', active: path === '/settings' },
+  ]
+  return <nav className="bottom-nav" aria-label={extra.bottomNav}>
+    {tabs.map(tab => <a className="bottom-nav__item" key={tab.href} href={tab.href} aria-current={tab.active ? 'page' : undefined}>
+      <Icon name={tab.icon} />
+      <span className="bottom-nav__label">{tab.label}</span>
+    </a>)}
+  </nav>
 }
 
 function PageScroll({ children, pageKey, onScroll }: { children: ReactNode; pageKey: string; onScroll: (top: number) => void }) {
@@ -216,27 +246,61 @@ function AppContent() {
     void window.panda.window.getState().then(setWindowState).catch(error => notify(errorText(error)))
     return () => { unsubscribe(); notices(); removeEventListener('offline', offline) }
   }, [])
+  const platform = window.panda?.app.platform ?? 'win32'
+  const mobile = isMobilePlatform(platform)
+  const formFactor = useDeviceLayout(platform)
+  const isPhone = formFactor === 'phone'
   const playing = route.path.match(/^\/play\/([^/]+)(?:\/(\d+))?$/)
+  const detailing = route.path.match(/^\/detail\/([^/]+)$/)
+  const phoneWatch = isPhone && Boolean(playing || detailing)
+  const showBottomNav = !playing && !phoneWatch && isPhone
+  useEffect(() => {
+    const root = document.documentElement
+    if (!mobile) {
+      delete root.dataset.mobile
+      delete root.dataset.formFactor
+      delete root.dataset.bottomNav
+      return
+    }
+    root.dataset.mobile = ''
+    root.dataset.formFactor = formFactor
+    if (showBottomNav) root.dataset.bottomNav = ''
+    else delete root.dataset.bottomNav
+    return () => {
+      delete root.dataset.mobile
+      delete root.dataset.formFactor
+      delete root.dataset.bottomNav
+    }
+  }, [mobile, formFactor, showBottomNav])
   let page: ReactNode
   if (user.error) page = <RecoveryPage error={user.error} />
   else if (!user.ready) page = <main className="page"><Spinner /></main>
+  else if (phoneWatch) {
+    const watchId = playing ? playing[1] : detailing![1]
+    const watchEpisode = playing ? (Number(playing[2]) || 0) : 0
+    const watchKey = playing ? (route.query.get('issue') ?? undefined) : undefined
+    page = <PhoneWatchPage key={watchId} id={watchId} initialEpisode={watchEpisode} initialKey={watchKey} startFullscreen={Boolean(playing)} />
+  }
   else if (playing) page = <Suspense fallback={<main className="player" aria-busy="true" data-waiting="">
     <header className="player__top"><IconButton name="arrow-left" className="icon-btn--lg" label={t.action.back} onClick={() => back('/detail/' + playing[1])} /></header>
     <div className="player__center"><span className="spinner" role="status" aria-label={extra.loading} /></div>
   </main>}><Player key={route.key} id={playing[1]} episode={Number(playing[2]) || 0} requestedKey={route.query.get('issue') ?? undefined} /></Suspense>
   else if (route.path === '/') page = <HomePage />
   else if (route.path.startsWith('/channel/') && mediaTypes.includes(route.path.slice(9) as MediaType)) page = <ChannelPage key={route.path} type={route.path.slice(9) as MediaType} params={route.query} />
-  else if (/^\/detail\/[^/]+$/.test(route.path)) page = <DetailPage id={route.path.slice(8)} key={route.path} />
+  else if (detailing) page = <DetailPage id={detailing[1]} key={route.path} />
   else if (/^\/person\/\d+$/.test(route.path)) page = <PersonPage id={route.path.slice(8)} key={route.path} />
   else if (route.path === '/search') page = <SearchPage query={route.query.get('q')?.trim() ?? ''} />
   else if (['/me', '/me/favorites', '/me/history'].includes(route.path)) page = <LibraryPage historyTab={route.path === '/me/history'} />
   else if (route.path === '/settings') page = <SettingsPage />
   else page = <main className="page"><EmptyState text={extra.pageNotFound}><a className="btn" href="#/">{t.nav.home}</a></EmptyState></main>
-  const platform = window.panda?.app.platform ?? 'win32'
-  return <div className="app" data-platform={platform} data-fullscreen={dataAttr(windowState.fullscreen)}>
-    {!playing && <Topbar path={route.path} query={route.path === '/search' ? route.query.get('q') ?? '' : ''} routeKey={route.key} scrolled={scrolled} />}
-    {playing && user.ready && !user.error ? page : <PageScroll pageKey={scrollKey} onScroll={top => setScrolled(top > SCROLLED_PX)}>{page}</PageScroll>}
-    {platform !== 'darwin' && <WindowControls state={windowState} />}
+  const showPhoneTabs = isPhone && !phoneWatch && (route.path === '/' || route.path.startsWith('/channel/'))
+  const hidePhoneTopbar = isPhone && !phoneWatch && ['/me', '/me/favorites', '/me/history', '/settings'].includes(route.path)
+  const fullStage = (Boolean(playing) || phoneWatch) && user.ready && !user.error
+  return <div className="app" data-platform={platform} data-mobile={dataAttr(mobile)} data-form-factor={formFactor} data-fullscreen={dataAttr(windowState.fullscreen)} data-topbar={hidePhoneTopbar ? 'none' : showPhoneTabs ? 'tabs' : undefined}>
+    {!playing && !phoneWatch && !hidePhoneTopbar && <Topbar path={route.path} query={route.path === '/search' ? route.query.get('q') ?? '' : ''} routeKey={route.key} scrolled={scrolled} formFactor={formFactor} />}
+    {fullStage ? page : <PageScroll pageKey={scrollKey} onScroll={top => setScrolled(top > SCROLLED_PX)}>{page}</PageScroll>}
+    {showBottomNav && <BottomNav path={route.path} />}
+    {!mobile && platform !== 'darwin' && <WindowControls state={windowState} />}
   </div>
 }
 

@@ -3,7 +3,7 @@ import { Menu } from '@base-ui/react/menu'
 import { Tooltip } from '@base-ui/react/tooltip'
 import type { IconName } from './icons/names'
 import type { HistoryEntry, MediaItem } from '../contract/types'
-import { avatarText, cardSub, episodeLabel, episodeState, metaParts, playableEpisodes, progressPercent, progressText, scoreText, statusText, wideImage } from '../contract/rules'
+import { avatarText, cardSub, episodeLabel, episodeState, metaParts, playableEpisodes, progressPercent, progressText, scoreText, statusText, wideImage, type EpisodeRange } from '../contract/rules'
 import { POPUP_OFFSET_PX, SHELF_EDGE_PX, TOOLTIP_DELAY_MS } from '../contract/constants'
 import { t } from '../contract/copy'
 import sprite from './icons/sprite.svg?url'
@@ -11,6 +11,7 @@ import type { Credit } from '../shared/api'
 import { errorText, useNotify, useUser } from './state'
 import { episodePath, go } from './router'
 import { extra } from '../copy.extra'
+export { pagedEpisodeRanges } from './episode-ranges'
 
 export const dataAttr = (on: unknown) => on ? '' : undefined
 
@@ -123,7 +124,7 @@ export function ContinueCard({ item, history }: { item: MediaItem; history: Hist
   </div>
 }
 
-export function FavoriteButton({ id }: { id: string }) {
+export function FavoriteButton({ id, compact = false }: { id: string; compact?: boolean }) {
   const { state, dispatch } = useUser()
   const notify = useNotify()
   const [pending, setPending] = useState(false)
@@ -134,7 +135,7 @@ export function FavoriteButton({ id }: { id: string }) {
     catch (error) { notify(errorText(error)) }
     finally { setPending(false) }
   }
-  return <button className="btn btn--glass btn--lg" aria-pressed={on} data-favorited={dataAttr(on)} disabled={pending} onClick={() => void change()}><Icon name={on ? 'check' : 'plus'} /><span>{on ? t.action.favorited : t.action.favorite}</span></button>
+  return <button className={compact ? 'btn btn--glass btn--sm watch-fav' : 'btn btn--glass btn--lg'} aria-pressed={on} data-favorited={dataAttr(on)} disabled={pending} onClick={() => void change()}><Icon name={on ? 'check' : 'plus'} size={compact ? 'sm' : ''} /><span>{on ? t.action.favorited : t.action.favorite}</span></button>
 }
 
 export function Shelf({ title, more, wide = false, children }: { title: string; more?: string; wide?: boolean; children: ReactNode }) {
@@ -218,12 +219,47 @@ export function SelectMenu<T extends string | number>({ items, value, onChange, 
   </Menu.Root>
 }
 
-export function EpisodeCells({ item, current, from = 1, to = item.episodes ?? 1, replace = false }: { item: MediaItem; current?: number; from?: number; to?: number; replace?: boolean }) {
+export function EpisodeRangeBar({ ranges, activeFrom, onSelect }: {
+  ranges: readonly EpisodeRange[]; activeFrom: number; onSelect: (from: number) => void
+}) {
+  const listRef = useRef<HTMLDivElement>(null)
+  const mounted = useRef(false)
+  useEffect(() => {
+    const el = listRef.current
+    if (!el) return
+    const active = el.querySelector<HTMLElement>('[data-active]')
+    if (!active) return
+    const target = Math.max(0, active.offsetLeft - (el.clientWidth - active.offsetWidth) / 2)
+    el.scrollTo?.({ left: target, behavior: mounted.current ? 'smooth' : 'auto' })
+    mounted.current = true
+  }, [activeFrom, ranges.length])
+  if (ranges.length <= 1) return null
+  return <div className="eps-ranges" role="tablist" aria-label={t.detail.episodes} ref={listRef}>
+    {ranges.map(entry => {
+      const active = entry.from === activeFrom
+      return <button
+        type="button"
+        key={entry.from}
+        className="eps-ranges__tab"
+        role="tab"
+        aria-selected={active}
+        data-active={dataAttr(active)}
+        onClick={() => onSelect(entry.from)}
+      >{entry.label}</button>
+    })}
+  </div>
+}
+
+export function EpisodeCells({ item, current, from = 1, to = item.episodes ?? 1, replace = false, onSelect }: { item: MediaItem; current?: number; from?: number; to?: number; replace?: boolean; onSelect?: (episode: number, key?: string) => void }) {
   return playableEpisodes(item, from, to).map(number => {
     const state = episodeState(number, current)
-    const path = episodePath(item.id, number, item.episodeKeys?.[number - 1])
+    const episodeKey = item.episodeKeys?.[number - 1]
+    const path = episodePath(item.id, number, episodeKey)
     return <a className={item.episodeTitles?.length ? 'eplist__item' : 'ep'} href={`#${path}`} key={number} aria-label={episodeLabel(item, number)} aria-current={state === 'current' ? 'true' : undefined}
-      data-current={dataAttr(state === 'current')} data-watched={dataAttr(state === 'watched')} onClick={event => { if (replace) { event.preventDefault(); go(path, { replace: true }) } }}>
+      data-current={dataAttr(state === 'current')} data-watched={dataAttr(state === 'watched')} onClick={event => {
+        if (onSelect) { event.preventDefault(); onSelect(number, episodeKey) }
+        else if (replace) { event.preventDefault(); go(path, { replace: true }) }
+      }}>
       {item.episodeTitles?.length ? <><span className="eplist__num">{episodeLabel(item, number)}</span><span className="eplist__title">{item.episodeTitles[number - 1]}</span></> : number}
     </a>
   })

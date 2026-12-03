@@ -1,7 +1,7 @@
 import http, { type IncomingMessage } from 'node:http'
 import https from 'node:https'
 import { validatePublicUrl } from '../playback/network'
-import { decompressByEncoding } from './codec'
+import { decompressBrotli, decompressByEncoding } from './codec'
 
 export interface DanmuHttpOptions {
   method?: 'GET' | 'POST'
@@ -12,12 +12,13 @@ export interface DanmuHttpOptions {
   signal?: AbortSignal
   followRedirects?: boolean
   rawBinary?: boolean
+  decompressBrotli?: boolean
 }
 
 export interface DanmuHttpResponse {
   status: number
   headers: Record<string, string>
-  body: Buffer
+  body: Uint8Array
   text: string
 }
 
@@ -93,8 +94,12 @@ export async function danmuRequest(
   }
 
   const rawBody = Buffer.concat(chunks)
-  const body = options.rawBinary ? rawBody : decompressByEncoding(rawBody, normalizedHeaders['content-encoding'])
-  const text = options.rawBinary ? '' : body.toString('utf8').replace(/^\uFEFF/, '')
+  const body = options.decompressBrotli
+    ? decompressBrotli(rawBody)
+    : options.rawBinary
+      ? rawBody
+      : decompressByEncoding(rawBody, normalizedHeaders['content-encoding'])
+  const text = options.rawBinary || options.decompressBrotli ? '' : body.toString('utf8').replace(/^\uFEFF/, '')
   return { status, headers: normalizedHeaders, body, text }
 }
 

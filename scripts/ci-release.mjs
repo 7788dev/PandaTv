@@ -9,9 +9,10 @@ const versionPattern = /^\d+\.\d+\.\d+$/;
 export function metadata(directory, tag = '') {
   const pkg = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8'));
   const lock = JSON.parse(readFileSync(join(directory, 'package-lock.json'), 'utf8'));
-  const gradle = readFileSync(join(directory, 'tv/app/build.gradle.kts'), 'utf8');
+  const tvGradle = readFileSync(join(directory, 'tv/app/build.gradle.kts'), 'utf8');
+  const androidGradle = readFileSync(join(directory, 'android/app/build.gradle.kts'), 'utf8');
   const wrapper = readFileSync(join(directory, 'tv/gradle/wrapper/gradle-wrapper.properties'), 'utf8');
-  const ipad = readFileSync(join(directory, 'ipad/project.yml'), 'utf8');
+  const ios = readFileSync(join(directory, 'ios/project.yml'), 'utf8');
   const match = (pattern, text, label) => {
     const value = text.match(pattern)?.[1];
     if (!value) throw new Error(`Missing ${label}`);
@@ -19,17 +20,19 @@ export function metadata(directory, tag = '') {
   };
   const values = {
     desktop_version: pkg.version,
-    tv_version: match(/versionName\s*=\s*"([^"]+)"/, gradle, 'TV version'),
-    tv_version_code: match(/versionCode\s*=\s*(\d+)/, gradle, 'TV versionCode'),
-    ipad_version: match(/^[ \t]*MARKETING_VERSION:[ \t]*"([^"]+)"/m, ipad, 'iPad version'),
-    compile_sdk: match(/compileSdk\s*=\s*(\d+)/, gradle, 'compileSdk'),
-    build_tools: match(/buildToolsVersion\s*=\s*"([\d.]+)"/, gradle, 'buildToolsVersion'),
+    tv_version: match(/versionName\s*=\s*"([^"]+)"/, tvGradle, 'TV version'),
+    tv_version_code: match(/versionCode\s*=\s*(\d+)/, tvGradle, 'TV versionCode'),
+    android_version: match(/versionName\s*=\s*"([^"]+)"/, androidGradle, 'Android mobile version'),
+    android_version_code: match(/versionCode\s*=\s*(\d+)/, androidGradle, 'Android mobile versionCode'),
+    ios_version: match(/^[ \t]*MARKETING_VERSION:[ \t]*"([^"]+)"/m, ios, 'iOS version'),
+    compile_sdk: match(/compileSdk\s*=\s*(\d+)/, tvGradle, 'compileSdk'),
+    build_tools: match(/buildToolsVersion\s*=\s*"([\d.]+)"/, tvGradle, 'buildToolsVersion'),
     gradle_version: match(/gradle-([\d.]+)-bin\.zip/, wrapper, 'Gradle version'),
   };
   // API 37+ SDK package IDs include the minor version (verified with sdkmanager --list).
   values.sdk_platform = `android-${values.compile_sdk}${Number(values.compile_sdk) >= 37 ? '.0' : ''}`;
-  if (![values.desktop_version, values.tv_version, values.ipad_version].every(version => versionPattern.test(version))) {
-    throw new Error('Expected stable x.y.z desktop, TV and iPad versions');
+  if (![values.desktop_version, values.tv_version, values.android_version, values.ios_version].every(version => versionPattern.test(version))) {
+    throw new Error('Expected stable x.y.z desktop, TV, Android and iOS versions');
   }
   if (lock.version !== pkg.version || lock.packages?.['']?.version !== pkg.version) throw new Error('package.json and package-lock.json versions differ');
   if (tag && tag !== `v${pkg.version}`) throw new Error(`Release tag must be v${pkg.version}; received ${tag}`);
@@ -48,32 +51,44 @@ export function propertyValue(value) {
   }).join('');
 }
 
-export function prepareSigning(directory, environment) {
-  const keys = ['TV_KEYSTORE_BASE64', 'TV_STORE_PASSWORD', 'TV_KEY_ALIAS', 'TV_KEY_PASSWORD'];
-  if (keys.some(key => !environment[key])) throw new Error('All four TV signing secrets are required for a release');
-  const properties = join(directory, 'tv/keystore.properties');
-  const keyFile = join(directory, 'tv/.keystore/ci-release.jks');
+export function prepareSigning(directory, environment, target = 'tv') {
+  const subdir = target === 'android' ? 'android' : 'tv';
+  const androidKeys = ['ANDROID_KEYSTORE_BASE64', 'ANDROID_STORE_PASSWORD', 'ANDROID_KEY_ALIAS', 'ANDROID_KEY_PASSWORD'];
+  const tvKeys = ['TV_KEYSTORE_BASE64', 'TV_STORE_PASSWORD', 'TV_KEY_ALIAS', 'TV_KEY_PASSWORD'];
+  const useAndroidSecrets = subdir === 'android' && androidKeys.every(key => Boolean(environment[key]));
+  const keys = useAndroidSecrets ? androidKeys : tvKeys;
+  if (keys.some(key => !environment[key])) {
+    throw new Error(
+      subdir === 'android'
+        ? 'Android signing requires all four ANDROID_* or TV_* signing secrets'
+        : 'All four TV signing secrets are required for a release',
+    );
+  }
+  const [b64Key, storePassKey, aliasKey, keyPassKey] = keys;
+  const properties = join(directory, `${subdir}/keystore.properties`);
+  const keyFile = join(directory, `${subdir}/.keystore/ci-release.jks`);
   if (existsSync(properties) || existsSync(keyFile)) throw new Error('Refusing to overwrite existing signing files');
-  const encoded = environment.TV_KEYSTORE_BASE64.replace(/\s/g, '');
+  const encoded = environment[b64Key].replace(/\s/g, '');
   const key = Buffer.from(encoded, 'base64');
-  if (!key.length || key.toString('base64') !== encoded) throw new Error('TV_KEYSTORE_BASE64 is invalid');
+  if (!key.length || key.toString('base64') !== encoded) throw new Error(`${b64Key} is invalid`);
   mkdirSync(dirname(keyFile), { recursive: true });
   writeFileSync(keyFile, key, { mode: 0o600, flag: 'wx' });
   const entries = {
     storeFile: '.keystore/ci-release.jks',
-    storePassword: environment.TV_STORE_PASSWORD,
-    keyAlias: environment.TV_KEY_ALIAS,
-    keyPassword: environment.TV_KEY_PASSWORD,
+    storePassword: environment[storePassKey],
+    keyAlias: environment[aliasKey],
+    keyPassword: environment[keyPassKey],
   };
   writeFileSync(properties, Object.entries(entries).map(([key, value]) => `${key}=${propertyValue(value)}\n`).join(''), { mode: 0o600, flag: 'wx' });
 }
 
-export function cleanSigning(directory) {
-  const properties = join(directory, 'tv/keystore.properties');
+export function cleanSigning(directory, target = 'tv') {
+  const subdir = target === 'android' ? 'android' : 'tv';
+  const properties = join(directory, `${subdir}/keystore.properties`);
   // Never delete an existing developer key or configuration, even after a failed prepare.
   if (existsSync(properties) && readFileSync(properties, 'utf8').startsWith('storeFile=.keystore/ci-release.jks\n')) {
     rmSync(properties);
-    rmSync(join(directory, 'tv/.keystore/ci-release.jks'), { force: true });
+    rmSync(join(directory, `${subdir}/.keystore/ci-release.jks`), { force: true });
   }
 }
 
@@ -85,7 +100,8 @@ export function packageNames(values, signed = true) {
     `Panda-${values.desktop_version}-mac-arm64.dmg`,
     `Panda-${values.desktop_version}-mac-x64.dmg`,
     `Panda-TV-${values.tv_version}${signed ? '' : '-unsigned'}.apk`,
-    `Panda-iPad-${values.ipad_version}-unsigned.ipa`,
+    `Panda-Android-${values.android_version}${signed ? '' : '-unsigned'}.apk`,
+    `Panda-iOS-${values.ios_version}-unsigned.ipa`,
   ];
 }
 
@@ -93,7 +109,7 @@ export function checksums(directory, values) {
   const expected = packageNames(values);
   const actual = readdirSync(directory).filter(name => name !== 'SHA256SUMS.txt').sort();
   if (JSON.stringify(actual) !== JSON.stringify([...expected].sort())) {
-    throw new Error('A release must contain exactly the Windows, Linux, macOS, signed TV APK and unsigned iPad IPA packages');
+    throw new Error('A release must contain exactly the Windows, Linux, macOS, signed TV APK, signed Android APK and unsigned iOS IPA packages');
   }
   const lines = expected.map(name => {
     const data = readFileSync(join(directory, name));
@@ -118,19 +134,30 @@ function main(command) {
       }
       writeFileSync(lockFile, JSON.stringify(lock, null, 2) + '\n');
       writeFileSync(join(root, '.npmrc'), 'registry=https://registry.npmjs.org/\n');
-      const settings = join(root, 'tv/settings.gradle.kts');
-      writeFileSync(settings, readFileSync(settings, 'utf8').replace(/^.*maven\.aliyun\.com.*\r?\n/gm, ''));
+      for (const gradleSettings of ['tv/settings.gradle.kts', 'android/settings.gradle.kts']) {
+        const settingsPath = join(root, gradleSettings);
+        if (existsSync(settingsPath)) {
+          writeFileSync(settingsPath, readFileSync(settingsPath, 'utf8').replace(/^.*maven\.aliyun\.com.*\r?\n/gm, ''));
+        }
+      }
       mkdirSync(join(root, '.tmp'), { recursive: true });
       if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, Object.entries(values).map(([key, value]) => `${key}=${value}\n`).join(''));
       console.log(JSON.stringify(values));
       break;
     }
     case 'prepare-signing':
-      prepareSigning(root, process.env);
+      prepareSigning(root, process.env, 'tv');
       console.log('TV release signing files restored (credentials omitted)');
       break;
     case 'clean-signing':
-      cleanSigning(root);
+      cleanSigning(root, 'tv');
+      break;
+    case 'prepare-signing-android':
+      prepareSigning(root, process.env, 'android');
+      console.log('Android mobile release signing files restored (credentials omitted)');
+      break;
+    case 'clean-signing-android':
+      cleanSigning(root, 'android');
       break;
     case 'collect-windows': {
       const name = `Panda-${values.desktop_version}-Setup.exe`;
@@ -179,6 +206,15 @@ function main(command) {
       const signed = process.env.PANDA_SIGNED_TV === 'true';
       const name = `Panda-TV-${values.tv_version}${signed ? '' : '-unsigned'}.apk`;
       const source = join(root, 'tv/app/build/outputs/apk/release', signed ? 'app-release.apk' : 'app-release-unsigned.apk');
+      mkdirSync(output, { recursive: true });
+      copyFileSync(source, join(output, name));
+      console.log(`Collected ${name}`);
+      break;
+    }
+    case 'collect-android': {
+      const signed = process.env.PANDA_SIGNED_ANDROID === 'true';
+      const name = `Panda-Android-${values.android_version}${signed ? '' : '-unsigned'}.apk`;
+      const source = join(root, 'android/app/build/outputs/apk/release', signed ? 'app-release.apk' : 'app-release-unsigned.apk');
       mkdirSync(output, { recursive: true });
       copyFileSync(source, join(output, name));
       console.log(`Collected ${name}`);

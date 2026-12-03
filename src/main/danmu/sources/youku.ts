@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto'
+import { utf8ToBase64 } from '../../../shared/hash'
 import { md5, parseColorInt } from '../codec'
 import { buildQueryString, danmuGetJson, danmuPostJson, danmuRequest, runPool } from '../http'
 import { extractEpisodeNumberFromTitle } from '../matcher'
@@ -21,7 +21,8 @@ const YOUKU_CLIENT_ID = '53e6cc67237fc59a'
 
 function generateLocalCna(): string {
   const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
-  const bytes = randomBytes(24)
+  const bytes = new Uint8Array(24)
+  globalThis.crypto.getRandomValues(bytes)
   let out = ''
   for (const b of bytes) out += chars[b % chars.length]
   return out
@@ -197,7 +198,7 @@ export async function fetchYoukuComments(episodeUrl: string, signal?: AbortSigna
           type: 1,
           vid: videoId,
         }
-        const msgBase64 = Buffer.from(JSON.stringify(msg), 'utf8').toString('base64')
+        const msgBase64 = utf8ToBase64(JSON.stringify(msg))
         msg.msg = msgBase64
         msg.sign = md5(`${msgBase64}${YOUKU_SALT}`)
         const payloadStr = JSON.stringify(msg)

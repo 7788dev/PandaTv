@@ -2,10 +2,8 @@ import { existsSync, readFileSync } from 'node:fs'
 import bundled from '../../../resources/play-sources.json'
 import { validatePublicUrl } from './network'
 
-/** `adPaths`: path prefixes the source reserves for ads. `fingerprints`: segment durations of captured ad blocks. */
-export interface PlaySource { key: string; name: string; api: string; enabled: boolean; priority: number; adPaths: string[]; fingerprints: number[][]; excludedRecordIds?: string[] }
-/** `foreignBlockMaxSeconds`: longest out-of-directory block treated as an insert; 0 turns that evidence off. */
-export interface SourceRules { version: number; verifiedAt: string; maxDropRatio: number; foreignBlockMaxSeconds: number; sources: PlaySource[] }
+import type { PlaySource, SourceRules } from '../../shared/playback-rules'
+export type { PlaySource, SourceRules }
 
 export function validateSourceRules(raw: unknown): SourceRules {
   if (!raw || typeof raw !== 'object') throw new Error('播放源配置无效')

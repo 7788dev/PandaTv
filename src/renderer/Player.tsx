@@ -1,11 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent } from 'react'
+import { createPortal } from 'react-dom'
 import { Dialog } from '@base-ui/react/dialog'
 import { Slider } from '@base-ui/react/slider'
 import Hls from 'hls.js'
 import type { DanmuColorMode, MediaItem, Playback, Quality, Speed } from '../contract/types'
 import type { IconName } from './icons/names'
 import { DANMU_AREAS, DANMU_COLOR_MODES, DANMU_MAX_BLOCK_WORD_LENGTH, DANMU_MAX_BLOCK_WORDS, DANMU_SPEEDS, DEFAULT_DANMU, HISTORY_SAVE_SECONDS, OSD_MS, PLAYER_IDLE_MS, QUALITIES, SEEK_STEP_SECONDS, SPEEDS, UNMUTE_VOLUME, VOLUME_STEP } from '../contract/constants'
-import { clock, endPosition, episodeHeading, episodeToPlay, nextEpisode, resumePosition, showSkipIntro, speedButtonLabel, speedLabel, startPosition, upNextSeconds, volumeIcon } from '../contract/rules'
+import { clock, endPosition, episodeHeading, episodeToPlay, nextEpisode, rangeOf, resumePosition, showSkipIntro, speedButtonLabel, speedLabel, startPosition, upNextSeconds, volumeIcon } from '../contract/rules'
 import { fmt, t } from '../contract/copy'
 import { extra } from '../copy.extra'
 import type { Availability, DanmuFetchResult, PlaySources } from '../shared/api'
@@ -13,7 +14,7 @@ import type { PlaybackRuntimeRules } from '../shared/api'
 import { evaluateSwitch } from '../shared/rules/switch-budget'
 import { shouldTakeOver } from '../shared/rules/buffer'
 import type { BufferSample, BufferScene, FrameSample, SwitchEvent } from '../shared/rules/types'
-import { dataAttr, EpisodeCells, Icon, IconButton, SelectMenu } from './components'
+import { dataAttr, EpisodeCells, EpisodeRangeBar, Icon, IconButton, pagedEpisodeRanges, SelectMenu } from './components'
 import { DanmuOverlay } from './DanmuOverlay'
 import { countBlockedDanmu } from './danmu-engine'
 import { errorText, useCatalogueRevision, useNotify, useRemote, useUser } from './state'
@@ -23,6 +24,7 @@ import { createFrameRateState, sampleFrameRate } from './playback-adaptation'
 import { playbackPreferences as sessionPreferences } from './playback-preferences'
 import { StartupWatchdog } from './startup-watchdog'
 import { scorePlaybackOffsets, videoFrameSample, waitForSeek } from './playback-alignment'
+import { isAppleMobile, isMobilePlatform } from './device'
 
 /** A source that has shown nothing this long after it was chosen is replaced. */
 const START_MS = 15_000
@@ -40,7 +42,21 @@ const PREPARE_NEXT_SECONDS = 90
 const clamp = (value: number, min = 0, max = 1) => Math.min(max, Math.max(min, value))
 type ClockState = { position: number; duration: number; buffered: { start: number; end: number }[] }
 
-export default function Player({ id, episode: requested, requestedKey }: { id: string; episode: number; requestedKey?: string }) {
+export default function Player({
+  id,
+  episode: requested,
+  requestedKey,
+  embedded = false,
+  onEpisodeChange,
+  onSelectEpisode,
+}: {
+  id: string
+  episode: number
+  requestedKey?: string
+  embedded?: boolean
+  onEpisodeChange?: (episode: number, key?: string) => void
+  onSelectEpisode?: (episode: number, key?: string) => void
+}) {
   const { state } = useUser()
   const history = useRef(state.history.find(entry => entry.id === id))
   const preferred = requested || Math.min(history.current?.episode ?? 1, 10000)
@@ -56,20 +72,64 @@ export default function Player({ id, episode: requested, requestedKey }: { id: s
     const key = requestedKey ?? (catalogue ? catalogue.episodeKeys?.[number - 1] : preferredKey)
     setInitial({ number, key, catalogue })
   }, [initial, requested, requestedKey, preferred, preferredKey, availability.data, availability.error])
-  if (!item.data || !initial) return <main className="player" aria-busy="true" data-error={dataAttr(item.error)} data-waiting={dataAttr(!item.error)}>
-    <header className="player__top"><IconButton name="arrow-left" className="icon-btn--lg" label={t.action.back} onClick={() => back('/detail/' + id)} /></header>
-    <div className="player__center"><span className="spinner" role="status" aria-label={extra.loading} /><div className="player__error empty" role="alert"><Icon name="alert" size="xl" /><p className="empty__text">{errorText(item.error)}</p><button className="btn" onClick={item.reload}>{t.action.retry}</button></div></div>
-  </main>
+  useEffect(() => {
+    if (!embedded || !initial || !requested) return
+    const key = requestedKey ?? availability.data?.episodeKeys?.[requested - 1]
+    if (initial.number === requested && initial.key === key) return
+    setInitial({ number: requested, key, catalogue: availability.data ?? initial.catalogue })
+  }, [embedded, initial, requested, requestedKey, availability.data])
+  useEffect(() => {
+    if (initial) onEpisodeChange?.(initial.number, initial.key)
+  }, [initial?.number, initial?.key])
+  const leaveLoading = () => {
+    if (embedded) {
+      void window.panda.window.getState().then(s => {
+        if (s.fullscreen) void window.panda.window.fullscreen(false)
+        else back('/')
+      }, () => back('/'))
+      return
+    }
+    back('/detail/' + id)
+  }
+  if (!item.data || !initial) {
+    const Shell = embedded ? 'div' : 'main'
+    return <Shell className="player" data-embedded={dataAttr(embedded)} aria-busy="true" data-error={dataAttr(item.error)} data-waiting={dataAttr(!item.error)}>
+      <header className="player__top"><IconButton name="arrow-left" className="icon-btn--lg" label={t.action.back} onClick={leaveLoading} /></header>
+      <div className="player__center"><span className="spinner" role="status" aria-label={extra.loading} /><div className="player__error empty" role="alert"><Icon name="alert" size="xl" /><p className="empty__text">{errorText(item.error)}</p><button className="btn" onClick={item.reload}>{t.action.retry}</button></div></div>
+    </Shell>
+  }
   // A refresh can replace the reference line. Keep showing the last known episode when its
   // identity disappears, until the viewer explicitly picks another entry.
   const incompatible = initial.key ? !availability.data?.episodeKeys?.includes(initial.key)
     : initial.catalogue && availability.data?.episodeKeys !== undefined
   const catalogue = incompatible ? initial.catalogue : availability.data
   const media: MediaItem = { ...item.data, ...catalogue, ...(item.data.type === 'variety' ? { unit: '期' as const } : {}) }
-  return <PlayerMedia item={media} requested={initial.number} episodeKey={initial.key} catalogueRevision={catalogueRevision} />
+  return <PlayerMedia
+    key={embedded ? `${media.id}:${initial.number}:${initial.key ?? ''}` : undefined}
+    item={media}
+    requested={initial.number}
+    episodeKey={initial.key}
+    catalogueRevision={catalogueRevision}
+    embedded={embedded}
+    onSelectEpisode={onSelectEpisode}
+  />
 }
 
-function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item: MediaItem; requested: number; episodeKey?: string; catalogueRevision: number }) {
+function PlayerMedia({
+  item,
+  requested,
+  episodeKey,
+  catalogueRevision,
+  embedded = false,
+  onSelectEpisode,
+}: {
+  item: MediaItem
+  requested: number
+  episodeKey?: string
+  catalogueRevision: number
+  embedded?: boolean
+  onSelectEpisode?: (episode: number, key?: string) => void
+}) {
   const episode = episodeKey ? episodeToPlay(item, requested, episodeKey) : requested
   const { state, dispatch } = useUser()
 
@@ -166,6 +226,13 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
   const [dragPosition, setDragPosition] = useState<number | null>(null)
   const [hover, setHover] = useState(0)
   const [panelOpen, setPanelOpen] = useState(false)
+  const [panelRangeFrom, setPanelRangeFrom] = useState<number>()
+  useEffect(() => { setPanelRangeFrom(undefined) }, [item.id, episode, panelOpen])
+  const panelRanges = useMemo(
+    () => embedded ? pagedEpisodeRanges(item.episodes ?? 0, item.episodeTitles?.length ? 10 : 20, item.episodeNumbers) : [],
+    [embedded, item.episodes, item.episodeTitles?.length, item.episodeNumbers],
+  )
+  const activePanelRange = panelRanges.find(entry => entry.from === panelRangeFrom) ?? rangeOf(panelRanges, episode)
   const [danmuOpen, setDanmuOpen] = useState(false)
   const [danmuLoading, setDanmuLoading] = useState(false)
   const [danmuData, setDanmuData] = useState<DanmuFetchResult | null>(null)
@@ -184,8 +251,8 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
   const hasNext = upcoming !== undefined
   const error = resolvingAgain || manualFailed || bridgingActiveLine ? null : playback.error
   const busy = (!bridgingActiveLine && playback.loading) || waiting || (resolvingAgain && !bridgingActiveLine)
-  const latest = useRef({ item, episode, settings: state.settings, panelOpen, danmuOpen, dragPosition, error, cancelled, volume, muted, hasAlternative })
-  latest.current = { item, episode, settings: state.settings, panelOpen, danmuOpen, dragPosition, error, cancelled, volume, muted, hasAlternative }
+  const latest = useRef({ item, episode, settings: state.settings, panelOpen, danmuOpen, dragPosition, error, cancelled, volume, muted, hasAlternative, fullscreen })
+  latest.current = { item, episode, settings: state.settings, panelOpen, danmuOpen, dragPosition, error, cancelled, volume, muted, hasAlternative, fullscreen }
   const danmuEnabled = state.settings.danmuEnabled ?? DEFAULT_DANMU.enabled
   const danmuOpacity = state.settings.danmuOpacity ?? DEFAULT_DANMU.opacity
   const danmuFontSize = state.settings.danmuFontSize ?? DEFAULT_DANMU.fontSize
@@ -193,7 +260,13 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
   const danmuSpeed = state.settings.danmuSpeed ?? DEFAULT_DANMU.speed
   const danmuColorMode: DanmuColorMode = state.settings.danmuColorMode ?? DEFAULT_DANMU.colorMode
   const danmuBlockWords = state.settings.danmuBlockWords ?? DEFAULT_DANMU.blockWords
-  const danmuOptions = { opacity: danmuOpacity, fontSize: danmuFontSize, area: danmuArea, speed: danmuSpeed, colorMode: danmuColorMode, blockWords: danmuBlockWords }
+  const mini = Boolean(embedded && !fullscreen)
+  const effectiveDanmuFontSize = mini
+    ? Math.max(12, Math.round(danmuFontSize * 0.65))
+    : embedded
+      ? Math.max(14, Math.round(danmuFontSize * 0.82))
+      : danmuFontSize
+  const danmuOptions = { opacity: danmuOpacity, fontSize: effectiveDanmuFontSize, area: danmuArea, speed: danmuSpeed, colorMode: danmuColorMode, blockWords: danmuBlockWords }
   const blockedDanmuCount = useMemo(() => countBlockedDanmu(danmuData?.comments ?? [], danmuBlockWords), [danmuData?.comments, danmuBlockWords])
   const episodeTitle = item.episodeTitles?.[episode - 1]
   const position = dragPosition ?? time.position
@@ -202,13 +275,19 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
   const choices = levels.length > 1 ? QUALITIES.filter(q => levels.some(level => level.quality === q)) : currentMedia?.qualities ?? []
   const level = muted ? 0 : volume
 
+  const platform = window.panda?.app.platform ?? 'win32'
+  const mobile = isMobilePlatform(platform)
+  const appleMobile = isAppleMobile(platform)
+  const tapState = useRef<{ time: number; x: number; timer?: ReturnType<typeof setTimeout> }>({ time: 0, x: 0 })
+
   const wake = () => {
     if (!mounted.current) return
     setIdle(false)
     clearTimeout(idleTimer.current)
     idleTimer.current = setTimeout(() => {
       const current = latest.current
-      const occupied = video.current?.paused || video.current?.seeking || current.panelOpen || current.danmuOpen || current.dragPosition !== null || current.error || document.querySelector('.menu') || root.current?.querySelector('.player__top:hover, .player__bottom:hover, .danmu-pop:hover, :focus-visible')
+      const hovered = !mobile && Boolean(root.current?.querySelector('.player__top:hover, .player__bottom:hover, .danmu-pop:hover, :focus-visible'))
+      const occupied = video.current?.paused || video.current?.seeking || current.panelOpen || current.danmuOpen || current.dragPosition !== null || current.error || document.querySelector('.menu') || hovered
       if (occupied) wake()
       else setIdle(true)
     }, PLAYER_IDLE_MS)
@@ -294,7 +373,9 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
     if (target === undefined || autoAdvanced.current) return
     autoAdvanced.current = true
     void save()
-    go(episodePath(item.id, target, current.item.episodeKeys?.[target - 1]), { replace: true })
+    const nextKey = current.item.episodeKeys?.[target - 1]
+    if (onSelectEpisode) onSelectEpisode(target, nextKey)
+    else go(episodePath(item.id, target, nextKey), { replace: true })
   }
   // Where the next source takes over: where this one got to, or where it was meant to start
   // when it never showed a picture.
@@ -395,11 +476,15 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
     wake()
   }
   const leave = () => {
+    if (embedded && latest.current.fullscreen) {
+      void window.panda.window.fullscreen(false).catch(error => notify(errorText(error)))
+      return
+    }
     pendingSwitch.current?.abort()
     void window.panda.danmu?.cancel('player').catch(() => {})
     void save()
     void window.panda.window.fullscreen(false).catch(error => notify(errorText(error)))
-    back('/detail/' + item.id)
+    back(embedded ? '/' : '/detail/' + item.id)
   }
   const pip = async () => {
     try {
@@ -466,17 +551,28 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
       else return
       event.preventDefault()
     }
+    const handleBack = (): 'handled' | 'default' => {
+      if (latest.current.panelOpen) { setPanelOpen(false); return 'handled' }
+      if (latest.current.danmuOpen) { setDanmuOpen(false); return 'handled' }
+      if (embedded && latest.current.fullscreen) {
+        void window.panda.window.fullscreen(false).catch(error => notify(errorText(error)))
+        return 'handled'
+      }
+      return 'default'
+    }
+    if (mobile) window.__pandaHandleBack = handleBack
     document.addEventListener('keydown', keyboard)
     playerRoot?.addEventListener('pointermove', move)
     controls.current.wake()
     return () => {
       mounted.current = false
+      if (window.__pandaHandleBack === handleBack) delete window.__pandaHandleBack
       removeFlush(); removeWindow()
       document.removeEventListener('keydown', keyboard)
       playerRoot?.removeEventListener('pointermove', move)
       clearTimeout(idleTimer.current); clearTimeout(osdTimer.current); clearTimeout(volumeTimer.current); clearTimeout(handoffTimer.current)
       void controls.current.saveVolume()
-      if (!location.hash.startsWith('#/play/')) void window.panda.window.fullscreen(false)
+      if (!embedded && !location.hash.startsWith('#/play/')) void window.panda.window.fullscreen(false)
     }
   }, [])
 
@@ -717,7 +813,8 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
       })
       on('ended', advance)
       on('error', () => { if (!hls.current) fail() })
-      if (source.format === 'hls' && Hls.isSupported()) {
+      const preferNativeHls = appleMobile && Boolean(v.canPlayType('application/vnd.apple.mpegurl'))
+      if (source.format === 'hls' && !preferNativeHls && Hls.isSupported()) {
         // Keep a larger forward buffer for the rotating public CDNs, while bounding the reverse
         // buffer so long viewing sessions do not retain hundreds of megabytes in the renderer.
         // Failed fragments retry briefly, then the player watchdog can move to another source.
@@ -725,11 +822,11 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
           enableWorker: true,
           capLevelToPlayerSize: true,
           startFragPrefetch: true,
-          maxBufferLength: 90,
-          maxMaxBufferLength: 180,
-          maxBufferSize: 96 * 1000 * 1000,
+          maxBufferLength: mobile ? 45 : 90,
+          maxMaxBufferLength: mobile ? 90 : 180,
+          maxBufferSize: (mobile ? 48 : 96) * 1000 * 1000,
           maxBufferHole: 0.2,
-          backBufferLength: 30,
+          backBufferLength: mobile ? 15 : 30,
           manifestLoadPolicy: {
             default: {
               maxTimeToFirstByteMs: 8_000,
@@ -895,21 +992,134 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
     return () => { active = false }
   }, [item.id, requested, episodeKey, catalogueRevision, currentMedia, error])
 
+  useEffect(() => {
+    const v = video.current
+    if (v && appleMobile) v.setAttribute('webkit-playsinline', 'true')
+  }, [appleMobile])
+
+  useEffect(() => () => clearTimeout(tapState.current.timer), [])
+
+  const onVideoTap = (event: MouseEvent<HTMLVideoElement>) => {
+    if (danmuOpen) { setDanmuOpen(false); return }
+    if (!mobile) { play(); return }
+    const now = Date.now()
+    const bounds = event.currentTarget.getBoundingClientRect()
+    const relX = bounds.width > 0 ? (event.clientX - bounds.left) / bounds.width : 0.5
+    const prev = tapState.current
+    if (now - prev.time < 280) {
+      clearTimeout(prev.timer)
+      prev.time = 0
+      if (relX < 0.34) {
+        seekTo((video.current?.currentTime ?? time.position) - SEEK_STEP_SECONDS)
+        showOsd('rewind', fmt(t.player.seconds, { n: SEEK_STEP_SECONDS }))
+      } else if (relX > 0.66) {
+        seekTo((video.current?.currentTime ?? time.position) + SEEK_STEP_SECONDS)
+        showOsd('forward', fmt(t.player.seconds, { n: SEEK_STEP_SECONDS }))
+      } else {
+        play()
+      }
+      return
+    }
+    prev.time = now
+    prev.x = relX
+    clearTimeout(prev.timer)
+    prev.timer = setTimeout(() => {
+      if (idle) wake()
+      else { clearTimeout(idleTimer.current); setIdle(true) }
+    }, 260)
+  }
+
   const ratio = (event: PointerEvent<HTMLElement>) => {
     const bounds = event.currentTarget.getBoundingClientRect()
     return bounds.width ? clamp((event.clientX - bounds.left) / bounds.width) : 0
   }
-  return <Dialog.Root open={panelOpen} onOpenChange={setPanelOpen}><main className="player" ref={root} data-paused={dataAttr(paused)} data-waiting={dataAttr(busy && !error)} data-error={dataAttr(error)} data-idle={dataAttr(idle && !error && !busy)} onPointerDown={wake} onFocus={wake} onKeyDown={wake}>
-    <video className="player__video" ref={video} playsInline preload="auto" crossOrigin="anonymous" poster={item.backdrop ?? undefined} onClick={() => { if (danmuOpen) setDanmuOpen(false); else play() }} onDoubleClick={toggleFullscreen} />
+  const Shell = embedded ? 'div' : 'main'
+  const danmuPanel = danmuOpen ? <div className="danmu-pop" role="region" aria-label={extra.danmuSettings} data-embedded={dataAttr(embedded)} data-fullscreen={dataAttr(fullscreen)}>
+    <div className="danmu-pop__head">
+      <span className="danmu-pop__title">{extra.danmuSettings}</span>
+      <span className="danmu-pop__status">
+        {danmuLoading ? extra.danmuLoading : danmuData?.comments.length ? `${danmuData.platformLabel ?? ''} · ${fmt(extra.danmuCount, { n: danmuData.comments.length })}` : extra.danmuEmpty}
+      </span>
+      {mobile && <button type="button" className="icon-btn danmu-pop__close" aria-label={t.action.close} onClick={() => setDanmuOpen(false)}><Icon name="close" size="sm" /></button>}
+    </div>
+    <div className="danmu-pop__row">
+      <span className="danmu-pop__label">{extra.danmuOpacity}</span>
+      <input className="danmu-pop__range" type="range" min={20} max={100} step={5} value={Math.round(danmuOpacity * 100)} aria-label={extra.danmuOpacity} onChange={e => updateDanmuSetting({ danmuOpacity: Number(e.target.value) / 100 })} />
+      <span className="danmu-pop__val">{Math.round(danmuOpacity * 100)}%</span>
+    </div>
+    <div className="danmu-pop__row">
+      <span className="danmu-pop__label">{extra.danmuFontSize}</span>
+      <div className="danmu-pop__chips">{[16, 20, 22, 26, 30].map(sz => <button key={sz} type="button" className="chip" aria-pressed={danmuFontSize === sz} onClick={() => updateDanmuSetting({ danmuFontSize: sz })}>{sz}</button>)}</div>
+    </div>
+    <div className="danmu-pop__row">
+      <span className="danmu-pop__label">{extra.danmuArea}</span>
+      <div className="danmu-pop__chips">{DANMU_AREAS.map(area => <button key={area} type="button" className="chip" aria-pressed={danmuArea === area} onClick={() => updateDanmuSetting({ danmuArea: area })}>{area === 0.25 ? extra.danmuAreaQuarter : area === 0.5 ? extra.danmuAreaHalf : area === 0.75 ? extra.danmuAreaThreeQuarter : extra.danmuAreaFull}</button>)}</div>
+    </div>
+    <div className="danmu-pop__row">
+      <span className="danmu-pop__label">{extra.danmuSpeed}</span>
+      <div className="danmu-pop__chips">{DANMU_SPEEDS.map(sp => <button key={sp} type="button" className="chip" aria-pressed={danmuSpeed === sp} onClick={() => updateDanmuSetting({ danmuSpeed: sp })}>{sp}×</button>)}</div>
+    </div>
+    <div className="danmu-pop__row">
+      <span className="danmu-pop__label">{extra.danmuColor}</span>
+      <div className="danmu-pop__chips">{DANMU_COLOR_MODES.map(mode => (
+        <button key={mode} type="button" className="chip" aria-pressed={danmuColorMode === mode} onClick={() => updateDanmuSetting({ danmuColorMode: mode })}>
+          {mode === 'colorful' && <span className="danmu-pop__swatch danmu-pop__swatch--colorful" aria-hidden="true" />}
+          {mode === 'colorful' ? extra.danmuColorColorful : mode === 'original' ? extra.danmuColorOriginal : extra.danmuColorWhite}
+        </button>
+      ))}</div>
+    </div>
+    <div className="danmu-pop__row danmu-pop__row--col">
+      <div className="danmu-pop__subhead">
+        <span className="danmu-pop__label">{extra.danmuBlockWords}</span>
+        <div className="danmu-pop__subhead-right">
+          {blockedDanmuCount > 0 && <span className="danmu-pop__meta">{fmt(extra.danmuBlockedCount, { n: blockedDanmuCount })}</span>}
+          {danmuBlockWords.length > 0 && <button type="button" className="danmu-pop__clear" onClick={clearDanmuBlockWords}>{extra.danmuBlockClear}</button>}
+        </div>
+      </div>
+      <form className="danmu-pop__search" onSubmit={e => { e.preventDefault(); addDanmuBlockWords(danmuBlockInput) }}>
+        <input className="danmu-pop__input" type="text" value={danmuBlockInput} maxLength={DANMU_MAX_BLOCK_WORD_LENGTH * 3} placeholder={extra.danmuBlockPlaceholder} aria-label={extra.danmuBlockWords} onChange={e => setDanmuBlockInput(e.target.value)} />
+        <button type="submit" className="btn btn--sm">{extra.danmuBlockAdd}</button>
+      </form>
+      {danmuBlockWords.length > 0 && <div className="danmu-pop__tags">{danmuBlockWords.map(word => (
+        <button key={word} type="button" className="chip danmu-pop__tag" aria-label={fmt(extra.danmuBlockRemove, { word })} onClick={() => removeDanmuBlockWord(word)}>
+          <span>{word}</span>
+          <span className="danmu-pop__tag-x" aria-hidden="true">×</span>
+        </button>
+      ))}</div>}
+    </div>
+    {danmuData && danmuData.candidates.length > 0 && <div className="danmu-pop__row danmu-pop__row--col">
+      <span className="danmu-pop__label">{extra.danmuSource}</span>
+      <div className="danmu-pop__sources">{danmuData.candidates.slice(0, 6).map(cand => (
+        <button key={cand.id} type="button" className="chip" aria-pressed={danmuData.candidateId === cand.id} onClick={() => setDanmuQuery(q => ({ ...q, candidateId: cand.id, revision: q.revision + 1 }))}>
+          {cand.platformLabel} · {cand.title.slice(0, 14)}{cand.year ? ` (${cand.year})` : ''}
+        </button>
+      ))}</div>
+    </div>}
+    <form className="danmu-pop__search" onSubmit={e => { e.preventDefault(); const kw = danmuKeyword.trim(); if (kw) setDanmuQuery(q => ({ keyword: kw, candidateId: undefined, revision: q.revision + 1 })) }}>
+      <input className="danmu-pop__input" type="text" value={danmuKeyword} placeholder={extra.danmuSearchPlaceholder} aria-label={extra.danmuSearchPlaceholder} onChange={e => setDanmuKeyword(e.target.value)} />
+      <button type="submit" className="btn btn--sm btn--primary">{extra.danmuRematch}</button>
+    </form>
+  </div> : null
+  const appHost = embedded ? (root.current?.closest('.app') ?? document.body) : null
+  return <Dialog.Root open={panelOpen} onOpenChange={setPanelOpen}><Shell className="player" ref={root} data-embedded={dataAttr(embedded)} data-mini={dataAttr(mini)} data-paused={dataAttr(paused)} data-waiting={dataAttr(busy && !error)} data-error={dataAttr(error)} data-idle={dataAttr(idle && !error && !busy)} onPointerDown={mobile ? undefined : wake} onFocus={wake} onKeyDown={wake}>
+    <video className="player__video" ref={video} playsInline preload="auto" crossOrigin="anonymous" poster={embedded ? undefined : (item.backdrop ?? undefined)} onClick={onVideoTap} onDoubleClick={mobile ? undefined : toggleFullscreen} />
     <img className="player__handoff" ref={handoff} alt="" aria-hidden="true" />
     <DanmuOverlay videoRef={video} comments={danmuData?.comments ?? []} enabled={danmuEnabled && !error} options={danmuOptions} />
     <div className="player__shade" />
-    <header className="player__top" inert={idle && !error && !busy}><IconButton name="arrow-left" className="icon-btn--lg" label={t.action.back} shortcut="Esc" onClick={leave} /><div className="player__heading"><span className="player__title" role="heading" aria-level={1} title={item.title}>{item.title}</span>{episodeHeading(item, episode) && <span className="player__ep">{episodeHeading(item, episode)}</span>}</div></header>
+    <header className="player__top" inert={idle && !error && !busy} onPointerDown={mobile ? wake : undefined}>
+      <IconButton name="arrow-left" className="icon-btn--lg" label={fullscreen && embedded ? t.player.exitFullscreen : t.action.back} shortcut="Esc" onClick={leave} />
+      <div className="player__heading"><span className="player__title" role="heading" aria-level={1} title={item.title}>{item.title}</span>{episodeHeading(item, episode) && <span className="player__ep">{episodeHeading(item, episode)}</span>}</div>
+      {mini && <div className="player__top-actions">
+        <SelectMenu className="btn btn--ghost" label={t.player.speed} side="bottom" value={speed} items={SPEEDS.map(value => ({ value, label: speedLabel(value) }))} onChange={changeSpeed}>{speedButtonLabel(speed)}</SelectMenu>
+        {choices.length > 1 && <SelectMenu className="btn btn--ghost" label={t.player.quality} side="bottom" value={actualQuality ?? currentMedia?.quality ?? quality} items={choices.map(value => ({ value, label: value }))} onChange={changeQuality}>{actualQuality ?? currentMedia?.quality ?? t.player.quality}</SelectMenu>}
+        {lines && lines.list.length > 1 && <SelectMenu className="btn btn--ghost" label={extra.line} side="bottom" value={lines.current ?? ''} items={lines.list.map(entry => ({ value: entry.key, label: entry.name }))} onChange={changeLine}>{extra.line}</SelectMenu>}
+      </div>}
+    </header>
     <div className="player__center"><button className="player__bigplay" aria-label={t.player.play} tabIndex={-1} onClick={play} disabled={!ready}><Icon name="play" /></button>{busy && !error && <span className="spinner" role="status" aria-label={extra.loading} />}<div className="player__error empty" role="alert"><Icon name="alert" size="xl" /><p className="empty__text">{error ? errorText(error) : t.player.error}</p><button className="btn" onClick={() => retry()}>{t.action.retry}</button></div></div>
     <div className="osd" role="status" data-open={dataAttr(osd)}>{osd && <><Icon name={osd.name} /><span>{osd.text}</span></>}</div>
     <button className="btn btn--glass player__skip" data-open={dataAttr(showSkipIntro(time.position, currentMedia ?? {}, state.settings) && upNext === null && !panelOpen)} onClick={() => { if (currentMedia?.intro) seekTo(currentMedia.intro.end) }}>{t.player.skipIntro}</button>
     <div className="upnext" data-open={dataAttr(upNext !== null && !panelOpen)}><div className="upnext__label">{upNext !== null && fmt(t.player.upNext, { n: upNext })}</div><div className="upnext__title">{upcoming !== undefined && episodeHeading(item, upcoming)}</div><div className="upnext__actions"><button className="btn btn--primary btn--sm" onClick={next}>{t.player.playNow}</button><button className="btn btn--ghost btn--sm" onClick={() => setCancelled(true)}>{t.action.cancel}</button></div></div>
-    <div className="player__bottom" inert={idle && !error && !busy}>
+    <div className="player__bottom" inert={idle && !error && !busy} onPointerDown={mobile ? wake : undefined}>
       <div className="seek" role="slider" tabIndex={ready ? 0 : -1} aria-label={t.player.seek} aria-disabled={!ready} aria-valuemin={0} aria-valuemax={time.duration} aria-valuenow={Math.floor(position)} aria-valuetext={clock(position)} data-dragging={dataAttr(dragPosition !== null)}
         style={{ '--p': (time.duration ? 100 * position / time.duration : 0) + '%', '--h': hover * 100 + '%' } as CSSProperties}
         onPointerDown={event => { if (!ready) return; event.currentTarget.setPointerCapture(event.pointerId); setDragPosition(ratio(event) * time.duration) }}
@@ -930,7 +1140,7 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
       </div>
       <div className="player__bar"><div className="player__group">
         <IconButton name={paused ? 'play' : 'pause'} className="player__play" label={paused ? t.player.play : t.player.pause} shortcut="Space" onClick={play} disabled={Boolean(error)} side="top" />
-        {hasNext && <IconButton name="next" label={t.player.next} shortcut="N" onClick={next} side="top" />}
+        {hasNext && !mini && <IconButton name="next" label={t.player.next} shortcut="N" onClick={next} side="top" />}
         <div className="player__volume"><IconButton name={volumeIcon(volume, muted)} label={level ? t.player.mute : t.player.unmute} shortcut="M" onClick={mute} side="top" />
           <Slider.Root className="slider" min={0} max={100} step={1} value={Math.round(level * 100)} onValueChange={value => setVolume(Number(value) / 100)} onValueCommitted={() => void saveVolume()}>
             <Slider.Control className="slider__control"><Slider.Track className="slider__track"><Slider.Indicator className="slider__range" /><Slider.Thumb className="slider__thumb" aria-label={t.player.volume} onKeyDown={event => {
@@ -946,80 +1156,20 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
         <div className="player__danmu-wrap">
           <IconButton name="subtitles" className={`player__danmu-btn${danmuEnabled ? ' player__danmu-btn--on' : ''}`} label={danmuEnabled ? extra.danmuOff : extra.danmuOn} shortcut="D" onClick={toggleDanmu} side="top" />
           <button type="button" className="btn btn--ghost player__danmu-cfg" aria-label={extra.danmuSettings} aria-expanded={danmuOpen} onClick={() => setDanmuOpen(v => !v)}>{extra.danmu}</button>
-          {danmuOpen && <div className="danmu-pop" role="region" aria-label={extra.danmuSettings}>
-            <div className="danmu-pop__head">
-              <span className="danmu-pop__title">{extra.danmuSettings}</span>
-              <span className="danmu-pop__status">
-                {danmuLoading ? extra.danmuLoading : danmuData?.comments.length ? `${danmuData.platformLabel ?? ''} · ${fmt(extra.danmuCount, { n: danmuData.comments.length })}` : extra.danmuEmpty}
-              </span>
-            </div>
-            <div className="danmu-pop__row">
-              <span className="danmu-pop__label">{extra.danmuOpacity}</span>
-              <input className="danmu-pop__range" type="range" min={20} max={100} step={5} value={Math.round(danmuOpacity * 100)} aria-label={extra.danmuOpacity} onChange={e => updateDanmuSetting({ danmuOpacity: Number(e.target.value) / 100 })} />
-              <span className="danmu-pop__val">{Math.round(danmuOpacity * 100)}%</span>
-            </div>
-            <div className="danmu-pop__row">
-              <span className="danmu-pop__label">{extra.danmuFontSize}</span>
-              <div className="danmu-pop__chips">{[16, 20, 22, 26, 30].map(sz => <button key={sz} type="button" className="chip" aria-pressed={danmuFontSize === sz} onClick={() => updateDanmuSetting({ danmuFontSize: sz })}>{sz}</button>)}</div>
-            </div>
-            <div className="danmu-pop__row">
-              <span className="danmu-pop__label">{extra.danmuArea}</span>
-              <div className="danmu-pop__chips">{DANMU_AREAS.map(area => <button key={area} type="button" className="chip" aria-pressed={danmuArea === area} onClick={() => updateDanmuSetting({ danmuArea: area })}>{area === 0.25 ? extra.danmuAreaQuarter : area === 0.5 ? extra.danmuAreaHalf : area === 0.75 ? extra.danmuAreaThreeQuarter : extra.danmuAreaFull}</button>)}</div>
-            </div>
-            <div className="danmu-pop__row">
-              <span className="danmu-pop__label">{extra.danmuSpeed}</span>
-              <div className="danmu-pop__chips">{DANMU_SPEEDS.map(sp => <button key={sp} type="button" className="chip" aria-pressed={danmuSpeed === sp} onClick={() => updateDanmuSetting({ danmuSpeed: sp })}>{sp}×</button>)}</div>
-            </div>
-            <div className="danmu-pop__row">
-              <span className="danmu-pop__label">{extra.danmuColor}</span>
-              <div className="danmu-pop__chips">{DANMU_COLOR_MODES.map(mode => (
-                <button key={mode} type="button" className="chip" aria-pressed={danmuColorMode === mode} onClick={() => updateDanmuSetting({ danmuColorMode: mode })}>
-                  {mode === 'colorful' && <span className="danmu-pop__swatch danmu-pop__swatch--colorful" aria-hidden="true" />}
-                  {mode === 'colorful' ? extra.danmuColorColorful : mode === 'original' ? extra.danmuColorOriginal : extra.danmuColorWhite}
-                </button>
-              ))}</div>
-            </div>
-            <div className="danmu-pop__row danmu-pop__row--col">
-              <div className="danmu-pop__subhead">
-                <span className="danmu-pop__label">{extra.danmuBlockWords}</span>
-                <div className="danmu-pop__subhead-right">
-                  {blockedDanmuCount > 0 && <span className="danmu-pop__meta">{fmt(extra.danmuBlockedCount, { n: blockedDanmuCount })}</span>}
-                  {danmuBlockWords.length > 0 && <button type="button" className="danmu-pop__clear" onClick={clearDanmuBlockWords}>{extra.danmuBlockClear}</button>}
-                </div>
-              </div>
-              <form className="danmu-pop__search" onSubmit={e => { e.preventDefault(); addDanmuBlockWords(danmuBlockInput) }}>
-                <input className="danmu-pop__input" type="text" value={danmuBlockInput} maxLength={DANMU_MAX_BLOCK_WORD_LENGTH * 3} placeholder={extra.danmuBlockPlaceholder} aria-label={extra.danmuBlockWords} onChange={e => setDanmuBlockInput(e.target.value)} />
-                <button type="submit" className="btn btn--sm">{extra.danmuBlockAdd}</button>
-              </form>
-              {danmuBlockWords.length > 0 && <div className="danmu-pop__tags">{danmuBlockWords.map(word => (
-                <button key={word} type="button" className="chip danmu-pop__tag" aria-label={fmt(extra.danmuBlockRemove, { word })} onClick={() => removeDanmuBlockWord(word)}>
-                  <span>{word}</span>
-                  <span className="danmu-pop__tag-x" aria-hidden="true">×</span>
-                </button>
-              ))}</div>}
-            </div>
-            {danmuData && danmuData.candidates.length > 0 && <div className="danmu-pop__row danmu-pop__row--col">
-              <span className="danmu-pop__label">{extra.danmuSource}</span>
-              <div className="danmu-pop__sources">{danmuData.candidates.slice(0, 6).map(cand => (
-                <button key={cand.id} type="button" className="chip" aria-pressed={danmuData.candidateId === cand.id} onClick={() => setDanmuQuery(q => ({ ...q, candidateId: cand.id, revision: q.revision + 1 }))}>
-                  {cand.platformLabel} · {cand.title.slice(0, 14)}{cand.year ? ` (${cand.year})` : ''}
-                </button>
-              ))}</div>
-            </div>}
-            <form className="danmu-pop__search" onSubmit={e => { e.preventDefault(); const kw = danmuKeyword.trim(); if (kw) setDanmuQuery(q => ({ keyword: kw, candidateId: undefined, revision: q.revision + 1 })) }}>
-              <input className="danmu-pop__input" type="text" value={danmuKeyword} placeholder={extra.danmuSearchPlaceholder} aria-label={extra.danmuSearchPlaceholder} onChange={e => setDanmuKeyword(e.target.value)} />
-              <button type="submit" className="btn btn--sm btn--primary">{extra.danmuRematch}</button>
-            </form>
-          </div>}
+          {!embedded && danmuPanel}
         </div>
-        {item.episodes && <Dialog.Trigger className="btn btn--ghost">{t.player.episodes}</Dialog.Trigger>}
-        <SelectMenu className="btn btn--ghost" label={t.player.speed} side="top" value={speed} items={SPEEDS.map(value => ({ value, label: speedLabel(value) }))} onChange={changeSpeed}>{speedButtonLabel(speed)}</SelectMenu>
-        {choices.length > 1 && <SelectMenu className="btn btn--ghost" label={t.player.quality} side="top" value={actualQuality ?? currentMedia?.quality ?? quality} items={choices.map(value => ({ value, label: value }))} onChange={changeQuality}>{actualQuality ?? currentMedia?.quality ?? t.player.quality}</SelectMenu>}
-        {lines && lines.list.length > 1 && <SelectMenu className="btn btn--ghost" label={extra.line} side="top" value={lines.current ?? ''} items={lines.list.map(entry => ({ value: entry.key, label: entry.name }))} onChange={changeLine}>{extra.line}</SelectMenu>}
-        {document.pictureInPictureEnabled && <IconButton name="pip" label={t.player.pip} onClick={() => void pip()} disabled={!ready} side="top" />}
+        {!mini && item.episodes && <Dialog.Trigger className="btn btn--ghost">{t.player.episodes}</Dialog.Trigger>}
+        {!mini && <SelectMenu className="btn btn--ghost" label={t.player.speed} side="top" value={speed} items={SPEEDS.map(value => ({ value, label: speedLabel(value) }))} onChange={changeSpeed}>{speedButtonLabel(speed)}</SelectMenu>}
+        {!mini && choices.length > 1 && <SelectMenu className="btn btn--ghost" label={t.player.quality} side="top" value={actualQuality ?? currentMedia?.quality ?? quality} items={choices.map(value => ({ value, label: value }))} onChange={changeQuality}>{actualQuality ?? currentMedia?.quality ?? t.player.quality}</SelectMenu>}
+        {!mini && lines && lines.list.length > 1 && <SelectMenu className="btn btn--ghost" label={extra.line} side="top" value={lines.current ?? ''} items={lines.list.map(entry => ({ value: entry.key, label: entry.name }))} onChange={changeLine}>{extra.line}</SelectMenu>}
+        {!embedded && document.pictureInPictureEnabled && <IconButton name="pip" label={t.player.pip} onClick={() => void pip()} disabled={!ready} side="top" />}
         <IconButton name={fullscreen ? 'fullscreen-exit' : 'fullscreen'} label={fullscreen ? t.player.exitFullscreen : t.player.fullscreen} shortcut="F" onClick={toggleFullscreen} side="top" />
       </div></div>
     </div>
+    {embedded && danmuPanel && appHost && createPortal(<>
+      {fullscreen && <div className="danmu-sheet__scrim" onClick={() => setDanmuOpen(false)} />}
+      {danmuPanel}
+    </>, appHost)}
     {item.episodes && <Dialog.Portal container={root}>
       <Dialog.Backdrop className="player__panel-scrim" />
       <Dialog.Popup className="player__panel player__panel--dialog" ref={panel} initialFocus={() => {
@@ -1027,9 +1177,16 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
         current?.scrollIntoView({ block: 'center' })
         return current ?? panelClose.current ?? true
       }}>
-        <div className="player__panel-head"><Dialog.Title className="player__panel-title">{t.player.episodes}</Dialog.Title><Dialog.Close ref={panelClose} className="icon-btn" aria-label={t.action.close}><Icon name="close" /></Dialog.Close></div>
-        <div className="player__panel-body"><div className={item.episodeTitles?.length ? 'eplist' : 'eps'}><EpisodeCells item={item} current={episode} replace /></div></div>
+        <div className="player__panel-head">
+          <div className="player__panel-heading">
+            <Dialog.Title className="player__panel-title">{t.player.episodes}</Dialog.Title>
+            {embedded && item.episodes ? <span className="player__panel-count">{fmt(extra.totalEpisodes, { n: item.episodes, unit: item.unit ?? extra.episodeUnit })}</span> : null}
+          </div>
+          <Dialog.Close ref={panelClose} className="icon-btn" aria-label={t.action.close}><Icon name="close" /></Dialog.Close>
+        </div>
+        {activePanelRange && <EpisodeRangeBar ranges={panelRanges} activeFrom={activePanelRange.from} onSelect={setPanelRangeFrom} />}
+        <div className="player__panel-body"><div className={item.episodeTitles?.length ? 'eplist' : 'eps'} key={activePanelRange?.from ?? 1}><EpisodeCells item={item} current={episode} from={activePanelRange?.from} to={activePanelRange?.to} replace={!onSelectEpisode} onSelect={onSelectEpisode ? (ep, key) => { setPanelOpen(false); onSelectEpisode(ep, key) } : undefined} /></div></div>
       </Dialog.Popup>
     </Dialog.Portal>}
-  </main></Dialog.Root>
+  </Shell></Dialog.Root>
 }

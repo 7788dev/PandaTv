@@ -1,4 +1,4 @@
-import { DataError } from './http'
+import { DataError } from './errors'
 import { list, positive, row, text } from './normalize'
 
 export interface HotQuery { title: string; score: number }
