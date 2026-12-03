@@ -8,7 +8,7 @@
 
 - 桌面端（Windows / Linux / macOS）并行执行：Ubuntu runner 运行 TypeScript、规则参数、单元测试和发布脚本；Windows、Ubuntu 与 macOS runner 分别打包 NSIS `.exe`、Linux `.AppImage` + `.deb` 与 macOS `arm64` / `x64` `.dmg`，核验 asar，并在编译后的 Electron 应用中运行离线交互、弹幕与远程更新下载回归。
 - TV：JDK 21、从项目读取的 Gradle / Android SDK 版本、双端黄金向量一致性、单测、兼容性 lint、release APK。保持 `minSdk = 22`。
-- iPad：使用 Xcode 构建兼容 iPadOS 15.0+ 的未签名 arm64 真机 IPA。在模拟器运行导航、播放和无障碍回归。
+- iPad：使用 Xcode 构建兼容 iPadOS 15.0+ 的未签名 arm64 真机 IPA，关闭 CI 索引并并行预热模拟器；在 `ipad/` 相关文件变动时运行离线导航、播放与深色/大字号无障碍回归（默认跳过依赖外网的 live 用例，可在手动触发 `ipad.yml` 时按需开启 `run-live-tests`）。正式发版时，若自上一个已公开 Release 以来未改动 iPad 源码或共享资源，仍会重新编译校验真机 IPA，但跳过冗余的模拟器 UI 回归。
 - 安装包上传到该次 Actions 运行的 Artifacts（`windows-dist`、`linux-dist`、`macos-dist`、`tv-dist` 保留 14 天，`Panda-iPad-unsigned` 保留 30 天，测试诊断和截图保留 7 天）。自动 CI 的 TV 包标为 `-unsigned.apk`，仅供编译检查，不能作为正常安装包使用。
 
 云端安装依赖使用官方 npm、Google Maven、Maven Central 与 Gradle 分发服务。只在临时 runner 上调整镜像地址，不修改仓库的本机镜像配置；npm 版本和 integrity 校验值沿用锁文件。

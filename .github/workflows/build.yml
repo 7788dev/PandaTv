@@ -16,6 +16,10 @@ on:
       run-ipad:
         type: boolean
         default: false
+      run-ipad-tests:
+        description: Run iPad simulator tests when building the iPad package
+        type: boolean
+        default: true
       signed-tv:
         type: boolean
         default: false
@@ -59,6 +63,8 @@ jobs:
   ipad:
     if: inputs.run-ipad
     uses: ./.github/workflows/ipad.yml
+    with:
+      run-tests: ${{ inputs.run-ipad-tests }}
 
   windows:
     if: inputs.run-desktop

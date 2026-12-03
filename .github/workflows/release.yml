@@ -4,6 +4,11 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      run-ipad-tests:
+        description: Force iPad simulator UI tests even if iPad sources did not change since the last release
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -15,11 +20,52 @@ concurrency:
 jobs:
   validate:
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      ipad-tests: ${{ steps.scope.outputs.ipad_tests }}
     steps:
       - name: Require an existing version tag
         env:
           REF_TYPE: ${{ github.ref_type }}
         run: test "$REF_TYPE" = tag
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - name: Detect whether iPad inputs changed since the last published release
+        id: scope
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE_IPAD_TESTS: ${{ inputs.run-ipad-tests }}
+        run: |
+          if [[ "$FORCE_IPAD_TESTS" == "true" ]]; then
+            echo "ipad_tests=true" >> "$GITHUB_OUTPUT"
+            echo "Forcing iPad simulator tests via workflow_dispatch input"
+            exit 0
+          fi
+
+          PREV_TAG=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq '.tag_name' 2>/dev/null || true)
+          echo "Latest published release tag: ${PREV_TAG:-<none>}"
+
+          if [[ -z "$PREV_TAG" || "$PREV_TAG" == "$GITHUB_REF_NAME" ]] || ! git rev-parse --verify "refs/tags/$PREV_TAG" >/dev/null 2>&1; then
+            echo "ipad_tests=true" >> "$GITHUB_OUTPUT"
+            echo "No prior published release tag to diff against; running iPad simulator tests"
+            exit 0
+          fi
+
+          CHANGED=$(git diff --name-only "refs/tags/$PREV_TAG..HEAD" || true)
+          echo "Files changed since $PREV_TAG:"
+          echo "$CHANGED"
+
+          if echo "$CHANGED" | grep -qE '^(ipad/|resources/(app-icon\.png|play-sources\.json|search-titles\.tsv)|scripts/generate-fixture-hls\.py|\.github/workflows/ipad\.yml)'; then
+            echo "ipad_tests=true" >> "$GITHUB_OUTPUT"
+            echo "iPad inputs changed since $PREV_TAG; running full iPad simulator tests"
+          else
+            echo "ipad_tests=false" >> "$GITHUB_OUTPUT"
+            echo "No iPad inputs changed since $PREV_TAG; building and verifying unsigned arm64 IPA only"
+          fi
 
   build:
     needs: validate
@@ -29,6 +75,7 @@ jobs:
       run-desktop: true
       run-tv: true
       run-ipad: true
+      run-ipad-tests: ${{ needs.validate.outputs.ipad-tests == 'true' }}
       signed-tv: true
     secrets:
       TV_KEYSTORE_BASE64: ${{ secrets.TV_KEYSTORE_BASE64 }}

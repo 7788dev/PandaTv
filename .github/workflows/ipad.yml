@@ -2,7 +2,25 @@ name: iPad IPA
 
 on:
   workflow_call:
+    inputs:
+      run-tests:
+        description: Run iPad simulator unit and UI tests after building the IPA
+        type: boolean
+        default: true
+      run-live-tests:
+        description: Include live-network iPad UI tests (slower, depends on external sites)
+        type: boolean
+        default: false
   workflow_dispatch:
+    inputs:
+      run-tests:
+        description: Run iPad simulator unit and UI tests after building the IPA
+        type: boolean
+        default: true
+      run-live-tests:
+        description: Include live-network iPad UI tests (slower, depends on external sites)
+        type: boolean
+        default: false
   push:
     branches-ignore: [master]
     paths:
@@ -32,6 +50,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Start iPad simulator in background
+        if: ${{ format('{0}', inputs.run-tests) != 'false' }}
+        run: |
+          runtime=com.apple.CoreSimulator.SimRuntime.iOS-18-5
+          device_type=$(xcrun simctl list devicetypes -j | jq -r '.devicetypes[] | select(.name=="iPad (7th generation)") | .identifier')
+          if [[ -n "$device_type" ]] && device=$(xcrun simctl create 'Panda iPad 7' "$device_type" "$runtime"); then
+            echo "Testing iPad (7th generation) on iPadOS 18.5"
+          else
+            device=$(xcrun simctl list devices available -j | jq -er --arg os "$runtime" '[.devices[$os][] | select(.name | startswith("iPad ("))][0].udid')
+          fi
+          echo "IPAD_SIMULATOR=$device" >> "$GITHUB_ENV"
+          xcrun simctl boot "$device"
       - name: Generate Xcode project
         run: |
           command -v xcodegen || brew install xcodegen
@@ -46,43 +76,56 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 30
-      - name: Start iPad simulator
-        run: |
-          runtime=com.apple.CoreSimulator.SimRuntime.iOS-18-5
-          device_type=$(xcrun simctl list devicetypes -j | jq -r '.devicetypes[] | select(.name=="iPad (7th generation)") | .identifier')
-          if [[ -n "$device_type" ]] && device=$(xcrun simctl create 'Panda iPad 7' "$device_type" "$runtime"); then
-            echo "Testing iPad (7th generation) on iPadOS 18.5"
-          else
-            device=$(xcrun simctl list devices available -j | jq -er --arg os "$runtime" '[.devices[$os][] | select(.name | startswith("iPad ("))][0].udid')
-          fi
-          echo "IPAD_SIMULATOR=$device" >> "$GITHUB_ENV"
-          xcrun simctl boot "$device"
+      - name: Restore shared offline HLS fixture
+        id: shared-media
+        if: ${{ format('{0}', inputs.run-tests) != 'false' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .tmp/quality-fixtures/media
+          key: fixture-media-v1-${{ hashFiles('scripts/generate-fixture-hls.py') }}
       - name: Cache offline iPad HLS fixture
         id: ipad-media
+        if: ${{ format('{0}', inputs.run-tests) != 'false' && steps.shared-media.outputs.cache-hit != 'true' }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .tmp/ipad-media
-          key: ipad-media-v1-${{ hashFiles('scripts/generate-fixture-hls.py') }}
+          key: ipad-media-v2-${{ hashFiles('scripts/generate-fixture-hls.py') }}
       - name: Prepare the offline HLS fixture
-        if: steps.ipad-media.outputs.cache-hit != 'true'
+        if: ${{ format('{0}', inputs.run-tests) != 'false' && steps.shared-media.outputs.cache-hit != 'true' && steps.ipad-media.outputs.cache-hit != 'true' }}
         run: |
-          python3 -m venv "$RUNNER_TEMP/fixture-tools"
-          "$RUNNER_TEMP/fixture-tools/bin/pip" --disable-pip-version-check -q install imageio-ffmpeg==0.6.0
-          "$RUNNER_TEMP/fixture-tools/bin/python" scripts/generate-fixture-hls.py --quality 480 --duration 90 --output .tmp/ipad-media
+          if command -v ffmpeg >/dev/null 2>&1; then
+            python3 scripts/generate-fixture-hls.py --quality 480 --duration 90 --output .tmp/ipad-media
+          else
+            python3 -m venv "$RUNNER_TEMP/fixture-tools"
+            "$RUNNER_TEMP/fixture-tools/bin/pip" --disable-pip-version-check -q install imageio-ffmpeg==0.6.0
+            "$RUNNER_TEMP/fixture-tools/bin/python" scripts/generate-fixture-hls.py --quality 480 --duration 90 --output .tmp/ipad-media
+          fi
       - name: Run native iPad navigation and playback tests
+        if: ${{ format('{0}', inputs.run-tests) != 'false' }}
+        env:
+          RUN_LIVE_TESTS: ${{ format('{0}', inputs.run-live-tests) }}
         run: |
-          python3 ipad/ci/fixture-server.py .tmp/ipad-media > "$RUNNER_TEMP/ipad-network.log" 2>&1 &
+          media_dir=".tmp/ipad-media"
+          if [[ -f ".tmp/quality-fixtures/media/480/index.m3u8" ]]; then
+            media_dir=".tmp/quality-fixtures/media"
+          fi
+          python3 ipad/ci/fixture-server.py "$media_dir" > "$RUNNER_TEMP/ipad-network.log" 2>&1 &
           server=$!
           trap 'kill "$server" 2>/dev/null || true' EXIT
           xcrun simctl bootstatus "$IPAD_SIMULATOR" -b
           xcrun simctl ui "$IPAD_SIMULATOR" appearance light
           settings=(-project ipad/Panda.xcodeproj -scheme Panda -configuration Debug -destination "platform=iOS Simulator,id=$IPAD_SIMULATOR" -derivedDataPath "$RUNNER_TEMP/ipad-sim-build")
-          xcodebuild build-for-testing "${settings[@]}"
-          xcodebuild test-without-building "${settings[@]}" -parallel-testing-enabled NO \
-            -only-testing:PandaUITests/TransportAuditTests -resultBundlePath "$RUNNER_TEMP/ipad-transport.xcresult"
+          xcodebuild build-for-testing "${settings[@]}" COMPILER_INDEX_STORE_ENABLE=NO
+          skip_flags=(-skip-testing:PandaUITests/AdaptiveAppearanceTests)
+          if [[ "$RUN_LIVE_TESTS" != "true" ]]; then
+            skip_flags+=(
+              -skip-testing:PandaUITests/PandaUITests/testLiveHomeAppearance
+              -skip-testing:PandaUITests/PandaUITests/testLiveProviderPlayback
+            )
+          fi
           standard=0
           xcodebuild test-without-building "${settings[@]}" -parallel-testing-enabled NO \
-            -skip-testing:PandaUITests/AdaptiveAppearanceTests -skip-testing:PandaUITests/TransportAuditTests \
+            "${skip_flags[@]}" \
             -resultBundlePath "$RUNNER_TEMP/ipad-tests.xcresult" || standard=$?
           xcrun simctl ui "$IPAD_SIMULATOR" appearance dark
           xcrun simctl ui "$IPAD_SIMULATOR" content_size accessibility-large
@@ -92,9 +135,9 @@ jobs:
             -resultBundlePath "$RUNNER_TEMP/ipad-accessible.xcresult" || accessible=$?
           (( standard == 0 && accessible == 0 ))
       - name: Export iPad screenshots
-        if: always() && !cancelled()
+        if: ${{ always() && !cancelled() && format('{0}', inputs.run-tests) != 'false' }}
         run: |
-          for suite in transport tests accessible; do
+          for suite in tests accessible; do
             if [[ -d "$RUNNER_TEMP/ipad-$suite.xcresult" ]]; then
               mkdir -p "$RUNNER_TEMP/ipad-screens/$suite"
               xcrun xcresulttool export attachments --path "$RUNNER_TEMP/ipad-$suite.xcresult" --output-path "$RUNNER_TEMP/ipad-screens/$suite"
@@ -102,7 +145,7 @@ jobs:
           done
           python3 ipad/ci/review.py "$RUNNER_TEMP/ipad-screens"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && !cancelled()
+        if: ${{ always() && !cancelled() && format('{0}', inputs.run-tests) != 'false' }}
         with:
           name: ipad-simulator-evidence
           path: |

@@ -42,7 +42,7 @@ def main():
         subprocess.run([
             ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=size={width}x{height}:rate=24",
             "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100", "-t", str(args.duration),
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "32", "-pix_fmt", "yuv420p", "-g", "48",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "32", "-pix_fmt", "yuv420p", "-g", "48",
             "-keyint_min", "48", "-sc_threshold", "0", "-c:a", "aac", "-b:a", "48k", "-movflags", "+faststart", str(video),
         ], check=True)
         subprocess.run([
