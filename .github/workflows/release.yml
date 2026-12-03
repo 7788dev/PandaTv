@@ -5,8 +5,8 @@ on:
     tags: ['v*']
   workflow_dispatch:
     inputs:
-      run-ipad-tests:
-        description: Force iPad simulator UI tests even if iPad sources did not change since the last release
+      rebuild-ipad:
+        description: Force rebuilding and testing the iPad IPA even if iPad sources did not change since the last release
         type: boolean
         default: false
 
@@ -22,7 +22,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      ipad-tests: ${{ steps.scope.outputs.ipad_tests }}
+      run-ipad: ${{ steps.scope.outputs.run_ipad }}
+      reuse-ipad-tag: ${{ steps.scope.outputs.reuse_ipad_tag }}
+      ipad-asset: ${{ steps.scope.outputs.ipad_asset }}
     steps:
       - name: Require an existing version tag
         env:
@@ -33,25 +35,34 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
           persist-credentials: false
-      - name: Detect whether iPad inputs changed since the last published release
+      - name: Decide whether to rebuild iPad or reuse the previous verified IPA
         id: scope
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          FORCE_IPAD_TESTS: ${{ inputs.run-ipad-tests }}
+          FORCE_REBUILD_IPAD: ${{ inputs.rebuild-ipad }}
         run: |
-          if [[ "$FORCE_IPAD_TESTS" == "true" ]]; then
-            echo "ipad_tests=true" >> "$GITHUB_OUTPUT"
-            echo "Forcing iPad simulator tests via workflow_dispatch input"
+          IPAD_VERSION=$(sed -nE 's/^[[:space:]]*MARKETING_VERSION:[[:space:]]*"([^"]+)".*/\1/p' ipad/project.yml | head -n 1)
+          IPA_NAME="Panda-iPad-${IPAD_VERSION}-unsigned.ipa"
+          echo "ipad_asset=${IPA_NAME}" >> "$GITHUB_OUTPUT"
+
+          if [[ "$FORCE_REBUILD_IPAD" == "true" ]]; then
+            echo "run_ipad=true" >> "$GITHUB_OUTPUT"
+            echo "reuse_ipad_tag=" >> "$GITHUB_OUTPUT"
+            echo "Forcing iPad rebuild and simulator tests via workflow_dispatch input"
             exit 0
           fi
 
-          PREV_TAG=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq '.tag_name' 2>/dev/null || true)
-          echo "Latest published release tag: ${PREV_TAG:-<none>}"
+          RELEASE_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" 2>/dev/null || true)
+          PREV_TAG=$(printf '%s' "$RELEASE_JSON" | jq -r '.tag_name // empty')
+          HAS_IPA=$(printf '%s' "$RELEASE_JSON" | jq -r --arg name "$IPA_NAME" '[.assets[]?.name] | index($name) != null')
+          HAS_SUMS=$(printf '%s' "$RELEASE_JSON" | jq -r '[.assets[]?.name] | index("SHA256SUMS.txt") != null')
+          echo "Latest published release tag: ${PREV_TAG:-<none>} (asset ${IPA_NAME}: ${HAS_IPA}, SHA256SUMS.txt: ${HAS_SUMS})"
 
-          if [[ -z "$PREV_TAG" || "$PREV_TAG" == "$GITHUB_REF_NAME" ]] || ! git rev-parse --verify "refs/tags/$PREV_TAG" >/dev/null 2>&1; then
-            echo "ipad_tests=true" >> "$GITHUB_OUTPUT"
-            echo "No prior published release tag to diff against; running iPad simulator tests"
+          if [[ -z "$IPAD_VERSION" || -z "$PREV_TAG" || "$PREV_TAG" == "$GITHUB_REF_NAME" || "$HAS_IPA" != "true" || "$HAS_SUMS" != "true" ]] || ! git rev-parse --verify "refs/tags/$PREV_TAG" >/dev/null 2>&1; then
+            echo "run_ipad=true" >> "$GITHUB_OUTPUT"
+            echo "reuse_ipad_tag=" >> "$GITHUB_OUTPUT"
+            echo "Cannot reuse prior iPad IPA; running full iPad build and simulator tests"
             exit 0
           fi
 
@@ -60,11 +71,13 @@ jobs:
           echo "$CHANGED"
 
           if echo "$CHANGED" | grep -qE '^(ipad/|resources/(app-icon\.png|play-sources\.json|search-titles\.tsv)|scripts/generate-fixture-hls\.py|\.github/workflows/ipad\.yml)'; then
-            echo "ipad_tests=true" >> "$GITHUB_OUTPUT"
-            echo "iPad inputs changed since $PREV_TAG; running full iPad simulator tests"
+            echo "run_ipad=true" >> "$GITHUB_OUTPUT"
+            echo "reuse_ipad_tag=" >> "$GITHUB_OUTPUT"
+            echo "iPad inputs changed since $PREV_TAG; running full iPad build and simulator tests"
           else
-            echo "ipad_tests=false" >> "$GITHUB_OUTPUT"
-            echo "No iPad inputs changed since $PREV_TAG; building and verifying unsigned arm64 IPA only"
+            echo "run_ipad=false" >> "$GITHUB_OUTPUT"
+            echo "reuse_ipad_tag=${PREV_TAG}" >> "$GITHUB_OUTPUT"
+            echo "No iPad inputs changed since $PREV_TAG; reusing verified ${IPA_NAME} from ${PREV_TAG}"
           fi
 
   build:
@@ -74,8 +87,8 @@ jobs:
       release-tag: ${{ github.ref_name }}
       run-desktop: true
       run-tv: true
-      run-ipad: true
-      run-ipad-tests: ${{ needs.validate.outputs.ipad-tests == 'true' }}
+      run-ipad: ${{ needs.validate.outputs.run-ipad == 'true' }}
+      run-ipad-tests: true
       signed-tv: true
     secrets:
       TV_KEYSTORE_BASE64: ${{ secrets.TV_KEYSTORE_BASE64 }}
@@ -84,7 +97,7 @@ jobs:
       TV_KEY_PASSWORD: ${{ secrets.TV_KEY_PASSWORD }}
 
   publish:
-    needs: build
+    needs: [validate, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -117,14 +130,29 @@ jobs:
           name: tv-dist
           path: .tmp/ci-dist
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.validate.outputs.run-ipad == 'true'
         with:
           name: Panda-iPad-unsigned
           path: .tmp/ci-ipad
-      - name: Verify and stage the iPad IPA
+      - name: Verify and stage freshly built iPad IPA
+        if: needs.validate.outputs.run-ipad == 'true'
         working-directory: .tmp/ci-ipad
         run: |
           sha256sum --check --strict -- *.ipa.sha256
           cp -- *.ipa ../ci-dist/
+      - name: Reuse and verify iPad IPA from previous release
+        if: needs.validate.outputs.run-ipad != 'true'
+        env:
+          REUSE_TAG: ${{ needs.validate.outputs.reuse-ipad-tag }}
+          IPA_NAME: ${{ needs.validate.outputs.ipad-asset }}
+        run: |
+          mkdir -p .tmp/ci-ipad
+          gh release download "$REUSE_TAG" -p "$IPA_NAME" -p "SHA256SUMS.txt" -D .tmp/ci-ipad
+          cd .tmp/ci-ipad
+          awk -v target="$IPA_NAME" '$2 == target && $1 ~ /^[0-9a-f]{64}$/ { print $1 "  " $2 }' SHA256SUMS.txt > "${IPA_NAME}.sha256"
+          test "$(wc -l < "${IPA_NAME}.sha256")" -eq 1
+          sha256sum --check --strict -- "${IPA_NAME}.sha256"
+          cp -- "$IPA_NAME" ../ci-dist/
       - name: Verify all packages and create SHA256SUMS
         run: node scripts/ci-release.mjs checksums
         env:

@@ -50,18 +50,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Start iPad simulator in background
-        if: ${{ format('{0}', inputs.run-tests) != 'false' }}
-        run: |
-          runtime=com.apple.CoreSimulator.SimRuntime.iOS-18-5
-          device_type=$(xcrun simctl list devicetypes -j | jq -r '.devicetypes[] | select(.name=="iPad (7th generation)") | .identifier')
-          if [[ -n "$device_type" ]] && device=$(xcrun simctl create 'Panda iPad 7' "$device_type" "$runtime"); then
-            echo "Testing iPad (7th generation) on iPadOS 18.5"
-          else
-            device=$(xcrun simctl list devices available -j | jq -er --arg os "$runtime" '[.devices[$os][] | select(.name | startswith("iPad ("))][0].udid')
-          fi
-          echo "IPAD_SIMULATOR=$device" >> "$GITHUB_ENV"
-          xcrun simctl boot "$device"
       - name: Generate Xcode project
         run: |
           command -v xcodegen || brew install xcodegen
@@ -76,6 +64,18 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 30
+      - name: Start iPad simulator
+        if: ${{ format('{0}', inputs.run-tests) != 'false' }}
+        run: |
+          runtime=com.apple.CoreSimulator.SimRuntime.iOS-18-5
+          device_type=$(xcrun simctl list devicetypes -j | jq -r '.devicetypes[] | select(.name=="iPad (7th generation)") | .identifier')
+          if [[ -n "$device_type" ]] && device=$(xcrun simctl create 'Panda iPad 7' "$device_type" "$runtime"); then
+            echo "Testing iPad (7th generation) on iPadOS 18.5"
+          else
+            device=$(xcrun simctl list devices available -j | jq -er --arg os "$runtime" '[.devices[$os][] | select(.name | startswith("iPad ("))][0].udid')
+          fi
+          echo "IPAD_SIMULATOR=$device" >> "$GITHUB_ENV"
+          xcrun simctl boot "$device"
       - name: Restore shared offline HLS fixture
         id: shared-media
         if: ${{ format('{0}', inputs.run-tests) != 'false' }}
