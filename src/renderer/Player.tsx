@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from 'react'
 import { Dialog } from '@base-ui/react/dialog'
 import { Slider } from '@base-ui/react/slider'
 import Hls from 'hls.js'
-import type { MediaItem, Playback, Quality, Speed } from '../contract/types'
+import type { DanmuColorMode, MediaItem, Playback, Quality, Speed } from '../contract/types'
 import type { IconName } from './icons/names'
-import { DANMU_AREAS, DANMU_SPEEDS, DEFAULT_DANMU, HISTORY_SAVE_SECONDS, OSD_MS, PLAYER_IDLE_MS, QUALITIES, SEEK_STEP_SECONDS, SPEEDS, UNMUTE_VOLUME, VOLUME_STEP } from '../contract/constants'
+import { DANMU_AREAS, DANMU_COLOR_MODES, DANMU_MAX_BLOCK_WORD_LENGTH, DANMU_MAX_BLOCK_WORDS, DANMU_SPEEDS, DEFAULT_DANMU, HISTORY_SAVE_SECONDS, OSD_MS, PLAYER_IDLE_MS, QUALITIES, SEEK_STEP_SECONDS, SPEEDS, UNMUTE_VOLUME, VOLUME_STEP } from '../contract/constants'
 import { clock, endPosition, episodeHeading, episodeToPlay, nextEpisode, resumePosition, showSkipIntro, speedButtonLabel, speedLabel, startPosition, upNextSeconds, volumeIcon } from '../contract/rules'
 import { fmt, t } from '../contract/copy'
 import { extra } from '../copy.extra'
@@ -15,6 +15,7 @@ import { shouldTakeOver } from '../shared/rules/buffer'
 import type { BufferSample, BufferScene, FrameSample, SwitchEvent } from '../shared/rules/types'
 import { dataAttr, EpisodeCells, Icon, IconButton, SelectMenu } from './components'
 import { DanmuOverlay } from './DanmuOverlay'
+import { countBlockedDanmu } from './danmu-engine'
 import { errorText, useCatalogueRevision, useNotify, useRemote, useUser } from './state'
 import { back, episodePath, go } from './router'
 import { bufferedRanges, playbackBuffer, playbackHistory, playbackProgress, qualityLevelIndex, resolutionQuality } from './player-model'
@@ -169,6 +170,7 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
   const [danmuLoading, setDanmuLoading] = useState(false)
   const [danmuData, setDanmuData] = useState<DanmuFetchResult | null>(null)
   const [danmuKeyword, setDanmuKeyword] = useState('')
+  const [danmuBlockInput, setDanmuBlockInput] = useState('')
   const [danmuQuery, setDanmuQuery] = useState<{ keyword?: string; candidateId?: string; revision: number }>({ revision: 0 })
   const [cancelled, setCancelled] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
@@ -189,7 +191,10 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
   const danmuFontSize = state.settings.danmuFontSize ?? DEFAULT_DANMU.fontSize
   const danmuArea = state.settings.danmuArea ?? DEFAULT_DANMU.area
   const danmuSpeed = state.settings.danmuSpeed ?? DEFAULT_DANMU.speed
-  const danmuOptions = { opacity: danmuOpacity, fontSize: danmuFontSize, area: danmuArea, speed: danmuSpeed }
+  const danmuColorMode: DanmuColorMode = state.settings.danmuColorMode ?? DEFAULT_DANMU.colorMode
+  const danmuBlockWords = state.settings.danmuBlockWords ?? DEFAULT_DANMU.blockWords
+  const danmuOptions = { opacity: danmuOpacity, fontSize: danmuFontSize, area: danmuArea, speed: danmuSpeed, colorMode: danmuColorMode, blockWords: danmuBlockWords }
+  const blockedDanmuCount = useMemo(() => countBlockedDanmu(danmuData?.comments ?? [], danmuBlockWords), [danmuData?.comments, danmuBlockWords])
   const episodeTitle = item.episodeTitles?.[episode - 1]
   const position = dragPosition ?? time.position
   const end = endPosition(currentMedia ?? {}, time.duration, state.settings)
@@ -354,6 +359,33 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
   const toggleFullscreen = () => void window.panda.window.fullscreen(!fullscreen).catch(error => notify(errorText(error)))
   const updateDanmuSetting = (patch: Partial<typeof state.settings>) => {
     void dispatch({ type: 'settings', patch }).catch(error => notify(errorText(error)))
+  }
+  const addDanmuBlockWords = (raw: string) => {
+    const incoming = raw
+      .split(/[,，\n]+/)
+      .map(part => part.trim().slice(0, DANMU_MAX_BLOCK_WORD_LENGTH))
+      .filter(Boolean)
+    if (!incoming.length) return
+    const next = [...danmuBlockWords]
+    const seen = new Set(next.map(w => w.toLowerCase()))
+    let overflow = false
+    for (const word of incoming) {
+      const key = word.toLowerCase()
+      if (seen.has(key)) continue
+      if (next.length >= DANMU_MAX_BLOCK_WORDS) { overflow = true; break }
+      seen.add(key)
+      next.push(word)
+    }
+    if (overflow) notify(fmt(extra.danmuBlockLimit, { n: DANMU_MAX_BLOCK_WORDS }))
+    if (next.length !== danmuBlockWords.length) updateDanmuSetting({ danmuBlockWords: next })
+    setDanmuBlockInput('')
+  }
+  const removeDanmuBlockWord = (word: string) => {
+    const target = word.toLowerCase()
+    updateDanmuSetting({ danmuBlockWords: danmuBlockWords.filter(w => w.toLowerCase() !== target) })
+  }
+  const clearDanmuBlockWords = () => {
+    if (danmuBlockWords.length) updateDanmuSetting({ danmuBlockWords: [] })
   }
   const toggleDanmu = () => {
     const nextEnabled = !(latest.current.settings.danmuEnabled ?? DEFAULT_DANMU.enabled)
@@ -937,6 +969,34 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
             <div className="danmu-pop__row">
               <span className="danmu-pop__label">{extra.danmuSpeed}</span>
               <div className="danmu-pop__chips">{DANMU_SPEEDS.map(sp => <button key={sp} type="button" className="chip" aria-pressed={danmuSpeed === sp} onClick={() => updateDanmuSetting({ danmuSpeed: sp })}>{sp}×</button>)}</div>
+            </div>
+            <div className="danmu-pop__row">
+              <span className="danmu-pop__label">{extra.danmuColor}</span>
+              <div className="danmu-pop__chips">{DANMU_COLOR_MODES.map(mode => (
+                <button key={mode} type="button" className="chip" aria-pressed={danmuColorMode === mode} onClick={() => updateDanmuSetting({ danmuColorMode: mode })}>
+                  {mode === 'colorful' && <span className="danmu-pop__swatch danmu-pop__swatch--colorful" aria-hidden="true" />}
+                  {mode === 'colorful' ? extra.danmuColorColorful : mode === 'original' ? extra.danmuColorOriginal : extra.danmuColorWhite}
+                </button>
+              ))}</div>
+            </div>
+            <div className="danmu-pop__row danmu-pop__row--col">
+              <div className="danmu-pop__subhead">
+                <span className="danmu-pop__label">{extra.danmuBlockWords}</span>
+                <div className="danmu-pop__subhead-right">
+                  {blockedDanmuCount > 0 && <span className="danmu-pop__meta">{fmt(extra.danmuBlockedCount, { n: blockedDanmuCount })}</span>}
+                  {danmuBlockWords.length > 0 && <button type="button" className="danmu-pop__clear" onClick={clearDanmuBlockWords}>{extra.danmuBlockClear}</button>}
+                </div>
+              </div>
+              <form className="danmu-pop__search" onSubmit={e => { e.preventDefault(); addDanmuBlockWords(danmuBlockInput) }}>
+                <input className="danmu-pop__input" type="text" value={danmuBlockInput} maxLength={DANMU_MAX_BLOCK_WORD_LENGTH * 3} placeholder={extra.danmuBlockPlaceholder} aria-label={extra.danmuBlockWords} onChange={e => setDanmuBlockInput(e.target.value)} />
+                <button type="submit" className="btn btn--sm">{extra.danmuBlockAdd}</button>
+              </form>
+              {danmuBlockWords.length > 0 && <div className="danmu-pop__tags">{danmuBlockWords.map(word => (
+                <button key={word} type="button" className="chip danmu-pop__tag" aria-label={fmt(extra.danmuBlockRemove, { word })} onClick={() => removeDanmuBlockWord(word)}>
+                  <span>{word}</span>
+                  <span className="danmu-pop__tag-x" aria-hidden="true">×</span>
+                </button>
+              ))}</div>}
             </div>
             {danmuData && danmuData.candidates.length > 0 && <div className="danmu-pop__row danmu-pop__row--col">
               <span className="danmu-pop__label">{extra.danmuSource}</span>

@@ -4,6 +4,7 @@ import {
   decodeHtmlEntities,
   normalizeAndThinDanmu,
   parseBilibiliDanmakuBytes,
+  parseColorInt,
   parseIqiyiProtoDanmu,
   parseIqiyiXmlDanmu,
   timeToSeconds,
@@ -105,7 +106,17 @@ describe('danmu core parsers & codecs (adapted from huangxd-/danmu_api)', () => 
 
     expect(parseMangoItems([
       { time: 5200, content: '芒果弹幕', v2_position: 1, v2_color: { color_left: { r: 255, g: 0, b: 0 }, color_right: { r: 255, g: 0, b: 0 } }, v2_up_count: 3 },
-    ])).toEqual([{ time: 5.2, mode: 5, color: 0xff0000, text: '芒果弹幕', likes: 3 }])
+      { time: 6000, content: '芒果渐变', v2_position: 0, v2_color: { color_left: { r: 0, g: 255, b: 0 }, color_right: { r: 255, g: 0, b: 0 } }, v2_up_count: 1 },
+    ])).toEqual([
+      { time: 5.2, mode: 5, color: 0xff0000, text: '芒果弹幕', likes: 3 },
+      { time: 6, mode: 1, color: 0x7f7f00, text: '芒果渐变', likes: 1 },
+    ])
+
+    expect(parseColorInt('#ffaa33')).toBe(0xffaa33)
+    expect(parseColorInt('#80ffaa33')).toBe(0xffaa33)
+    expect(parseColorInt('0x7ce8ff')).toBe(0x7ce8ff)
+    expect(parseColorInt('rgb(255, 128, 64)')).toBe(0xff8040)
+    expect(parseColorInt('rgba(16, 32, 48, 0.9)')).toBe(0x102030)
 
     expect(decodeHtmlEntities('A &lt; B &amp; &#x4e2d;')).toBe('A < B & 中')
     expect(timeToSeconds('01:02:03')).toBe(3723)

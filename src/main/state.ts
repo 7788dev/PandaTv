@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, unlinkSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { DANMU_AREAS, DANMU_SPEEDS, DEFAULT_SETTINGS, QUALITIES, SPEEDS } from '../contract/constants'
+import { DANMU_AREAS, DANMU_COLOR_MODES, DANMU_MAX_BLOCK_WORD_LENGTH, DANMU_MAX_BLOCK_WORDS, DANMU_SPEEDS, DEFAULT_SETTINGS, QUALITIES, SPEEDS } from '../contract/constants'
 import type { HistoryEntry, Settings, UserState } from '../contract/types'
 import type { StateAction, StateRecovery } from '../shared/api'
 
@@ -18,16 +18,38 @@ export function validateHistory(value: unknown, maxTime = Date.now() + 60_000): 
   if (e.episodeKey !== undefined && (typeof e.episodeKey !== 'string' || !/^[a-f0-9]{64}$/.test(e.episodeKey))) throw new Error('INVALID_INPUT')
   return { id: e.id, episode: e.episode, position: e.position, duration: e.duration, at: e.at, ...(e.episodeKey ? { episodeKey: e.episodeKey } : {}) }
 }
+function normalizeBlockWordsPatch(value: unknown): string[] | null {
+  if (!Array.isArray(value) || value.length > DANMU_MAX_BLOCK_WORDS) return null
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const item of value) {
+    if (typeof item !== 'string') return null
+    const word = item.trim()
+    if (!word || word.length > DANMU_MAX_BLOCK_WORD_LENGTH) return null
+    const key = word.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(word)
+  }
+  return out
+}
 function settingsPatch(value: unknown): Partial<Settings> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('INVALID_INPUT')
   const result: Record<string, unknown> = {}
   for (const [key, field] of Object.entries(value)) {
+    if (key === 'danmuBlockWords') {
+      const normalized = normalizeBlockWordsPatch(field)
+      if (!normalized) throw new Error('INVALID_INPUT')
+      result[key] = normalized
+      continue
+    }
     const valid = ['autoNext', 'skipIntro', 'muted', 'danmuEnabled'].includes(key) ? typeof field === 'boolean'
       : key === 'volume' ? finite(field, 0, 1)
       : key === 'danmuOpacity' ? finite(field, 0.2, 1)
       : key === 'danmuFontSize' ? finite(field, 14, 36) && Number.isInteger(field)
       : key === 'danmuArea' ? (DANMU_AREAS as readonly number[]).includes(field as number)
       : key === 'danmuSpeed' ? (DANMU_SPEEDS as readonly number[]).includes(field as number)
+      : key === 'danmuColorMode' ? (DANMU_COLOR_MODES as readonly string[]).includes(field as string)
       : key === 'speed' ? SPEEDS.includes(field as Settings['speed'])
       : key === 'quality' ? QUALITIES.includes(field as Settings['quality']) : false
     if (!valid) throw new Error('INVALID_INPUT')

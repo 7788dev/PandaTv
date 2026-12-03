@@ -17,6 +17,13 @@ export const DANMU_AREAS = [0.25, 0.5, 0.75, 1] as const
 /** 弹幕速度选项 */
 export const DANMU_SPEEDS = [0.75, 1, 1.25, 1.5] as const
 
+/** 弹幕色彩模式：多彩 / 原色 / 纯白 */
+export const DANMU_COLOR_MODES = ['colorful', 'original', 'white'] as const
+
+/** 弹幕屏蔽词数量与长度上限 */
+export const DANMU_MAX_BLOCK_WORDS = 50
+export const DANMU_MAX_BLOCK_WORD_LENGTH = 40
+
 /** 弹幕默认设置 */
 export const DEFAULT_DANMU = {
   enabled: true,
@@ -24,6 +31,8 @@ export const DEFAULT_DANMU = {
   fontSize: 22,
   area: 0.5,
   speed: 1,
+  colorMode: 'colorful',
+  blockWords: [] as readonly string[],
 } as const
 
 /** 第一次启动时的设置 */

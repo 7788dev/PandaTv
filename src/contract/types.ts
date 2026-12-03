@@ -4,7 +4,7 @@
 // 组件、页面一律只用这里的类型，不直接碰接口返回的原始数据。
 // 字段缺失时界面怎么显示：缺什么就不显示什么，绝不显示「暂无」「未知」。
 
-import type { QUALITIES, SPEEDS } from './constants'
+import type { DANMU_COLOR_MODES, QUALITIES, SPEEDS } from './constants'
 
 // ───────────────────────── 内容 ─────────────────────────
 
@@ -132,6 +132,7 @@ export interface Page<T> {
 
 export type Quality = (typeof QUALITIES)[number]
 export type Speed = (typeof SPEEDS)[number]
+export type DanmuColorMode = (typeof DANMU_COLOR_MODES)[number]
 
 export interface Playback {
   /** 播放地址 */
@@ -225,6 +226,10 @@ export interface Settings {
   danmuArea?: number
   /** 弹幕速度倍率（0.75 / 1 / 1.25 / 1.5） */
   danmuSpeed?: number
+  /** 弹幕色彩模式（colorful 多彩 / original 原色 / white 纯白） */
+  danmuColorMode?: DanmuColorMode
+  /** 弹幕屏蔽词列表 */
+  danmuBlockWords?: string[]
 }
 
 export interface UserState {

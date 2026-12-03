@@ -58,9 +58,12 @@
     z-index: var(--z-popover);
     display: flex;
     flex-direction: column;
-    gap: var(--sp-3);
-    width: 340px;
-    padding: var(--sp-4);
+    gap: 10px;
+    width: 364px;
+    max-height: min(680px, calc(100vh - 116px));
+    padding: 14px var(--sp-4);
+    overflow-y: auto;
+    scrollbar-width: thin;
     background: var(--c-glass-strong);
     border: 1px solid var(--c-line-2);
     border-radius: var(--r-lg);
@@ -121,17 +124,82 @@
   }
 
   .danmu-pop__chips,
-  .danmu-pop__sources {
+  .danmu-pop__sources,
+  .danmu-pop__tags {
     display: flex;
     flex-wrap: wrap;
     gap: var(--sp-1);
   }
 
   .danmu-pop__chips .chip,
-  .danmu-pop__sources .chip {
+  .danmu-pop__sources .chip,
+  .danmu-pop__tags .chip {
+    display: inline-flex;
+    gap: 5px;
+    align-items: center;
     height: 26px;
     padding-inline: var(--sp-2);
     font-size: var(--fs-12);
+  }
+
+  .danmu-pop__swatch {
+    flex: none;
+    width: 10px;
+    height: 10px;
+    border-radius: var(--r-full);
+  }
+
+  .danmu-pop__swatch--colorful {
+    background: conic-gradient(#ffd166, #ff8fa3, #c8a8ff, #7ce8ff, #8cf0b5, #ffd166);
+  }
+
+  .danmu-pop__subhead {
+    display: flex;
+    gap: var(--sp-2);
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .danmu-pop__subhead-right {
+    display: flex;
+    gap: var(--sp-2);
+    align-items: center;
+  }
+
+  .danmu-pop__meta {
+    font-size: var(--fs-12);
+    font-variant-numeric: tabular-nums;
+    color: var(--c-text-3);
+  }
+
+  .danmu-pop__clear {
+    padding: 0;
+    font-size: var(--fs-12);
+    color: var(--c-text-3);
+    cursor: pointer;
+    background: none;
+    border: none;
+    transition: color var(--dur-1);
+  }
+
+  .danmu-pop__clear:hover {
+    color: var(--c-text);
+  }
+
+  .danmu-pop__tag {
+    max-width: 100%;
+  }
+
+  .danmu-pop__tag > span:first-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .danmu-pop__tag-x {
+    font-size: var(--fs-14);
+    line-height: 1;
+    opacity: 0.7;
   }
 
   .danmu-pop__search {

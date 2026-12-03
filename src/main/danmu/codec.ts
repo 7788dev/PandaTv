@@ -72,11 +72,26 @@ export function parseColorInt(value: unknown, fallback = 0xffffff): number {
     const trimmed = value.trim()
     if (!trimmed) return fallback
     if (trimmed.startsWith('#')) {
-      const parsed = parseInt(trimmed.slice(1), 16)
-      return Number.isFinite(parsed) && parsed >= 0 && parsed <= 0xffffff ? parsed : fallback
+      const hex = trimmed.slice(1)
+      if (/^[0-9a-f]{6}$/i.test(hex)) return parseInt(hex, 16)
+      if (/^[0-9a-f]{8}$/i.test(hex)) return parseInt(hex.slice(2), 16)
+      return fallback
+    }
+    if (/^0x[0-9a-f]{6,8}$/i.test(trimmed)) {
+      const hex = trimmed.slice(2)
+      return parseInt(hex.length === 8 ? hex.slice(2) : hex, 16)
+    }
+    const rgbMatch = /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*[\d.]+)?\s*\)$/i.exec(trimmed)
+    if (rgbMatch) {
+      const rgb = rgbToInt({ r: Number(rgbMatch[1]), g: Number(rgbMatch[2]), b: Number(rgbMatch[3]) })
+      return rgb >= 0 ? rgb : fallback
     }
     if (/^[0-9a-f]{6}$/i.test(trimmed)) {
       const parsed = parseInt(trimmed, 16)
+      return Number.isFinite(parsed) ? parsed : fallback
+    }
+    if (/^[0-9a-f]{8}$/i.test(trimmed)) {
+      const parsed = parseInt(trimmed.slice(2), 16)
       return Number.isFinite(parsed) ? parsed : fallback
     }
     const parsed = parseInt(trimmed, 10)

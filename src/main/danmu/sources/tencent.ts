@@ -70,14 +70,15 @@ export function parseTencentBarrageList(list: unknown[]): RawDanmuComment[] {
     if (typeof item.content_style === 'string' && item.content_style) {
       try {
         const style = JSON.parse(item.content_style) as {
-          gradient_colors?: string[]
-          color?: string
+          gradient_colors?: Array<string | number>
+          color?: string | number
           position?: number
         }
-        if (Array.isArray(style.gradient_colors) && style.gradient_colors[0]) {
+        if (Array.isArray(style.gradient_colors) && style.gradient_colors[0] !== undefined) {
           color = parseColorInt(style.gradient_colors[0])
-        } else if (style.color && style.color.toLowerCase() !== 'ffffff') {
-          color = parseColorInt(style.color)
+        } else if (style.color !== undefined) {
+          const parsed = parseColorInt(style.color)
+          if (parsed !== 0xffffff) color = parsed
         }
         if (style.position === 2) mode = 5
         else if (style.position === 3) mode = 4

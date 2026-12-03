@@ -31,7 +31,10 @@ function transformMangoColor(v2Color?: { color_left?: { r?: number; g?: number; 
   if (left < 0 && right < 0) return 0xffffff
   if (left < 0) return right
   if (right < 0) return left
-  return Math.floor((left + right) / 2)
+  const r = (((left >> 16) & 0xff) + ((right >> 16) & 0xff)) >> 1
+  const g = (((left >> 8) & 0xff) + ((right >> 8) & 0xff)) >> 1
+  const b = ((left & 0xff) + (right & 0xff)) >> 1
+  return ((r << 16) | (g << 8) | b) >>> 0
 }
 
 export function parseMangoItems(items: unknown[]): RawDanmuComment[] {

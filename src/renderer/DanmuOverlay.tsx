@@ -17,6 +17,8 @@ interface DanmuOverlayProps {
 export function DanmuOverlay({ videoRef, comments, enabled, options }: DanmuOverlayProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const engineRef = useRef<DanmuEngine | null>(null)
+  const ctxRef = useRef<CanvasRenderingContext2D | null>(null)
+  const sizeRef = useRef({ width: 0, height: 0 })
   const optionsRef = useRef(options)
   optionsRef.current = options
 
@@ -48,6 +50,8 @@ export function DanmuOverlay({ videoRef, comments, enabled, options }: DanmuOver
     if (!canvas || !video || !engine) return
 
     if (!enabled) {
+      ctxRef.current = null
+      sizeRef.current = { width: 0, height: 0 }
       canvas.width = 0
       canvas.height = 0
       return
@@ -55,6 +59,7 @@ export function DanmuOverlay({ videoRef, comments, enabled, options }: DanmuOver
 
     const ctx = canvas.getContext('2d', { alpha: true })
     if (!ctx) return
+    ctxRef.current = ctx
 
     let width = 0
     let height = 0
@@ -65,6 +70,7 @@ export function DanmuOverlay({ videoRef, comments, enabled, options }: DanmuOver
       const dpr = Math.min(window.devicePixelRatio || 1, 2)
       width = Math.max(0, Math.floor(rect.width))
       height = Math.max(0, Math.floor(rect.height))
+      sizeRef.current = { width, height }
       const targetW = Math.round(width * dpr)
       const targetH = Math.round(height * dpr)
       if (canvas.width !== targetW || canvas.height !== targetH) {
@@ -129,6 +135,7 @@ export function DanmuOverlay({ videoRef, comments, enabled, options }: DanmuOver
     return () => {
       stopLoop()
       observer.disconnect()
+      ctxRef.current = null
       video.removeEventListener('play', startLoop)
       video.removeEventListener('playing', startLoop)
       video.removeEventListener('pause', stopLoop)
@@ -137,6 +144,18 @@ export function DanmuOverlay({ videoRef, comments, enabled, options }: DanmuOver
       document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [enabled, comments, videoRef])
+
+  // Apply color mode, opacity, font size, and block-word changes immediately even while paused.
+  useEffect(() => {
+    const engine = engineRef.current
+    const ctx = ctxRef.current
+    const video = videoRef.current
+    const { width, height } = sizeRef.current
+    if (!enabled || !engine || !ctx || !video || width <= 0 || height <= 0) return
+    if (video.paused || video.ended) {
+      engine.refreshOptions(ctx, width, height, optionsRef.current)
+    }
+  }, [enabled, options.opacity, options.fontSize, options.area, options.speed, options.colorMode, options.blockWords, videoRef])
 
   return <canvas className="player__danmu" ref={canvasRef} aria-hidden="true" data-enabled={enabled ? '' : undefined} />
 }
