@@ -1,6 +1,6 @@
 import type { MediaItem, MediaType, Person } from '../../contract/types';
 import type { Credit } from '../../shared/api';
-import { DataError } from './http';
+import { DataError } from './errors';
 import { ADULT_GENRE } from '../adult';
 
 export type Row = Record<string, unknown>;

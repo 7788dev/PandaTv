@@ -13,6 +13,7 @@ import { go, useRoute } from './router'
 import { playbackPreferences } from './playback-preferences'
 import { pageMemory, pageMemoryKey } from './page-memory'
 import { usePagedLibrary } from './library'
+import { useDeviceLayout } from './device'
 
 /** How long a detail page is looked at before its episode is prepared. */
 const DWELL_MS = 1200
@@ -52,8 +53,15 @@ function ContinueShelf({ history }: { history: HistoryEntry[] }) {
   return <Shelf title={t.home.continue} wide more="/me/history">{visible.map(entry => <ContinueCard item={byId.get(entry.id)!} history={entry} key={entry.id} />)}</Shelf>
 }
 
+function PhoneChannelStrip({ active }: { active?: MediaType }) {
+  return <nav className="channel-strip" aria-label={extra.channelSwitcher}>
+    {mediaTypes.map(type => <a className="chip" key={type} href={`#/channel/${type}`} aria-current={active === type ? 'page' : undefined}>{t.nav[type]}</a>)}
+  </nav>
+}
+
 export function HomePage() {
   const result = useRemote(() => window.panda.data.home(), [])
+  const formFactor = useDeviceLayout(window.panda?.app.platform ?? 'win32')
   // `home()` answers with what it has: the feed of the last read, or the top of a first read.
   // The feed read behind it, and the shelves that follow, arrive here.
   const [newer, setNewer] = useState<HomeFeed>()
@@ -69,6 +77,7 @@ export function HomePage() {
   if (!data.hero.length && !hasShelf) return <main className="page"><EmptyState text={t.channel.empty} /></main>
   return <main className={`page${data.hero.length ? ' page--bleed' : ''}`}>
     <Hero items={hero} />
+    {formFactor === 'phone' && <PhoneChannelStrip />}
     {data.shelves.map(shelf => {
       if (shelf.kind === 'continue') return <ContinueShelf key={shelf.id} history={continuing(state.history)} />
       if (shelf.kind === 'rank') return <section className="section rank" key={shelf.id}>{shelf.boards.map(board => <div className="rank__col" key={board.title}><h2 className="rank__title">{board.title}</h2><ol className="rank__list">{board.items.map((item, i) => <li key={item.id}><a className="rank__item" href={`#/detail/${item.id}`}><span className="rank__num">{i + 1}</span><PosterBox item={item} className="rank__thumb" fallback={false} /><span className="rank__text"><span className="rank__name" title={item.title}>{item.title}</span>{rankSub(item) && <span className="rank__sub" title={rankSub(item) ?? undefined}>{rankSub(item)}</span>}</span>{Boolean(item.score) && <span className="rank__score">{item.score!.toFixed(1)}</span>}</a></li>)}</ol></div>)}</section>
@@ -158,13 +167,14 @@ function ChannelResults({ type, query, cacheKey }: { type: MediaType; query: Cha
 
 export function ChannelPage({ type, params }: { type: MediaType; params: URLSearchParams }) {
   const result = useRemote(() => window.panda.data.filters(type), [type])
+  const formFactor = useDeviceLayout(window.panda?.app.platform ?? 'win32')
   const sort = params.get('sort')
   const query: ChannelQuery = { sort: sort === 'new' || sort === 'score' ? sort : 'hot', genre: params.get('genre') || undefined, region: params.get('region') || undefined, year: params.get('year') || undefined }
   const change = (patch: Partial<ChannelQuery>) => {
     const qs = new URLSearchParams(Object.entries({ ...query, ...patch }).filter(([key, value]) => Boolean(value) && !(key === 'sort' && value === 'hot')) as [string, string][])
     go(`/channel/${type}${qs.size ? `?${qs}` : ''}`, { replace: true })
   }
-  return <main className="page"><header className="page__head"><h1 className="page__title">{t.nav[type]}</h1><div className="page__tools"><Tabs variant="plain" value={query.sort} items={[{ value: 'hot', label: t.channel.sortHot }, { value: 'new', label: t.channel.sortNew }, { value: 'score', label: t.channel.sortScore }]} onChange={value => change({ sort: value as ChannelSort })} /></div></header>
+  return <main className="page">{formFactor === 'phone' && <PhoneChannelStrip active={type} />}<header className="page__head"><h1 className="page__title">{t.nav[type]}</h1><div className="page__tools"><Tabs variant="plain" value={query.sort} items={[{ value: 'hot', label: t.channel.sortHot }, { value: 'new', label: t.channel.sortNew }, { value: 'score', label: t.channel.sortScore }]} onChange={value => change({ sort: value as ChannelSort })} /></div></header>
     {result.error ? <ErrorState error={result.error} retry={result.reload} /> : result.data ? <><FilterRows filters={result.data} query={query} onChange={change} /><ChannelResults type={type} query={query} cacheKey={pageMemoryKey(`/channel/${type}`, params)} /></> : <SkeletonGrid />}
   </main>
 }
@@ -220,11 +230,11 @@ export function DetailPage({ id }: { id: string }) {
   const item: Detail = { ...(enriched.data ?? result.data), ...availability.data }
   return <main className="page page--bleed">
     <div className="detail__backdrop"><MediaImage src={item.backdrop ?? item.poster} className="detail__bg" eager ambient={!item.backdrop} /><div className="detail__shade" /></div>
-    <div className="detail__head"><PosterBox item={item} className="detail__poster" /><div className="detail__info"><h1 className="detail__title">{item.title}</h1>
-      {item.originalTitle && item.originalTitle !== item.title && <div className="detail__orig">{item.originalTitle}</div>}<MetaRow item={item} className="detail__meta" region max={3} />
-      <div className="detail__actions"><a className="btn btn--primary btn--lg" href={`#/play/${id}`}><Icon name="play" />{playLabel(item, history)}</a><FavoriteButton id={id} /></div>
+    <div className="detail__head"><PosterBox item={item} className="detail__poster" /><div className="detail__info"><div className="detail__identity"><h1 className="detail__title">{item.title}</h1>
+      {item.originalTitle && item.originalTitle !== item.title && <div className="detail__orig">{item.originalTitle}</div>}<MetaRow item={item} className="detail__meta" region max={3} /></div>
+      <div className="detail__body"><div className="detail__actions"><a className="btn btn--primary btn--lg" href={`#/play/${id}`}><Icon name="play" />{playLabel(item, history)}</a><FavoriteButton id={id} /></div>
       {item.synopsis && <Synopsis text={item.synopsis} />}
-      {(item.directors?.length || item.cast?.length) ? <dl className="credits">{item.directors?.length ? <div><dt>{t.detail.director}</dt><dd>{item.directors.join(' / ')}</dd></div> : null}{item.cast?.length ? <div><dt>{t.detail.starring}</dt><dd>{item.cast.map(person => person.name).join(' / ')}</dd></div> : null}</dl> : null}
+      {(item.directors?.length || item.cast?.length) ? <dl className="credits">{item.directors?.length ? <div><dt>{t.detail.director}</dt><dd>{item.directors.join(' / ')}</dd></div> : null}{item.cast?.length ? <div><dt>{t.detail.starring}</dt><dd>{item.cast.map(person => person.name).join(' / ')}</dd></div> : null}</dl> : null}</div>
     </div></div>
     {availability.loading && !availability.data && item.type !== 'movie' ? <section className="section"><Spinner /></section> : availability.error && item.type !== 'movie' ? <section className="section"><ErrorState error={availability.error} retry={availability.reload} /></section> : <EpisodeSection item={item} current={history && historyEpisode} />}
     <Cast people={item.people?.length ? item.people : item.cast} />

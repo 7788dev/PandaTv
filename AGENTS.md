@@ -2,37 +2,39 @@
 
 ## Project Structure & Module Organization
 
-- `src/main/`: Electron lifecycle, data retrieval, playback, and IPC; `src/preload/`: typed bridge; `src/shared/`: APIs; `src/renderer/`: React UI.
-- `tv/app/src/main/`: Kotlin Android TV client, with assets in `assets/` and `res/`; `resources/`: desktop manifests, search indexes, and licenses.
-- `scripts/`: probes, device checks, and release tooling; `docs/`: plans, reports, and evidence. Use `.tmp/` for scratch output.
+- `src/main/`: Electron lifecycle, data retrieval, playback, danmu, and IPC; `src/preload/`: typed bridge; `src/shared/`: shared APIs, pure playback/user-state/hash helpers; `src/renderer/`: shared React UI & responsive CSS (Desktop + Tablet + Phone).
+- `src/mobile/`: browser-clean `window.panda` runtime (`vite.mobile.config.ts` → `dist-mobile/`) reused by Android Phone/Tablet and iPhone/iPad.
+- `android/app/src/main/`: Kotlin thin WebView + loopback proxy shell for Android Phone & Tablet (API 24+); `ios/App/`: Swift thin WKWebView + `NWListener` loopback proxy shell for Universal iPhone & iPad (iOS/iPadOS 15.0+).
+- `tv/app/src/main/`: Kotlin native Android TV client (API 22+); `resources/`: manifests, search indexes, and licenses; `scripts/`: probes, checks, and release tooling; `docs/`: plans, screenshots, and reports. Use `.tmp/` for scratch output.
 
-**UI verification:** Use the actual `src/renderer/` and `tv/app/` implementations and their compiled output. The prototype was intentionally removed; do not restore it or use its pages, data, or screenshots for acceptance. Test fixtures belong at network or IPC boundaries. Build new behavioral regressions against the production code instead of restoring the deleted test suites.
+**UI verification:** Use the actual `src/renderer/`, `dist-mobile/`, and `tv/app/` implementations and their compiled output. Test fixtures belong at network or IPC boundaries. Build new behavioral regressions against production code.
 
 ## Build, Test, and Development Commands
 
-Use Node.js 24 and npm; TV builds use JDK 21 and Android SDK/build-tools 37.
+Use Node.js 24 and npm; Android/TV builds use JDK 21 and Android SDK/build-tools 37; iOS builds use macOS + Xcode 16 + XcodeGen.
 
 - `npm ci`: install locked dependencies.
 - `npm run dev`: launch Electron development mode.
-- `npm run typecheck`: check strict TypeScript.
+- `npm run typecheck`: check strict TypeScript; `npm run check:rules`: rule literal guard.
 - `npm test`: run Vitest once; `npm run test:release`: test release tooling.
-- `npm run build`: compile desktop bundles into `out/`.
+- `npm run build`: compile desktop bundles into `out/`; `npm run build:mobile`: compile mobile/tablet bundle into `dist-mobile/`.
 - `npm run dist -- --publish never`: create a Windows x64 NSIS installer in `release/`.
-- `npm run test:e2e:fixture` / `npm run test:e2e`: offline fixture / live network UI tests. Build first. Generate the offline media once with FFmpeg and `npm run test:media`.
-- From `tv/`, run `.\gradlew.bat testDebugUnitTest lintRelease assembleRelease` for unit tests, compatibility lint, and a release APK.
+- `npm run test:e2e:fixture` / `npm run test:e2e`: offline fixture / live network desktop UI tests (build first; generate offline media once with `npm run test:media`).
+- From `android/` (after copying `dist-mobile/` to `android/app/src/main/assets/web/`), run `.\gradlew.bat testDebugUnitTest lintRelease assembleRelease`.
+- From `tv/`, run `.\gradlew.bat testDebugUnitTest lintRelease assembleRelease`.
 
 ## Coding Style & Naming Conventions
 
-Use two-space indentation in TypeScript/TSX and four spaces in Kotlin. Follow each file’s existing quote and semicolon style. Use PascalCase for components/classes, camelCase for functions/variables, and kebab-case for utility modules (`player-model.ts`). No ESLint or Prettier configuration exists; use typechecking and Android lint.
+Use two-space indentation in TypeScript/TSX/Swift and four spaces in Kotlin. Follow each file’s existing quote and semicolon style. Use PascalCase for components/classes, camelCase for functions/variables, and kebab-case for utility modules (`player-model.ts`). No ESLint or Prettier config exists; rely on `typecheck`, Android lint, and Xcode build checks.
 
 ## Testing Guidelines
 
-Vitest discovers `tests/**/*.test.ts` and `src/**/*.test.ts`; Playwright uses `e2e/**/*.spec.ts`; JUnit 4 uses `*Test.kt` under `tv/app/src/test/`. No coverage threshold is configured. Add behavioral regressions and run live Electron tests serially. Shared-rule changes require `node scripts/export-tv-vectors.mjs` and TV checks.
+Vitest discovers `tests/**/*.test.ts` and `src/**/*.test.ts`; Playwright uses `e2e/**/*.spec.ts`; JUnit 4 uses `*Test.kt` under `android/app/src/test/` and `tv/app/src/test/`; XCTest uses `ios/Tests/`. Run live Electron tests serially. Shared-rule changes require `node scripts/export-tv-vectors.mjs` and TV checks.
 
 ## Commit & Pull Request Guidelines
 
-Follow the prevalent `type(scope): summary` convention, such as `fix(tv): preserve focus`; unscoped `docs:` and `test:` also occur. PRs should describe changed behavior, link related issues, and list validation results or missing inputs. Include screenshots or TV focus/playback evidence for UI changes.
+Follow `type(scope): summary` (e.g. `feat(mobile): unify phone and tablet client`). PRs should describe changed behavior, link related issues, and list validation results or screenshots for UI changes.
 
 ## Architecture & Configuration
 
-Keep requests, credentials, normalization, and playback resolution in the main process; the renderer uses `window.panda`. Preserve desktop/TV rule parity and Android API 22 compatibility. Exclude signing keys, cookies, `.env` files, and machine-specific `tv/local.properties` from Git. Consult Context7 before using library-specific APIs.
+Keep Electron requests, credentials, normalization, and playback resolution in `src/main/`; mobile shells keep a token-authenticated `127.0.0.1` proxy + app-private storage so `src/renderer/` always talks to `window.panda` without branching on platform internals. Keep desktop CSS untouched by scoping mobile/tablet adaptations under `.app[data-mobile]`. Preserve desktop/TV rule parity, Android API 24+ (mobile) / API 22+ (TV), and iOS/iPadOS 15.0+ compatibility. Exclude signing keys, cookies, `.env`, and machine-specific `local.properties` / `keystore.properties` from Git. Consult Context7 before using library-specific APIs.

@@ -1,0 +1,672 @@
+package app.panda.mobile
+
+import com.google.gson.Gson
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.brotli.dec.BrotliInputStream
+import java.io.BufferedInputStream
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
+import java.io.OutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
+import java.security.SecureRandom
+import java.util.LinkedHashMap
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+data class NativeAction(val name: String, val payload: JsonObject)
+
+class LocalProxyServer(
+    private val staticAssetProvider: (String) -> ByteArray?,
+    private val storageRoot: File,
+    private val appVersion: String,
+    private val arch: String = "arm64",
+    val sessionKey: String = generateSecret(),
+    private val onNativeAction: ((NativeAction) -> Unit)? = null,
+) {
+    private val gson = Gson()
+    private val running = AtomicBoolean(false)
+    private var serverSocket: ServerSocket? = null
+    private var acceptThread: Thread? = null
+    private val workers: ExecutorService = Executors.newCachedThreadPool()
+
+    private val playlistLock = Any()
+    private val playlists = object : LinkedHashMap<String, String>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 32
+    }
+
+    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
+    @Volatile
+    var port: Int = 0
+        private set
+
+    val origin: String
+        get() = "http://127.0.0.1:$port"
+
+    fun start(): Int {
+        if (running.get() && port > 0) return port
+        storageRoot.mkdirs()
+        val socket = ServerSocket(0, 64, InetAddress.getByName("127.0.0.1"))
+        serverSocket = socket
+        port = socket.localPort
+        running.set(true)
+        acceptThread = Thread({
+            while (running.get()) {
+                try {
+                    val client = socket.accept()
+                    workers.execute { handleClient(client) }
+                } catch (_: IOException) {
+                    if (!running.get()) break
+                }
+            }
+        }, "panda-local-proxy").apply {
+            isDaemon = true
+            start()
+        }
+        return port
+    }
+
+    fun stop() {
+        running.set(false)
+        try {
+            serverSocket?.close()
+        } catch (_: IOException) {
+            // ignore
+        }
+        serverSocket = null
+        port = 0
+        workers.shutdownNow()
+    }
+
+    private data class HttpReq(
+        val method: String,
+        val path: String,
+        val query: Map<String, String>,
+        val headers: Map<String, String>,
+        val body: ByteArray,
+    )
+
+    private fun handleClient(socket: Socket) {
+        socket.use { sock ->
+            sock.soTimeout = 15_000
+            val input = BufferedInputStream(sock.getInputStream())
+            val output = sock.getOutputStream()
+            val req = readHttpRequest(input) ?: run {
+                writeResponse(output, 400, mapOf("Content-Type" to "text/plain"), "Bad Request".toByteArray())
+                return
+            }
+
+            if (req.method == "OPTIONS") {
+                writeResponse(output, 204, corsHeaders(), ByteArray(0))
+                return
+            }
+
+            when {
+                req.path == "/__panda/config.json" && req.method == "GET" -> handleConfig(output)
+                req.path == "/__panda/fetch" && req.method == "POST" -> {
+                    if (!isAuthorizedHeader(req)) {
+                        writeResponse(output, 401, mapOf("Content-Type" to "text/plain"), "Unauthorized".toByteArray())
+                        return
+                    }
+                    handleProxyFetch(req, output)
+                }
+                req.path.startsWith("/__panda/img/") && req.method == "GET" -> {
+                    val tokenPart = req.path.removePrefix("/__panda/img/")
+                    if (tokenPart != sessionKey) {
+                        writeResponse(output, 401, mapOf("Content-Type" to "text/plain"), "Unauthorized".toByteArray())
+                        return
+                    }
+                    handleImageProxy(req, output)
+                }
+                req.path == "/__panda/playlist" && req.method == "POST" -> {
+                    if (!isAuthorizedHeader(req)) {
+                        writeResponse(output, 401, mapOf("Content-Type" to "text/plain"), "Unauthorized".toByteArray())
+                        return
+                    }
+                    handleRegisterPlaylist(req, output)
+                }
+                req.path.startsWith("/__panda/playlist/") && req.method == "GET" -> handleGetPlaylist(req, output)
+                req.path.startsWith("/__panda/seg/") && req.method == "GET" -> {
+                    val tokenPart = req.path.removePrefix("/__panda/seg/")
+                    if (tokenPart != sessionKey) {
+                        writeResponse(output, 401, mapOf("Content-Type" to "text/plain"), "Unauthorized".toByteArray())
+                        return
+                    }
+                    handleSegmentProxy(req, output)
+                }
+                req.path.startsWith("/__panda/storage/") -> {
+                    if (!isAuthorizedHeader(req)) {
+                        writeResponse(output, 401, mapOf("Content-Type" to "text/plain"), "Unauthorized".toByteArray())
+                        return
+                    }
+                    handleStorage(req, output)
+                }
+                req.path.startsWith("/__panda/native/") && req.method == "POST" -> {
+                    if (!isAuthorizedHeader(req)) {
+                        writeResponse(output, 401, mapOf("Content-Type" to "text/plain"), "Unauthorized".toByteArray())
+                        return
+                    }
+                    handleNativeAction(req, output)
+                }
+                req.method == "GET" || req.method == "HEAD" -> handleStatic(req, output)
+                else -> writeResponse(output, 404, mapOf("Content-Type" to "text/plain"), "Not Found".toByteArray())
+            }
+        }
+    }
+
+    private fun readHttpRequest(input: BufferedInputStream): HttpReq? {
+        val headerBuf = ByteArrayOutputStream()
+        var matched = 0
+        while (headerBuf.size() < 65_536) {
+            val b = input.read()
+            if (b == -1) return null
+            headerBuf.write(b)
+            matched = when {
+                matched == 0 && b == '\r'.code -> 1
+                matched == 1 && b == '\n'.code -> 2
+                matched == 2 && b == '\r'.code -> 3
+                matched == 3 && b == '\n'.code -> 4
+                b == '\r'.code -> 1
+                else -> 0
+            }
+            if (matched == 4) break
+        }
+        if (matched != 4) return null
+
+        val headerStr = String(headerBuf.toByteArray(), StandardCharsets.UTF_8)
+        val lines = headerStr.split("\r\n")
+        val firstLine = lines.firstOrNull()?.split(" ") ?: return null
+        if (firstLine.size < 2) return null
+
+        val method = firstLine[0].uppercase(Locale.US)
+        val target = firstLine[1]
+        val headers = HashMap<String, String>()
+        for (i in 1 until lines.size) {
+            val line = lines[i]
+            if (line.isEmpty()) break
+            val colon = line.indexOf(':')
+            if (colon <= 0) continue
+            headers[line.substring(0, colon).trim().lowercase(Locale.US)] = line.substring(colon + 1).trim()
+        }
+
+        val contentLength = headers["content-length"]?.toIntOrNull()?.coerceIn(0, 8 * 1024 * 1024) ?: 0
+        val body = ByteArray(contentLength)
+        var readTotal = 0
+        while (readTotal < contentLength) {
+            val n = input.read(body, readTotal, contentLength - readTotal)
+            if (n <= 0) break
+            readTotal += n
+        }
+
+        val qIdx = target.indexOf('?')
+        val path = if (qIdx >= 0) target.substring(0, qIdx) else target
+        val query = HashMap<String, String>()
+        if (qIdx >= 0 && qIdx + 1 < target.length) {
+            for (pair in target.substring(qIdx + 1).split('&')) {
+                if (pair.isEmpty()) continue
+                val eq = pair.indexOf('=')
+                if (eq >= 0) {
+                    val k = urlDecode(pair.substring(0, eq))
+                    val v = urlDecode(pair.substring(eq + 1))
+                    query[k] = v
+                } else {
+                    query[urlDecode(pair)] = ""
+                }
+            }
+        }
+
+        return HttpReq(method, path, query, headers, if (readTotal == contentLength) body else body.copyOf(readTotal))
+    }
+
+    private fun isAuthorizedHeader(req: HttpReq): Boolean = req.headers["x-panda-token"] == sessionKey
+
+    private fun handleConfig(output: OutputStream) {
+        val obj = JsonObject().apply {
+            addProperty("token", sessionKey)
+            addProperty("platform", "android")
+            addProperty("version", appVersion)
+            addProperty("arch", arch)
+            addProperty("origin", origin)
+        }
+        writeResponse(
+            output,
+            200,
+            mapOf("Content-Type" to "application/json; charset=utf-8", "Cache-Control" to "no-store"),
+            gson.toJson(obj).toByteArray(StandardCharsets.UTF_8),
+        )
+    }
+
+    private fun handleProxyFetch(req: HttpReq, output: OutputStream) {
+        val json = try {
+            JsonParser.parseString(String(req.body, StandardCharsets.UTF_8)).asJsonObject
+        } catch (_: Exception) {
+            writeResponse(output, 400, mapOf("Content-Type" to "text/plain"), "Invalid JSON".toByteArray())
+            return
+        }
+
+        val url = json.get("url")?.asString ?: ""
+        if (!isHttpUrl(url)) {
+            writeResponse(output, 400, mapOf("Content-Type" to "text/plain"), "Invalid URL".toByteArray())
+            return
+        }
+        val method = (json.get("method")?.asString ?: "GET").uppercase(Locale.US)
+        val timeoutMs = json.get("timeoutMs")?.asLong?.coerceIn(1000L, 45_000L) ?: 8500L
+        val followRedirects = if (json.has("followRedirects")) json.get("followRedirects").asBoolean else true
+        val decompress = json.get("decompress")?.asString ?: "auto"
+        val bodyStr = if (json.has("body") && !json.get("body").isJsonNull) json.get("body").asString else null
+
+        val reqBuilder = Request.Builder().url(url)
+        val customHeaders = json.getAsJsonObject("headers")
+        var contentType: String? = null
+        if (customHeaders != null) {
+            for (entry in customHeaders.entrySet()) {
+                val k = entry.key
+                val v = entry.value.asString
+                if (k.equals("content-type", ignoreCase = true)) contentType = v
+                reqBuilder.header(k, v)
+            }
+        }
+        if (method == "POST") {
+            val mediaType = (contentType ?: "application/json; charset=utf-8").toMediaTypeOrNull()
+            reqBuilder.post((bodyStr ?: "").toRequestBody(mediaType))
+        } else {
+            reqBuilder.get()
+        }
+
+        val client = httpClient.newBuilder()
+            .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .followRedirects(followRedirects)
+            .followSslRedirects(followRedirects)
+            .build()
+
+        try {
+            client.newCall(reqBuilder.build()).execute().use { resp ->
+                val lowerHeaders = LinkedHashMap<String, String>()
+                val setCookies = resp.headers("Set-Cookie")
+                for (name in resp.headers.names()) {
+                    val lower = name.lowercase(Locale.US)
+                    if (lower == "set-cookie") continue
+                    lowerHeaders[lower] = resp.header(name) ?: ""
+                }
+                if (setCookies.isNotEmpty()) {
+                    lowerHeaders["set-cookie"] = setCookies.joinToString("; ")
+                }
+
+                var bytes = resp.body?.bytes() ?: ByteArray(0)
+                if (decompress == "br" && bytes.isNotEmpty()) {
+                    val decoded = decompressBrotli(bytes)
+                    if (decoded != null && decoded.isNotEmpty()) {
+                        bytes = decoded
+                    }
+                }
+
+                writeResponse(
+                    output,
+                    200,
+                    mapOf(
+                        "Content-Type" to "application/octet-stream",
+                        "X-Upstream-Status" to resp.code.toString(),
+                        "X-Upstream-Url" to resp.request.url.toString(),
+                        "X-Upstream-Headers" to gson.toJson(lowerHeaders),
+                        "Cache-Control" to "no-store",
+                    ),
+                    bytes,
+                )
+            }
+        } catch (e: Exception) {
+            val msg = (e.message ?: "Network request failed").toByteArray(StandardCharsets.UTF_8)
+            writeResponse(
+                output,
+                200,
+                mapOf(
+                    "Content-Type" to "text/plain; charset=utf-8",
+                    "X-Upstream-Status" to "0",
+                    "X-Upstream-Url" to url,
+                    "Cache-Control" to "no-store",
+                ),
+                msg,
+            )
+        }
+    }
+
+    private fun handleImageProxy(req: HttpReq, output: OutputStream) {
+        val rawUrl = req.query["u"]?.let { decodeBase64Url(it) } ?: ""
+        if (!isHttpUrl(rawUrl)) {
+            writeResponse(output, 400, mapOf("Content-Type" to "text/plain"), "Invalid image URL".toByteArray())
+            return
+        }
+        val upstream = Request.Builder()
+            .url(rawUrl)
+            .header("Referer", "https://movie.douban.com/")
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36",
+            )
+            .header("Accept", "image/webp,image/apng,image/*,*/*;q=0.8")
+            .build()
+
+        try {
+            httpClient.newCall(upstream).execute().use { resp ->
+                val data = resp.body?.bytes() ?: ByteArray(0)
+                val headers = LinkedHashMap<String, String>(corsHeaders()).apply {
+                    put("Content-Type", resp.header("Content-Type") ?: "image/jpeg")
+                    put("Cache-Control", "public, max-age=86400")
+                }
+                writeResponse(output, resp.code, headers, data)
+            }
+        } catch (_: Exception) {
+            writeResponse(output, 502, corsHeaders(), "Bad Gateway".toByteArray())
+        }
+    }
+
+    private fun handleRegisterPlaylist(req: HttpReq, output: OutputStream) {
+        val text = String(req.body, StandardCharsets.UTF_8)
+        if (text.isEmpty()) {
+            writeResponse(output, 400, mapOf("Content-Type" to "text/plain"), "Empty playlist".toByteArray())
+            return
+        }
+        val id = UUID.randomUUID().toString().lowercase(Locale.US)
+        synchronized(playlistLock) {
+            playlists[id] = text
+        }
+        writeResponse(
+            output,
+            200,
+            mapOf("Content-Type" to "application/json; charset=utf-8", "Cache-Control" to "no-store"),
+            "{\"id\":\"$id\"}".toByteArray(StandardCharsets.UTF_8),
+        )
+    }
+
+    private fun handleGetPlaylist(req: HttpReq, output: OutputStream) {
+        val tail = req.path.removePrefix("/__panda/playlist/")
+        val slash = tail.indexOf('/')
+        if (slash <= 0 || tail.substring(0, slash) != sessionKey) {
+            writeResponse(output, 401, mapOf("Content-Type" to "text/plain"), "Unauthorized".toByteArray())
+            return
+        }
+        val id = tail.substring(slash + 1).removeSuffix(".m3u8")
+        val text = synchronized(playlistLock) { playlists[id] }
+        if (text == null) {
+            writeResponse(output, 404, mapOf("Content-Type" to "text/plain"), "Not Found".toByteArray())
+            return
+        }
+        val headers = LinkedHashMap<String, String>(corsHeaders()).apply {
+            put("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8")
+            put("Cache-Control", "no-store")
+        }
+        writeResponse(output, 200, headers, text.toByteArray(StandardCharsets.UTF_8))
+    }
+
+    private fun handleSegmentProxy(req: HttpReq, output: OutputStream) {
+        val rawUrl = req.query["u"]?.let { decodeBase64Url(it) } ?: ""
+        if (!isHttpUrl(rawUrl)) {
+            writeResponse(output, 400, mapOf("Content-Type" to "text/plain"), "Invalid segment URL".toByteArray())
+            return
+        }
+        val reqBuilder = Request.Builder()
+            .url(rawUrl)
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36",
+            )
+        req.query["r"]?.let { decodeBase64Url(it) }?.takeIf { it.isNotEmpty() }?.let { ref ->
+            reqBuilder.header("Referer", ref)
+        }
+        req.headers["range"]?.let { range ->
+            reqBuilder.header("Range", range)
+        }
+
+        try {
+            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                val body = resp.body
+                val contentLength = body?.contentLength() ?: -1L
+                val headers = LinkedHashMap<String, String>(corsHeaders()).apply {
+                    put("Content-Type", resp.header("Content-Type") ?: "video/mp2t")
+                    put("Accept-Ranges", "bytes")
+                    resp.header("Content-Range")?.let { put("Content-Range", it) }
+                    put("Cache-Control", "no-store")
+                }
+                if (body != null && contentLength >= 0L) {
+                    writeStreamingResponse(output, resp.code, headers, contentLength, body.byteStream())
+                } else {
+                    writeResponse(output, resp.code, headers, body?.bytes() ?: ByteArray(0))
+                }
+            }
+        } catch (_: Exception) {
+            writeResponse(output, 502, corsHeaders(), "Upstream segment error".toByteArray())
+        }
+    }
+
+    private fun handleStorage(req: HttpReq, output: OutputStream) {
+        val key = urlDecode(req.path.removePrefix("/__panda/storage/"))
+        if (!isValidStorageKey(key)) {
+            writeResponse(output, 400, mapOf("Content-Type" to "text/plain"), "Invalid key".toByteArray())
+            return
+        }
+        val target = File(storageRoot, "$key.json")
+        when (req.method) {
+            "GET" -> {
+                if (!target.exists()) {
+                    writeResponse(output, 404, mapOf("Content-Type" to "text/plain"), "Not Found".toByteArray())
+                    return
+                }
+                writeResponse(
+                    output,
+                    200,
+                    mapOf("Content-Type" to "application/json; charset=utf-8", "Cache-Control" to "no-store"),
+                    target.readBytes(),
+                )
+            }
+            "PUT" -> {
+                try {
+                    storageRoot.mkdirs()
+                    val tmp = File.createTempFile("panda-", ".tmp", storageRoot)
+                    tmp.writeBytes(req.body)
+                    if (!tmp.renameTo(target)) {
+                        target.delete()
+                        if (!tmp.renameTo(target)) {
+                            target.writeBytes(req.body)
+                            tmp.delete()
+                        }
+                    }
+                    writeResponse(output, 204, emptyMap(), ByteArray(0))
+                } catch (e: Exception) {
+                    writeResponse(output, 500, mapOf("Content-Type" to "text/plain"), (e.message ?: "Write failed").toByteArray())
+                }
+            }
+            else -> writeResponse(output, 405, mapOf("Content-Type" to "text/plain"), "Method Not Allowed".toByteArray())
+        }
+    }
+
+    private fun handleNativeAction(req: HttpReq, output: OutputStream) {
+        val name = req.path.removePrefix("/__panda/native/")
+        val payload = try {
+            JsonParser.parseString(String(req.body, StandardCharsets.UTF_8)).asJsonObject
+        } catch (_: Exception) {
+            JsonObject()
+        }
+        onNativeAction?.invoke(NativeAction(name, payload))
+        writeResponse(output, 204, emptyMap(), ByteArray(0))
+    }
+
+    private fun handleStatic(req: HttpReq, output: OutputStream) {
+        val rawPath = urlDecode(if (req.path == "/" || req.path.isEmpty()) "/index.html" else req.path)
+        if (rawPath.contains("..") || rawPath.contains('\\')) {
+            writeResponse(output, 403, mapOf("Content-Type" to "text/plain"), "Forbidden".toByteArray())
+            return
+        }
+        val clean = rawPath.removePrefix("/")
+        val bytes = staticAssetProvider(clean)
+        if (bytes == null) {
+            writeResponse(output, 404, mapOf("Content-Type" to "text/plain"), "Not Found".toByteArray())
+            return
+        }
+        val ext = clean.substringAfterLast('.', "").lowercase(Locale.US)
+        val cache = if (clean.startsWith("assets/")) "public, max-age=31536000, immutable" else "no-cache"
+        writeResponse(
+            output,
+            200,
+            mapOf("Content-Type" to mimeType(ext), "Cache-Control" to cache),
+            if (req.method == "HEAD") ByteArray(0) else bytes,
+        )
+    }
+
+    private fun corsHeaders(): Map<String, String> = mapOf(
+        "Access-Control-Allow-Origin" to "*",
+        "Access-Control-Allow-Methods" to "GET, POST, PUT, OPTIONS",
+        "Access-Control-Allow-Headers" to "Content-Type, X-Panda-Token, Range",
+    )
+
+    private fun writeResponse(output: OutputStream, status: Int, headers: Map<String, String>, body: ByteArray) {
+        val sb = StringBuilder()
+        sb.append("HTTP/1.1 ").append(status).append(' ').append(reasonPhrase(status)).append("\r\n")
+        for ((k, v) in headers) {
+            sb.append(k).append(": ").append(v.replace("\r", "").replace("\n", "")).append("\r\n")
+        }
+        sb.append("Content-Length: ").append(body.size).append("\r\n")
+        sb.append("Connection: close\r\n\r\n")
+        output.write(sb.toString().toByteArray(StandardCharsets.UTF_8))
+        if (body.isNotEmpty()) output.write(body)
+        output.flush()
+    }
+
+    private fun writeStreamingResponse(
+        output: OutputStream,
+        status: Int,
+        headers: Map<String, String>,
+        contentLength: Long,
+        stream: java.io.InputStream,
+    ) {
+        val sb = StringBuilder()
+        sb.append("HTTP/1.1 ").append(status).append(' ').append(reasonPhrase(status)).append("\r\n")
+        for ((k, v) in headers) {
+            sb.append(k).append(": ").append(v.replace("\r", "").replace("\n", "")).append("\r\n")
+        }
+        sb.append("Content-Length: ").append(contentLength).append("\r\n")
+        sb.append("Connection: close\r\n\r\n")
+        output.write(sb.toString().toByteArray(StandardCharsets.UTF_8))
+        val buffer = ByteArray(16_384)
+        while (true) {
+            val n = stream.read(buffer)
+            if (n <= 0) break
+            output.write(buffer, 0, n)
+        }
+        output.flush()
+    }
+
+    companion object {
+        private val KEY_REGEX = Regex("^[A-Za-z0-9._-]{1,64}$")
+
+        fun generateSecret(): String {
+            val bytes = ByteArray(24)
+            SecureRandom().nextBytes(bytes)
+            val sb = StringBuilder(48)
+            for (b in bytes) sb.append(String.format(Locale.US, "%02x", b))
+            return sb.toString()
+        }
+
+        fun isValidStorageKey(key: String): Boolean = KEY_REGEX.matches(key) && key != "." && !key.contains("..")
+
+        fun isHttpUrl(url: String): Boolean {
+            val lower = url.lowercase(Locale.US)
+            return lower.startsWith("http://") || lower.startsWith("https://")
+        }
+
+        fun decompressBrotli(input: ByteArray): ByteArray? = try {
+            BrotliInputStream(ByteArrayInputStream(input)).use { brotli ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(16_384)
+                while (true) {
+                    val n = brotli.read(buf)
+                    if (n <= 0) break
+                    out.write(buf, 0, n)
+                }
+                out.toByteArray()
+            }
+        } catch (_: Exception) {
+            null
+        }
+
+        fun decodeBase64Url(input: String): String? {
+            if (input.isEmpty()) return ""
+            val out = ByteArrayOutputStream((input.length * 3) / 4 + 2)
+            var buffer = 0
+            var bits = 0
+            for (ch in input) {
+                val value = when (ch) {
+                    in 'A'..'Z' -> ch.code - 'A'.code
+                    in 'a'..'z' -> ch.code - 'a'.code + 26
+                    in '0'..'9' -> ch.code - '0'.code + 52
+                    '-', '+' -> 62
+                    '_', '/' -> 63
+                    '=' -> break
+                    else -> continue
+                }
+                buffer = (buffer shl 6) or value
+                bits += 6
+                if (bits >= 8) {
+                    bits -= 8
+                    out.write((buffer shr bits) and 0xFF)
+                }
+            }
+            return String(out.toByteArray(), StandardCharsets.UTF_8)
+        }
+
+        private fun urlDecode(value: String): String = try {
+            URLDecoder.decode(value, "UTF-8")
+        } catch (_: Exception) {
+            value
+        }
+
+        fun mimeType(ext: String): String = when (ext) {
+            "html" -> "text/html; charset=utf-8"
+            "js", "mjs" -> "application/javascript; charset=utf-8"
+            "css" -> "text/css; charset=utf-8"
+            "json" -> "application/json; charset=utf-8"
+            "svg" -> "image/svg+xml"
+            "png" -> "image/png"
+            "jpg", "jpeg" -> "image/jpeg"
+            "webp" -> "image/webp"
+            "woff2" -> "font/woff2"
+            "tsv" -> "text/tab-separated-values; charset=utf-8"
+            "m3u8" -> "application/vnd.apple.mpegurl; charset=utf-8"
+            else -> "application/octet-stream"
+        }
+
+        fun reasonPhrase(status: Int): String = when (status) {
+            200 -> "OK"
+            204 -> "No Content"
+            206 -> "Partial Content"
+            400 -> "Bad Request"
+            401 -> "Unauthorized"
+            403 -> "Forbidden"
+            404 -> "Not Found"
+            405 -> "Method Not Allowed"
+            500 -> "Internal Server Error"
+            502 -> "Bad Gateway"
+            else -> "OK"
+        }
+    }
+}

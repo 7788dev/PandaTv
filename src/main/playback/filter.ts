@@ -1,4 +1,4 @@
-import type { PlaySource, SourceRules } from './sources'
+import type { PlaySource, SourceRules } from '../../shared/playback-rules'
 
 /** What identified a removed block as an injected ad. */
 export type Evidence = 'cue' | 'marker' | 'path' | 'fingerprint' | 'foreign'

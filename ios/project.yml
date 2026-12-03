@@ -1,0 +1,51 @@
+name: Panda
+options:
+  deploymentTarget:
+    iOS: "15.0"
+  developmentLanguage: zh-Hans
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    SUPPORTS_MACCATALYST: NO
+    MARKETING_VERSION: "1.2.1"
+    CURRENT_PROJECT_VERSION: "5"
+targets:
+  Panda:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+        excludes:
+          - WebBundle
+          - WebBundle/**
+      - path: App/WebBundle
+        type: folder
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.panda.ios
+        TARGETED_DEVICE_FAMILY: "1,2"
+        INFOPLIST_FILE: Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES: YES
+  PandaTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests]
+    dependencies:
+      - target: Panda
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.panda.ios.tests
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  Panda:
+    build:
+      targets:
+        Panda: all
+    test:
+      language: zh-Hans
+      region: CN
+      targets: [PandaTests]

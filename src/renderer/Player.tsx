@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent } from 'react'
 import { Dialog } from '@base-ui/react/dialog'
 import { Slider } from '@base-ui/react/slider'
 import Hls from 'hls.js'
@@ -23,6 +23,7 @@ import { createFrameRateState, sampleFrameRate } from './playback-adaptation'
 import { playbackPreferences as sessionPreferences } from './playback-preferences'
 import { StartupWatchdog } from './startup-watchdog'
 import { scorePlaybackOffsets, videoFrameSample, waitForSeek } from './playback-alignment'
+import { isAppleMobile, isMobilePlatform } from './device'
 
 /** A source that has shown nothing this long after it was chosen is replaced. */
 const START_MS = 15_000
@@ -202,13 +203,19 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
   const choices = levels.length > 1 ? QUALITIES.filter(q => levels.some(level => level.quality === q)) : currentMedia?.qualities ?? []
   const level = muted ? 0 : volume
 
+  const platform = window.panda?.app.platform ?? 'win32'
+  const mobile = isMobilePlatform(platform)
+  const appleMobile = isAppleMobile(platform)
+  const tapState = useRef<{ time: number; x: number; timer?: ReturnType<typeof setTimeout> }>({ time: 0, x: 0 })
+
   const wake = () => {
     if (!mounted.current) return
     setIdle(false)
     clearTimeout(idleTimer.current)
     idleTimer.current = setTimeout(() => {
       const current = latest.current
-      const occupied = video.current?.paused || video.current?.seeking || current.panelOpen || current.danmuOpen || current.dragPosition !== null || current.error || document.querySelector('.menu') || root.current?.querySelector('.player__top:hover, .player__bottom:hover, .danmu-pop:hover, :focus-visible')
+      const hovered = !mobile && Boolean(root.current?.querySelector('.player__top:hover, .player__bottom:hover, .danmu-pop:hover, :focus-visible'))
+      const occupied = video.current?.paused || video.current?.seeking || current.panelOpen || current.danmuOpen || current.dragPosition !== null || current.error || document.querySelector('.menu') || hovered
       if (occupied) wake()
       else setIdle(true)
     }, PLAYER_IDLE_MS)
@@ -717,7 +724,8 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
       })
       on('ended', advance)
       on('error', () => { if (!hls.current) fail() })
-      if (source.format === 'hls' && Hls.isSupported()) {
+      const preferNativeHls = appleMobile && Boolean(v.canPlayType('application/vnd.apple.mpegurl'))
+      if (source.format === 'hls' && !preferNativeHls && Hls.isSupported()) {
         // Keep a larger forward buffer for the rotating public CDNs, while bounding the reverse
         // buffer so long viewing sessions do not retain hundreds of megabytes in the renderer.
         // Failed fragments retry briefly, then the player watchdog can move to another source.
@@ -725,11 +733,11 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
           enableWorker: true,
           capLevelToPlayerSize: true,
           startFragPrefetch: true,
-          maxBufferLength: 90,
-          maxMaxBufferLength: 180,
-          maxBufferSize: 96 * 1000 * 1000,
+          maxBufferLength: mobile ? 45 : 90,
+          maxMaxBufferLength: mobile ? 90 : 180,
+          maxBufferSize: (mobile ? 48 : 96) * 1000 * 1000,
           maxBufferHole: 0.2,
-          backBufferLength: 30,
+          backBufferLength: mobile ? 15 : 30,
           manifestLoadPolicy: {
             default: {
               maxTimeToFirstByteMs: 8_000,
@@ -895,21 +903,58 @@ function PlayerMedia({ item, requested, episodeKey, catalogueRevision }: { item:
     return () => { active = false }
   }, [item.id, requested, episodeKey, catalogueRevision, currentMedia, error])
 
+  useEffect(() => {
+    const v = video.current
+    if (v && appleMobile) v.setAttribute('webkit-playsinline', 'true')
+  }, [appleMobile])
+
+  useEffect(() => () => clearTimeout(tapState.current.timer), [])
+
+  const onVideoTap = (event: MouseEvent<HTMLVideoElement>) => {
+    if (danmuOpen) { setDanmuOpen(false); return }
+    if (!mobile) { play(); return }
+    const now = Date.now()
+    const bounds = event.currentTarget.getBoundingClientRect()
+    const relX = bounds.width > 0 ? (event.clientX - bounds.left) / bounds.width : 0.5
+    const prev = tapState.current
+    if (now - prev.time < 280) {
+      clearTimeout(prev.timer)
+      prev.time = 0
+      if (relX < 0.34) {
+        seekTo((video.current?.currentTime ?? time.position) - SEEK_STEP_SECONDS)
+        showOsd('rewind', fmt(t.player.seconds, { n: SEEK_STEP_SECONDS }))
+      } else if (relX > 0.66) {
+        seekTo((video.current?.currentTime ?? time.position) + SEEK_STEP_SECONDS)
+        showOsd('forward', fmt(t.player.seconds, { n: SEEK_STEP_SECONDS }))
+      } else {
+        play()
+      }
+      return
+    }
+    prev.time = now
+    prev.x = relX
+    clearTimeout(prev.timer)
+    prev.timer = setTimeout(() => {
+      if (idle) wake()
+      else { clearTimeout(idleTimer.current); setIdle(true) }
+    }, 260)
+  }
+
   const ratio = (event: PointerEvent<HTMLElement>) => {
     const bounds = event.currentTarget.getBoundingClientRect()
     return bounds.width ? clamp((event.clientX - bounds.left) / bounds.width) : 0
   }
-  return <Dialog.Root open={panelOpen} onOpenChange={setPanelOpen}><main className="player" ref={root} data-paused={dataAttr(paused)} data-waiting={dataAttr(busy && !error)} data-error={dataAttr(error)} data-idle={dataAttr(idle && !error && !busy)} onPointerDown={wake} onFocus={wake} onKeyDown={wake}>
-    <video className="player__video" ref={video} playsInline preload="auto" crossOrigin="anonymous" poster={item.backdrop ?? undefined} onClick={() => { if (danmuOpen) setDanmuOpen(false); else play() }} onDoubleClick={toggleFullscreen} />
+  return <Dialog.Root open={panelOpen} onOpenChange={setPanelOpen}><main className="player" ref={root} data-paused={dataAttr(paused)} data-waiting={dataAttr(busy && !error)} data-error={dataAttr(error)} data-idle={dataAttr(idle && !error && !busy)} onPointerDown={mobile ? undefined : wake} onFocus={wake} onKeyDown={wake}>
+    <video className="player__video" ref={video} playsInline preload="auto" crossOrigin="anonymous" poster={item.backdrop ?? undefined} onClick={onVideoTap} onDoubleClick={mobile ? undefined : toggleFullscreen} />
     <img className="player__handoff" ref={handoff} alt="" aria-hidden="true" />
     <DanmuOverlay videoRef={video} comments={danmuData?.comments ?? []} enabled={danmuEnabled && !error} options={danmuOptions} />
     <div className="player__shade" />
-    <header className="player__top" inert={idle && !error && !busy}><IconButton name="arrow-left" className="icon-btn--lg" label={t.action.back} shortcut="Esc" onClick={leave} /><div className="player__heading"><span className="player__title" role="heading" aria-level={1} title={item.title}>{item.title}</span>{episodeHeading(item, episode) && <span className="player__ep">{episodeHeading(item, episode)}</span>}</div></header>
+    <header className="player__top" inert={idle && !error && !busy} onPointerDown={mobile ? wake : undefined}><IconButton name="arrow-left" className="icon-btn--lg" label={t.action.back} shortcut="Esc" onClick={leave} /><div className="player__heading"><span className="player__title" role="heading" aria-level={1} title={item.title}>{item.title}</span>{episodeHeading(item, episode) && <span className="player__ep">{episodeHeading(item, episode)}</span>}</div></header>
     <div className="player__center"><button className="player__bigplay" aria-label={t.player.play} tabIndex={-1} onClick={play} disabled={!ready}><Icon name="play" /></button>{busy && !error && <span className="spinner" role="status" aria-label={extra.loading} />}<div className="player__error empty" role="alert"><Icon name="alert" size="xl" /><p className="empty__text">{error ? errorText(error) : t.player.error}</p><button className="btn" onClick={() => retry()}>{t.action.retry}</button></div></div>
     <div className="osd" role="status" data-open={dataAttr(osd)}>{osd && <><Icon name={osd.name} /><span>{osd.text}</span></>}</div>
     <button className="btn btn--glass player__skip" data-open={dataAttr(showSkipIntro(time.position, currentMedia ?? {}, state.settings) && upNext === null && !panelOpen)} onClick={() => { if (currentMedia?.intro) seekTo(currentMedia.intro.end) }}>{t.player.skipIntro}</button>
     <div className="upnext" data-open={dataAttr(upNext !== null && !panelOpen)}><div className="upnext__label">{upNext !== null && fmt(t.player.upNext, { n: upNext })}</div><div className="upnext__title">{upcoming !== undefined && episodeHeading(item, upcoming)}</div><div className="upnext__actions"><button className="btn btn--primary btn--sm" onClick={next}>{t.player.playNow}</button><button className="btn btn--ghost btn--sm" onClick={() => setCancelled(true)}>{t.action.cancel}</button></div></div>
-    <div className="player__bottom" inert={idle && !error && !busy}>
+    <div className="player__bottom" inert={idle && !error && !busy} onPointerDown={mobile ? wake : undefined}>
       <div className="seek" role="slider" tabIndex={ready ? 0 : -1} aria-label={t.player.seek} aria-disabled={!ready} aria-valuemin={0} aria-valuemax={time.duration} aria-valuenow={Math.floor(position)} aria-valuetext={clock(position)} data-dragging={dataAttr(dragPosition !== null)}
         style={{ '--p': (time.duration ? 100 * position / time.duration : 0) + '%', '--h': hover * 100 + '%' } as CSSProperties}
         onPointerDown={event => { if (!ready) return; event.currentTarget.setPointerCapture(event.pointerId); setDragPosition(ratio(event) * time.duration) }}

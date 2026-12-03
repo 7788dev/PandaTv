@@ -89,6 +89,9 @@ export const extra = {
   resetConfirm: '重置将清空收藏、历史和搜索记录，并恢复默认设置。原文件会保留。',
   libraryItem: '第 {index} 个条目',
   retryLibraryItem: '重试第 {index} 个条目',
+  navChannels: '频道',
+  bottomNav: '主导航',
+  channelSwitcher: '切换频道',
 } as const
 
 export const dataCopy = {

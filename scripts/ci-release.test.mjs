@@ -35,11 +35,13 @@ test('the ASAR gate rejects test and script directories on the packaging host', 
   assert.match(rejected.stderr, /\/scripts\/sample\.txt/);
 });
 
-test('metadata matches independent desktop, TV and iPad versions and the release tag', () => {
+test('metadata matches independent desktop, TV, Android and iOS versions and the release tag', () => {
   const values = metadata(resolve('.'));
   assert.ok(values.tv_version_code);
+  assert.ok(values.android_version_code);
   assert.ok(values.gradle_version);
-  assert.match(values.ipad_version, /^\d+\.\d+\.\d+$/);
+  assert.match(values.android_version, /^\d+\.\d+\.\d+$/);
+  assert.match(values.ios_version, /^\d+\.\d+\.\d+$/);
   assert.deepEqual(metadata(resolve('.'), `v${values.desktop_version}`), values);
   assert.throws(() => metadata(resolve('.'), 'v0.0.0'), /Release tag must be/);
   assert.throws(() => metadata(resolve('.'), 'v1.2.3; echo unsafe'), /Release tag must be/);
@@ -53,16 +55,22 @@ test('signing requires all secrets and rejects malformed base64 without creating
   assert.deepEqual(readdirSync(directory), []);
 });
 
-test('signing properties preserve special characters and are cleaned after use', t => {
+test('signing properties preserve special characters and are cleaned after use for both tv and android', t => {
   const directory = temporary(t);
   const environment = { TV_KEYSTORE_BASE64: Buffer.from('test key').toString('base64'), TV_STORE_PASSWORD: ' leading:=!#\\\n中文', TV_KEY_ALIAS: 'panda', TV_KEY_PASSWORD: 'key' };
-  prepareSigning(directory, environment);
+  prepareSigning(directory, environment, 'tv');
   assert.equal(readFileSync(join(directory, 'tv/.keystore/ci-release.jks'), 'utf8'), 'test key');
   assert.ok(readFileSync(join(directory, 'tv/keystore.properties'), 'utf8').includes(`storePassword=${propertyValue(environment.TV_STORE_PASSWORD)}\n`));
   assert.equal(propertyValue(' 中文\\\n'), '\\ \\u4e2d\\u6587\\\\\\n');
-  cleanSigning(directory);
+  cleanSigning(directory, 'tv');
   assert.equal(existsSync(join(directory, 'tv/keystore.properties')), false);
   assert.equal(existsSync(join(directory, 'tv/.keystore/ci-release.jks')), false);
+
+  prepareSigning(directory, environment, 'android');
+  assert.equal(readFileSync(join(directory, 'android/.keystore/ci-release.jks'), 'utf8'), 'test key');
+  cleanSigning(directory, 'android');
+  assert.equal(existsSync(join(directory, 'android/keystore.properties')), false);
+  assert.equal(existsSync(join(directory, 'android/.keystore/ci-release.jks')), false);
 });
 
 test('preparing or cleaning CI signing never replaces a developer configuration', t => {
@@ -71,39 +79,40 @@ test('preparing or cleaning CI signing never replaces a developer configuration'
   writeFileSync(join(directory, 'tv/keystore.properties'), 'storeFile=.keystore/release.jks\n');
   mkdirSync(join(directory, 'tv/.keystore'), { recursive: true });
   writeFileSync(join(directory, 'tv/.keystore/ci-release.jks'), 'existing key');
-  const environment = { TV_KEYSTORE_BASE64: 'dGVzdA==', TV_STORE_PASSWORD: 'store', TV_KEY_ALIAS: 'alias', TV_KEY_PASSWORD: 'key' };
+  const environment = { TV_KEYSTORE_BASE64: Buffer.from('new key').toString('base64'), TV_STORE_PASSWORD: 'store', TV_KEY_ALIAS: 'alias', TV_KEY_PASSWORD: 'key' };
   assert.throws(() => prepareSigning(directory, environment), /overwrite/);
   cleanSigning(directory);
   assert.equal(readFileSync(join(directory, 'tv/keystore.properties'), 'utf8'), 'storeFile=.keystore/release.jks\n');
   assert.equal(readFileSync(join(directory, 'tv/.keystore/ci-release.jks'), 'utf8'), 'existing key');
 });
 
-test('unsigned CI APK cannot pass the release artifact gate', t => {
+test('unsigned CI APKs cannot pass the release artifact gate', t => {
   const directory = temporary(t);
-  const values = { desktop_version: '1.2.3', tv_version: '4.5.6', ipad_version: '7.8.9' };
+  const values = { desktop_version: '1.2.3', tv_version: '4.5.6', android_version: '1.2.3', ios_version: '7.8.9' };
   for (const name of packageNames(values, false)) writeFileSync(join(directory, name), 'test');
   assert.throws(() => checksums(directory, values), /signed TV APK/);
 });
 
-test('release requires all seven nonempty packages and hashes the exact bytes', t => {
+test('release requires all eight nonempty packages and hashes the exact bytes', t => {
   const directory = temporary(t);
-  const values = { desktop_version: '1.2.3', tv_version: '4.5.6', ipad_version: '7.8.9' };
+  const values = { desktop_version: '1.2.3', tv_version: '4.5.6', android_version: '2.3.4', ios_version: '7.8.9' };
   const names = packageNames(values);
-  const [windows, linuxAppImage, linuxDeb, macArm64, macX64, tv, ipad] = names;
-  assert.equal(ipad, 'Panda-iPad-7.8.9-unsigned.ipa');
+  const [windows, linuxAppImage, linuxDeb, macArm64, macX64, tv, android, ios] = names;
+  assert.equal(android, 'Panda-Android-2.3.4.apk');
+  assert.equal(ios, 'Panda-iOS-7.8.9-unsigned.ipa');
   assert.equal(linuxAppImage, 'Panda-1.2.3-linux-x86_64.AppImage');
   assert.equal(linuxDeb, 'Panda-1.2.3-linux-amd64.deb');
   assert.equal(macArm64, 'Panda-1.2.3-mac-arm64.dmg');
   assert.equal(macX64, 'Panda-1.2.3-mac-x64.dmg');
-  for (const name of [windows, linuxAppImage, linuxDeb, macArm64, macX64, tv]) writeFileSync(join(directory, name), 'abc');
-  assert.throws(() => checksums(directory, values), /unsigned iPad IPA/);
-  const wrongIpad = join(directory, 'Panda-iPad-7.8.8-unsigned.ipa');
-  writeFileSync(wrongIpad, 'hello');
-  assert.throws(() => checksums(directory, values), /unsigned iPad IPA/);
-  rmSync(wrongIpad);
-  writeFileSync(join(directory, ipad), '');
-  assert.throws(() => checksums(directory, values), { message: `Empty release artifact: ${ipad}` });
-  writeFileSync(join(directory, ipad), 'hello');
+  for (const name of [windows, linuxAppImage, linuxDeb, macArm64, macX64, tv, android]) writeFileSync(join(directory, name), 'abc');
+  assert.throws(() => checksums(directory, values), /unsigned iOS IPA/);
+  const wrongIos = join(directory, 'Panda-iOS-7.8.8-unsigned.ipa');
+  writeFileSync(wrongIos, 'hello');
+  assert.throws(() => checksums(directory, values), /unsigned iOS IPA/);
+  rmSync(wrongIos);
+  writeFileSync(join(directory, ios), '');
+  assert.throws(() => checksums(directory, values), { message: `Empty release artifact: ${ios}` });
+  writeFileSync(join(directory, ios), 'hello');
   writeFileSync(join(directory, tv), '');
   assert.throws(() => checksums(directory, values), { message: `Empty release artifact: ${tv}` });
   writeFileSync(join(directory, tv), 'abc');
@@ -111,7 +120,8 @@ test('release requires all seven nonempty packages and hashes the exact bytes', 
   assert.ok(output.includes(`ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  ${windows}\n`));
   assert.ok(output.includes(`ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  ${linuxAppImage}\n`));
   assert.ok(output.includes(`ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  ${macArm64}\n`));
-  assert.ok(output.includes(`2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824  ${ipad}\n`));
+  assert.ok(output.includes(`ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  ${android}\n`));
+  assert.ok(output.includes(`2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824  ${ios}\n`));
   assert.equal(readFileSync(join(directory, 'SHA256SUMS.txt'), 'utf8'), output);
   assert.equal(checksums(directory, values), output);
 });

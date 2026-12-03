@@ -14,12 +14,20 @@ on:
         description: Build and verify Android TV APK
         type: boolean
         default: true
-      run-ipad:
-        description: Build and verify iPad IPA and simulator suite
+      run-android:
+        description: Build and verify Android Phone & Tablet APK
         type: boolean
-        default: false
+        default: true
+      run-ios:
+        description: Build and verify Universal iOS & iPadOS IPA and unit tests
+        type: boolean
+        default: true
       signed-tv:
         description: Sign the TV APK with the existing release key
+        type: boolean
+        default: false
+      signed-android:
+        description: Sign the Android mobile APK with the release key
         type: boolean
         default: false
 
@@ -38,7 +46,8 @@ jobs:
     outputs:
       desktop: ${{ steps.filter.outputs.desktop }}
       tv: ${{ steps.filter.outputs.tv }}
-      ipad: ${{ steps.filter.outputs.ipad }}
+      android: ${{ steps.filter.outputs.android }}
+      ios: ${{ steps.filter.outputs.ios }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event_name != 'workflow_dispatch'
@@ -52,7 +61,8 @@ jobs:
           if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
             echo "desktop=${{ inputs.run-desktop }}" >> "$GITHUB_OUTPUT"
             echo "tv=${{ inputs.run-tv }}" >> "$GITHUB_OUTPUT"
-            echo "ipad=${{ inputs.run-ipad }}" >> "$GITHUB_OUTPUT"
+            echo "android=${{ inputs.run-android }}" >> "$GITHUB_OUTPUT"
+            echo "ios=${{ inputs.run-ios }}" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -68,26 +78,32 @@ jobs:
 
           desktop=false
           tv=false
-          ipad=false
+          android=false
+          ios=false
 
           if [[ -z "$CHANGED" ]]; then
             desktop=true
             tv=true
+            android=true
           else
-            if echo "$CHANGED" | grep -qE '^(src/|resources/|e2e/|tests/|package(-lock)?\.json|electron\.vite\.config\.ts|tsconfig\.json|playwright\.config\.ts|vitest\.config\.ts|scripts/(ci-release|asar-check|check-rule-literals|generate-fixture-hls)|\.github/workflows/(ci|build)\.yml)'; then
+            if echo "$CHANGED" | grep -qE '^(src/|resources/|e2e/|tests/|package(-lock)?\.json|electron\.vite\.config\.ts|vite\.mobile\.config\.ts|tsconfig\.json|playwright\.config\.ts|vitest\.config\.ts|scripts/(ci-release|asar-check|check-rule-literals|generate-fixture-hls)|\.github/workflows/(ci|build)\.yml)'; then
               desktop=true
             fi
             if echo "$CHANGED" | grep -qE '^(tv/|src/contract/|src/shared/rules/|resources/(play-sources\.json|rule-calibration\.json|search-)|scripts/(export-tv-vectors|ci-release)|\.github/workflows/(ci|build)\.yml)'; then
               tv=true
             fi
-            if echo "$CHANGED" | grep -qE '^(ipad/|resources/(app-icon\.png|play-sources\.json|search-titles\.tsv)|\.github/workflows/ipad\.yml)'; then
-              ipad=true
+            if echo "$CHANGED" | grep -qE '^(android/|src/(mobile|renderer|shared|copy|main/(data|playback|danmu))/|resources/(play-sources\.json|rule-calibration\.json|search-)|vite\.mobile\.config\.ts|package(-lock)?\.json|tsconfig\.json|scripts/ci-release|\.github/workflows/(ci|build)\.yml)'; then
+              android=true
+            fi
+            if echo "$CHANGED" | grep -qE '^(ios/|src/(mobile|renderer|shared|copy|main/(data|playback|danmu))/|resources/(play-sources\.json|rule-calibration\.json|search-)|vite\.mobile\.config\.ts|package(-lock)?\.json|tsconfig\.json|scripts/ci-release|\.github/workflows/(ci|build|ios)\.yml)'; then
+              ios=true
             fi
           fi
 
           echo "desktop=$desktop" >> "$GITHUB_OUTPUT"
           echo "tv=$tv" >> "$GITHUB_OUTPUT"
-          echo "ipad=$ipad" >> "$GITHUB_OUTPUT"
+          echo "android=$android" >> "$GITHUB_OUTPUT"
+          echo "ios=$ios" >> "$GITHUB_OUTPUT"
 
   build:
     needs: changes
@@ -95,10 +111,16 @@ jobs:
     with:
       run-desktop: ${{ needs.changes.outputs.desktop == 'true' }}
       run-tv: ${{ needs.changes.outputs.tv == 'true' }}
-      run-ipad: ${{ needs.changes.outputs.ipad == 'true' }}
+      run-android: ${{ needs.changes.outputs.android == 'true' }}
+      run-ios: ${{ needs.changes.outputs.ios == 'true' }}
       signed-tv: ${{ github.event_name == 'workflow_dispatch' && inputs.signed-tv }}
+      signed-android: ${{ github.event_name == 'workflow_dispatch' && inputs.signed-android }}
     secrets:
       TV_KEYSTORE_BASE64: ${{ secrets.TV_KEYSTORE_BASE64 }}
       TV_STORE_PASSWORD: ${{ secrets.TV_STORE_PASSWORD }}
       TV_KEY_ALIAS: ${{ secrets.TV_KEY_ALIAS }}
       TV_KEY_PASSWORD: ${{ secrets.TV_KEY_PASSWORD }}
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}

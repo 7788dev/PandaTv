@@ -1,4 +1,4 @@
-import { decompressBrotli, md5, parseIqiyiProtoDanmu, parseIqiyiXmlDanmu } from '../codec'
+import { decompressBrotli, md5, parseIqiyiDecompressedPayload } from '../codec'
 import { buildQueryString, danmuGetJson, danmuRequest, runPool } from '../http'
 import { extractEpisodeNumberFromTitle } from '../matcher'
 import {
@@ -57,9 +57,7 @@ export function buildIqiyiSegmentUrl(tvid: string, pageNo: number, segmentDurati
 export function parseIqiyiSegmentBuffer(compressed: Uint8Array): RawDanmuComment[] {
   if (!compressed.length) return []
   const payload = decompressBrotli(compressed)
-  if (!payload.length) return []
-  if (payload[0] === 60) return parseIqiyiXmlDanmu(payload.toString('utf8'))
-  return parseIqiyiProtoDanmu(payload)
+  return parseIqiyiDecompressedPayload(payload)
 }
 
 export async function searchIqiyi(keyword: string, signal?: AbortSignal): Promise<DanmuCandidate[]> {
@@ -304,10 +302,11 @@ export async function fetchIqiyiComments(episodeUrl: string, signal?: AbortSigna
           signal,
           timeoutMs: 5000,
           rawBinary: true,
+          decompressBrotli: true,
           headers: { 'Accept-Encoding': 'br', 'Content-Type': 'application/octet-stream' },
         })
         if (res.status !== 200 || !res.body.length) return []
-        return parseIqiyiSegmentBuffer(res.body)
+        return parseIqiyiDecompressedPayload(res.body)
       } catch {
         return []
       }

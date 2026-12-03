@@ -1,13 +1,5 @@
-export type DataErrorCode = 'INVALID_INPUT' | 'NOT_FOUND' | 'NETWORK' | 'TIMEOUT' | 'RATE_LIMITED' | 'UPSTREAM' | 'INVALID_RESPONSE' | 'UNAVAILABLE' | 'STORAGE';
-
-export class DataError extends Error {
-  constructor(public readonly code: DataErrorCode, message: string, public readonly retryable = false) {
-    super(message);
-    this.name = 'DataError';
-  }
-}
-
-export interface DataWarning { code: DataErrorCode | 'CACHED' | 'PARTIAL'; operation: string; message: string; at: number }
+export { DataError, type DataErrorCode, type DataWarning } from './errors'
+import { DataError } from './errors'
 
 interface Cached { value: unknown; expires: number; bytes: number }
 interface Flight { value: Promise<unknown>; controller: AbortController; readers: number; done: boolean }
