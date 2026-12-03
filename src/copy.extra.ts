@@ -23,6 +23,11 @@ export const extra = {
   updateReadyOpenConfirm: '新版本 {v} 安装包已下载，是否立即打开安装包？',
   updateInstallNow: '立即退出并更新',
   updateOpenPackage: '打开安装包',
+  updateInstallApk: '安装更新',
+  updateDownloadIpa: '下载 IPA',
+  updateIpaHint: '点击将在浏览器中下载 IPA 安装包，下载后自行签名安装',
+  updateIpaOpened: '已在浏览器打开 IPA 下载',
+  updateInstallPermissionHint: '请允许安装未知来源应用，授权后返回将自动继续安装',
   updateDownloadFailed: '安装包下载或校验失败，请重试',
   updateInstallFailed: '无法启动更新程序，请重试',
   updateInstaller: '安装程序',
@@ -90,8 +95,12 @@ export const extra = {
   libraryItem: '第 {index} 个条目',
   retryLibraryItem: '重试第 {index} 个条目',
   navChannels: '频道',
+  navRecommend: '推荐',
   bottomNav: '主导航',
   channelSwitcher: '切换频道',
+  totalEpisodes: '共{n}{unit}',
+  episodeUnit: '集',
+  synopsis: '简介',
 } as const
 
 export const dataCopy = {

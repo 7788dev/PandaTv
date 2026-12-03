@@ -5,13 +5,14 @@ import { initialUserState, parseUserState, reduceUser } from '../shared/user-sta
 import { MobileDoubanService } from './douban'
 import { loadNativeConfig, nativeAction, storageRead, storageWrite } from './native-bridge'
 import { MobilePlaybackService } from './playback'
-import { checkMobileUpdate, openMobileReleases } from './updates'
+import { createMobileUpdater } from './updates'
 
 export async function installMobileBridge(): Promise<PandaBridge> {
   const cfg = await loadNativeConfig()
   const douban = new MobileDoubanService()
   const playback = new MobilePlaybackService(douban)
   const danmu = new DanmuService()
+  const updater = createMobileUpdater()
 
   let userState: UserState = initialUserState()
   const savedUser = await storageRead('user-state')
@@ -28,6 +29,16 @@ export async function installMobileBridge(): Promise<PandaBridge> {
   const noticeListeners = new Set<(notice: AppNotice) => void>()
   const progressListeners = new Set<(progress: UpdateDownloadProgress) => void>()
   const beforeCloseListeners = new Set<() => void | Promise<void>>()
+
+  const isPhoneDevice = () => {
+    if (cfg.platform === 'ios') return true
+    if (cfg.platform !== 'android' || typeof window === 'undefined') return false
+    const shortSide = Math.min(window.innerWidth || 0, window.innerHeight || 0)
+    return shortSide > 0 && shortSide <= 500
+  }
+  if (isPhoneDevice()) {
+    void nativeAction('orientation', { mode: 'portrait' })
+  }
 
   let windowState: WindowState = { maximized: false, fullscreen: false }
 
@@ -132,8 +143,8 @@ export async function installMobileBridge(): Promise<PandaBridge> {
         windowState = { ...windowState, fullscreen: value }
         emitWindowState()
         await nativeAction('fullscreen', { enabled: value })
-        if (cfg.platform === 'ios' || cfg.platform === 'android') {
-          await nativeAction('orientation', { mode: value ? 'landscape' : 'auto' })
+        if (isPhoneDevice()) {
+          await nativeAction('orientation', { mode: value ? 'landscape' : 'portrait' })
         }
       },
       getState: async () => ({ ...windowState }),
@@ -145,14 +156,18 @@ export async function installMobileBridge(): Promise<PandaBridge> {
     app: {
       platform: cfg.platform,
       info: async () => ({ version: cfg.version, platform: cfg.platform, arch: cfg.arch }),
-      checkUpdate: () => checkMobileUpdate(),
-      downloadUpdate: async () => false,
-      installUpdate: async () => {},
+      checkUpdate: () => updater.checkUpdate(),
+      downloadUpdate: () => updater.downloadUpdate(progress => {
+        for (const listener of progressListeners) listener(progress)
+      }),
+      installUpdate: () => updater.installUpdate(notice => {
+        for (const listener of noticeListeners) listener(notice)
+      }),
       onUpdateProgress: listener => {
         progressListeners.add(listener)
         return () => { progressListeners.delete(listener) }
       },
-      openReleases: () => openMobileReleases(),
+      openReleases: () => updater.openReleases(),
       subscribe: listener => {
         noticeListeners.add(listener)
         return () => { noticeListeners.delete(listener) }

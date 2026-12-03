@@ -109,4 +109,9 @@ export interface PandaBridge {
     onBeforeClose(listener: () => void | Promise<void>): () => void
   }
 }
-declare global { interface Window { panda: PandaBridge } }
+declare global {
+  interface Window {
+    panda: PandaBridge
+    __pandaHandleBack?: () => 'handled' | 'default'
+  }
+}

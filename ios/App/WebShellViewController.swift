@@ -31,7 +31,7 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
       ?? FileManager.default.temporaryDirectory
     let storageRoot = appSupport.appendingPathComponent("panda-storage", isDirectory: true)
     let platform = UIDevice.current.userInterfaceIdiom == .pad ? "ipados" : "ios"
-    let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.2.1"
+    let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.2.2"
 
     let server = LocalProxyServer(
       webRoot: webRoot,
@@ -105,10 +105,16 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
 
     case "orientation":
       guard UIDevice.current.userInterfaceIdiom != .pad else { return }
-      let mode = (event.payload["mode"] as? String) ?? "auto"
-      let targetMask: UIInterfaceOrientationMask = mode == "landscape"
-        ? .landscape
-        : [.portrait, .landscapeLeft, .landscapeRight]
+      let mode = (event.payload["mode"] as? String) ?? "portrait"
+      let targetMask: UIInterfaceOrientationMask
+      switch mode {
+      case "landscape":
+        targetMask = .landscape
+      case "auto":
+        targetMask = [.portrait, .landscapeLeft, .landscapeRight]
+      default:
+        targetMask = .portrait
+      }
       AppOrientation.mask = targetMask
       if #available(iOS 16.0, *) {
         setNeedsUpdateOfSupportedInterfaceOrientations()

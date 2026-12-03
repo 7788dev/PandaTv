@@ -4,7 +4,7 @@ import UIKit
 enum AppOrientation {
   static var mask: UIInterfaceOrientationMask = UIDevice.current.userInterfaceIdiom == .pad
     ? .all
-    : [.portrait, .landscapeLeft, .landscapeRight]
+    : .portrait
 }
 
 @main

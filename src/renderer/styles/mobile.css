@@ -49,24 +49,37 @@
 
   /* ── Phone (iPhone / Android Phone) ── */
   .app[data-mobile][data-form-factor='phone'] {
-    --bar-h: calc(54px + var(--sat));
-    --bottom-nav-h: calc(58px + var(--sab));
-    --gutter: 16px;
-    --gap: 10px;
-    --shelf-gap: 28px;
-    --hero-overlap: 36px;
+    --font-serif: var(--font-ui);
+    --bar-h: calc(52px + var(--sat));
+    --bottom-nav-h: calc(54px + var(--sab));
+    --gutter: 14px;
+    --gap: 9px;
+    --shelf-gap: 24px;
+    --hero-overlap: 0px;
     --cols-poster: 3;
     --cols-wide: 2;
-    --fs-display-1: clamp(28px, 7.6vw, 38px);
-    --fs-display-2: clamp(22px, 6.2vw, 30px);
+    --fs-display-1: clamp(24px, 6.4vw, 32px);
+    --fs-display-2: clamp(20px, 5.4vw, 26px);
+  }
+
+  .app[data-mobile][data-form-factor='phone'][data-topbar='tabs'] {
+    --bar-h: calc(92px + var(--sat));
+  }
+
+  .app[data-mobile][data-form-factor='phone'][data-topbar='none'] {
+    --bar-h: var(--sat);
   }
 
   @media (orientation: landscape) and (max-height: 500px) {
     .app[data-mobile][data-form-factor='phone'] {
-      --bar-h: calc(48px + var(--sat));
-      --bottom-nav-h: calc(48px + var(--sab));
+      --bar-h: calc(46px + var(--sat));
+      --bottom-nav-h: calc(46px + var(--sab));
       --cols-poster: 5;
       --cols-wide: 3;
+    }
+
+    .app[data-mobile][data-form-factor='phone'][data-topbar='tabs'] {
+      --bar-h: calc(82px + var(--sat));
     }
   }
 }
@@ -95,11 +108,15 @@
   .app[data-mobile] .page {
     padding-left: var(--sal);
     padding-right: var(--sar);
-    padding-bottom: calc(var(--sp-16) + var(--bottom-nav-h) + var(--sab));
+    padding-bottom: calc(var(--sp-10) + var(--bottom-nav-h) + var(--sab));
   }
 
   .app[data-mobile][data-form-factor='phone'] .page {
-    padding-top: calc(var(--bar-h) + var(--sp-3));
+    padding-top: calc(var(--bar-h) + var(--sp-2));
+  }
+
+  .app[data-mobile][data-form-factor='phone'][data-topbar='none'] .page {
+    padding-top: calc(var(--sat) + var(--sp-4));
   }
 
   .app[data-mobile][data-form-factor='phone'] .page--bleed {
@@ -116,36 +133,41 @@
     -webkit-overflow-scrolling: touch;
   }
 
-  /* Phone horizontal shelves show a natural next-card peek to signal swipeability. */
+  /* Phone Continue Watching horizontal shelf: compact 16:9 cards with smooth swipe peek. */
   .app[data-mobile][data-form-factor='phone'] .shelf {
-    --card-w: clamp(112px, 31vw, 140px);
+    --card-w: clamp(110px, 31vw, 134px);
   }
 
   .app[data-mobile][data-form-factor='phone'] .shelf--wide {
-    --card-w: clamp(220px, 64vw, 276px);
+    --card-w: clamp(188px, 52vw, 224px);
   }
 
   .app[data-mobile][data-form-factor='phone'] .grid {
-    gap: var(--sp-4) var(--gap);
+    gap: var(--sp-3) var(--gap);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .section {
+    margin-top: var(--shelf-gap);
   }
 
   .app[data-mobile][data-form-factor='phone'] .section__head {
-    margin-bottom: var(--sp-3);
+    margin-bottom: var(--sp-2);
   }
 
   .app[data-mobile][data-form-factor='phone'] .section__title {
-    font-size: var(--fs-18);
+    font-size: var(--fs-16);
+    font-weight: var(--fw-semibold);
   }
 
   .app[data-mobile][data-form-factor='phone'] .page__head {
     flex-wrap: wrap;
-    gap: var(--sp-3);
-    min-height: 40px;
-    margin-bottom: var(--sp-4);
+    gap: var(--sp-2);
+    min-height: 36px;
+    margin-bottom: var(--sp-3);
   }
 
   .app[data-mobile][data-form-factor='phone'] .page__title {
-    font-size: var(--fs-24);
+    font-size: var(--fs-20);
   }
 }
 
@@ -174,6 +196,23 @@
     opacity: 0.88;
     width: 30px;
     height: 30px;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .card__play--center {
+    width: 38px;
+    height: 38px;
+    scale: 1;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .card__play--center .icon {
+    --icon: 18px;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .card__remove {
+    top: 6px;
+    right: 6px;
+    width: 26px;
+    height: 26px;
   }
 
   .app[data-mobile] .card:hover .card__img {
@@ -210,24 +249,45 @@
     width: min(420px, calc(100vw - var(--gutter) * 2));
   }
 
-  /* ── Phone Topbar + Full-Width Search Sheet ── */
+  /* ── Phone Sticky Topbar (Search Row + Channel Tabs Row) ── */
   .app[data-mobile][data-form-factor='phone'] .topbar {
-    gap: var(--sp-2);
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: flex-start;
+    gap: 0;
+    padding: var(--sat) 0 0;
   }
 
-  .app[data-mobile][data-form-factor='phone'] .topbar__spacer {
-    display: none;
+  .app[data-mobile][data-form-factor='phone'] .topbar::before {
+    background: rgb(var(--ink-rgb) / 0.94);
+    border-bottom: 1px solid var(--c-line);
+    opacity: 1;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .topbar__row {
+    display: flex;
+    gap: var(--sp-2);
+    align-items: center;
+    height: 52px;
+    padding-left: max(var(--gutter), var(--sal));
+    padding-right: max(var(--gutter), var(--sar));
   }
 
   .app[data-mobile][data-form-factor='phone'] .topbar__logo {
-    width: 36px;
-    height: 36px;
+    width: 34px;
+    height: 34px;
     margin-left: -2px;
   }
 
   .app[data-mobile][data-form-factor='phone'] .topbar__logo img {
-    width: 26px;
-    height: 26px;
+    width: 24px;
+    height: 24px;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .topbar__back {
+    width: 36px;
+    height: 36px;
+    margin-left: -6px;
   }
 
   .app[data-mobile][data-form-factor='phone'] .topbar .search {
@@ -243,19 +303,78 @@
   }
 
   .app[data-mobile][data-form-factor='phone'] .topbar .field {
-    height: 38px;
+    height: 36px;
+    background: var(--c-surface);
   }
 
+  .app[data-mobile][data-form-factor='phone'] .topbar .field__input {
+    font-size: var(--fs-13);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .topbar__tabs {
+    display: flex;
+    gap: 2px;
+    align-items: center;
+    height: 40px;
+    padding-left: max(calc(var(--gutter) - 8px), var(--sal));
+    padding-right: max(var(--gutter), var(--sar));
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .topbar__tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .topbar__tab {
+    position: relative;
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    height: 40px;
+    padding-inline: 10px;
+    font-size: var(--fs-14);
+    font-weight: var(--fw-medium);
+    color: var(--c-text-2);
+    white-space: nowrap;
+    transition: color var(--dur-1);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .topbar__tab[aria-current='page'] {
+    font-size: var(--fs-16);
+    font-weight: var(--fw-bold);
+    color: var(--c-text);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .topbar__tab[aria-current='page']::after {
+    position: absolute;
+    bottom: 4px;
+    left: 50%;
+    width: 18px;
+    height: 3px;
+    content: '';
+    background: var(--c-accent);
+    border-radius: var(--r-full);
+    translate: -50% 0;
+  }
+
+  /* Phone Full-Screen Search Sheet */
   .app[data-mobile][data-form-factor='phone'] .topbar .search__panel {
     position: fixed;
-    top: var(--bar-h);
+    top: calc(52px + var(--sat));
     right: 0;
+    bottom: var(--bottom-nav-h);
     left: 0;
     width: 100%;
-    max-height: calc(100svh - var(--bar-h) - var(--bottom-nav-h) - var(--sp-2));
+    max-height: none;
     padding: var(--sp-3) max(var(--gutter), var(--sal)) var(--sp-5) max(var(--gutter), var(--sar));
+    background: var(--c-bg);
     border-top: 1px solid var(--c-line);
-    border-radius: 0 0 var(--r-lg) var(--r-lg);
+    border-radius: 0;
+    box-shadow: none;
     transform-origin: top center;
   }
 
@@ -271,7 +390,7 @@
   }
 
   /* ── Phone Bottom Tab Bar ── */
-  .bottom-nav {
+  .app[data-mobile] .bottom-nav {
     position: fixed;
     right: 0;
     bottom: 0;
@@ -282,12 +401,12 @@
     align-items: center;
     height: var(--bottom-nav-h);
     padding: 0 var(--sar) var(--sab) var(--sal);
-    background: var(--c-glass-strong);
+    background: rgb(var(--ink-rgb) / 0.95);
     border-top: 1px solid var(--c-line);
     backdrop-filter: var(--blur-glass);
   }
 
-  .bottom-nav__item {
+  .app[data-mobile] .bottom-nav__item {
     position: relative;
     display: flex;
     flex-direction: column;
@@ -295,147 +414,144 @@
     align-items: center;
     justify-content: center;
     height: 100%;
-    min-height: 48px;
+    min-height: 46px;
     color: var(--c-text-3);
     transition: color var(--dur-1);
   }
 
-  .bottom-nav__item .icon {
+  .app[data-mobile] .bottom-nav__item .icon {
     --icon: 20px;
   }
 
-  .bottom-nav__label {
+  .app[data-mobile] .bottom-nav__label {
     font-size: 11px;
     font-weight: var(--fw-medium);
     line-height: 1.1;
   }
 
-  .bottom-nav__item[aria-current='page'] {
+  .app[data-mobile] .bottom-nav__item[aria-current='page'] {
     color: var(--c-accent);
   }
 
-  .bottom-nav__item[aria-current='page']::before {
-    position: absolute;
-    top: 0;
-    left: 50%;
-    width: 24px;
-    height: 2.5px;
-    content: '';
-    background: var(--c-accent);
-    border-radius: 0 0 var(--r-full) var(--r-full);
-    translate: -50% 0;
-  }
-
-  /* ── Phone Horizontal Channel Switcher Strip ── */
-  .channel-strip {
-    display: flex;
-    gap: var(--sp-2);
-    padding: var(--sp-2) var(--gutter) var(--sp-3);
-    overflow-x: auto;
-    overscroll-behavior-x: contain;
-    scrollbar-width: none;
-    -webkit-overflow-scrolling: touch;
-  }
-
-  .channel-strip::-webkit-scrollbar {
-    display: none;
-  }
-
-  .channel-strip .chip {
-    flex: none;
-    height: 34px;
-    padding-inline: 14px;
-    font-size: var(--fs-13);
-    background: var(--c-fill);
-    color: var(--c-text-2);
-  }
-
-  .channel-strip .chip[aria-current='page'] {
-    font-weight: var(--fw-semibold);
-    color: var(--c-on-accent);
-    background: var(--c-accent);
-  }
-
-  .app[data-mobile][data-form-factor='phone'] .hero + .channel-strip {
+  /* ── Phone 16:9 Rounded Hero Carousel Banner ── */
+  .app[data-mobile][data-form-factor='phone'] .m-hero {
     position: relative;
-    z-index: var(--z-raised);
-    margin-top: calc(var(--hero-overlap) * -1);
-    margin-bottom: var(--sp-2);
+    margin: var(--sp-1) var(--gutter) 0;
   }
 
-  .app[data-mobile][data-form-factor='phone'] .hero + .channel-strip + .section {
-    margin-top: var(--sp-3);
+  .app[data-mobile][data-form-factor='phone'] .m-hero.skel {
+    aspect-ratio: 16 / 9;
+    border-radius: var(--r-md);
   }
 
-  /* ── Phone Hero Framing & Compact Pill Pager ── */
-  .app[data-mobile][data-form-factor='phone'] .hero {
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--sp-3);
-    height: clamp(410px, 56svh, 520px);
-    padding: calc(var(--bar-h) + var(--sp-4)) var(--gutter) calc(var(--hero-overlap) + var(--sp-6));
+  .app[data-mobile][data-form-factor='phone'] .m-hero__card {
+    position: relative;
+    display: block;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    overflow: hidden;
+    background: var(--c-surface);
+    border-radius: var(--r-md);
   }
 
-  .app[data-mobile][data-form-factor='phone'] .hero__kicker {
-    margin-bottom: var(--sp-2);
-    font-size: var(--fs-12);
+  .app[data-mobile][data-form-factor='phone'] .m-hero__card::after {
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+    pointer-events: none;
+    content: '';
+    border-radius: inherit;
+    box-shadow: inset 0 0 0 1px var(--c-line);
   }
 
-  .app[data-mobile][data-form-factor='phone'] .hero__meta {
-    margin-top: var(--sp-2);
-    font-size: var(--fs-13);
+  .app[data-mobile][data-form-factor='phone'] .m-hero__shade {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    pointer-events: none;
+    background: linear-gradient(
+      to top,
+      rgb(var(--ink-rgb) / 0.88) 0%,
+      rgb(var(--ink-rgb) / 0.45) 36%,
+      rgb(var(--ink-rgb) / 0) 70%
+    );
   }
 
-  .app[data-mobile][data-form-factor='phone'] .hero__tagline {
-    margin-top: var(--sp-2);
-    font-size: var(--fs-13);
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
+  .app[data-mobile][data-form-factor='phone'] .m-hero__caption {
+    position: absolute;
+    right: 76px;
+    bottom: 11px;
+    left: 12px;
+    z-index: 2;
+    min-width: 0;
   }
 
-  .app[data-mobile][data-form-factor='phone'] .hero__actions {
-    margin-top: var(--sp-4);
-    gap: var(--sp-2);
+  .app[data-mobile][data-form-factor='phone'] .m-hero__title {
+    overflow: hidden;
+    font-size: var(--fs-16);
+    font-weight: var(--fw-bold);
+    line-height: 1.3;
+    color: var(--paper-50);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-shadow: 0 1px 6px rgb(0 0 0 / 0.52);
   }
 
-  .app[data-mobile][data-form-factor='phone'] .hero__actions .btn--lg {
-    height: 42px;
-    padding-inline: var(--sp-5);
-    font-size: var(--fs-14);
-  }
-
-  .app[data-mobile][data-form-factor='phone'] .hero__pager {
-    justify-self: start;
+  .app[data-mobile][data-form-factor='phone'] .m-hero__sub {
+    display: flex;
     gap: 6px;
+    align-items: center;
+    min-width: 0;
+    margin-top: 2px;
+    font-size: 11.5px;
+    color: rgb(var(--paper-rgb) / 0.8);
   }
 
-  .app[data-mobile][data-form-factor='phone'] .hero__autoplay {
-    display: none;
+  .app[data-mobile][data-form-factor='phone'] .m-hero__meta {
+    flex: none;
+    font-size: 11.5px;
   }
 
-  .app[data-mobile][data-form-factor='phone'] .hero__thumb {
-    width: 24px;
-    height: 5px;
-    aspect-ratio: auto;
+  .app[data-mobile][data-form-factor='phone'] .m-hero__tag {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .m-hero__dots {
+    position: absolute;
+    right: 10px;
+    bottom: 13px;
+    z-index: 4;
+    display: flex;
+    gap: 5px;
+    align-items: center;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .m-hero__dot {
+    position: relative;
+    width: 6px;
+    height: 6px;
+    overflow: hidden;
+    background: rgb(var(--paper-rgb) / 0.36);
     border-radius: var(--r-full);
-    background: rgb(var(--paper-rgb) / 0.28);
-    box-shadow: none;
-    opacity: 1;
+    transition: width var(--dur-2) var(--ease-out);
   }
 
-  .app[data-mobile][data-form-factor='phone'] .hero__thumb[data-active] {
-    width: 44px;
-    background: rgb(var(--paper-rgb) / 0.28);
+  .app[data-mobile][data-form-factor='phone'] .m-hero__dot[data-active] {
+    width: 18px;
+    background: rgb(var(--paper-rgb) / 0.3);
   }
 
-  .app[data-mobile][data-form-factor='phone'] .hero__thumb .img,
-  .app[data-mobile][data-form-factor='phone'] .hero__thumb::after {
-    display: none;
-  }
-
-  .app[data-mobile][data-form-factor='phone'] .hero__timer {
+  .app[data-mobile][data-form-factor='phone'] .m-hero__dot[data-active] .hero__timer {
     inset: 0;
     height: 100%;
     border-radius: var(--r-full);
+    animation: hero-timer var(--hero-interval) linear forwards;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .m-hero[data-paused] .hero__timer {
+    animation-play-state: paused;
   }
 
   /* ── Tablet Hero ── */
@@ -444,71 +560,126 @@
     padding-top: calc(var(--bar-h) + var(--sp-4));
   }
 
-  /* ── Phone Rank Boards: horizontal swipeable cards ── */
-  .app[data-mobile][data-form-factor='phone'] .rank {
-    display: flex;
-    gap: var(--sp-4);
-    overflow-x: auto;
-    overscroll-behavior-x: contain;
-    scroll-snap-type: x mandatory;
-    scroll-padding-inline: var(--gutter);
-    scrollbar-width: none;
-    -webkit-overflow-scrolling: touch;
-  }
-
-  .app[data-mobile][data-form-factor='phone'] .rank::-webkit-scrollbar {
-    display: none;
-  }
-
-  .app[data-mobile][data-form-factor='phone'] .rank__col {
-    flex: 0 0 calc(100vw - var(--gutter) * 2 - 24px);
-    scroll-snap-align: start;
-    padding: var(--sp-4);
+  /* ── Phone Tabbed Rank Board ── */
+  .app[data-mobile][data-form-factor='phone'] .m-rank__card {
+    margin-inline: var(--gutter);
+    padding: var(--sp-3) var(--sp-3) var(--sp-2);
     background: var(--c-surface);
     border: 1px solid var(--c-line);
     border-radius: var(--r-lg);
   }
 
-  .app[data-mobile][data-form-factor='phone'] .rank__title {
-    font-size: var(--fs-18);
+  .app[data-mobile][data-form-factor='phone'] .m-rank__head {
+    display: flex;
+    gap: var(--sp-2);
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: var(--sp-2);
+    margin-bottom: var(--sp-1);
+    border-bottom: 1px solid var(--c-line);
   }
 
-  .app[data-mobile][data-form-factor='phone'] .rank__item {
-    margin-inline: 0;
-    padding: var(--sp-2) var(--sp-1);
-    grid-template-columns: 24px 40px minmax(0, 1fr) auto;
+  .app[data-mobile][data-form-factor='phone'] .m-rank__tabs {
+    display: flex;
+    gap: var(--sp-1);
+    min-width: 0;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .m-rank__tab {
+    height: 30px;
+    padding-inline: 10px;
+    font-size: var(--fs-14);
+    font-weight: var(--fw-medium);
+    color: var(--c-text-3);
+    border-radius: var(--r-full);
+    transition:
+      color var(--dur-1),
+      background var(--dur-1);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .m-rank__tab[data-active] {
+    font-weight: var(--fw-semibold);
+    color: var(--c-text);
+    background: var(--c-fill-2);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .m-rank__more {
+    flex: none;
+    font-size: var(--fs-12);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .m-rank .rank__item {
+    grid-template-columns: 22px 38px minmax(0, 1fr) auto;
     gap: 10px;
+    padding: 7px 2px;
+    margin-inline: 0;
   }
 
-  .app[data-mobile][data-form-factor='phone'] .rank__num {
-    font-size: var(--fs-18);
+  .app[data-mobile][data-form-factor='phone'] .m-rank .rank__num {
+    font-size: var(--fs-16);
+    font-weight: var(--fw-bold);
   }
 
-  /* ── Phone Card Typography ── */
+  .app[data-mobile][data-form-factor='phone'] .m-rank .rank__num[data-top='1'] {
+    color: var(--amber-400);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .m-rank .rank__num[data-top='2'] {
+    color: #d9d4cb;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .m-rank .rank__num[data-top='3'] {
+    color: #cf9c74;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .m-rank .rank__name {
+    font-size: var(--fs-14);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .m-rank .rank__sub {
+    font-size: 11.5px;
+  }
+
+  /* ── Phone Card Typography & Tight Radius ── */
+  .app[data-mobile][data-form-factor='phone'] .card__media,
+  .app[data-mobile][data-form-factor='phone'] .poster {
+    border-radius: var(--r-sm);
+  }
+
   .app[data-mobile][data-form-factor='phone'] .card__title {
     margin-top: 6px;
     font-size: var(--fs-13);
   }
 
-  .app[data-mobile][data-form-factor='phone'] .card__score {
-    right: 6px;
-    bottom: 4px;
-    font-size: var(--fs-12);
-  }
-
-  .app[data-mobile][data-form-factor='phone'] .card__status {
-    left: 6px;
-    bottom: 5px;
-    max-width: calc(100% - 42px);
+  .app[data-mobile][data-form-factor='phone'] .card__sub {
     font-size: 11px;
   }
 
-  /* ── Phone Cast Strip: horizontal scroll instead of deep wrapping ── */
+  .app[data-mobile][data-form-factor='phone'] .card__score {
+    right: 5px;
+    bottom: 5px;
+    padding: 1px 5px;
+    font-size: 11.5px;
+    line-height: 1.3;
+    background: rgb(14 13 11 / 0.68);
+    border-radius: 4px;
+    text-shadow: none;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .card__status {
+    bottom: 5px;
+    left: 5px;
+    max-width: calc(100% - 46px);
+    font-size: 10.5px;
+    text-shadow: 0 1px 3px rgb(0 0 0 / 0.85);
+  }
+
+  /* ── Phone Cast Strip: horizontal scroll ── */
   .app[data-mobile][data-form-factor='phone'] .cast {
     flex-wrap: nowrap;
-    gap: var(--sp-4);
-    margin-inline: calc(var(--gutter) * -1);
+    gap: var(--sp-3);
     padding-inline: var(--gutter);
+    margin-inline: calc(var(--gutter) * -1);
     overflow-x: auto;
     scrollbar-width: none;
     -webkit-overflow-scrolling: touch;
@@ -520,168 +691,148 @@
 
   .app[data-mobile][data-form-factor='phone'] .cast__item {
     flex: none;
-    width: 68px;
+    width: 64px;
   }
 
   .app[data-mobile][data-form-factor='phone'] .cast__avatar {
-    width: 58px;
-    height: 58px;
-    margin-bottom: var(--sp-2);
+    width: 54px;
+    height: 54px;
+    margin-bottom: 6px;
   }
 
-  /* ── Phone Best Match Feature Banner ── */
+  .app[data-mobile][data-form-factor='phone'] .cast__name {
+    font-size: var(--fs-12);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .cast__role {
+    font-size: 11px;
+  }
+
+  /* ── Phone Best Match Feature Banner (Search) ── */
   .app[data-mobile][data-form-factor='phone'] .feature {
-    grid-template-columns: 104px minmax(0, 1fr);
-    gap: var(--sp-4);
+    grid-template-columns: 96px minmax(0, 1fr);
+    gap: var(--sp-3);
     align-items: start;
-    padding-bottom: var(--sp-5);
-    margin-bottom: var(--sp-5);
+    padding-bottom: var(--sp-4);
+    margin-bottom: var(--sp-4);
   }
 
   .app[data-mobile][data-form-factor='phone'] .feature__title {
-    font-size: var(--fs-20);
+    font-size: var(--fs-18);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .feature__meta {
+    margin-top: 4px;
+    font-size: var(--fs-12);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .feature__tagline {
+    margin-top: 6px;
+    font-size: var(--fs-12);
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
   }
 
   .app[data-mobile][data-form-factor='phone'] .feature__actions {
-    margin-top: var(--sp-3);
     gap: var(--sp-2);
+    margin-top: var(--sp-3);
   }
 
-  /* ── Phone Dialogs & Menus ── */
-  .app[data-mobile][data-form-factor='phone'] .dialog-shell {
+  .app[data-mobile][data-form-factor='phone'] .feature__actions .btn {
+    height: 36px;
+    padding-inline: var(--sp-4);
+    font-size: var(--fs-13);
+  }
+
+  /* ── Phone Dialogs, Menus & Toasts ── */
+  .app[data-mobile][data-form-factor='phone'] .dialog-shell,
+  :root[data-mobile][data-form-factor='phone'] .dialog-shell {
     padding: var(--sp-4);
   }
 
-  .app[data-mobile][data-form-factor='phone'] .dialog {
+  .app[data-mobile][data-form-factor='phone'] .dialog,
+  :root[data-mobile][data-form-factor='phone'] .dialog {
     width: min(360px, 100%);
     padding: var(--sp-5);
+  }
+
+  :root[data-mobile][data-form-factor='phone'] .toast-viewport {
+    bottom: calc(max(env(safe-area-inset-bottom, 0px), var(--android-sab, 0px)) + var(--sp-6));
+    max-width: calc(100vw - var(--sp-8));
+  }
+
+  :root[data-mobile][data-form-factor='phone'][data-bottom-nav] .toast-viewport {
+    bottom: calc(54px + max(env(safe-area-inset-bottom, 0px), var(--android-sab, 0px)) + var(--sp-4));
+  }
+
+  :root[data-mobile][data-form-factor='phone'] .toast {
+    height: auto;
+    min-height: 40px;
+    max-width: 100%;
+    padding: 10px var(--sp-4);
+    font-size: var(--fs-13);
+    line-height: 1.4;
+    text-align: center;
+    white-space: normal;
   }
 }
 
 @layer pages {
-  /* ── Phone Channel Filters: sleek horizontal scrollable rows ── */
+  /* ── Phone Channel Filters: sleek compact horizontal rows ── */
   .app[data-mobile][data-form-factor='phone'] .filters {
-    gap: var(--sp-2);
-    margin-bottom: var(--sp-5);
+    gap: 4px;
     padding-inline: 0;
+    margin-bottom: var(--sp-3);
   }
 
   .app[data-mobile][data-form-factor='phone'] .filters__row {
+    gap: var(--sp-1);
     align-items: center;
-    gap: var(--sp-2);
     padding-left: var(--gutter);
   }
 
   .app[data-mobile][data-form-factor='phone'] .filters__label {
     width: auto;
+    min-width: 28px;
     font-size: var(--fs-12);
+    line-height: 28px;
+    color: var(--c-text-3);
   }
 
   .app[data-mobile][data-form-factor='phone'] .filters__chips {
     flex: 1;
     flex-wrap: nowrap;
-    gap: var(--sp-1);
-    padding-right: var(--gutter);
+    gap: 2px;
+    padding-right: calc(var(--gutter) + 8px);
     overflow-x: auto;
     scrollbar-width: none;
     -webkit-overflow-scrolling: touch;
+    mask-image: linear-gradient(to right, #000 calc(100% - 20px), transparent);
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 20px), transparent);
   }
 
   .app[data-mobile][data-form-factor='phone'] .filters__chips::-webkit-scrollbar {
     display: none;
   }
 
-  .app[data-mobile][data-form-factor='phone'] .filters__chips .chip,
-  .app[data-mobile][data-form-factor='phone'] .filters__expand {
+  .app[data-mobile][data-form-factor='phone'] .filters__chips .chip {
     flex: none;
-    height: 32px;
-  }
-
-  /* ── Phone Detail Page: compact top header + full-width actions ── */
-  .app[data-mobile][data-form-factor='phone'] .detail__backdrop {
-    height: 340px;
-  }
-
-  .app[data-mobile][data-form-factor='phone'] .detail__head {
-    grid-template-columns: 112px minmax(0, 1fr);
-    gap: var(--sp-4);
-    align-items: end;
-    padding: calc(var(--bar-h) + var(--sp-5)) var(--gutter) 0;
-  }
-
-  .app[data-mobile][data-form-factor='phone'] .detail__info {
-    display: contents;
-  }
-
-  .app[data-mobile][data-form-factor='phone'] .detail__poster {
-    grid-column: 1;
-    grid-row: 1;
-  }
-
-  .app[data-mobile][data-form-factor='phone'] .detail__identity {
-    grid-column: 2;
-    grid-row: 1;
-    min-width: 0;
-  }
-
-  .app[data-mobile][data-form-factor='phone'] .detail__body {
-    grid-column: 1 / -1;
-    grid-row: 2;
-    min-width: 0;
-  }
-
-  .app[data-mobile][data-form-factor='phone'] .detail__actions {
-    display: grid;
-    grid-template-columns: 1fr auto;
-    gap: var(--sp-2);
-    margin-top: var(--sp-1);
-  }
-
-  .app[data-mobile][data-form-factor='phone'] .detail__title {
-    font-size: var(--fs-display-2);
-    line-height: 1.24;
-  }
-
-  .app[data-mobile][data-form-factor='phone'] .detail__orig {
-    font-size: 11px;
-    letter-spacing: 0.08em;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .app[data-mobile][data-form-factor='phone'] .detail__meta {
-    margin-top: var(--sp-2);
+    height: 28px;
+    padding-inline: 10px;
     font-size: var(--fs-13);
+    color: var(--c-text-2);
+    background: transparent;
   }
 
-  .app[data-mobile][data-form-factor='phone'] .detail__actions .btn--lg {
-    height: 42px;
-    padding-inline: var(--sp-4);
-    font-size: var(--fs-14);
+  .app[data-mobile][data-form-factor='phone'] .filters__chips .chip[aria-pressed='true'] {
+    font-weight: var(--fw-semibold);
+    color: var(--c-accent);
+    background: var(--c-accent-soft);
   }
 
-  .app[data-mobile][data-form-factor='phone'] .detail__synopsis {
-    margin-top: var(--sp-3);
-    font-size: var(--fs-13);
-    line-height: var(--lh-normal);
-  }
-
-  .app[data-mobile][data-form-factor='phone'] .detail__head + .section {
-    margin-top: var(--sp-8);
-  }
-
-  .app[data-mobile][data-form-factor='phone'] .eps {
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-    gap: 8px;
-  }
-
-  .app[data-mobile][data-form-factor='phone'] .ep {
-    height: 42px;
-  }
-
-  .app[data-mobile][data-form-factor='phone'] .eplist--cols {
-    grid-template-columns: minmax(0, 1fr);
+  /* ── Phone Search Tabs ── */
+  .app[data-mobile][data-form-factor='phone'] .m-search-tabs {
+    padding: 0 var(--gutter) var(--sp-3);
   }
 
   /* ── Tablet Detail Page ── */
@@ -691,26 +842,327 @@
     padding-top: calc(var(--bar-h) + var(--sp-6));
   }
 
-  /* ── Phone Settings Page ── */
+  /* ── Phone Library (Me) Page ── */
+  .app[data-mobile][data-form-factor='phone'] .tabs--title .tabs__tab {
+    font-size: var(--fs-20);
+  }
+
+  /* ── Phone Settings Page: native grouped surface cards ── */
   .app[data-mobile][data-form-factor='phone'] .settings__body {
     max-width: none;
   }
 
+  .app[data-mobile][data-form-factor='phone'] .setgroup {
+    padding: var(--sp-2) var(--sp-4) 0;
+    background: var(--c-surface);
+    border: 1px solid var(--c-line);
+    border-radius: var(--r-lg);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .setgroup + .setgroup {
+    margin-top: var(--sp-4);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .setgroup__label {
+    padding: var(--sp-1) 0;
+    margin-bottom: 0;
+    font-size: var(--fs-12);
+    color: var(--c-text-3);
+  }
+
   .app[data-mobile][data-form-factor='phone'] .setrow {
-    min-height: 54px;
     gap: var(--sp-3);
+    min-height: 50px;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .setrow__label {
+    font-size: var(--fs-14);
   }
 
   .app[data-mobile][data-form-factor='phone'] .about {
-    flex-wrap: wrap;
+    min-height: 68px;
+    padding-bottom: var(--sp-2);
   }
 
-  /* ── Mobile & Tablet Player ── */
+  .app[data-mobile][data-form-factor='phone'] .about__mark {
+    width: 34px;
+    height: 34px;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .about__name {
+    font-size: var(--fs-18);
+  }
+
+  /* ── Mobile & Tablet Settings Update Row + Progress Bar ── */
+  .app[data-mobile] .setrow--update {
+    padding-block: var(--sp-3);
+    border-top: 1px solid var(--c-line);
+  }
+
+  .app[data-mobile] .setrow__info {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .app[data-mobile] .setrow__hint {
+    font-size: var(--fs-12);
+    line-height: 1.45;
+    color: var(--c-text-3);
+  }
+
+  .app[data-mobile] .update-progress {
+    position: relative;
+    width: 100%;
+    max-width: 260px;
+    height: 4px;
+    margin-top: 4px;
+    overflow: hidden;
+    background: var(--c-fill-2);
+    border-radius: var(--r-full);
+  }
+
+  .app[data-mobile] .update-progress__fill {
+    display: block;
+    height: 100%;
+    background: var(--c-accent);
+    border-radius: var(--r-full);
+    transition: width 160ms ease-out;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .setrow--update {
+    flex-direction: column;
+    gap: var(--sp-3);
+    align-items: stretch;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .update-progress {
+    max-width: none;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .setrow--update .setrow__side {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+    justify-content: flex-end;
+  }
+
+  /* ══════════════════════════════════════════════════════════════════
+     Phone Unified Watch + Detail Page (Top 16:9 Player + Detail Below)
+     ══════════════════════════════════════════════════════════════════ */
+  .app[data-mobile][data-form-factor='phone'] .phone-watch {
+    position: fixed;
+    inset: 0;
+    z-index: var(--z-raised);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background: var(--c-bg);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .phone-watch__stage {
+    flex: none;
+    width: 100%;
+    padding-top: var(--sat);
+    background: #000;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .phone-watch__player {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    background: #000;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .phone-watch[data-fullscreen] .phone-watch__stage {
+    position: fixed;
+    inset: 0;
+    z-index: var(--z-panel);
+    padding-top: 0;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .phone-watch[data-fullscreen] .phone-watch__player {
+    width: 100%;
+    height: 100%;
+    aspect-ratio: auto;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .phone-watch__body {
+    flex: 1 1 auto;
+    min-height: 0;
+    padding-right: var(--sar);
+    padding-bottom: calc(var(--sp-8) + var(--sab));
+    padding-left: var(--sal);
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .watch-head {
+    padding: var(--sp-4) var(--gutter) var(--sp-3);
+    border-bottom: 1px solid var(--c-line);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .watch-head--loading {
+    display: grid;
+    gap: var(--sp-2);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .watch-head__row {
+    display: flex;
+    gap: var(--sp-3);
+    align-items: flex-start;
+    justify-content: space-between;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .watch-head__title {
+    flex: 1;
+    min-width: 0;
+    font-size: var(--fs-20);
+    font-weight: var(--fw-bold);
+    line-height: 1.3;
+    color: var(--c-text);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .watch-fav {
+    flex: none;
+    height: 32px;
+    padding-inline: 12px;
+    font-size: var(--fs-12);
+    border-radius: var(--r-full);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .watch-fav[data-favorited] {
+    color: var(--c-accent);
+    background: var(--c-accent-soft);
+    box-shadow: inset 0 0 0 1px rgb(var(--bamboo-rgb) / 0.3);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .watch-head__meta {
+    margin-top: 6px;
+    font-size: var(--fs-13);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .watch-head .detail__synopsis {
+    margin-top: var(--sp-2);
+    font-size: var(--fs-13);
+    line-height: 1.55;
+    color: var(--c-text-2);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .watch-head .detail__synopsis[data-clamped] {
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .watch-head .detail__more {
+    margin-top: 4px;
+    font-size: var(--fs-12);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .watch-head .credits {
+    gap: 4px;
+    margin-top: var(--sp-2);
+    font-size: var(--fs-12);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .phone-watch__body .section {
+    margin-top: var(--sp-5);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .section__title-row {
+    display: flex;
+    gap: var(--sp-2);
+    align-items: baseline;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .watch-eps__count {
+    font-size: var(--fs-12);
+    color: var(--c-text-3);
+  }
+
+  .app[data-mobile] .eps-ranges {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    padding: 2px var(--gutter) var(--sp-3);
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent);
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent);
+  }
+
+  .app[data-mobile] .eps-ranges::-webkit-scrollbar {
+    display: none;
+  }
+
+  .app[data-mobile] .eps-ranges__tab {
+    flex: none;
+    height: 28px;
+    padding-inline: 12px;
+    font-size: var(--fs-12);
+    font-weight: var(--fw-medium);
+    font-variant-numeric: tabular-nums;
+    color: var(--c-text-2);
+    white-space: nowrap;
+    background: var(--c-fill-1);
+    border-radius: var(--r-full);
+    transition:
+      color var(--dur-1),
+      background var(--dur-1),
+      transform var(--dur-1);
+  }
+
+  .app[data-mobile] .eps-ranges__tab:active {
+    transform: scale(0.95);
+  }
+
+  .app[data-mobile] .eps-ranges__tab[data-active] {
+    font-weight: var(--fw-semibold);
+    color: var(--c-accent);
+    background: var(--c-accent-soft);
+    box-shadow: inset 0 0 0 1px rgb(var(--bamboo-rgb) / 0.34);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .phone-watch__body .eps {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .phone-watch__body .ep {
+    height: 40px;
+    font-size: var(--fs-14);
+    border-radius: var(--r-sm);
+    transition:
+      background var(--dur-1),
+      color var(--dur-1),
+      transform var(--dur-1);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .phone-watch__body .ep:active {
+    transform: scale(0.95);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .phone-watch__body .eplist--cols {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* ══════════════════════════════════════════════════════════════════
+     Mobile & Tablet Player
+     ══════════════════════════════════════════════════════════════════ */
+  .app[data-mobile] .player {
+    /* clip prevents browsers from programmatically scrolling .player off-axis on focus/popover */
+    overflow: clip;
+  }
+
   .app[data-mobile] .player__top {
     height: calc(56px + var(--sat));
     padding-top: var(--sat);
-    padding-left: max(var(--sp-3), var(--sal));
     padding-right: max(var(--sp-4), var(--sar));
+    padding-left: max(var(--sp-3), var(--sal));
   }
 
   .app[data-mobile] .player__bottom {
@@ -723,36 +1175,61 @@
 
   /* Larger touch hit target & always-visible thumb on touch seek bar */
   .app[data-mobile] .seek {
-    height: 34px;
+    height: 32px;
     margin-inline: var(--sp-2);
   }
 
   .app[data-mobile] .seek__track {
-    top: 15px;
+    top: 14px;
     height: 4px;
   }
 
   .app[data-mobile] .seek__thumb {
-    top: 10px;
+    top: 9px;
     scale: 1;
   }
 
   .app[data-mobile] .player__skip {
     right: max(var(--gutter), var(--sar));
-    bottom: calc(112px + var(--sab));
+    bottom: calc(104px + var(--sab));
   }
 
   .app[data-mobile] .upnext {
     right: max(var(--gutter), var(--sar));
-    bottom: calc(112px + var(--sab));
+    bottom: calc(104px + var(--sab));
     width: min(290px, calc(100vw - var(--sp-6)));
+  }
+
+  .app[data-mobile] .player__bar .player__danmu-btn--on {
+    color: var(--c-accent);
+  }
+
+  .app[data-mobile] .player__panel-heading {
+    display: flex;
+    gap: var(--sp-2);
+    align-items: baseline;
+    min-width: 0;
+  }
+
+  .app[data-mobile] .player__panel-count {
+    font-size: var(--fs-12);
+    color: var(--c-text-3);
+  }
+
+  .app[data-mobile] .player__panel-head {
+    padding-bottom: var(--sp-3);
+  }
+
+  .app[data-mobile] .player__panel .eps-ranges {
+    flex: none;
+    padding: 0 var(--sp-6) var(--sp-3);
   }
 
   .app[data-mobile] .player__panel--dialog {
     width: min(360px, 86vw);
     padding-top: calc(var(--sat) + var(--sp-4));
-    padding-bottom: var(--sab);
     padding-right: var(--sar);
+    padding-bottom: var(--sab);
   }
 
   .app[data-mobile] .danmu-pop {
@@ -760,46 +1237,289 @@
     max-height: min(520px, calc(100svh - 116px - var(--sat) - var(--sab)));
   }
 
-  /* ── Phone-specific Player Compactness ── */
+  .app[data-mobile] .danmu-pop__close {
+    flex: none;
+    width: 30px;
+    height: 30px;
+    margin-left: auto;
+    color: var(--c-text-2);
+  }
+
+  /* Dark-mode range input track visibility on Android WebView & iOS WKWebView */
+  .app[data-mobile] .danmu-pop__range {
+    height: 24px;
+    appearance: none;
+    background: transparent;
+    cursor: pointer;
+  }
+
+  .app[data-mobile] .danmu-pop__range::-webkit-slider-runnable-track {
+    height: 4px;
+    background: rgb(var(--paper-rgb) / 0.24);
+    border-radius: var(--r-full);
+  }
+
+  .app[data-mobile] .danmu-pop__range::-webkit-slider-thumb {
+    width: 16px;
+    height: 16px;
+    margin-top: -6px;
+    appearance: none;
+    background: var(--c-accent);
+    border: 2px solid var(--ink-950);
+    border-radius: var(--r-full);
+    box-shadow: 0 1px 4px rgb(0 0 0 / 0.45);
+  }
+
+  .app[data-mobile] .danmu-pop__range::-moz-range-track {
+    height: 4px;
+    background: rgb(var(--paper-rgb) / 0.24);
+    border-radius: var(--r-full);
+  }
+
+  .app[data-mobile] .danmu-pop__range::-moz-range-thumb {
+    width: 16px;
+    height: 16px;
+    background: var(--c-accent);
+    border: 2px solid var(--ink-950);
+    border-radius: var(--r-full);
+  }
+
+  /* ── Phone Player: Portrait 16:9 Embedded Mini-Player ── */
   .app[data-mobile][data-form-factor='phone'] .player__volume {
     display: none;
   }
 
-  .app[data-mobile][data-form-factor='phone'] .player__bar {
-    height: 46px;
-    gap: 2px;
+  .app[data-mobile][data-form-factor='phone'] .player[data-mini] .player__top {
+    gap: 4px;
+    height: 44px;
+    padding: 0 var(--sp-2) 0 var(--sp-1);
   }
 
-  .app[data-mobile][data-form-factor='phone'] .player__bar .icon-btn {
+  .app[data-mobile][data-form-factor='phone'] .player[data-mini] .player__top .icon-btn {
+    width: 36px;
+    height: 36px;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .player[data-mini] .player__heading {
+    flex: 1;
+    gap: 6px;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .player[data-mini] .player__title {
+    min-width: 0;
+    overflow: hidden;
+    font-size: var(--fs-13);
+    font-weight: var(--fw-medium);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .player[data-mini] .player__ep {
+    flex: none;
+    font-size: 11.5px;
+    white-space: nowrap;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .player__top-actions {
+    display: flex;
+    flex: none;
+    gap: 2px;
+    align-items: center;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .player__top-actions .btn--ghost {
+    height: 30px;
+    padding-inline: 7px;
+    font-size: var(--fs-12);
+    color: var(--c-text);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .player[data-mini] .player__bottom {
+    padding: 0 var(--sp-2) var(--sp-1);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .player[data-mini] .seek {
+    height: 22px;
+    margin-inline: var(--sp-1);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .player[data-mini] .seek__track {
+    top: 9.5px;
+    height: 3px;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .player[data-mini] .seek__thumb {
+    top: 5px;
+    width: 12px;
+    height: 12px;
+    scale: 1;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .player[data-mini] .player__bar {
+    gap: 2px;
+    height: 34px;
+    margin-top: 0;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .player[data-mini] .player__bar .icon-btn {
+    width: 34px;
+    height: 34px;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .player[data-mini] .player__play .icon {
+    --icon: 20px;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .player[data-mini] .player__bar .btn--ghost {
+    height: 28px;
+    padding-inline: 6px;
+    font-size: var(--fs-12);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .player[data-mini] .player__time {
+    margin-left: 2px;
+    font-size: 11px;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .player[data-mini] .player__bigplay {
+    width: 52px;
+    height: 52px;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .player[data-mini] .player__bigplay .icon {
+    --icon: 22px;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .player[data-mini] .spinner {
+    width: 32px;
+    height: 32px;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .player[data-mini] .osd {
+    top: 42px;
+    height: 32px;
+    padding-inline: var(--sp-3);
+    font-size: var(--fs-12);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .player[data-mini] .player__skip {
+    right: var(--sp-2);
+    bottom: 60px;
+    height: 28px;
+    padding-inline: 10px;
+    font-size: var(--fs-12);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .player[data-mini] .upnext {
+    right: var(--sp-2);
+    bottom: 60px;
+    width: min(230px, calc(100% - 16px));
+    padding: var(--sp-2) var(--sp-3);
+  }
+
+  /* ── Phone Player: Landscape Fullscreen Player ── */
+  .app[data-mobile][data-form-factor='phone'] .player[data-embedded] .player__shade {
+    background:
+      linear-gradient(to bottom, rgb(0 0 0 / 0.84) 0%, rgb(0 0 0 / 0.56) 20%, rgb(0 0 0 / 0) 40%),
+      linear-gradient(to top, rgb(0 0 0 / 0.86) 0%, rgb(0 0 0 / 0.52) 20%, rgb(0 0 0 / 0) 42%);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .player[data-embedded]:not([data-mini]) .player__top {
+    height: calc(50px + var(--sat));
+    padding: var(--sat) max(var(--sp-4), var(--sar)) 0 max(var(--sp-3), var(--sal));
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .player[data-embedded]:not([data-mini]) .player__bottom {
+    padding: 0 max(var(--sp-4), var(--sar)) max(var(--sp-2), var(--sab)) max(var(--sp-4), var(--sal));
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .player[data-embedded]:not([data-mini]) .seek {
+    height: 28px;
+    margin-inline: var(--sp-2);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .player[data-embedded]:not([data-mini]) .seek__track {
+    top: 12px;
+    height: 4px;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .player[data-embedded]:not([data-mini]) .seek__thumb {
+    top: 7px;
+    scale: 1;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .player[data-embedded]:not([data-mini]) .player__bar {
+    gap: 4px;
+    height: 42px;
+    margin-top: 0;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .player[data-embedded]:not([data-mini]) .player__bar .icon-btn {
     width: 38px;
     height: 38px;
   }
 
-  .app[data-mobile][data-form-factor='phone'] .player__bar .btn--ghost {
+  .app[data-mobile][data-form-factor='phone'] .player[data-embedded]:not([data-mini]) .player__bar .btn--ghost {
     height: 34px;
-    padding-inline: 8px;
+    padding-inline: 9px;
+    font-size: var(--fs-13);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .player[data-embedded]:not([data-mini]) .player__time {
+    margin-left: var(--sp-2);
     font-size: var(--fs-12);
   }
 
-  .app[data-mobile][data-form-factor='phone'] .player__time {
-    margin-left: var(--sp-1);
-    font-size: 11px;
-  }
-
-  .app[data-mobile][data-form-factor='phone'] .player__danmu-cfg {
-    padding-inline: 6px;
-  }
-
-  .app[data-mobile][data-form-factor='phone'] .danmu-pop {
-    position: fixed;
-    right: max(var(--sp-3), var(--sar));
-    bottom: calc(88px + var(--sab));
-    left: max(var(--sp-3), var(--sal));
-    width: auto;
-    max-height: calc(100svh - 140px - var(--sat) - var(--sab));
+  .app[data-mobile][data-form-factor='phone'] .player[data-embedded]:not([data-mini]) .player__panel--dialog {
+    width: min(340px, 50vw);
+    padding-top: max(var(--sp-4), var(--sat));
   }
 
   .app[data-mobile][data-form-factor='phone'] .player__panel .eps {
     grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  /* ── Phone Portaled Danmu Settings: Bottom Sheet (Portrait) / Right Drawer (Landscape) ── */
+  .app[data-mobile][data-form-factor='phone'] .danmu-sheet__scrim {
+    position: fixed;
+    inset: 0;
+    z-index: calc(var(--z-popover) - 1);
+    background: rgb(0 0 0 / 0.36);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .danmu-pop[data-embedded]:not([data-fullscreen]) {
+    position: fixed;
+    top: calc(var(--sat) + 56.25vw);
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: var(--z-popover);
+    width: auto;
+    max-height: none;
+    padding: var(--sp-3) max(var(--gutter), var(--sar)) calc(var(--sp-5) + var(--sab)) max(var(--gutter), var(--sal));
+    background: var(--c-bg);
+    border: none;
+    border-top: 1px solid var(--c-line-2);
+    border-radius: 0;
+    box-shadow: none;
+    backdrop-filter: none;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .danmu-pop[data-embedded][data-fullscreen] {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: auto;
+    z-index: var(--z-popover);
+    width: min(360px, 54vw);
+    max-height: none;
+    padding: max(var(--sp-3), var(--sat)) max(var(--sp-4), var(--sar)) max(22px, calc(var(--sab) + 14px)) var(--sp-4);
+    background: var(--c-glass-strong);
+    border: none;
+    border-left: 1px solid var(--c-line-2);
+    border-radius: var(--r-lg) 0 0 var(--r-lg);
   }
 }

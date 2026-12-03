@@ -37,6 +37,8 @@ class LocalProxyServer(
     private val arch: String = "arm64",
     val sessionKey: String = generateSecret(),
     private val onNativeAction: ((NativeAction) -> Unit)? = null,
+    private val updater: MobileUpdater? = null,
+    private val onInstallApk: ((File) -> String)? = null,
 ) {
     private val gson = Gson()
     private val running = AtomicBoolean(false)
@@ -96,6 +98,7 @@ class LocalProxyServer(
         }
         serverSocket = null
         port = 0
+        updater?.shutdown()
         workers.shutdownNow()
     }
 
@@ -168,6 +171,27 @@ class LocalProxyServer(
                         return
                     }
                     handleNativeAction(req, output)
+                }
+                req.path == "/__panda/update/download" && req.method == "POST" -> {
+                    if (!isAuthorizedHeader(req)) {
+                        writeResponse(output, 401, mapOf("Content-Type" to "text/plain"), "Unauthorized".toByteArray())
+                        return
+                    }
+                    handleUpdateDownload(req, output)
+                }
+                req.path == "/__panda/update/status" && req.method == "GET" -> {
+                    if (!isAuthorizedHeader(req)) {
+                        writeResponse(output, 401, mapOf("Content-Type" to "text/plain"), "Unauthorized".toByteArray())
+                        return
+                    }
+                    handleUpdateStatus(output)
+                }
+                req.path == "/__panda/update/install" && req.method == "POST" -> {
+                    if (!isAuthorizedHeader(req)) {
+                        writeResponse(output, 401, mapOf("Content-Type" to "text/plain"), "Unauthorized".toByteArray())
+                        return
+                    }
+                    handleUpdateInstall(output)
                 }
                 req.method == "GET" || req.method == "HEAD" -> handleStatic(req, output)
                 else -> writeResponse(output, 404, mapOf("Content-Type" to "text/plain"), "Not Found".toByteArray())
@@ -511,6 +535,75 @@ class LocalProxyServer(
         writeResponse(output, 204, emptyMap(), ByteArray(0))
     }
 
+    private fun handleUpdateDownload(req: HttpReq, output: OutputStream) {
+        val currentUpdater = updater
+        if (currentUpdater == null) {
+            writeJson(output, 501, JsonObject().apply { addProperty("status", "unsupported") })
+            return
+        }
+        val json = try {
+            JsonParser.parseString(String(req.body, StandardCharsets.UTF_8)).asJsonObject
+        } catch (_: Exception) {
+            writeJson(output, 400, JsonObject().apply { addProperty("status", "error"); addProperty("error", "Invalid JSON") })
+            return
+        }
+        val asset = UpdateAsset(
+            name = json.get("name")?.asString ?: "",
+            url = json.get("url")?.asString ?: "",
+            size = json.get("size")?.asLong ?: 0L,
+            sha256 = (json.get("sha256")?.asString ?: "").lowercase(Locale.US),
+        )
+        if (!MobileUpdater.validateAsset(asset)) {
+            writeJson(output, 400, JsonObject().apply { addProperty("status", "error"); addProperty("error", "Invalid asset") })
+            return
+        }
+        val snapshot = currentUpdater.startDownload(asset)
+        writeJson(output, 200, snapshotToJson(snapshot))
+    }
+
+    private fun handleUpdateStatus(output: OutputStream) {
+        val currentUpdater = updater
+        if (currentUpdater == null) {
+            writeJson(output, 501, JsonObject().apply { addProperty("status", "unsupported") })
+            return
+        }
+        writeJson(output, 200, snapshotToJson(currentUpdater.status()))
+    }
+
+    private fun handleUpdateInstall(output: OutputStream) {
+        val currentUpdater = updater
+        val installer = onInstallApk
+        if (currentUpdater == null || installer == null) {
+            writeJson(output, 501, JsonObject().apply { addProperty("status", "unsupported") })
+            return
+        }
+        val apkFile = currentUpdater.verifiedReadyFile()
+        if (apkFile == null) {
+            writeJson(output, 409, JsonObject().apply { addProperty("status", "not-ready") })
+            return
+        }
+        val result = installer.invoke(apkFile)
+        val statusCode = if (result == "launched" || result == "permission") 200 else 500
+        writeJson(output, statusCode, JsonObject().apply { addProperty("status", result) })
+    }
+
+    private fun snapshotToJson(snapshot: UpdateStateSnapshot): JsonObject = JsonObject().apply {
+        addProperty("status", snapshot.status)
+        snapshot.name?.let { addProperty("name", it) }
+        addProperty("transferred", snapshot.transferred)
+        addProperty("total", snapshot.total)
+        snapshot.error?.let { addProperty("error", it) }
+    }
+
+    private fun writeJson(output: OutputStream, status: Int, obj: JsonObject) {
+        writeResponse(
+            output,
+            status,
+            mapOf("Content-Type" to "application/json; charset=utf-8", "Cache-Control" to "no-store"),
+            gson.toJson(obj).toByteArray(StandardCharsets.UTF_8),
+        )
+    }
+
     private fun handleStatic(req: HttpReq, output: OutputStream) {
         val rawPath = urlDecode(if (req.path == "/" || req.path.isEmpty()) "/index.html" else req.path)
         if (rawPath.contains("..") || rawPath.contains('\\')) {
@@ -664,7 +757,9 @@ class LocalProxyServer(
             403 -> "Forbidden"
             404 -> "Not Found"
             405 -> "Method Not Allowed"
+            409 -> "Conflict"
             500 -> "Internal Server Error"
+            501 -> "Not Implemented"
             502 -> "Bad Gateway"
             else -> "OK"
         }
