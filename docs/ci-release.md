@@ -2,13 +2,13 @@
 
 仓库为 `7788dev/PandaTv`。工作流使用 GitHub 托管的 Windows、Ubuntu 和 macOS 机器，无需开发电脑在线。配置提交并推送到默认分支后生效。
 
-## 平时提交
+## 平时提交（质量门槛 CI）
 
-推送 `master` 或提交 Pull Request 自动运行 [CI](../.github/workflows/ci.yml)，复用同一份[构建流程](../.github/workflows/build.yml)：
+推送 `master` 或提交 Pull Request 自动运行 [CI](../.github/workflows/ci.yml)，按变更路径只触发受影响平台，复用同一份[构建流程](../.github/workflows/build.yml)（`test-profile: ci`）：
 
-- 桌面端（Windows / Linux / macOS）并行执行：Ubuntu runner 运行 TypeScript、规则参数、单元测试和发布脚本；Windows、Ubuntu 与 macOS runner 分别打包 NSIS `.exe`、Linux `.AppImage` + `.deb` 与 macOS `arm64` / `x64` `.dmg`，核验 asar，并在编译后的 Electron 应用中运行离线交互、弹幕与远程更新下载回归。
+- 桌面端（Windows / Linux / macOS）并行执行：Ubuntu runner 运行 TypeScript、规则参数、单元测试和发布脚本；Windows、Ubuntu 与 macOS runner 分别打包 NSIS `.exe`、Linux `.AppImage` + `.deb` 与 macOS `arm64` / `x64` `.dmg`，核验 asar，并在编译后的 Electron 应用中运行离线交互、弹幕与远程更新回归（Windows 运行完整离线 E2E，Linux / macOS 运行核心冒烟验证）。
 - TV：JDK 21、从项目读取的 Gradle / Android SDK 版本、双端黄金向量一致性、单测、兼容性 lint、release APK。保持 `minSdk = 22`。
-- iPad：使用 Xcode 构建兼容 iPadOS 15.0+ 的未签名 arm64 真机 IPA，关闭 CI 索引并复用主分支离线媒体缓存；在 `ipad/` 相关文件变动时运行离线导航、播放与深色/大字号无障碍回归（默认跳过依赖外网的 live 用例，可在手动触发 `ipad.yml` 时按需开启 `run-live-tests`）。正式发版时，若自上一个已公开 Release 以来未改动 iPad 源码或共享资源，且上一版 Release 已包含同版本 IPA 与 `SHA256SUMS.txt`，将完全跳过 iPad 构建任务，直接下载并严格校验 SHA-256 后复用上一版 IPA（必要时可通过 `workflow_dispatch` 的 `rebuild-ipad` 强制重编）。
+- iPad：使用 Xcode 编译并校验兼容 iPadOS 15.0+ 的未签名 arm64 真机 IPA，默认仅运行轻量原生单元测试 `PandaTests`（总耗时约 2.5–3 分钟），避免每次提交陷入十几分钟的模拟器 UI 截图审计；需要全量模拟器 UI 与深色/大字号无障碍验收时，可在 Actions 中手动触发 `iPad IPA` 并选择 `test-mode: ui`（以及按需勾选 `run-live-tests`）。
 - 安装包上传到该次 Actions 运行的 Artifacts（`windows-dist`、`linux-dist`、`macos-dist`、`tv-dist` 保留 14 天，`Panda-iPad-unsigned` 保留 30 天，测试诊断和截图保留 7 天）。自动 CI 的 TV 包标为 `-unsigned.apk`，仅供编译检查，不能作为正常安装包使用。
 
 云端安装依赖使用官方 npm、Google Maven、Maven Central 与 Gradle 分发服务。只在临时 runner 上调整镜像地址，不修改仓库的本机镜像配置；npm 版本和 integrity 校验值沿用锁文件。
@@ -40,7 +40,10 @@ gh run download <run-id> --dir release/cloud
    if ($LASTEXITCODE -eq 0) { git push origin "v$releaseVersion" }
    ```
 
-4. [Release 工作流](../.github/workflows/release.yml)重新执行全部云端检查和构建，验证 TV v1/v2 签名及现有证书指纹，核对 IPA 的 SHA-256，为全部七个安装包生成 `SHA256SUMS.txt`，再创建 GitHub Release。
+4. [Release 工作流](../.github/workflows/release.yml)定位为**正式发版打包**（`test-profile: release`）：
+   - 桌面端在三平台重新编译并执行 asar 与核心冒烟验证（Windows 不重复跑 5 分钟全量 E2E，由推送阶段 CI 守门）；
+   - Android TV 与 iPad 自动对比自上一个已公开 Release 以来的文件变更：未改动且上一版存在对应安装包与 `SHA256SUMS.txt` 时直接跳过对应构建，在发布阶段下载并严格执行 `sha256sum --check --strict` 校验复用；有改动（或在手动 `workflow_dispatch` 勾选 `rebuild-tv` / `rebuild-ipad`）时重新构建、验签/单测；
+   - 最终由 `scripts/ci-release.mjs checksums` 核验全部七个安装包并生成新的 `SHA256SUMS.txt`，上传至草稿 Release 全部成功后公开。
 
 Release 附件为 `Panda-<桌面版本>-Setup.exe`、`Panda-<桌面版本>-linux-x86_64.AppImage`、`Panda-<桌面版本>-linux-amd64.deb`、`Panda-<桌面版本>-mac-arm64.dmg`、`Panda-<桌面版本>-mac-x64.dmg`、`Panda-TV-<TV版本>.apk`、`Panda-iPad-<iPad版本>-unsigned.ipa` 和 `SHA256SUMS.txt`。标签与源码版本不符、任一构建或检查失败、缺少 TV 签名密钥、证书不同或缺少附件时均不能发布。先上传到草稿，全部上传成功后公开。已公开的版本不自动覆盖。
 

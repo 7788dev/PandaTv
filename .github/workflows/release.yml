@@ -5,8 +5,12 @@ on:
     tags: ['v*']
   workflow_dispatch:
     inputs:
+      rebuild-tv:
+        description: Force rebuilding and signing the Android TV APK even if TV sources did not change since the last release
+        type: boolean
+        default: false
       rebuild-ipad:
-        description: Force rebuilding and testing the iPad IPA even if iPad sources did not change since the last release
+        description: Force rebuilding and unit-testing the iPad IPA even if iPad sources did not change since the last release
         type: boolean
         default: false
 
@@ -22,8 +26,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
+      run-tv: ${{ steps.scope.outputs.run_tv }}
       run-ipad: ${{ steps.scope.outputs.run_ipad }}
-      reuse-ipad-tag: ${{ steps.scope.outputs.reuse_ipad_tag }}
+      reuse-tag: ${{ steps.scope.outputs.reuse_tag }}
+      tv-asset: ${{ steps.scope.outputs.tv_asset }}
       ipad-asset: ${{ steps.scope.outputs.ipad_asset }}
     steps:
       - name: Require an existing version tag
@@ -35,60 +41,69 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
           persist-credentials: false
-      - name: Decide whether to rebuild iPad or reuse the previous verified IPA
+      - name: Decide which unchanged platform packages can be reused from the previous release
         id: scope
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          FORCE_REBUILD_TV: ${{ inputs.rebuild-tv }}
           FORCE_REBUILD_IPAD: ${{ inputs.rebuild-ipad }}
         run: |
+          TV_VERSION=$(sed -nE 's/.*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' tv/app/build.gradle.kts | head -n 1)
           IPAD_VERSION=$(sed -nE 's/^[[:space:]]*MARKETING_VERSION:[[:space:]]*"([^"]+)".*/\1/p' ipad/project.yml | head -n 1)
+          TV_NAME="Panda-TV-${TV_VERSION}.apk"
           IPA_NAME="Panda-iPad-${IPAD_VERSION}-unsigned.ipa"
+          echo "tv_asset=${TV_NAME}" >> "$GITHUB_OUTPUT"
           echo "ipad_asset=${IPA_NAME}" >> "$GITHUB_OUTPUT"
-
-          if [[ "$FORCE_REBUILD_IPAD" == "true" ]]; then
-            echo "run_ipad=true" >> "$GITHUB_OUTPUT"
-            echo "reuse_ipad_tag=" >> "$GITHUB_OUTPUT"
-            echo "Forcing iPad rebuild and simulator tests via workflow_dispatch input"
-            exit 0
-          fi
 
           RELEASE_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" 2>/dev/null || true)
           PREV_TAG=$(printf '%s' "$RELEASE_JSON" | jq -r '.tag_name // empty')
-          HAS_IPA=$(printf '%s' "$RELEASE_JSON" | jq -r --arg name "$IPA_NAME" '[.assets[]?.name] | index($name) != null')
           HAS_SUMS=$(printf '%s' "$RELEASE_JSON" | jq -r '[.assets[]?.name] | index("SHA256SUMS.txt") != null')
-          echo "Latest published release tag: ${PREV_TAG:-<none>} (asset ${IPA_NAME}: ${HAS_IPA}, SHA256SUMS.txt: ${HAS_SUMS})"
+          HAS_TV=$(printf '%s' "$RELEASE_JSON" | jq -r --arg name "$TV_NAME" '[.assets[]?.name] | index($name) != null')
+          HAS_IPA=$(printf '%s' "$RELEASE_JSON" | jq -r --arg name "$IPA_NAME" '[.assets[]?.name] | index($name) != null')
+          echo "Latest published release: ${PREV_TAG:-<none>} (SHA256SUMS.txt=${HAS_SUMS}, ${TV_NAME}=${HAS_TV}, ${IPA_NAME}=${HAS_IPA})"
 
-          if [[ -z "$IPAD_VERSION" || -z "$PREV_TAG" || "$PREV_TAG" == "$GITHUB_REF_NAME" || "$HAS_IPA" != "true" || "$HAS_SUMS" != "true" ]] || ! git rev-parse --verify "refs/tags/$PREV_TAG" >/dev/null 2>&1; then
-            echo "run_ipad=true" >> "$GITHUB_OUTPUT"
-            echo "reuse_ipad_tag=" >> "$GITHUB_OUTPUT"
-            echo "Cannot reuse prior iPad IPA; running full iPad build and simulator tests"
-            exit 0
+          CAN_DIFF=false
+          if [[ -n "$PREV_TAG" && "$PREV_TAG" != "$GITHUB_REF_NAME" && "$HAS_SUMS" == "true" ]] && git rev-parse --verify "refs/tags/$PREV_TAG" >/dev/null 2>&1; then
+            CAN_DIFF=true
+            CHANGED=$(git diff --name-only "refs/tags/$PREV_TAG..HEAD" || true)
+            echo "Files changed since $PREV_TAG:"
+            echo "$CHANGED"
           fi
 
-          CHANGED=$(git diff --name-only "refs/tags/$PREV_TAG..HEAD" || true)
-          echo "Files changed since $PREV_TAG:"
-          echo "$CHANGED"
+          run_tv=true
+          if [[ "$FORCE_REBUILD_TV" != "true" && "$CAN_DIFF" == "true" && -n "$TV_VERSION" && "$HAS_TV" == "true" ]]; then
+            if ! echo "$CHANGED" | grep -qE '^(tv/|src/contract/|src/shared/rules/|resources/(play-sources\.json|rule-calibration\.json|search-)|scripts/export-tv-vectors)'; then
+              run_tv=false
+            fi
+          fi
 
-          if echo "$CHANGED" | grep -qE '^(ipad/|resources/(app-icon\.png|play-sources\.json|search-titles\.tsv)|scripts/generate-fixture-hls\.py|\.github/workflows/ipad\.yml)'; then
-            echo "run_ipad=true" >> "$GITHUB_OUTPUT"
-            echo "reuse_ipad_tag=" >> "$GITHUB_OUTPUT"
-            echo "iPad inputs changed since $PREV_TAG; running full iPad build and simulator tests"
+          run_ipad=true
+          if [[ "$FORCE_REBUILD_IPAD" != "true" && "$CAN_DIFF" == "true" && -n "$IPAD_VERSION" && "$HAS_IPA" == "true" ]]; then
+            if ! echo "$CHANGED" | grep -qE '^(ipad/|resources/(app-icon\.png|play-sources\.json|search-titles\.tsv)|scripts/generate-fixture-hls\.py|\.github/workflows/ipad\.yml)'; then
+              run_ipad=false
+            fi
+          fi
+
+          echo "run_tv=${run_tv}" >> "$GITHUB_OUTPUT"
+          echo "run_ipad=${run_ipad}" >> "$GITHUB_OUTPUT"
+          if [[ "$run_tv" == "false" || "$run_ipad" == "false" ]]; then
+            echo "reuse_tag=${PREV_TAG}" >> "$GITHUB_OUTPUT"
           else
-            echo "run_ipad=false" >> "$GITHUB_OUTPUT"
-            echo "reuse_ipad_tag=${PREV_TAG}" >> "$GITHUB_OUTPUT"
-            echo "No iPad inputs changed since $PREV_TAG; reusing verified ${IPA_NAME} from ${PREV_TAG}"
+            echo "reuse_tag=" >> "$GITHUB_OUTPUT"
           fi
+          echo "Decision -> run_tv=${run_tv}, run_ipad=${run_ipad}, reuse_tag=${PREV_TAG:-<none>}"
 
   build:
     needs: validate
     uses: ./.github/workflows/build.yml
     with:
       release-tag: ${{ github.ref_name }}
+      test-profile: release
       run-desktop: true
-      run-tv: true
+      run-tv: ${{ needs.validate.outputs.run-tv == 'true' }}
       run-ipad: ${{ needs.validate.outputs.run-ipad == 'true' }}
-      run-ipad-tests: true
+      ipad-test-mode: unit
       signed-tv: true
     secrets:
       TV_KEYSTORE_BASE64: ${{ secrets.TV_KEYSTORE_BASE64 }}
@@ -126,6 +141,7 @@ jobs:
           name: macos-dist
           path: .tmp/ci-dist
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.validate.outputs.run-tv == 'true'
         with:
           name: tv-dist
           path: .tmp/ci-dist
@@ -140,19 +156,34 @@ jobs:
         run: |
           sha256sum --check --strict -- *.ipa.sha256
           cp -- *.ipa ../ci-dist/
-      - name: Reuse and verify iPad IPA from previous release
-        if: needs.validate.outputs.run-ipad != 'true'
+      - name: Reuse and verify unchanged platform packages from previous release
+        if: needs.validate.outputs.run-tv != 'true' || needs.validate.outputs.run-ipad != 'true'
         env:
-          REUSE_TAG: ${{ needs.validate.outputs.reuse-ipad-tag }}
+          REUSE_TAG: ${{ needs.validate.outputs.reuse-tag }}
+          RUN_TV: ${{ needs.validate.outputs.run-tv }}
+          RUN_IPAD: ${{ needs.validate.outputs.run-ipad }}
+          TV_NAME: ${{ needs.validate.outputs.tv-asset }}
           IPA_NAME: ${{ needs.validate.outputs.ipad-asset }}
         run: |
-          mkdir -p .tmp/ci-ipad
-          gh release download "$REUSE_TAG" -p "$IPA_NAME" -p "SHA256SUMS.txt" -D .tmp/ci-ipad
-          cd .tmp/ci-ipad
-          awk -v target="$IPA_NAME" '$2 == target && $1 ~ /^[0-9a-f]{64}$/ { print $1 "  " $2 }' SHA256SUMS.txt > "${IPA_NAME}.sha256"
-          test "$(wc -l < "${IPA_NAME}.sha256")" -eq 1
-          sha256sum --check --strict -- "${IPA_NAME}.sha256"
-          cp -- "$IPA_NAME" ../ci-dist/
+          mkdir -p .tmp/ci-reuse
+          gh release download "$REUSE_TAG" -p "SHA256SUMS.txt" -D .tmp/ci-reuse
+          reuse_one() {
+            local asset="$1"
+            gh release download "$REUSE_TAG" -p "$asset" -D .tmp/ci-reuse
+            (
+              cd .tmp/ci-reuse
+              awk -v target="$asset" '$2 == target && $1 ~ /^[0-9a-f]{64}$/ { print $1 "  " $2 }' SHA256SUMS.txt > "${asset}.sha256"
+              test "$(wc -l < "${asset}.sha256")" -eq 1
+              sha256sum --check --strict -- "${asset}.sha256"
+              cp -- "$asset" ../ci-dist/
+            )
+          }
+          if [[ "$RUN_TV" != "true" ]]; then
+            reuse_one "$TV_NAME"
+          fi
+          if [[ "$RUN_IPAD" != "true" ]]; then
+            reuse_one "$IPA_NAME"
+          fi
       - name: Verify all packages and create SHA256SUMS
         run: node scripts/ci-release.mjs checksums
         env:

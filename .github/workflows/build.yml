@@ -16,10 +16,14 @@ on:
       run-ipad:
         type: boolean
         default: false
-      run-ipad-tests:
-        description: Run iPad simulator tests when building the iPad package
-        type: boolean
-        default: true
+      ipad-test-mode:
+        description: "iPad test scope: 'unit' (default), 'none', or 'ui'"
+        type: string
+        default: 'unit'
+      test-profile:
+        description: "Desktop verification profile: 'ci' (full Windows E2E) or 'release' (fast packaging smoke E2E)"
+        type: string
+        default: 'ci'
       signed-tv:
         type: boolean
         default: false
@@ -64,7 +68,7 @@ jobs:
     if: inputs.run-ipad
     uses: ./.github/workflows/ipad.yml
     with:
-      run-tests: ${{ inputs.run-ipad-tests }}
+      test-mode: ${{ inputs.ipad-test-mode }}
 
   windows:
     if: inputs.run-desktop
@@ -114,8 +118,14 @@ jobs:
           & $fixturePython -m pip --disable-pip-version-check -q install imageio-ffmpeg==0.6.0
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $fixturePython scripts/generate-fixture-hls.py
-      - name: Offline UI, playback and danmu regression
+      - name: Offline UI, playback and danmu regression (CI gate)
+        if: inputs.test-profile != 'release'
         run: npm run test:e2e:fixture
+        env:
+          PANDA_E2E_SILENT_OUTPUT: '2'
+      - name: Verify native Windows Electron launch, danmu playback and updates (release smoke)
+        if: inputs.test-profile == 'release'
+        run: npx playwright test --project=desktop-fixture -g "desktop player loads danmu|settings checks and downloads"
         env:
           PANDA_E2E_SILENT_OUTPUT: '2'
       - name: Collect Windows installer
