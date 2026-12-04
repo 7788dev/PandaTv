@@ -39,6 +39,7 @@ test('metadata matches independent desktop, TV, Android and iOS versions and the
   const values = metadata(resolve('.'));
   assert.ok(values.tv_version_code);
   assert.ok(values.android_version_code);
+  assert.ok(values.ios_build_number);
   assert.ok(values.gradle_version);
   assert.match(values.electron_version, /^\d+\.\d+\.\d+/);
   assert.match(values.electron_builder_version, /^\d+\.\d+\.\d+/);

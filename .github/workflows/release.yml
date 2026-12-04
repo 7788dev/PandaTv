@@ -49,6 +49,8 @@ jobs:
           filter: blob:none
           sparse-checkout: |
             scripts/ci-release.mjs
+            scripts/versions.mjs
+            versions.json
             package.json
             package-lock.json
             tv/app/build.gradle.kts
@@ -102,12 +104,12 @@ jobs:
 
           run_tv=true
           if [[ "$FORCE_REBUILD_TV" != "true" && "$CAN_DIFF" == "true" && -n "$TV_VERSION" && "$HAS_TV" == "true" ]]; then
-            if ! echo "$CHANGED" | grep -qE '^(tv/|src/contract/|src/shared/rules/|resources/(play-sources\.json|rule-calibration\.json|search-)|scripts/export-tv-vectors)'; then
+            if ! echo "$CHANGED" | grep -qE '^(tv/|src/contract/|src/shared/rules/|resources/(play-sources\.json|rule-calibration\.json|search-)|versions\.json|scripts/export-tv-vectors)'; then
               run_tv=false
             fi
           fi
 
-          MOBILE_WEB_REGEX='^(src/(mobile|renderer|shared|main/(data|playback|danmu))/|src/copy[^/]*\.ts|resources/(play-sources\.json|rule-calibration\.json|search-)|vite\.mobile\.config\.ts|package(-lock)?\.json|tsconfig\.json)'
+          MOBILE_WEB_REGEX='^(src/(mobile|renderer|shared|main/(data|playback|danmu))/|src/copy[^/]*\.ts|resources/(play-sources\.json|rule-calibration\.json|search-)|vite\.mobile\.config\.ts|versions\.json|package(-lock)?\.json|tsconfig\.json)'
 
           run_android=true
           if [[ "$FORCE_REBUILD_ANDROID" != "true" && "$CAN_DIFF" == "true" && -n "$ANDROID_VERSION" && "$HAS_ANDROID" == "true" ]]; then
@@ -173,6 +175,8 @@ jobs:
           filter: blob:none
           sparse-checkout: |
             scripts/ci-release.mjs
+            scripts/versions.mjs
+            versions.json
             package.json
             package-lock.json
             tv/app/build.gradle.kts

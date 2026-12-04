@@ -36,7 +36,7 @@
 
 ## 下载与安装
 
-前往 [GitHub Releases](https://github.com/7788dev/PandaTv/releases/latest) 的 **Assets** 区域下载对应设备安装包（各端独立维护版本号）：
+前往 [GitHub Releases](https://github.com/7788dev/PandaTv/releases/latest) 的 **Assets** 区域下载对应设备安装包（各端独立维护，版本号统一在 [`versions.json`](versions.json) 中定义）：
 
 | 目标平台 | 安装包命名格式 | 安装说明 |
 | :--- | :--- | :--- |

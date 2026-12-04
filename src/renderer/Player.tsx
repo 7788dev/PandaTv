@@ -266,7 +266,19 @@ function PlayerMedia({
     : embedded
       ? Math.max(14, Math.round(danmuFontSize * 0.82))
       : danmuFontSize
-  const danmuOptions = { opacity: danmuOpacity, fontSize: effectiveDanmuFontSize, area: danmuArea, speed: danmuSpeed, colorMode: danmuColorMode, blockWords: danmuBlockWords }
+  const platform = window.panda?.app.platform ?? 'win32'
+  const mobile = isMobilePlatform(platform)
+  const appleMobile = isAppleMobile(platform)
+  const danmuOptions = {
+    opacity: danmuOpacity,
+    fontSize: effectiveDanmuFontSize,
+    area: danmuArea,
+    speed: danmuSpeed,
+    colorMode: danmuColorMode,
+    blockWords: danmuBlockWords,
+    topInset: mobile ? 56 : 0,
+    bottomInset: mobile ? 88 : 0,
+  }
   const blockedDanmuCount = useMemo(() => countBlockedDanmu(danmuData?.comments ?? [], danmuBlockWords), [danmuData?.comments, danmuBlockWords])
   const episodeTitle = item.episodeTitles?.[episode - 1]
   const position = dragPosition ?? time.position
@@ -275,9 +287,6 @@ function PlayerMedia({
   const choices = levels.length > 1 ? QUALITIES.filter(q => levels.some(level => level.quality === q)) : currentMedia?.qualities ?? []
   const level = muted ? 0 : volume
 
-  const platform = window.panda?.app.platform ?? 'win32'
-  const mobile = isMobilePlatform(platform)
-  const appleMobile = isAppleMobile(platform)
   const tapState = useRef<{ time: number; x: number; timer?: ReturnType<typeof setTimeout> }>({ time: 0, x: 0 })
 
   const wake = () => {
@@ -1122,11 +1131,6 @@ function PlayerMedia({
     <header className="player__top" inert={idle && !error && !busy} onPointerDown={mobile ? wake : undefined}>
       <IconButton name="arrow-left" className="icon-btn--lg" label={fullscreen && embedded ? t.player.exitFullscreen : t.action.back} shortcut="Esc" onClick={leave} />
       <div className="player__heading"><span className="player__title" role="heading" aria-level={1} title={item.title}>{item.title}</span>{episodeHeading(item, episode) && <span className="player__ep">{episodeHeading(item, episode)}</span>}</div>
-      {mini && <div className="player__top-actions">
-        <SelectMenu className="btn btn--ghost" label={t.player.speed} side="bottom" value={speed} items={SPEEDS.map(value => ({ value, label: speedLabel(value) }))} onChange={changeSpeed}>{speedButtonLabel(speed)}</SelectMenu>
-        {choices.length > 1 && <SelectMenu className="btn btn--ghost" label={t.player.quality} side="bottom" value={actualQuality ?? currentMedia?.quality ?? quality} items={choices.map(value => ({ value, label: value }))} onChange={changeQuality}>{actualQuality ?? currentMedia?.quality ?? t.player.quality}</SelectMenu>}
-        {lines && lines.list.length > 1 && <SelectMenu className="btn btn--ghost" label={extra.line} side="bottom" value={lines.current ?? ''} items={lines.list.map(entry => ({ value: entry.key, label: entry.name }))} onChange={changeLine}>{extra.line}</SelectMenu>}
-      </div>}
     </header>
     <div className="player__center"><button className="player__bigplay" aria-label={t.player.play} tabIndex={-1} onClick={play} disabled={!ready}><Icon name="play" /></button>{busy && !error && <span className="spinner" role="status" aria-label={extra.loading} />}<div className="player__error empty" role="alert"><Icon name="alert" size="xl" /><p className="empty__text">{error ? errorText(error) : t.player.error}</p><button className="btn" onClick={() => retry()}>{t.action.retry}</button></div></div>
     <div className="osd" role="status" data-open={dataAttr(osd)}>{osd && <><Icon name={osd.name} /><span>{osd.text}</span></>}</div>
@@ -1166,6 +1170,11 @@ function PlayerMedia({
           </Slider.Root>
         </div><div className="player__time"><time>{clock(position)}</time><span>{time.duration > 0 ? ' / ' + clock(time.duration) : ''}</span></div>
       </div><div className="player__group">
+        {mini && <div className="player__mini-actions">
+          <SelectMenu className="btn btn--ghost" label={t.player.speed} side="top" value={speed} items={SPEEDS.map(value => ({ value, label: speedLabel(value) }))} onChange={changeSpeed}>{speedButtonLabel(speed)}</SelectMenu>
+          {choices.length > 1 && <SelectMenu className="btn btn--ghost" label={t.player.quality} side="top" value={actualQuality ?? currentMedia?.quality ?? quality} items={choices.map(value => ({ value, label: value }))} onChange={changeQuality}>{actualQuality ?? currentMedia?.quality ?? t.player.quality}</SelectMenu>}
+          {lines && lines.list.length > 1 && <SelectMenu className="btn btn--ghost" label={extra.line} side="top" value={lines.current ?? ''} items={lines.list.map(entry => ({ value: entry.key, label: entry.name }))} onChange={changeLine}>{extra.line}</SelectMenu>}
+        </div>}
         <div className="player__danmu-wrap">
           <IconButton name="subtitles" className={`player__danmu-btn${danmuEnabled ? ' player__danmu-btn--on' : ''}`} label={danmuEnabled ? extra.danmuOff : extra.danmuOn} shortcut="D" onClick={toggleDanmu} side="top" />
           <button type="button" className="btn btn--ghost player__danmu-cfg" aria-label={extra.danmuSettings} aria-expanded={danmuOpen} onClick={() => setDanmuOpen(v => !v)}>{extra.danmu}</button>

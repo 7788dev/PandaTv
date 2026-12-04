@@ -114,7 +114,7 @@ function SearchBox({ currentQuery, routeKey }: { currentQuery: string; routeKey:
   </div>
 }
 
-function Topbar({ path, query, routeKey, scrolled, formFactor }: { path: string; query: string; routeKey: string; scrolled: boolean; formFactor: FormFactor }) {
+function Topbar({ path, query, routeKey, scrolled, hidden, formFactor }: { path: string; query: string; routeKey: string; scrolled: boolean; hidden: boolean; formFactor: FormFactor }) {
   const isPhone = formFactor === 'phone'
   const showPhoneTabs = isPhone && (path === '/' || path.startsWith('/channel/'))
   const isRootTab = path === '/' || path.startsWith('/channel/') || (formFactor !== 'desktop' && (path === '/me' || path === '/me/favorites' || path === '/me/history' || path === '/settings'))
@@ -132,7 +132,7 @@ function Topbar({ path, query, routeKey, scrolled, formFactor }: { path: string;
   }, [path, formFactor])
   if (isPhone) {
     const phoneChannels = [{ path: '/', label: extra.navRecommend }, ...mediaTypes.map(type => ({ path: `/channel/${type}`, label: t.nav[type] }))]
-    return <header className="topbar" data-scrolled={dataAttr(scrolled)} data-has-tabs={dataAttr(showPhoneTabs)}>
+    return <header className="topbar" inert={hidden} data-scrolled={dataAttr(scrolled)} data-has-tabs={dataAttr(showPhoneTabs)} data-topbar-hidden={dataAttr(hidden)}>
       <div className="topbar__row">
         {isRootTab ? <a className="topbar__logo" href="#/" aria-label={t.nav.home}><img src={logo} alt="" /></a> : <IconButton name="arrow-left" label={t.action.back} className="topbar__back" onClick={() => back()} />}
         <SearchBox currentQuery={query} routeKey={routeKey} />
@@ -145,7 +145,7 @@ function Topbar({ path, query, routeKey, scrolled, formFactor }: { path: string;
   if (formFactor === 'tablet') {
     const hasCategories = path === '/' || path.startsWith('/channel/')
     const heading = path === '/' ? extra.navRecommend : path.startsWith('/channel/') ? extra.navChannels : path.startsWith('/me') ? t.nav.me : path === '/settings' ? t.nav.settings : t.search.label
-    return <header className="topbar tablet-topbar" data-scrolled={dataAttr(scrolled)}>
+    return <header className="topbar tablet-topbar" inert={hidden} data-scrolled={dataAttr(scrolled)} data-topbar-hidden={dataAttr(hidden)}>
       <div className="tablet-topbar__row">
         {!isRootTab && <IconButton name="arrow-left" label={t.action.back} onClick={() => back()} />}
         <span className="tablet-topbar__title">{heading}</span>
@@ -156,7 +156,7 @@ function Topbar({ path, query, routeKey, scrolled, formFactor }: { path: string;
       </nav>}
     </header>
   }
-  return <header className="topbar" data-scrolled={dataAttr(scrolled)}>
+  return <header className="topbar" inert={hidden} data-scrolled={dataAttr(scrolled)} data-topbar-hidden={dataAttr(hidden)}>
     {isRootTab ? <a className="topbar__logo" href="#/" aria-label={t.nav.home}><img src={logo} alt="" /></a> : <IconButton name="arrow-left" label={t.action.back} className="topbar__back" onClick={() => back()} />}
     <nav className="nav" ref={nav}>{[{ path: '/', label: t.nav.home }, ...mediaTypes.map(type => ({ path: `/channel/${type}`, label: t.nav[type] }))].map(entry => <a className="nav__item" key={entry.path} href={`#${entry.path}`} aria-current={entry.path === path ? 'page' : undefined}>{entry.label}</a>)}<span className="nav__indicator" ref={indicator} /></nav>
     <div className="topbar__spacer" /><SearchBox currentQuery={query} routeKey={routeKey} />
@@ -166,7 +166,7 @@ function Topbar({ path, query, routeKey, scrolled, formFactor }: { path: string;
 
 function TabletRail({ path }: { path: string }) {
   const tabs = [
-    { href: '#/', label: t.nav.home, icon: 'film' as const, active: path === '/' },
+    { href: '#/', label: t.nav.home, icon: 'home' as const, active: path === '/' },
     { href: '#/channel/tv', label: extra.navChannels, icon: 'tv' as const, active: path.startsWith('/channel/') },
     { href: '#/me', label: t.nav.me, icon: 'user' as const, active: path.startsWith('/me') },
     { href: '#/settings', label: t.nav.settings, icon: 'settings' as const, active: path === '/settings' },
@@ -178,8 +178,8 @@ function TabletRail({ path }: { path: string }) {
 }
 
 function BottomNav({ path }: { path: string }) {
-  const tabs: Array<{ href: string; label: string; icon: 'film' | 'tv' | 'user' | 'settings'; active: boolean }> = [
-    { href: '#/', label: t.nav.home, icon: 'film', active: path === '/' },
+  const tabs: Array<{ href: string; label: string; icon: 'home' | 'tv' | 'user' | 'settings'; active: boolean }> = [
+    { href: '#/', label: t.nav.home, icon: 'home', active: path === '/' },
     { href: '#/channel/tv', label: extra.navChannels, icon: 'tv', active: path.startsWith('/channel/') },
     { href: '#/me', label: t.nav.me, icon: 'user', active: path.startsWith('/me') },
     { href: '#/settings', label: t.nav.settings, icon: 'settings', active: path === '/settings' },
@@ -272,6 +272,8 @@ function AppContent() {
   const notify = useNotify()
   const [windowState, setWindowState] = useState<WindowState>({ maximized: false, fullscreen: false })
   const [scrolled, setScrolled] = useState(false)
+  const [topbarHidden, setTopbarHidden] = useState(false)
+  const lastScrollTop = useRef<number | null>(null)
   useEffect(() => {
     if (!window.panda) return
     const unsubscribe = window.panda.window.subscribe(setWindowState)
@@ -289,6 +291,32 @@ function AppContent() {
   const detailing = route.path.match(/^\/detail\/([^/]+)$/)
   const mobileWatch = mobile && Boolean(playing || detailing)
   const showBottomNav = !playing && !mobileWatch && isPhone
+  useEffect(() => {
+    setTopbarHidden(false)
+    lastScrollTop.current = null
+  }, [route.key, formFactor])
+  const handlePageScroll = (top: number) => {
+    setScrolled(top > SCROLLED_PX)
+    if (!mobile) {
+      setTopbarHidden(false)
+      lastScrollTop.current = top
+      return
+    }
+    if (top <= 32) {
+      setTopbarHidden(false)
+      lastScrollTop.current = top
+      return
+    }
+    const previous = lastScrollTop.current
+    if (previous === null) {
+      lastScrollTop.current = top
+      return
+    }
+    const delta = top - previous
+    if (Math.abs(delta) < 8) return
+    setTopbarHidden(delta > 0)
+    lastScrollTop.current = top
+  }
   useEffect(() => {
     window.__pandaHandleBack = handleBack
     return () => {
@@ -339,8 +367,8 @@ function AppContent() {
   const fullStage = (Boolean(playing) || mobileWatch) && user.ready && !user.error
   return <div className="app" data-platform={platform} data-mobile={dataAttr(mobile)} data-form-factor={formFactor} data-fullscreen={dataAttr(windowState.fullscreen)} data-topbar={hidePhoneTopbar ? 'none' : showTabs ? 'tabs' : undefined}>
     {formFactor === 'tablet' && !mobileWatch && <TabletRail path={route.path} />}
-    {!playing && !mobileWatch && !hidePhoneTopbar && <Topbar path={route.path} query={route.path === '/search' ? route.query.get('q') ?? '' : ''} routeKey={route.key} scrolled={scrolled} formFactor={formFactor} />}
-    {fullStage ? page : <PageScroll pageKey={scrollKey} onScroll={top => setScrolled(top > SCROLLED_PX)}>{page}</PageScroll>}
+    {!playing && !mobileWatch && !hidePhoneTopbar && <Topbar path={route.path} query={route.path === '/search' ? route.query.get('q') ?? '' : ''} routeKey={route.key} scrolled={scrolled} hidden={mobile && topbarHidden} formFactor={formFactor} />}
+    {fullStage ? page : <PageScroll pageKey={scrollKey} onScroll={handlePageScroll}>{page}</PageScroll>}
     {showBottomNav && <BottomNav path={route.path} />}
     {!mobile && platform !== 'darwin' && <WindowControls state={windowState} />}
   </div>

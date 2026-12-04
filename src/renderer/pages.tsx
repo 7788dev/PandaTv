@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Switch } from '@base-ui/react/switch'
-import type { ChannelFilters, ChannelQuery, ChannelSort, HistoryEntry, HomeFeed, MediaItem, MediaType, Page, Settings } from '../contract/types'
+import type { ChannelFilters, ChannelQuery, ChannelSort, HistoryEntry, HomeFeed, MediaItem, MediaType, Page, RankBoard, Settings } from '../contract/types'
 import { DEFAULT_DANMU, QUALITIES, SPEEDS } from '../contract/constants'
 import { avatarText, continuing, episodeRanges, episodeToPlay, groupHistory, playLabel, rangeOf, rankSub, speedLabel, statusText } from '../contract/rules'
 import { fmt, t } from '../contract/copy'
@@ -22,7 +22,7 @@ const DWELL_MS = 1200
 
 export const mediaTypes: MediaType[] = ['tv', 'movie', 'variety', 'anime', 'doc']
 
-function Hero({ items, phone = false }: { items: MediaItem[]; phone?: boolean }) {
+function Hero({ items, phone = false, sideBoard }: { items: MediaItem[]; phone?: boolean; sideBoard?: RankBoard }) {
   const [selectedId, setSelectedId] = useState<string>()
   const [paused, setPaused] = useState(false)
   const touchX = useRef<number | null>(null)
@@ -34,7 +34,7 @@ function Hero({ items, phone = false }: { items: MediaItem[]; phone?: boolean })
       if (items.length < 2) return
       setSelectedId(items[(index + delta + items.length) % items.length].id)
     }
-    return <section className="m-hero" data-paused={dataAttr(paused)}
+    const carousel = <section className="m-hero" data-paused={dataAttr(paused)}
       onTouchStart={event => { touchX.current = event.touches[0]?.clientX ?? null }}
       onTouchEnd={event => {
         const start = touchX.current
@@ -61,6 +61,29 @@ function Hero({ items, phone = false }: { items: MediaItem[]; phone?: boolean })
         </button>)}
       </div>}
     </section>
+    if (!sideBoard) return carousel
+    return <div className="m-hero-layout">
+      {carousel}
+      <aside className="m-hero-side">
+        <header className="m-hero-side__head">
+          <span>{sideBoard.title}</span>
+          {sideBoard.more && <a className="text-btn" href={`#${sideBoard.more}`}>{t.action.more}<Icon name="chevron-right" size="sm" /></a>}
+        </header>
+        <ol className="m-hero-side__list">
+          {sideBoard.items.slice(0, 5).map((entry, i) => <li key={entry.id}>
+            <a className="m-hero-side__item" href={`#/detail/${entry.id}`}>
+              <span className="m-hero-side__num" data-top={i < 3 ? i + 1 : undefined}>{i + 1}</span>
+              <PosterBox item={entry} className="m-hero-side__poster" fallback={false} />
+              <span className="m-hero-side__text">
+                <span className="m-hero-side__title" title={entry.title}>{entry.title}</span>
+                {rankSub(entry) && <span className="m-hero-side__sub" title={rankSub(entry) ?? undefined}>{rankSub(entry)}</span>}
+              </span>
+              {Boolean(entry.score) && <span className="m-hero-side__score">{entry.score!.toFixed(1)}</span>}
+            </a>
+          </li>)}
+        </ol>
+      </aside>
+    </div>
   }
   return <section className="hero" data-paused={dataAttr(paused)}>
     {items.map((entry, i) => <div className="hero__slide" key={entry.id} data-active={dataAttr(index === i)}><MediaImage src={entry.backdrop ?? entry.poster} className="hero__img" eager ambient={!entry.backdrop} /></div>)}
@@ -136,13 +159,27 @@ export function HomePage() {
   const data = newer ?? result.data
   const hasShelf = data.shelves.some(shelf => shelf.kind !== 'continue' || continuing(state.history).length > 0)
   if (!data.hero.length && !hasShelf) return <main className="page"><EmptyState text={t.channel.empty} /></main>
+  const heroIds = new Set(hero.map(entry => entry.id))
+  const sideBoard: RankBoard | undefined = formFactor === 'tablet'
+    ? (() => {
+      const rank = data.shelves.find(shelf => shelf.kind === 'rank')
+      if (rank?.kind === 'rank') {
+        const board = rank.boards.find(entry => entry.items.every(item => !heroIds.has(item.id))) ?? rank.boards[0]
+        if (board) return board
+      }
+      const card = data.shelves.find(shelf => shelf.kind === 'poster' || shelf.kind === 'wide')
+      if (card && 'items' in card) return { title: card.title, more: card.more, items: card.items.slice(0, 5) }
+      return undefined
+    })()
+    : undefined
   return <main className={`page${!mobile && data.hero.length ? ' page--bleed' : ''}`}>
-    <Hero items={hero} phone={mobile} />
+    <Hero items={hero} phone={mobile} sideBoard={sideBoard} />
     {data.shelves.map(shelf => {
       if (shelf.kind === 'continue') return <ContinueShelf key={shelf.id} history={continuing(state.history)} />
       if (shelf.kind === 'rank') {
         if (isPhone) return <PhoneRankBoards key={shelf.id} boards={shelf.boards} />
-        return <section className="section rank" key={shelf.id}>{shelf.boards.map(board => <div className="rank__col" key={board.title}><h2 className="rank__title">{board.title}</h2><ol className="rank__list">{board.items.map((item, i) => <li key={item.id}><a className="rank__item" href={`#/detail/${item.id}`}><span className="rank__num">{i + 1}</span><PosterBox item={item} className="rank__thumb" fallback={false} /><span className="rank__text"><span className="rank__name" title={item.title}>{item.title}</span>{rankSub(item) && <span className="rank__sub" title={rankSub(item) ?? undefined}>{rankSub(item)}</span>}</span>{Boolean(item.score) && <span className="rank__score">{item.score!.toFixed(1)}</span>}</a></li>)}</ol></div>)}</section>
+        const boards = shelf.boards.filter(board => board !== sideBoard)
+        return boards.length > 0 ? <section className="section rank" key={shelf.id}>{boards.map(board => <div className="rank__col" key={board.title}><h2 className="rank__title">{board.title}</h2><ol className="rank__list">{board.items.map((item, i) => <li key={item.id}><a className="rank__item" href={`#/detail/${item.id}`}><span className="rank__num">{i + 1}</span><PosterBox item={item} className="rank__thumb" fallback={false} /><span className="rank__text"><span className="rank__name" title={item.title}>{item.title}</span>{rankSub(item) && <span className="rank__sub" title={rankSub(item) ?? undefined}>{rankSub(item)}</span>}</span>{Boolean(item.score) && <span className="rank__score">{item.score!.toFixed(1)}</span>}</a></li>)}</ol></div>)}</section> : null
       }
       if (mobile && shelf.items.length > 0) {
         const wide = shelf.kind === 'wide'
@@ -243,19 +280,39 @@ function ChannelResults({ type, query, cacheKey }: { type: MediaType; query: Cha
   return <PagedGrid key={cacheKey} cacheKey={cacheKey} load={load} empty={<button className="btn" onClick={() => go(`/channel/${type}`, { replace: true })}>{t.action.clearFilters}</button>} />
 }
 
+function readChannelQuery(params: URLSearchParams): ChannelQuery {
+  const sort = params.get('sort')
+  return {
+    sort: sort === 'new' || sort === 'score' ? sort : 'hot',
+    genre: params.get('genre') || undefined,
+    region: params.get('region') || undefined,
+    year: params.get('year') || undefined,
+  }
+}
+
+function channelQuerySearch(query: ChannelQuery) {
+  return new URLSearchParams(Object.entries(query).filter(([key, value]) => Boolean(value) && !(key === 'sort' && value === 'hot')) as [string, string][]).toString()
+}
+
 export function ChannelPage({ type, params }: { type: MediaType; params: URLSearchParams }) {
   const result = useRemote(() => window.panda.data.filters(type), [type])
   const formFactor = useDeviceLayout(window.panda?.app.platform ?? 'win32')
   const isPhone = formFactor === 'phone'
-  const sort = params.get('sort')
-  const query: ChannelQuery = { sort: sort === 'new' || sort === 'score' ? sort : 'hot', genre: params.get('genre') || undefined, region: params.get('region') || undefined, year: params.get('year') || undefined }
+  const paramsKey = params.toString()
+  const [query, setQuery] = useState<ChannelQuery>(() => readChannelQuery(params))
+  useEffect(() => {
+    setQuery(readChannelQuery(new URLSearchParams(paramsKey)))
+  }, [paramsKey, type])
   const change = (patch: Partial<ChannelQuery>) => {
-    const qs = new URLSearchParams(Object.entries({ ...query, ...patch }).filter(([key, value]) => Boolean(value) && !(key === 'sort' && value === 'hot')) as [string, string][])
-    go(`/channel/${type}${qs.size ? `?${qs}` : ''}`, { replace: true })
+    const next = { ...query, ...patch }
+    setQuery(next)
+    const search = channelQuerySearch(next)
+    go(`/channel/${type}${search ? `?${search}` : ''}`, { replace: true })
   }
+  const cacheKey = pageMemoryKey(`/channel/${type}`, new URLSearchParams(channelQuerySearch(query)))
   return <main className="page">
     {isPhone ? <h1 className="sr-only">{t.nav[type]}</h1> : <header className="page__head"><h1 className="page__title">{t.nav[type]}</h1><div className="page__tools"><Tabs variant="plain" value={query.sort} items={[{ value: 'hot', label: t.channel.sortHot }, { value: 'new', label: t.channel.sortNew }, { value: 'score', label: t.channel.sortScore }]} onChange={value => change({ sort: value as ChannelSort })} /></div></header>}
-    {result.error ? <ErrorState error={result.error} retry={result.reload} /> : result.data ? <><FilterRows filters={result.data} query={query} onChange={change} phone={isPhone} /><ChannelResults type={type} query={query} cacheKey={pageMemoryKey(`/channel/${type}`, params)} /></> : <SkeletonGrid />}
+    {result.error ? <ErrorState error={result.error} retry={result.reload} /> : result.data ? <><FilterRows filters={result.data} query={query} onChange={change} phone={isPhone} /><ChannelResults type={type} query={query} cacheKey={cacheKey} /></> : <SkeletonGrid />}
   </main>
 }
 

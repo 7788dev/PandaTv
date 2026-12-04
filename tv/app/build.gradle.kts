@@ -1,3 +1,4 @@
+import groovy.json.JsonSlurper
 import java.util.Properties
 
 plugins {
@@ -10,6 +11,8 @@ val keystoreProps = Properties().apply {
         keystorePropsFile.inputStream().use { load(it) }
     }
 }
+val versionConfig = JsonSlurper().parseText(rootProject.file("../versions.json").readText()) as Map<*, *>
+val tvVersion = versionConfig["tv"] as Map<*, *>
 
 android {
     namespace = "app.panda.tv"
@@ -20,8 +23,8 @@ android {
         applicationId = "app.panda.tv"
         minSdk = 22
         targetSdk = 34
-        versionCode = 21
-        versionName = "1.2.0"
+        versionCode = (tvVersion["versionCode"] as Number).toInt()
+        versionName = tvVersion["version"] as String
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }

@@ -1,3 +1,4 @@
+import groovy.json.JsonSlurper
 import java.util.Properties
 
 plugins {
@@ -10,6 +11,8 @@ val keystoreProps = Properties().apply {
         keystorePropsFile.inputStream().use { load(it) }
     }
 }
+val versionConfig = JsonSlurper().parseText(rootProject.file("../versions.json").readText()) as Map<*, *>
+val androidVersion = versionConfig["android"] as Map<*, *>
 
 android {
     namespace = "app.panda.mobile"
@@ -20,8 +23,8 @@ android {
         applicationId = "app.panda.mobile"
         minSdk = 24
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.2.3"
+        versionCode = (androidVersion["versionCode"] as Number).toInt()
+        versionName = androidVersion["version"] as String
     }
 
     androidResources {

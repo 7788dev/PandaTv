@@ -30,6 +30,7 @@ export const iconNames = [
   'globe',
   'heart',
   'history',
+  'home',
   'info',
   'link',
   'lock',
