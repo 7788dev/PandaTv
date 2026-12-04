@@ -1,6 +1,6 @@
 {
   "name": "panda-desktop",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "private": true,
   "description": "Panda 影视桌面应用",
   "author": "Panda",
@@ -65,6 +65,7 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
+      "differentialPackage": false,
       "artifactName": "Panda-${version}-Setup.${ext}"
     },
     "mac": {
@@ -84,7 +85,9 @@
     },
     "dmg": {
       "title": "Panda ${version}",
-      "sign": false
+      "format": "ULFO",
+      "sign": false,
+      "writeUpdateInfo": false
     },
     "linux": {
       "category": "AudioVideo;Video",

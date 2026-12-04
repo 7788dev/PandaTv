@@ -69,7 +69,7 @@ export async function loadNativeConfig(): Promise<NativeHostConfig> {
   cachedConfig = {
     token: params.get('token') || '',
     platform,
-    version: params.get('version') || '1.2.2',
+    version: params.get('version') || '1.2.3',
     arch: 'arm64',
     origin: typeof window !== 'undefined' ? window.location.origin : '',
     fixturePort: params.get('fixturePort') ? Number(params.get('fixturePort')) : undefined,
@@ -90,7 +90,7 @@ export function getNativeConfigSync(): NativeHostConfig {
   return {
     token: injected?.token || params.get('token') || '',
     platform,
-    version: injected?.version || params.get('version') || '1.2.2',
+    version: injected?.version || params.get('version') || '1.2.3',
     arch: injected?.arch || 'arm64',
     origin: injected?.origin || (typeof window !== 'undefined' ? window.location.origin : ''),
     fixturePort: injected?.fixturePort ?? (params.get('fixturePort') ? Number(params.get('fixturePort')) : undefined),

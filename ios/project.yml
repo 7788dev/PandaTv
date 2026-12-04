@@ -2,14 +2,13 @@ name: Panda
 options:
   deploymentTarget:
     iOS: "15.0"
+    macOS: "13.0"
   developmentLanguage: zh-Hans
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    TARGETED_DEVICE_FAMILY: "1,2"
-    SUPPORTS_MACCATALYST: NO
-    MARKETING_VERSION: "1.2.2"
-    CURRENT_PROJECT_VERSION: "6"
+    MARKETING_VERSION: "1.2.3"
+    CURRENT_PROJECT_VERSION: "7"
 targets:
   Panda:
     type: application
@@ -26,6 +25,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.panda.ios
         TARGETED_DEVICE_FAMILY: "1,2"
+        SUPPORTS_MACCATALYST: NO
         INFOPLIST_FILE: Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES: YES
@@ -39,7 +39,21 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.panda.ios.tests
         TARGETED_DEVICE_FAMILY: "1,2"
+        SUPPORTS_MACCATALYST: NO
         GENERATE_INFOPLIST_FILE: YES
+  PandaCoreTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: App/LocalProxyServer.swift
+        group: App
+      - path: Tests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.panda.ios.core-tests
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGNING_REQUIRED: NO
 schemes:
   Panda:
     build:
@@ -49,3 +63,11 @@ schemes:
       language: zh-Hans
       region: CN
       targets: [PandaTests]
+  PandaCoreTests:
+    build:
+      targets:
+        PandaCoreTests: [test]
+    test:
+      language: zh-Hans
+      region: CN
+      targets: [PandaCoreTests]

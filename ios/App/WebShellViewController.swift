@@ -31,7 +31,7 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
       ?? FileManager.default.temporaryDirectory
     let storageRoot = appSupport.appendingPathComponent("panda-storage", isDirectory: true)
     let platform = UIDevice.current.userInterfaceIdiom == .pad ? "ipados" : "ios"
-    let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.2.2"
+    let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.2.3"
 
     let server = LocalProxyServer(
       webRoot: webRoot,
