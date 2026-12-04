@@ -224,7 +224,7 @@ class TvBoxCoreTest {
             tvBoxStore = routeStore,
             cloudStore = cloudStore,
             onPushRoute = { name, url, rawJson ->
-                routeStore.upsertRoute(name = name, url = url, rawJson = rawJson, siteCount = 40)
+                TvBoxImportResult(route = routeStore.upsertRoute(name = name, url = url, rawJson = rawJson, siteCount = 40))
             },
             onUseBuiltIn = { routeStore.useBuiltIn() },
             onCloudSaved = { provider, cred, user -> cloudStore.save(provider, cred, user) },

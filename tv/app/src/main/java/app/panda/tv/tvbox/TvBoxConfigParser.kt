@@ -46,6 +46,7 @@ object TvBoxConfigParser {
         val wallpaper = resolveUrl(baseUrl, Json.text(root["wallpaper"]).orEmpty())
         val logo = resolveUrl(baseUrl, Json.text(root["logo"]).orEmpty())
         val danmaku = Json.text(root["danmaku"]).orEmpty()
+        val lives = parseLives(root["lives"], baseUrl)
 
         val sites = ArrayList<TvBoxSite>()
         for (entry in Json.list(root["sites"])) {
@@ -103,6 +104,10 @@ object TvBoxConfigParser {
             }
         }
 
+        if (sites.isEmpty() && lives.isNotEmpty() && root["sites"] == null) {
+            return ParsedTvBoxPayload.LiveOnly(lives)
+        }
+
         return ParsedTvBoxPayload.SingleConfig(
             TvBoxConfig(
                 sourceUrl = baseUrl,
@@ -114,6 +119,7 @@ object TvBoxConfigParser {
                 sites = sites,
                 parses = parses,
                 hostHeaders = hostHeaders,
+                lives = lives,
             )
         )
     }
@@ -275,6 +281,97 @@ object TvBoxConfigParser {
             else uri.host ?: "自定义线路"
         } catch (_: Exception) {
             "自定义线路"
+        }
+    }
+
+    /**
+     * TVBox `lives` supports two shapes:
+     * - modern: `{"name":"电视直播","type":"m3u","url":"https://...","ua":"...","header":{...}}`
+     * - legacy: `{"group":"央视频道","channels":[{"name":"CCTV1","urls":["http://..."]}]}`
+     * Both are normalized into [TvBoxLiveSpec] so the live importer can fetch or expand them.
+     */
+    fun parseLives(raw: Any?, baseUrl: String): List<TvBoxLiveSpec> {
+        val out = ArrayList<TvBoxLiveSpec>()
+        if (raw is String) {
+            val value = raw.trim()
+            if (value.isNotEmpty()) {
+                out.add(TvBoxLiveSpec(name = "", url = resolveLiveUrl(baseUrl, value)))
+            }
+            return out
+        }
+        for (entry in Json.list(raw)) {
+            val row = Json.row(entry)
+            val name = Json.text(row["name"]).orEmpty()
+            val groupName = Json.text(row["group"]).orEmpty()
+            val channels = Json.list(row["channels"])
+            if (channels.isNotEmpty()) {
+                val seeds = ArrayList<TvBoxLiveSeed>()
+                for (channelEntry in channels) {
+                    val channel = Json.row(channelEntry)
+                    val channelName = Json.text(channel["name"]) ?: continue
+                    val urls = Json.list(channel["urls"]).mapNotNull { Json.text(it)?.let { resolveLiveUrl(baseUrl, it) } }
+                        .ifEmpty { listOfNotNull(Json.text(channel["url"])?.let { resolveLiveUrl(baseUrl, it) }) }
+                    if (urls.isEmpty()) continue
+                    seeds.add(
+                        TvBoxLiveSeed(
+                            name = channelName,
+                            group = Json.text(channel["group"]) ?: groupName,
+                            urls = urls,
+                            logo = Json.text(channel["logo"]).orEmpty(),
+                        )
+                    )
+                }
+                if (seeds.isNotEmpty()) {
+                    out.add(TvBoxLiveSpec(name = name.ifBlank { groupName }, inlineChannels = seeds))
+                }
+                continue
+            }
+
+            val url = Json.text(row["url"]) ?: Json.text(row["urls"]) ?: Json.text(row["sourceUrl"]).orEmpty()
+            val inline = Json.list(row["urls"]).mapNotNull { Json.text(it)?.let { resolveLiveUrl(baseUrl, it) } }
+            if (url.isBlank() && inline.isEmpty()) continue
+            out.add(
+                TvBoxLiveSpec(
+                    name = name.ifBlank { groupName },
+                    type = Json.text(row["type"]).orEmpty(),
+                    url = if (url.isNotBlank()) resolveLiveUrl(baseUrl, url) else "",
+                    userAgent = Json.text(row["ua"]) ?: Json.text(row["userAgent"]).orEmpty(),
+                    headers = parseLiveHeaderMap(row["header"] ?: row["headers"]),
+                    epg = Json.text(row["epg"]).orEmpty(),
+                    logo = resolveUrl(baseUrl, Json.text(row["logo"]).orEmpty()),
+                    inlineChannels = if (inline.isNotEmpty()) listOf(TvBoxLiveSeed(name = name.ifBlank { groupName }, urls = inline)) else emptyList(),
+                )
+            )
+        }
+        return out
+    }
+
+    private fun resolveLiveUrl(baseUrl: String, url: String): String {
+        val trimmed = url.trim()
+        if (trimmed.startsWith("proxy://", ignoreCase = true)) return trimmed
+        return resolveUrl(baseUrl, trimmed)
+    }
+
+    private fun parseLiveHeaderMap(raw: Any?): Map<String, String> {
+        when (raw) {
+            null -> return emptyMap()
+            is Map<*, *> -> return parseHeaderMap(raw)
+            is String -> {
+                val out = LinkedHashMap<String, String>()
+                val text = raw.trim()
+                if (text.isEmpty()) return out
+                val separators = if (text.contains('&')) '&' else '#'
+                for (part in text.split(separators)) {
+                    val at = part.indexOf('@')
+                    val colon = part.indexOf(':')
+                    when {
+                        at > 0 -> out[part.substring(0, at).trim()] = part.substring(at + 1).trim()
+                        colon > 0 -> out[part.substring(0, colon).trim()] = part.substring(colon + 1).trim()
+                    }
+                }
+                return out
+            }
+            else -> return emptyMap()
         }
     }
 

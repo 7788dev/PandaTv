@@ -24,10 +24,16 @@ import java.util.concurrent.atomic.AtomicBoolean
 class TvBoxLanServer(
     private val tvBoxStore: TvBoxStore,
     private val cloudStore: CloudDriveStore,
-    private val onPushRoute: (name: String, url: String, rawJson: String?) -> TvBoxRouteEntry,
+    private val liveStore: LiveSourceStore? = null,
+    private val onPushRoute: (name: String, url: String, rawJson: String?) -> TvBoxImportResult,
+    private val onPushLive: (name: String, url: String, rawJson: String?) -> LiveSourceEntry = { _, _, _ ->
+        throw IllegalStateException("直播源导入未配置")
+    },
     private val onActivateRoute: (routeId: String, subRouteUrl: String?) -> Unit = { _, _ -> },
     private val onUseBuiltIn: () -> Unit = {},
     private val onDeleteRoute: (routeId: String) -> Unit = {},
+    private val onActivateLive: (sourceId: String) -> Unit = {},
+    private val onDeleteLive: (sourceId: String) -> Unit = {},
     private val onCloudSaved: (provider: CloudDriveProvider, credential: String, userName: String) -> Unit = { _, _, _ -> },
     private val onCloudDeleted: (provider: CloudDriveProvider) -> Unit = {},
     private val onSearchPushed: (query: String) -> Unit = {},
@@ -50,12 +56,27 @@ class TvBoxLanServer(
             serverSocket = socket
             port = socket.localPort
             running.set(true)
-            pool = Executors.newCachedThreadPool()
+            pool = Executors.newCachedThreadPool { runnable ->
+                Thread(runnable, "PandaTvLanWorker").apply {
+                    isDaemon = true
+                    // ExoPlayer aborts /proxy reads on seek and source switches; a socket write
+                    // failure must never reach Android's default uncaught handler and kill the app.
+                    setUncaughtExceptionHandler { _, _ -> }
+                }
+            }
             acceptThread = Thread({
                 while (running.get()) {
                     try {
                         val client = socket.accept()
-                        pool?.execute { handleClient(client) }
+                        pool?.execute {
+                            try {
+                                handleClient(client)
+                            } catch (_: Throwable) {
+                                // Client aborts and malformed LAN requests are routine.
+                            } finally {
+                                runCatching { client.close() }
+                            }
+                        }
                     } catch (_: Exception) {
                         if (!running.get()) break
                     }
@@ -150,8 +171,59 @@ class TvBoxLanServer(
                             "masked" to (acc?.maskedCredential().orEmpty()),
                         )
                     },
+                    "liveSources" to (liveStore?.get()?.sources ?: emptyList()).map { source ->
+                        linkedMapOf<String, Any?>(
+                            "id" to source.id,
+                            "name" to source.name,
+                            "url" to source.url,
+                            "channelCount" to source.channelCount,
+                            "groupCount" to source.groupCount,
+                        )
+                    },
+                    "activeLiveSourceId" to liveStore?.get()?.activeSourceId,
                 )
                 writeJson(out, 200, body)
+            }
+            req.path == "/api/live/push" && req.method == "POST" -> {
+                val body = Json.parseObject(req.body.toString(Charsets.UTF_8))
+                val name = Json.text(body["name"]).orEmpty().trim()
+                val url = Json.text(body["url"]).orEmpty().trim()
+                val rawJson = Json.text(body["rawJson"])?.trim()?.takeIf { it.isNotEmpty() }
+                if (url.isEmpty() && rawJson == null) {
+                    writeJson(out, 400, linkedMapOf("ok" to false, "error" to "请提供直播源地址或 M3U/TXT/TVBox JSON 内容"))
+                    return
+                }
+                val saved = onPushLive(name, url, rawJson)
+                writeJson(
+                    out,
+                    200,
+                    linkedMapOf(
+                        "ok" to true,
+                        "kind" to "live",
+                        "live" to linkedMapOf(
+                            "id" to saved.id,
+                            "name" to saved.name,
+                            "channelCount" to saved.channelCount,
+                            "groupCount" to saved.groupCount,
+                        ),
+                    ),
+                )
+            }
+            req.path == "/api/live/activate" && req.method == "POST" -> {
+                val body = Json.parseObject(req.body.toString(Charsets.UTF_8))
+                val id = Json.text(body["id"]).orEmpty().trim()
+                if (id.isEmpty()) {
+                    writeJson(out, 400, linkedMapOf("ok" to false, "error" to "缺少直播源 ID"))
+                    return
+                }
+                onActivateLive(id)
+                writeJson(out, 200, linkedMapOf("ok" to true))
+            }
+            req.path == "/api/live/delete" && req.method == "POST" -> {
+                val body = Json.parseObject(req.body.toString(Charsets.UTF_8))
+                val id = Json.text(body["id"]).orEmpty().trim()
+                if (id.isNotEmpty()) onDeleteLive(id)
+                writeJson(out, 200, linkedMapOf("ok" to true))
             }
             req.path == "/api/route/push" && req.method == "POST" -> {
                 val body = Json.parseObject(req.body.toString(Charsets.UTF_8))
@@ -162,19 +234,39 @@ class TvBoxLanServer(
                     writeJson(out, 400, linkedMapOf("ok" to false, "error" to "请提供 TVBox 线路地址或 JSON 配置"))
                     return
                 }
-                val saved = onPushRoute(name, url, rawJson)
+                val result = onPushRoute(name, url, rawJson)
                 writeJson(
                     out,
                     200,
                     linkedMapOf(
                         "ok" to true,
-                        "route" to linkedMapOf(
-                            "id" to saved.id,
-                            "name" to saved.name,
-                            "url" to saved.url,
-                            "isMultiRepo" to saved.isMultiRepo,
-                            "siteCount" to saved.siteCount,
-                        ),
+                        "kind" to when {
+                            result.hasRoute && result.hasLive -> "both"
+                            result.hasLive -> "live"
+                            else -> "route"
+                        },
+                        "message" to when {
+                            result.hasRoute && result.hasLive -> "线路与 ${result.channelCount} 个直播频道推送成功！"
+                            result.hasLive -> "直播源推送成功！共 ${result.channelCount} 个频道 / ${result.groupCount} 个分组"
+                            else -> "线路推送成功！"
+                        },
+                        "route" to result.route?.let { saved ->
+                            linkedMapOf(
+                                "id" to saved.id,
+                                "name" to saved.name,
+                                "url" to saved.url,
+                                "isMultiRepo" to saved.isMultiRepo,
+                                "siteCount" to saved.siteCount,
+                            )
+                        },
+                        "live" to result.liveSource?.let { saved ->
+                            linkedMapOf(
+                                "id" to saved.id,
+                                "name" to saved.name,
+                                "channelCount" to saved.channelCount,
+                                "groupCount" to saved.groupCount,
+                            )
+                        },
                     ),
                 )
             }
@@ -277,20 +369,24 @@ class TvBoxLanServer(
         body: ByteArray,
         headers: Map<String, String>,
     ) {
-        val sb = StringBuilder()
-        sb.append("HTTP/1.1 ").append(status).append(' ').append(statusText(status)).append("\r\n")
-        sb.append("Content-Type: ").append(contentType).append("\r\n")
-        sb.append("Content-Length: ").append(body.size).append("\r\n")
-        sb.append("Connection: close\r\n")
-        for ((k, v) in headers) {
-            if (!k.equals("Content-Length", true) && !k.equals("Content-Type", true)) {
-                sb.append(k).append(": ").append(v).append("\r\n")
+        try {
+            val sb = StringBuilder()
+            sb.append("HTTP/1.1 ").append(status).append(' ').append(statusText(status)).append("\r\n")
+            sb.append("Content-Type: ").append(contentType).append("\r\n")
+            sb.append("Content-Length: ").append(body.size).append("\r\n")
+            sb.append("Connection: close\r\n")
+            for ((k, v) in headers) {
+                if (!k.equals("Content-Length", true) && !k.equals("Content-Type", true)) {
+                    sb.append(k).append(": ").append(v).append("\r\n")
+                }
             }
+            sb.append("\r\n")
+            out.write(sb.toString().toByteArray(Charsets.US_ASCII))
+            if (body.isNotEmpty()) out.write(body)
+            out.flush()
+        } catch (_: Exception) {
+            // The requesting browser or player closed its socket.
         }
-        sb.append("\r\n")
-        out.write(sb.toString().toByteArray(Charsets.US_ASCII))
-        if (body.isNotEmpty()) out.write(body)
-        out.flush()
     }
 
     private fun streamResponse(
@@ -301,19 +397,19 @@ class TvBoxLanServer(
         headers: Map<String, String>,
     ) {
         stream.use { input ->
-            val sb = StringBuilder()
-            sb.append("HTTP/1.1 ").append(status).append(' ').append(statusText(status)).append("\r\n")
-            sb.append("Content-Type: ").append(contentType).append("\r\n")
-            sb.append("Connection: close\r\n")
-            for ((k, v) in headers) {
-                if (!k.equals("Content-Type", true)) {
-                    sb.append(k).append(": ").append(v).append("\r\n")
-                }
-            }
-            sb.append("\r\n")
-            out.write(sb.toString().toByteArray(Charsets.US_ASCII))
-            val buf = ByteArray(32 * 1024)
             try {
+                val sb = StringBuilder()
+                sb.append("HTTP/1.1 ").append(status).append(' ').append(statusText(status)).append("\r\n")
+                sb.append("Content-Type: ").append(contentType).append("\r\n")
+                sb.append("Connection: close\r\n")
+                for ((k, v) in headers) {
+                    if (!k.equals("Content-Type", true)) {
+                        sb.append(k).append(": ").append(v).append("\r\n")
+                    }
+                }
+                sb.append("\r\n")
+                out.write(sb.toString().toByteArray(Charsets.US_ASCII))
+                val buf = ByteArray(32 * 1024)
                 while (true) {
                     val n = input.read(buf)
                     if (n < 0) break
@@ -472,9 +568,10 @@ class TvBoxLanServer(
 <body>
 <div class="wrap">
   <h1>Panda TV 扫码推送中心</h1>
-  <p class="sub">同 WiFi 下推送 TVBox 仓库线路与网盘登录凭证至电视端</p>
+  <p class="sub">同 WiFi 推送 TVBox 线路、直播源与网盘凭证</p>
   <div class="tabs">
     <button class="tab active" id="tab-route" onclick="switchTab('route')">TVBox 线路</button>
+    <button class="tab" id="tab-live" onclick="switchTab('live')">直播源</button>
     <button class="tab" id="tab-cloud" onclick="switchTab('cloud')">网盘凭证</button>
     <button class="tab" id="tab-search" onclick="switchTab('search')">快捷搜索</button>
   </div>
@@ -483,7 +580,7 @@ class TvBoxLanServer(
     <div class="card">
       <label>线路名称（可选）</label>
       <input id="routeName" placeholder="例如：肥猫线路 / 王二小线路" />
-      <label>TVBox 仓库 / 线路地址（支持单仓、多仓 JSON）</label>
+      <label>TVBox 仓库 / 线路地址（支持单仓、多仓 JSON，也支持只含 lives 的直播配置）</label>
       <input id="routeUrl" placeholder="https://example.com/tvbox.json" />
       <label>或直接粘贴 JSON 配置（可选，留空则拉取上方地址）</label>
       <textarea id="routeJson" placeholder='{"spider":"...","sites":[...]}'></textarea>
@@ -494,6 +591,24 @@ class TvBoxLanServer(
     <div class="card">
       <div class="item-title" style="margin-bottom:8px">已保存线路</div>
       <div id="routeList"><div class="item-meta">加载中…</div></div>
+    </div>
+  </div>
+
+  <div id="pane-live" class="hidden">
+    <div class="card">
+      <label>直播源名称（可选）</label>
+      <input id="liveName" placeholder="例如：央视频道 / IPTV 直播" />
+      <label>直播源地址（支持 M3U / M3U8 / TXT / TVBox JSON 的 lives 配置）</label>
+      <input id="liveUrl" placeholder="https://example.com/live.m3u 或 https://example.com/tvbox.json" />
+      <label>或直接粘贴 M3U / TXT / TVBox JSON（可选）</label>
+      <textarea id="liveText" placeholder="#EXTM3U&#10;#EXTINF:-1 group-title=&quot;央视频道&quot;,CCTV1&#10;http://..."></textarea>
+      <div class="row">
+        <button class="btn btn-primary" onclick="pushLive()">导入直播源</button>
+      </div>
+    </div>
+    <div class="card">
+      <div class="item-title" style="margin-bottom:8px">已导入直播源</div>
+      <div id="liveList"><div class="item-meta">加载中…</div></div>
     </div>
   </div>
 
@@ -530,7 +645,7 @@ class TvBoxLanServer(
 let statusData = null;
 function toast(msg){const el=document.getElementById('toast');el.textContent=msg;el.style.display='block';clearTimeout(el._t);el._t=setTimeout(()=>el.style.display='none',2600)}
 function switchTab(name){
-  ['route','cloud','search'].forEach(k=>{
+  ['route','live','cloud','search'].forEach(k=>{
     document.getElementById('pane-'+k).classList.toggle('hidden',k!==name);
     document.getElementById('tab-'+k).classList.toggle('active',k===name);
   });
@@ -539,6 +654,7 @@ async function loadStatus(){
   const res = await fetch('/api/status');
   statusData = await res.json();
   renderRoutes();
+  renderLives();
   renderClouds();
 }
 function renderRoutes(){
@@ -556,6 +672,20 @@ function renderRoutes(){
       + '<button class="btn btn-danger" onclick="deleteRoute(\''+esc(r.id)+'\')">删除</button></div></div>';
   }).join('');
   box.innerHTML = builtInRow + customRows;
+}
+function renderLives(){
+  const box = document.getElementById('liveList');
+  if(!statusData){ box.innerHTML='<div class="item-meta">加载中…</div>'; return; }
+  const lives = statusData.liveSources || [];
+  if(!lives.length){ box.innerHTML='<div class="item-meta">暂未导入直播源。导入后电视导航栏会自动出现「直播」分类。</div>'; return; }
+  box.innerHTML = lives.map(s=>{
+    const active = s.id === statusData.activeLiveSourceId;
+    const meta = (s.channelCount||0) + ' 个频道 · ' + (s.groupCount||0) + ' 个分组';
+    return '<div class="item"><div><div class="item-title">'+esc(s.name)+(active?'<span class="badge">当前使用</span>':'')+'</div><div class="item-meta">'+esc(s.url||'本地导入')+' · '+meta+'</div></div>'
+      + '<div style="display:flex;gap:6px">'
+      + (active?'':'<button class="btn btn-ghost" onclick="activateLive(\''+esc(s.id)+'\')">启用</button>')
+      + '<button class="btn btn-danger" onclick="deleteLive(\''+esc(s.id)+'\')">删除</button></div></div>';
+  }).join('');
 }
 function renderClouds(){
   const sel = document.getElementById('cloudProvider');
@@ -575,8 +705,27 @@ async function pushRoute(){
   toast('正在解析并推送线路…');
   const res = await fetch('/api/route/push',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,url,rawJson})});
   const data = await res.json();
-  if(data.ok){ toast('线路推送成功！'); document.getElementById('routeName').value=''; document.getElementById('routeUrl').value=''; document.getElementById('routeJson').value=''; loadStatus(); }
+  if(data.ok){ toast(data.message||'推送成功！'); document.getElementById('routeName').value=''; document.getElementById('routeUrl').value=''; document.getElementById('routeJson').value=''; loadStatus(); }
   else toast('失败：'+(data.error||'未知错误'));
+}
+async function pushLive(){
+  const name=document.getElementById('liveName').value.trim();
+  const url=document.getElementById('liveUrl').value.trim();
+  const rawJson=document.getElementById('liveText').value.trim();
+  if(!url && !rawJson){ toast('请填写直播源地址或粘贴内容'); return; }
+  toast('正在解析直播源…');
+  const res = await fetch('/api/live/push',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,url,rawJson})});
+  const data = await res.json();
+  if(data.ok){ toast('直播源导入成功：'+(data.live?.channelCount||0)+' 个频道'); document.getElementById('liveName').value=''; document.getElementById('liveUrl').value=''; document.getElementById('liveText').value=''; loadStatus(); }
+  else toast('失败：'+(data.error||'未知错误'));
+}
+async function activateLive(id){
+  await fetch('/api/live/activate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})});
+  toast('已切换直播源'); loadStatus();
+}
+async function deleteLive(id){
+  await fetch('/api/live/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})});
+  toast('已删除直播源'); loadStatus();
 }
 async function activateRoute(id){
   await fetch('/api/route/activate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})});

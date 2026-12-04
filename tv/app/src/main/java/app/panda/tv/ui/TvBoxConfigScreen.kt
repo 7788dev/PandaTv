@@ -15,6 +15,8 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import app.panda.tv.model.Copy
+import app.panda.tv.tvbox.LiveSourceEntry
+import app.panda.tv.tvbox.LiveSourceState
 import app.panda.tv.tvbox.QrCodeRenderer
 import app.panda.tv.tvbox.TvBoxRouteEntry
 import app.panda.tv.tvbox.TvBoxStoreState
@@ -62,6 +64,12 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         clipChildren = false
         clipToPadding = false
     }
+    private val liveBox = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
+        clipChildren = false
+        clipToPadding = false
+    }
+    private val liveInfoTv = Theme.label(ctx, "", sp = 12.5f, color = Theme.PAPER_52, maxLines = 2)
     private val qrImage = ImageView(ctx).apply {
         scaleType = ImageView.ScaleType.FIT_CENTER
         setBackgroundColor(Color.WHITE)
@@ -72,7 +80,9 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     private val activeInfoTv = Theme.label(ctx, "", sp = 13f, color = Theme.PAPER_70, maxLines = 2)
     private var dialogOverlay: View? = null
     private var unsubscribeStore: (() -> Unit)? = null
+    private var unsubscribeLive: (() -> Unit)? = null
     private lateinit var addBtn: LinearLayout
+    private lateinit var addLiveBtn: LinearLayout
 
     override val view: View get() = root
 
@@ -82,18 +92,24 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         unsubscribeStore = nav.app.tvBox.routeStore.subscribe { state ->
             root.post { renderRoutes(state) }
         }
+        unsubscribeLive = nav.app.tvBox.liveStore.subscribe { state ->
+            root.post { renderLiveSources(state) }
+        }
     }
 
     override fun saveRoute(): Bundle = Bundle().apply { putString("page", "tvbox") }
 
     override fun onShown() {
         renderRoutes(nav.app.tvBox.routeStore.get())
+        renderLiveSources(nav.app.tvBox.liveStore.get())
         startLanPushServer()
     }
 
     override fun onDestroy() {
         unsubscribeStore?.invoke()
         unsubscribeStore = null
+        unsubscribeLive?.invoke()
+        unsubscribeLive = null
         scope.cancel()
     }
 
@@ -149,10 +165,17 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             }
             setOnClickListener { openAddRouteModal() }
         }
+        addLiveBtn = Theme.pillButton(ctx, "添加直播源", icon = TvIcon.EPISODES, padH = 16, padV = 9, sp = 13.5f).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                rightMargin = Theme.dp(ctx, 10)
+            }
+            setOnClickListener { openAddLiveModal() }
+        }
         val cloudBtn = Theme.pillButton(ctx, "网盘登录管理", icon = TvIcon.SETTINGS, padH = 16, padV = 9, sp = 13.5f).apply {
             setOnClickListener { nav.openCloudDrives() }
         }
         actionsRow.addView(addBtn)
+        actionsRow.addView(addLiveBtn)
         actionsRow.addView(cloudBtn)
         leftCol.addView(actionsRow)
 
@@ -164,6 +187,21 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             }
         )
         leftCol.addView(routesBox)
+
+        leftCol.addView(
+            Theme.label(ctx, "直播源", sp = 13.5f, color = Theme.BAMBOO_400, bold = true).apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = Theme.dp(ctx, 18)
+                    bottomMargin = Theme.dp(ctx, 8)
+                }
+            }
+        )
+        leftCol.addView(liveInfoTv.apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = Theme.dp(ctx, 10)
+            }
+        })
+        leftCol.addView(liveBox)
         leftScroll.addView(leftCol, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         // Right column: Same-WiFi QR push card
@@ -200,10 +238,10 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         qrCard.addView(
             Theme.label(
                 ctx,
-                "手机与电视连接同一 WiFi，微信或浏览器扫码即可推送 TVBox 仓库地址（如 wex.json / facat.json / 多仓）与网盘凭证。",
+                "手机与电视连接同一 WiFi，扫码推送 TVBox 线路、直播源与网盘凭证。",
                 sp = 12f,
                 color = Theme.PAPER_70,
-                maxLines = 5,
+                maxLines = 4,
             ).apply { gravity = Gravity.CENTER },
         )
 
@@ -222,15 +260,86 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         }
     }
 
+    private fun renderLiveSources(state: LiveSourceState) {
+        liveBox.removeAllViews()
+        liveInfoTv.text = if (state.sources.isEmpty()) {
+            "支持 M3U / TXT / TVBox"
+        } else ""
+        liveInfoTv.visibility = if (state.sources.isEmpty()) View.VISIBLE else View.GONE
+        if (state.sources.isEmpty()) return
+        for (source in state.sources) {
+            liveBox.addView(buildLiveRow(source, source.id == state.activeSourceId))
+        }
+    }
+
+    private fun buildLiveRow(source: LiveSourceEntry, isActive: Boolean): View {
+        val card = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(Theme.dp(ctx, 16), Theme.dp(ctx, 13), Theme.dp(ctx, 16), Theme.dp(ctx, 13))
+            background = Theme.box(
+                if (isActive) Theme.BAMBOO_SOFT else Theme.INK_900,
+                if (isActive) Theme.BAMBOO_LINE else Theme.LINE,
+                radiusDp = 14,
+                ctx = ctx,
+            )
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = Theme.dp(ctx, 10)
+            }
+        }
+        val infoCol = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = Theme.dp(ctx, 12)
+            }
+        }
+        infoCol.addView(Theme.label(ctx, if (isActive) "${source.name}  [当前使用]" else source.name, sp = 15f, color = if (isActive) Theme.BAMBOO_300 else Theme.PAPER_100, bold = true, maxLines = 1))
+        infoCol.addView(Theme.label(ctx, "${source.url.ifBlank { "本地导入" }} · ${source.channelCount} 个频道 / ${source.groupCount} 个分组", sp = 12f, color = Theme.PAPER_70, maxLines = 2))
+        card.addView(infoCol)
+
+        val buttons = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+        }
+        if (!isActive) {
+            buttons.addView(Theme.pillButton(ctx, "启用", primary = true, padH = 12, padV = 6, sp = 12.5f).apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    rightMargin = Theme.dp(ctx, 8)
+                }
+                setOnClickListener {
+                    nav.app.tvBox.liveStore.setActive(source.id)
+                    nav.toast("已切换直播源")
+                }
+            })
+        }
+        buttons.addView(Theme.pillButton(ctx, "观看", padH = 12, padV = 6, sp = 12.5f).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                rightMargin = Theme.dp(ctx, 8)
+            }
+            setOnClickListener { nav.openLive() }
+        })
+        buttons.addView(Theme.pillButton(ctx, "删除", danger = true, padH = 12, padV = 6, sp = 12.5f).apply {
+            setOnClickListener {
+                nav.confirm("删除直播源「${source.name}」？", "删除", destructive = true) {
+                    nav.app.tvBox.deleteLiveSource(source.id)
+                    nav.toast(Copy.Live.DELETED)
+                }
+            }
+        })
+        card.addView(buttons)
+        return card
+    }
+
     private fun renderRoutes(state: TvBoxStoreState) {
         routesBox.removeAllViews()
         val active = state.activeRoute()
         val builtInCount = nav.app.sourceRules.sources.count { it.enabled }
         activeInfoTv.text = if (active == null) {
-            "当前使用：内置默认线路（$builtInCount 条片源）· 首页、分类、搜索点片直接播放；配置自定义线路后将自动替换内置线路。"
+            "当前使用：内置线路（$builtInCount 条片源）"
         } else {
-            val subInfo = if (active.isMultiRepo) "多仓 · ${active.subRoutes.size} 条子线路" else "共 ${active.siteCount} 个站点"
-            "当前使用：${active.name}（$subInfo）· 已替换内置线路，返回首页或分类点片即走此自定义线路播放。"
+            val subInfo = if (active.isMultiRepo) "多仓 · ${active.subRoutes.size} 条子线路" else "${active.siteCount} 个站点"
+            "当前使用：${active.name}（$subInfo）"
         }
 
         routesBox.addView(buildBuiltInRow(isActive = active == null, builtInCount = builtInCount))
@@ -245,7 +354,7 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             hintCard.addView(
                 Theme.label(
                     ctx,
-                    "不配置也可直接使用上方内置线路；如需替换为自己的 TVBox 仓库，点击「手动添加线路」或扫描右侧二维码推送。",
+                    "不配置也可直接使用内置线路；如需替换，点击「手动添加线路」或扫码推送。",
                     sp = 12.5f,
                     color = Theme.PAPER_70,
                     maxLines = 3,
@@ -288,7 +397,7 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         }
         val titleText = if (isActive) "内置默认线路  [当前使用]" else "内置默认线路"
         infoCol.addView(Theme.label(ctx, titleText, sp = 15f, color = if (isActive) Theme.BAMBOO_300 else Theme.PAPER_100, bold = true, maxLines = 1))
-        infoCol.addView(Theme.label(ctx, "开箱即用 · $builtInCount 条内置高速线路（未启用自定义线路时默认使用）", sp = 12f, color = Theme.PAPER_70, maxLines = 2))
+        infoCol.addView(Theme.label(ctx, "内置 · $builtInCount 条片源", sp = 12f, color = Theme.PAPER_70, maxLines = 2))
         card.addView(infoCol)
 
         if (!isActive) {
@@ -494,12 +603,118 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                 nav.toast("正在解析 TVBox 线路…")
                 scope.launch {
                     try {
-                        val saved = nav.app.tvBox.importRoute(name, url)
-                        nav.toast("已导入「${saved.name}」（${if (saved.isMultiRepo) "${saved.subRoutes.size} 条子线路" else "${saved.siteCount} 个站点"}）")
+                        val result = nav.app.tvBox.importRoute(name, url)
+                        when {
+                            result.hasRoute && result.hasLive -> nav.toast("已导入「${result.route?.name}」：${result.channelCount} 个直播频道")
+                            result.hasLive -> nav.toast("已导入「${result.liveSource?.name}」：${result.channelCount} 个频道")
+                            else -> {
+                                val route = result.route
+                                nav.toast("已导入「${route?.name}」（${if (route?.isMultiRepo == true) "${route.subRoutes.size} 条子线路" else "${route?.siteCount ?: 0} 个站点"}）")
+                            }
+                        }
                     } catch (c: CancellationException) {
                         throw c
                     } catch (e: Exception) {
                         nav.toast("导入失败：${e.message ?: "请检查网络或格式"}")
+                    }
+                }
+            }
+        }
+        btnRow.addView(cancelBtn)
+        btnRow.addView(saveBtn)
+        card.addView(btnRow)
+        scrim.addView(card)
+        dialogOverlay = scrim
+        mainRow.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        root.addView(scrim, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        urlInput.post { urlInput.requestFocus() }
+    }
+
+    private fun openAddLiveModal() {
+        closeDialog()
+        val scrim = FrameLayout(ctx).apply {
+            setBackgroundColor(Theme.SCRIM)
+            isClickable = true
+        }
+        val card = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(Theme.dp(ctx, 26), Theme.dp(ctx, 22), Theme.dp(ctx, 26), Theme.dp(ctx, 22))
+            background = Theme.box(Theme.GLASS_STRONG, Theme.LINE_2, radiusDp = 16, ctx = ctx)
+            layoutParams = FrameLayout.LayoutParams(minOf(Theme.dp(ctx, 640), m.innerW), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+        }
+        card.addView(Theme.label(ctx, "添加直播源", sp = 18f, color = Theme.PAPER_100, bold = true).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = Theme.dp(ctx, 6)
+            }
+        })
+        card.addView(Theme.label(ctx, "支持 M3U / TXT / TVBox，导入后自动出现「直播」分类。", sp = 12f, color = Theme.PAPER_70, maxLines = 2).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = Theme.dp(ctx, 12)
+            }
+        })
+
+        fun inputField(hintText: String, multiline: Boolean = false): EditText = EditText(ctx).apply {
+            hint = hintText
+            setTextColor(Theme.PAPER_100)
+            setHintTextColor(Theme.PAPER_52)
+            textSize = 14f
+            if (multiline) {
+                isSingleLine = false
+                minLines = 3
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            } else {
+                isSingleLine = true
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            }
+            imeOptions = EditorInfo.IME_ACTION_DONE
+            setPadding(Theme.dp(ctx, 14), Theme.dp(ctx, 10), Theme.dp(ctx, 14), Theme.dp(ctx, 10))
+            background = Theme.focusBox(ctx, Theme.INK_900, Theme.INK_850, Theme.LINE_2, Theme.BAMBOO_400, radiusDp = 10)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = Theme.dp(ctx, 12)
+            }
+        }
+
+        val nameInput = inputField("直播源名称（可选，如：央视频道 / 我的 IPTV）")
+        val urlInput = inputField("直播源 URL（https://...m3u / .txt / tvbox.json）")
+        val textInput = inputField("或粘贴 M3U / TXT / TVBox JSON 内容（可选）", multiline = true)
+        card.addView(nameInput)
+        card.addView(urlInput)
+        card.addView(textInput)
+
+        val btnRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            clipChildren = false
+        }
+        val cancelBtn = Theme.pillButton(ctx, Copy.Action.CANCEL, padH = 16, padV = 8, sp = 13.5f).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                rightMargin = Theme.dp(ctx, 10)
+            }
+            setOnClickListener { closeDialog() }
+        }
+        val saveBtn = Theme.pillButton(ctx, "导入直播源", primary = true, padH = 18, padV = 8, sp = 13.5f).apply {
+            setOnClickListener {
+                val url = urlInput.text.toString().trim()
+                val name = nameInput.text.toString().trim()
+                val raw = textInput.text.toString().trim().takeIf { it.isNotEmpty() }
+                if (url.isEmpty() && raw == null) {
+                    nav.toast("请输入直播源地址或粘贴内容")
+                    return@setOnClickListener
+                }
+                if (url.isNotEmpty() && !url.startsWith("http://", true) && !url.startsWith("https://", true)) {
+                    nav.toast("请输入有效的 http:// 或 https:// 直播源地址")
+                    return@setOnClickListener
+                }
+                closeDialog()
+                nav.toast(Copy.Live.IMPORTING)
+                scope.launch {
+                    try {
+                        val saved = nav.app.tvBox.importLive(name, url, raw)
+                        nav.toast(Copy.fmt(Copy.Live.IMPORTED, "name" to saved.name, "channels" to saved.channelCount))
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (e: Exception) {
+                        nav.toast(Copy.fmt(Copy.Live.IMPORT_FAILED, "message" to (e.message ?: "请检查网络或格式")))
                     }
                 }
             }

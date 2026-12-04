@@ -24,6 +24,7 @@ object Copy {
         const val VARIETY = "综艺"
         const val ANIME = "动漫"
         const val DOC = "纪录片"
+        const val LIVE = "直播"
         const val ME = "我的"
         const val SETTINGS = "设置"
 
@@ -142,6 +143,38 @@ object Copy {
         const val SEEK_TO = "跳至 {time}"
         const val SECONDS = "{n}秒"
         const val TIMES = "{n}×"
+    }
+
+    object Live {
+        const val TITLE = "电视直播"
+        const val SOURCES = "直播源"
+        const val CHANNELS = "频道"
+        const val GROUPS = "频道分组"
+        const val ALL_GROUPS = "全部频道"
+        const val EMPTY = "暂无直播频道"
+        const val EMPTY_SOURCE = "暂未导入直播源"
+        const val LOADING = "正在加载直播"
+        const val REFRESH = "刷新"
+        const val MANAGE = "管理"
+        const val ADD = "添加直播源"
+        const val SWITCH_GROUP = "切换分组"
+        const val CHANNEL_LIST = "频道"
+        const val LINE = "线路"
+        const val LINES = "条线路"
+        const val CHANNEL_COUNT = "{n} 个频道"
+        const val GROUP_COUNT = "{n} 个分组"
+        const val PLAYER_HINT = "上下 换台 · 左右 换线路 · 确认 / 菜单 选频道 · 返回 退出播放"
+        const val BROWSE_HINT = "上下 选分类 · 向右 选频道 · 确认 播放"
+        const val SOURCE_HINT = "上下 选择直播源 · 确认 切换 · 返回 关闭"
+        const val DRAWER_HINT = "左右 切换分类 / 频道 · 确认 播放 · 返回 关闭"
+        const val ERROR_HINT = "确认 重试 · 上下 换台 · 菜单 选频道 · 返回 退出播放"
+        const val SOURCE_UNAVAILABLE = "直播源加载失败"
+        const val NO_CHANNEL = "该分组暂无频道"
+        const val IMPORTING = "正在解析直播源…"
+        const val IMPORTED = "已导入「{name}」：{channels} 个频道"
+        const val IMPORT_FAILED = "导入失败：{message}"
+        const val REFRESHED = "已刷新"
+        const val DELETED = "已删除直播源"
     }
 
     object Toast {

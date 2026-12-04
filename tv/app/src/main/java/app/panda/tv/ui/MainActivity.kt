@@ -41,6 +41,9 @@ class MainActivity : Activity(), Navigator {
     private var modalOverlay: View? = null
 
     private val navPills = LinkedHashMap<String, TextView>()
+    private lateinit var navDock: LinearLayout
+    private var livePill: TextView? = null
+    private var liveStoreListener: (() -> Unit)? = null
     private val launchers = HashMap<String, View>()
     private val stack = ArrayList<Screen>()
     private val rootCache = LinkedHashMap<String, Screen>(4, .75f, true)
@@ -103,10 +106,20 @@ class MainActivity : Activity(), Navigator {
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 when (event) {
-                    is TvBoxRemoteEvent.RoutePushed -> toast("已启用自定义线路：${event.route.name}")
+                    is TvBoxRemoteEvent.RoutePushed -> {
+                        val result = event.result
+                        when {
+                            result.hasRoute && result.hasLive -> toast("已导入「${result.route?.name}」：${result.channelCount} 个直播频道")
+                            result.hasLive -> toast("已导入「${result.liveSource?.name}」：${result.channelCount} 个频道")
+                            else -> toast("已启用自定义线路：${result.route?.name}")
+                        }
+                    }
                     is TvBoxRemoteEvent.RouteActivated -> toast("已切换自定义播放线路")
                     is TvBoxRemoteEvent.BuiltInActivated -> toast("已切回内置默认播放线路")
                     is TvBoxRemoteEvent.RouteDeleted -> toast("已删除自定义线路")
+                    is TvBoxRemoteEvent.LiveSourcePushed -> toast("已导入「${event.source.name}」：${event.source.channelCount} 个频道")
+                    is TvBoxRemoteEvent.LiveSourceActivated -> toast("已切换直播源")
+                    is TvBoxRemoteEvent.LiveSourceDeleted -> toast("已删除直播源")
                     is TvBoxRemoteEvent.CloudUpdated -> toast("${event.account.provider.displayName}凭证已同步")
                     is TvBoxRemoteEvent.CloudRemoved -> toast("已退出 ${event.provider.displayName}")
                     is TvBoxRemoteEvent.SearchPushed -> {
@@ -118,6 +131,10 @@ class MainActivity : Activity(), Navigator {
         }
         if (app.userStore.recovery().needed) openRecovery()
         else if (!restoreNavigation(savedInstanceState?.getBundle("navigation"))) openHome()
+        liveStoreListener = app.tvBox.liveStore.subscribe {
+            runOnUiThread { if (!isFinishing && !isDestroyed) refreshLiveTab() }
+        }
+        refreshLiveTab()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -144,6 +161,10 @@ class MainActivity : Activity(), Navigator {
                 i == 0 && type != null -> replaceRoot(key) { ChannelScreen(this, this, type, saved = route) }
                 i == 0 && key == "home" -> replaceRoot(key) { HomeScreen(this, this, route) }
                 i == 0 && key == "me" -> replaceRoot(key) { MeScreen(this, this, route.getString("tab")) }
+                i == 0 && key == "live" -> {
+                    if (app.tvBox.liveStore.get().sources.none { it.channelCount > 0 }) return false
+                    replaceRoot("live") { LiveScreen(this, this, route) }
+                }
                 i == 0 -> return false
                 key == "detail" -> pushScreen(DetailScreen(this, this, route.getString("id") ?: break, route))
                 key == "person" -> openPerson(route.getString("id") ?: break, route.getString("name"), route.getString("photo"))
@@ -153,6 +174,11 @@ class MainActivity : Activity(), Navigator {
                 key == "cloud" -> openCloudDrives()
                 key == "player" -> {
                     openPlayer(route.getString("id") ?: break, route.getInt("episode", 1), route.getString("episodeKey"), route)
+                    break
+                }
+                key == "liveplayer" -> {
+                    if (app.tvBox.liveStore.get().sources.none { it.channelCount > 0 }) break
+                    pushScreen(LivePlayerScreen(this, this, route.getString("channelId"), route))
                     break
                 }
                 else -> break
@@ -182,6 +208,8 @@ class MainActivity : Activity(), Navigator {
     override fun onDestroy() {
         super.onDestroy()
         app.tvBox.onRemoteEvent = null
+        liveStoreListener?.invoke()
+        liveStoreListener = null
         cancelPlayerCheck()
         scope.cancel()
         toastHideRunnable?.let { handler.removeCallbacks(it) }
@@ -276,7 +304,7 @@ class MainActivity : Activity(), Navigator {
         bar.addView(brand)
 
         // Native TV OS floating capsule dock for primary navigation tabs
-        val navDock = LinearLayout(this).apply {
+        navDock = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             clipChildren = false
@@ -413,6 +441,46 @@ class MainActivity : Activity(), Navigator {
 
     override fun openMe() {
         replaceRoot("me") { MeScreen(this, this) }
+    }
+
+    override fun openLive() {
+        if (app.tvBox.liveStore.get().sources.none { it.channelCount > 0 }) {
+            toast("请先导入直播源")
+            return
+        }
+        replaceRoot("live") { LiveScreen(this, this) }
+    }
+
+    override fun openLivePlayer(channelId: String?) {
+        if (app.tvBox.liveStore.get().sources.none { it.channelCount > 0 }) {
+            toast("请先导入直播源")
+            return
+        }
+        pushScreen(LivePlayerScreen(this, this, channelId))
+    }
+
+    /** The live tab only exists while the user has at least one imported live source. */
+    private fun refreshLiveTab() {
+        val hasLive = app.tvBox.liveStore.get().sources.any { it.channelCount > 0 }
+        val existing = livePill
+        if (hasLive && existing == null) {
+            val pill = Theme.navPill(this, Copy.Nav.LIVE).apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    rightMargin = Theme.dp(this@MainActivity, 2)
+                }
+                setOnClickListener { openLive() }
+            }
+            val meIndex = navDock.indexOfChild(navPills["me"])
+            navDock.addView(pill, if (meIndex >= 0) meIndex else navDock.childCount)
+            navPills["live"] = pill
+            livePill = pill
+            stack.lastOrNull()?.let { syncChrome(it) }
+        } else if (!hasLive && existing != null) {
+            navDock.removeView(existing)
+            navPills.remove("live")
+            livePill = null
+            if (stack.lastOrNull() is LiveScreen || stack.lastOrNull() is LivePlayerScreen) openHome()
+        }
     }
 
     override fun openSearch(initialQuery: String?) {

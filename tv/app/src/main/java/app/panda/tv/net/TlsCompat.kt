@@ -37,7 +37,7 @@ object TlsCompat {
         }
         Thread({
             try {
-                install(appCtx)
+                runCatching { install(appCtx) }
             } finally {
                 latch.countDown()
             }

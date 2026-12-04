@@ -55,17 +55,30 @@ data class TvBoxConfig(
     val sites: List<TvBoxSite> = emptyList(),
     val parses: List<TvBoxParse> = emptyList(),
     val hostHeaders: List<TvBoxHostHeader> = emptyList(),
+    val lives: List<TvBoxLiveSpec> = emptyList(),
 )
 
 sealed class ParsedTvBoxPayload {
     data class MultiRepo(val subRoutes: List<TvBoxSubRoute>) : ParsedTvBoxPayload()
     data class SingleConfig(val config: TvBoxConfig) : ParsedTvBoxPayload()
+    data class LiveOnly(val lives: List<TvBoxLiveSpec>) : ParsedTvBoxPayload()
 }
 
 data class TvBoxCategory(
     val id: String,
     val name: String,
 )
+
+/** Outcome of one smart import: a VOD route, a live source, or both from a full TVBox config. */
+data class TvBoxImportResult(
+    val route: TvBoxRouteEntry? = null,
+    val liveSource: LiveSourceEntry? = null,
+    val channelCount: Int = 0,
+    val groupCount: Int = 0,
+) {
+    val hasRoute: Boolean get() = route != null
+    val hasLive: Boolean get() = liveSource != null
+}
 
 data class TvBoxVod(
     val id: String,

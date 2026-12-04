@@ -58,6 +58,8 @@ class TvBoxSpiderRuntime(
 
     fun fetchRawRouteBytes(url: String): ByteArray = httpGetBytes(url)
 
+    fun fetchText(url: String, headers: Map<String, String> = emptyMap()): String = httpGetText(url, headers)
+
     fun fetchAndParseRoute(url: String, rawJson: String? = null): ParsedTvBoxPayload {
         if (!rawJson.isNullOrBlank()) {
             return TvBoxConfigParser.parseJsonText(rawJson, url)
