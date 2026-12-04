@@ -44,7 +44,14 @@ class LocalProxyServer(
     private val running = AtomicBoolean(false)
     private var serverSocket: ServerSocket? = null
     private var acceptThread: Thread? = null
-    private val workers: ExecutorService = Executors.newCachedThreadPool()
+    private val workers: ExecutorService = Executors.newCachedThreadPool { runnable ->
+        Thread(runnable, "panda-local-proxy-worker").apply {
+            isDaemon = true
+            // Media seeks and source switches abort in-flight loopback requests. A failed socket
+            // write must never reach Android's default uncaught handler, which kills the process.
+            setUncaughtExceptionHandler { _, _ -> }
+        }
+    }
 
     private val playlistLock = Any()
     private val playlists = object : LinkedHashMap<String, String>(32, 0.75f, true) {
@@ -77,8 +84,23 @@ class LocalProxyServer(
             while (running.get()) {
                 try {
                     val client = socket.accept()
-                    workers.execute { handleClient(client) }
+                    workers.execute {
+                        try {
+                            handleClient(client)
+                        } catch (_: Throwable) {
+                            // Client aborts (seek/source switch), timeouts and malformed requests are
+                            // routine for a media proxy and must stay silent.
+                        } finally {
+                            try {
+                                client.close()
+                            } catch (_: Exception) {
+                                // The peer already closed the socket.
+                            }
+                        }
+                    }
                 } catch (_: IOException) {
+                    if (!running.get()) break
+                } catch (_: Throwable) {
                     if (!running.get()) break
                 }
             }
@@ -633,16 +655,20 @@ class LocalProxyServer(
     )
 
     private fun writeResponse(output: OutputStream, status: Int, headers: Map<String, String>, body: ByteArray) {
-        val sb = StringBuilder()
-        sb.append("HTTP/1.1 ").append(status).append(' ').append(reasonPhrase(status)).append("\r\n")
-        for ((k, v) in headers) {
-            sb.append(k).append(": ").append(v.replace("\r", "").replace("\n", "")).append("\r\n")
+        try {
+            val sb = StringBuilder()
+            sb.append("HTTP/1.1 ").append(status).append(' ').append(reasonPhrase(status)).append("\r\n")
+            for ((k, v) in headers) {
+                sb.append(k).append(": ").append(v.replace("\r", "").replace("\n", "")).append("\r\n")
+            }
+            sb.append("Content-Length: ").append(body.size).append("\r\n")
+            sb.append("Connection: close\r\n\r\n")
+            output.write(sb.toString().toByteArray(StandardCharsets.UTF_8))
+            if (body.isNotEmpty()) output.write(body)
+            output.flush()
+        } catch (_: Exception) {
+            // The requesting page navigated, sought, or switched sources and closed its socket.
         }
-        sb.append("Content-Length: ").append(body.size).append("\r\n")
-        sb.append("Connection: close\r\n\r\n")
-        output.write(sb.toString().toByteArray(StandardCharsets.UTF_8))
-        if (body.isNotEmpty()) output.write(body)
-        output.flush()
     }
 
     private fun writeStreamingResponse(
@@ -652,21 +678,25 @@ class LocalProxyServer(
         contentLength: Long,
         stream: java.io.InputStream,
     ) {
-        val sb = StringBuilder()
-        sb.append("HTTP/1.1 ").append(status).append(' ').append(reasonPhrase(status)).append("\r\n")
-        for ((k, v) in headers) {
-            sb.append(k).append(": ").append(v.replace("\r", "").replace("\n", "")).append("\r\n")
+        try {
+            val sb = StringBuilder()
+            sb.append("HTTP/1.1 ").append(status).append(' ').append(reasonPhrase(status)).append("\r\n")
+            for ((k, v) in headers) {
+                sb.append(k).append(": ").append(v.replace("\r", "").replace("\n", "")).append("\r\n")
+            }
+            sb.append("Content-Length: ").append(contentLength).append("\r\n")
+            sb.append("Connection: close\r\n\r\n")
+            output.write(sb.toString().toByteArray(StandardCharsets.UTF_8))
+            val buffer = ByteArray(16_384)
+            while (true) {
+                val n = stream.read(buffer)
+                if (n <= 0) break
+                output.write(buffer, 0, n)
+            }
+            output.flush()
+        } catch (_: Exception) {
+            // Aborted by the player after a seek or source switch; drop the rest of this transfer.
         }
-        sb.append("Content-Length: ").append(contentLength).append("\r\n")
-        sb.append("Connection: close\r\n\r\n")
-        output.write(sb.toString().toByteArray(StandardCharsets.UTF_8))
-        val buffer = ByteArray(16_384)
-        while (true) {
-            val n = stream.read(buffer)
-            if (n <= 0) break
-            output.write(buffer, 0, n)
-        }
-        output.flush()
     }
 
     companion object {

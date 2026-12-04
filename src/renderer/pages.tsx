@@ -9,7 +9,7 @@ import type { Detail } from '../shared/api'
 import { extra } from '../copy.extra'
 import { Cast, ContinueCard, dataAttr, EmptyState, EpisodeCells, EpisodeRangeBar, ErrorState, FavoriteButton, Icon, IconButton, MediaCard, MediaImage, MetaRow, pagedEpisodeRanges, PosterBox, SelectMenu, Shelf, SkeletonCard, SkeletonGrid, Spinner, Tabs } from './components'
 import { errorText, useCatalogueRevision, useConfirm, useNotify, useRemote, useUser } from './state'
-import { back, go, useRoute } from './router'
+import { back, go, registerBackHandler, useRoute } from './router'
 import { playbackPreferences } from './playback-preferences'
 import { pageMemory, pageMemoryKey } from './page-memory'
 import { usePagedLibrary } from './library'
@@ -122,6 +122,7 @@ export function HomePage() {
   const result = useRemote(() => window.panda.data.home(), [])
   const formFactor = useDeviceLayout(window.panda?.app.platform ?? 'win32')
   const isPhone = formFactor === 'phone'
+  const mobile = formFactor !== 'desktop'
   // `home()` answers with what it has: the feed of the last read, or the top of a first read.
   // The feed read behind it, and the shelves that follow, arrive here.
   const [newer, setNewer] = useState<HomeFeed>()
@@ -131,21 +132,21 @@ export function HomePage() {
   const feed = newer ?? result.data
   const hero = feed?.hero ?? []
   if (result.error) return <main className="page"><ErrorState error={result.error} retry={result.reload} /></main>
-  if (!result.data) return <main className={`page${isPhone ? '' : ' page--bleed'}`} aria-busy="true"><div className={isPhone ? 'm-hero skel' : 'hero skel'} /><section className="section"><SkeletonGrid count={isPhone ? 6 : 7} /></section></main>
+  if (!result.data) return <main className={`page${mobile ? '' : ' page--bleed'}`} aria-busy="true"><div className={mobile ? 'm-hero skel' : 'hero skel'} /><section className="section"><SkeletonGrid count={isPhone ? 6 : 7} /></section></main>
   const data = newer ?? result.data
   const hasShelf = data.shelves.some(shelf => shelf.kind !== 'continue' || continuing(state.history).length > 0)
   if (!data.hero.length && !hasShelf) return <main className="page"><EmptyState text={t.channel.empty} /></main>
-  return <main className={`page${!isPhone && data.hero.length ? ' page--bleed' : ''}`}>
-    <Hero items={hero} phone={isPhone} />
+  return <main className={`page${!mobile && data.hero.length ? ' page--bleed' : ''}`}>
+    <Hero items={hero} phone={mobile} />
     {data.shelves.map(shelf => {
       if (shelf.kind === 'continue') return <ContinueShelf key={shelf.id} history={continuing(state.history)} />
       if (shelf.kind === 'rank') {
         if (isPhone) return <PhoneRankBoards key={shelf.id} boards={shelf.boards} />
         return <section className="section rank" key={shelf.id}>{shelf.boards.map(board => <div className="rank__col" key={board.title}><h2 className="rank__title">{board.title}</h2><ol className="rank__list">{board.items.map((item, i) => <li key={item.id}><a className="rank__item" href={`#/detail/${item.id}`}><span className="rank__num">{i + 1}</span><PosterBox item={item} className="rank__thumb" fallback={false} /><span className="rank__text"><span className="rank__name" title={item.title}>{item.title}</span>{rankSub(item) && <span className="rank__sub" title={rankSub(item) ?? undefined}>{rankSub(item)}</span>}</span>{Boolean(item.score) && <span className="rank__score">{item.score!.toFixed(1)}</span>}</a></li>)}</ol></div>)}</section>
       }
-      if (isPhone && shelf.items.length > 0) {
+      if (mobile && shelf.items.length > 0) {
         const wide = shelf.kind === 'wide'
-        const items = shelf.items.slice(0, wide ? 4 : 6)
+        const items = shelf.items.slice(0, isPhone ? (wide ? 4 : 6) : (wide ? 6 : 12))
         return <section className="section" key={shelf.id}>
           <header className="section__head"><h2 className="section__title">{shelf.title}</h2>{shelf.more && <a className="text-btn" href={`#${shelf.more}`}>{t.action.more}<Icon name="chevron-right" /></a>}</header>
           <div className={`grid grid--${wide ? 'wide' : 'poster'}`}>{items.map(item => <MediaCard item={item} wide={wide} key={item.id} />)}</div>
@@ -302,7 +303,7 @@ function EpisodeSection({ item, current, onSelect, showCount = false, phone = fa
   </section>
 }
 
-export function PhoneWatchPage({ id, initialEpisode, initialKey, startFullscreen }: { id: string; initialEpisode: number; initialKey?: string; startFullscreen: boolean }) {
+export function MobileWatchPage({ id, initialEpisode, initialKey, startFullscreen }: { id: string; initialEpisode: number; initialKey?: string; startFullscreen: boolean }) {
   const [fullscreen, setFullscreen] = useState(startFullscreen)
   const [selected, setSelected] = useState<{ episode: number; key?: string }>(() => ({ episode: initialEpisode, key: initialKey }))
   const [currentEpisode, setCurrentEpisode] = useState<number>(initialEpisode || 1)
@@ -331,6 +332,14 @@ export function PhoneWatchPage({ id, initialEpisode, initialKey, startFullscreen
   }, [])
 
   useEffect(() => {
+    if (!fullscreen) return
+    return registerBackHandler(() => {
+      void window.panda.window.fullscreen(false).catch(() => {})
+      return true
+    })
+  }, [fullscreen])
+
+  useEffect(() => {
     if (initialEpisode > 0) {
       setSelected({ episode: initialEpisode, key: initialKey })
       setCurrentEpisode(initialEpisode)
@@ -345,9 +354,9 @@ export function PhoneWatchPage({ id, initialEpisode, initialKey, startFullscreen
   const item: Detail | undefined = result.data ? { ...(enriched.data ?? result.data), ...availability.data } : undefined
   const activeEpisode = currentEpisode || (history?.episode ?? 1)
 
-  return <main className="phone-watch" data-fullscreen={dataAttr(fullscreen)}>
-    <div className="phone-watch__stage">
-      <div className="phone-watch__player">
+  return <main className="mobile-watch" data-fullscreen={dataAttr(fullscreen)}>
+    <div className="mobile-watch__stage">
+      <div className="mobile-watch__player">
         <Suspense fallback={<div className="player" data-embedded="" aria-busy="true" data-waiting="">
           <header className="player__top"><IconButton name="arrow-left" className="icon-btn--lg" label={t.action.back} onClick={() => { void window.panda.window.fullscreen(false); back('/') }} /></header>
           <div className="player__center"><span className="spinner" role="status" aria-label={extra.loading} /></div>
@@ -363,7 +372,7 @@ export function PhoneWatchPage({ id, initialEpisode, initialKey, startFullscreen
         </Suspense>
       </div>
     </div>
-    <div className="phone-watch__body" inert={fullscreen}>
+    <div className="mobile-watch__body" inert={fullscreen}>
       {result.error ? <ErrorState error={result.error} retry={result.reload} /> : !item ? <div className="watch-head watch-head--loading" aria-busy="true">
         <span className="skel skel--text" />
         <span className="skel skel--text skel--short" />

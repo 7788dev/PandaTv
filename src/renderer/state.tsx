@@ -7,6 +7,7 @@ import { t } from '../contract/copy'
 import { extra } from '../copy.extra'
 import type { StateAction } from '../shared/api'
 import { playbackPreferences } from './playback-preferences'
+import { registerBackHandler } from './router'
 
 const emptyUser: UserState = { favorites: [], history: [], searches: [], settings: { ...DEFAULT_SETTINGS } }
 const UserContext = createContext<{
@@ -141,11 +142,18 @@ export function UiProvider({ children }: { children: ReactNode }) {
     setConfirmation(options)
     setOpen(true)
   }), [])
-  const finish = (result: boolean) => {
+  const finish = useCallback((result: boolean) => {
     resolveRef.current?.(result)
     resolveRef.current = null
     dialogActions.current?.close()
-  }
+  }, [])
+  useEffect(() => {
+    if (!open) return
+    return registerBackHandler(() => {
+      finish(false)
+      return true
+    })
+  }, [open, finish])
   useEffect(() => {
     if (open || !controlsHost) return
     let active = true

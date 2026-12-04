@@ -16,7 +16,7 @@ export function resolveFormFactor(platform: AppPlatform, width: number, height: 
   if (platform === 'ipados') return width < 600 ? 'phone' : 'tablet'
   const shortSide = Math.min(width, height)
   // Phones stay in phone layout even in landscape (e.g. 844x390 iPhone, 915x412 Android).
-  if (width <= 680 || shortSide <= 500) return 'phone'
+  if (shortSide < 600) return 'phone'
   return 'tablet'
 }
 

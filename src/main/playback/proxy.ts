@@ -74,6 +74,10 @@ export class MediaProxy {
   async start(): Promise<void> {
     if (this.server) return
     this.server = createServer((request, response) => {
+      // A seek or source switch disconnects the player mid-transfer; the socket error is
+      // routine and must never surface as an unhandled stream error in the main process.
+      request.on('error', () => {})
+      response.on('error', () => {})
       response.setHeader('Access-Control-Allow-Origin', '*')
       response.setHeader('Access-Control-Allow-Headers', 'Range')
       response.setHeader('Access-Control-Expose-Headers', 'Content-Length,Content-Range,Accept-Ranges')

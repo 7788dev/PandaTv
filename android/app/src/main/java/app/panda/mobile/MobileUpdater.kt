@@ -44,14 +44,32 @@ class UpdateStreamResponse(
 
 class MobileUpdater(
     private val updatesDir: File,
-    private val appVersion: String = "1.2.2",
+    private val appVersion: String = "1.2.3",
     private val downloadPrefixes: List<String> = DEFAULT_PREFIXES,
     private val httpClient: OkHttpClient = defaultHttpClient(),
     private val streamOpener: ((String) -> UpdateStreamResponse)? = null,
 ) {
     private val lock = Any()
     private val executor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "panda-mobile-updater").apply { isDaemon = true }
+        Thread({
+            try {
+                runnable.run()
+            } catch (_: Throwable) {
+                // A failed update download must never kill the player through Android's
+                // default uncaught-exception handler.
+                synchronized(lock) {
+                    if (state.status == STATUS_DOWNLOADING) {
+                        state = UpdateStateSnapshot(
+                            status = STATUS_ERROR,
+                            name = currentAsset?.name,
+                            transferred = 0L,
+                            total = 0L,
+                            error = "安装包下载或校验失败",
+                        )
+                    }
+                }
+            }
+        }, "panda-mobile-updater").apply { isDaemon = true }
     }
 
     private var generation = 0L

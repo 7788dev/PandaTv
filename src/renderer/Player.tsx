@@ -18,7 +18,7 @@ import { dataAttr, EpisodeCells, EpisodeRangeBar, Icon, IconButton, pagedEpisode
 import { DanmuOverlay } from './DanmuOverlay'
 import { countBlockedDanmu } from './danmu-engine'
 import { errorText, useCatalogueRevision, useNotify, useRemote, useUser } from './state'
-import { back, episodePath, go } from './router'
+import { back, episodePath, go, registerBackHandler } from './router'
 import { bufferedRanges, playbackBuffer, playbackHistory, playbackProgress, qualityLevelIndex, resolutionQuality } from './player-model'
 import { createFrameRateState, sampleFrameRate } from './playback-adaptation'
 import { playbackPreferences as sessionPreferences } from './playback-preferences'
@@ -551,22 +551,11 @@ function PlayerMedia({
       else return
       event.preventDefault()
     }
-    const handleBack = (): 'handled' | 'default' => {
-      if (latest.current.panelOpen) { setPanelOpen(false); return 'handled' }
-      if (latest.current.danmuOpen) { setDanmuOpen(false); return 'handled' }
-      if (embedded && latest.current.fullscreen) {
-        void window.panda.window.fullscreen(false).catch(error => notify(errorText(error)))
-        return 'handled'
-      }
-      return 'default'
-    }
-    if (mobile) window.__pandaHandleBack = handleBack
     document.addEventListener('keydown', keyboard)
     playerRoot?.addEventListener('pointermove', move)
     controls.current.wake()
     return () => {
       mounted.current = false
-      if (window.__pandaHandleBack === handleBack) delete window.__pandaHandleBack
       removeFlush(); removeWindow()
       document.removeEventListener('keydown', keyboard)
       playerRoot?.removeEventListener('pointermove', move)
@@ -575,6 +564,30 @@ function PlayerMedia({
       if (!embedded && !location.hash.startsWith('#/play/')) void window.panda.window.fullscreen(false)
     }
   }, [])
+
+  useEffect(() => {
+    if (!fullscreen) return
+    return registerBackHandler(() => {
+      void window.panda.window.fullscreen(false).catch(error => notify(errorText(error)))
+      return true
+    })
+  }, [fullscreen, notify])
+
+  useEffect(() => {
+    if (!danmuOpen) return
+    return registerBackHandler(() => {
+      setDanmuOpen(false)
+      return true
+    })
+  }, [danmuOpen])
+
+  useEffect(() => {
+    if (!panelOpen) return
+    return registerBackHandler(() => {
+      setPanelOpen(false)
+      return true
+    })
+  }, [panelOpen])
 
   useEffect(() => {
     wake()

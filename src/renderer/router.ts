@@ -8,6 +8,8 @@ if (!history.state || typeof history.state.pandaIndex !== 'number') {
 
 const listeners = new Set<() => void>()
 const leaving = new Set<() => void>()
+type BackHandler = () => boolean
+const backHandlers: BackHandler[] = []
 let observedHash = location.hash
 function changed() {
   if (location.hash !== observedHash) { leaving.forEach(listener => listener()); observedHash = location.hash }
@@ -18,6 +20,30 @@ function changed() {
   listeners.forEach(listener => listener())
 }
 export function onRouteLeave(listener: () => void) { leaving.add(listener); return () => { leaving.delete(listener) } }
+export function registerBackHandler(handler: BackHandler) {
+  backHandlers.push(handler)
+  return () => {
+    const position = backHandlers.lastIndexOf(handler)
+    if (position >= 0) backHandlers.splice(position, 1)
+  }
+}
+export function handleBack(): 'handled' | 'back' | 'exit' {
+  for (let position = backHandlers.length - 1; position >= 0; position--) {
+    try {
+      if (backHandlers[position]()) return 'handled'
+    } catch {
+      /* A broken overlay handler must not swallow the Back key. */
+    }
+  }
+  const raw = (location.hash || '#/').slice(1)
+  const queryStart = raw.indexOf('?')
+  const path = (queryStart < 0 ? raw : raw.slice(0, queryStart)) || '/'
+  if (path !== '/') {
+    back('/')
+    return 'back'
+  }
+  return 'exit'
+}
 addEventListener('hashchange', changed)
 addEventListener('popstate', changed)
 

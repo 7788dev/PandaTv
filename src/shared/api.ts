@@ -112,6 +112,6 @@ export interface PandaBridge {
 declare global {
   interface Window {
     panda: PandaBridge
-    __pandaHandleBack?: () => 'handled' | 'default'
+    __pandaHandleBack?: () => 'handled' | 'back' | 'exit' | 'default'
   }
 }

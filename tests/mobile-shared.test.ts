@@ -53,6 +53,10 @@ describe('mobile & tablet form-factor detection', () => {
     expect(resolveFormFactor('ipados', 1366, 1024)).toBe('tablet')
     expect(resolveFormFactor('android', 800, 1280)).toBe('tablet')
     expect(resolveFormFactor('android', 1280, 800)).toBe('tablet')
+    expect(resolveFormFactor('android', 617, 1097)).toBe('tablet')
+    expect(resolveFormFactor('android', 1097, 617)).toBe('tablet')
+    expect(resolveFormFactor('android', 600, 960)).toBe('tablet')
+    expect(resolveFormFactor('android', 599, 960)).toBe('phone')
   })
 })
 

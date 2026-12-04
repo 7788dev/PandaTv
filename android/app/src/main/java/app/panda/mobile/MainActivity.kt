@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.View
 import android.view.WindowManager
@@ -17,6 +18,8 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import android.widget.Toast
+import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
@@ -38,6 +41,10 @@ class MainActivity : Activity() {
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private var lastInsetsCss: String = ""
+    private var backInvokedCallback: Any? = null
+    private var backInFlight: Boolean = false
+    private var lastBackExitPromptMs: Long = 0L
+    private var exitToast: Toast? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -98,16 +105,17 @@ class MainActivity : Activity() {
                 left,
                 right,
             )
-            webView.evaluateJavascript(lastInsetsCss, null)
+            evaluateJavascript(lastInsetsCss, null)
             insets
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val callback = OnBackInvokedCallback { handleBackNavigation() }
+            backInvokedCallback = callback
             onBackInvokedDispatcher.registerOnBackInvokedCallback(
                 OnBackInvokedDispatcher.PRIORITY_DEFAULT,
-            ) {
-                handleBackNavigation()
-            }
+                callback,
+            )
         }
 
         webView.loadUrl("${server.origin}/index.html")
@@ -120,13 +128,17 @@ class MainActivity : Activity() {
         if (pending != null && updater != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && packageManager.canRequestPackageInstalls()) {
             pendingInstallApk = null
             Thread({
-                val verified = updater.verifiedReadyFile()
-                if (verified != null && verified.canonicalPath == pending.canonicalPath) {
-                    runOnUiThread {
-                        if (!isFinishing && !isDestroyed) {
-                            launchSystemInstaller(verified)
+                try {
+                    val verified = updater.verifiedReadyFile()
+                    if (verified != null && verified.canonicalPath == pending.canonicalPath) {
+                        runOnUiThread {
+                            if (!isFinishing && !isDestroyed) {
+                                launchSystemInstaller(verified)
+                            }
                         }
                     }
+                } catch (_: Exception) {
+                    // A stale update file must never terminate the app.
                 }
             }, "panda-install-resume").apply {
                 isDaemon = true
@@ -136,35 +148,80 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            (backInvokedCallback as? OnBackInvokedCallback)?.let {
+                onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it)
+            }
+            backInvokedCallback = null
+        }
+        exitToast?.cancel()
+        exitToast = null
         pendingInstallApk = null
         proxyServer?.stop()
         proxyServer = null
         mobileUpdater = null
-        webView.destroy()
+        if (::webView.isInitialized) {
+            webView.destroy()
+        }
         super.onDestroy()
     }
 
     @Deprecated("Deprecated in Java")
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-            handleBackNavigation()
-        } else {
-            super.onBackPressed()
-        }
+        handleBackNavigation()
     }
 
     private fun handleBackNavigation() {
+        if (isFinishing || isDestroyed) return
         if (customView != null) {
+            lastBackExitPromptMs = 0L
             customViewCallback?.onCustomViewHidden()
             return
         }
-        webView.evaluateJavascript(
-            "(function(){if(typeof window.__pandaHandleBack==='function'&&window.__pandaHandleBack()==='handled')return 'handled';var h=location.hash||'';if(h&&h!=='#/'&&h!=='#'){history.back();return 'back';}return 'exit';})()",
-        ) { result ->
-            if (result != "\"handled\"" && result != "\"back\"") {
-                finish()
+        if (!::webView.isInitialized) {
+            confirmBackExit()
+            return
+        }
+        if (backInFlight) return
+        backInFlight = true
+        try {
+            webView.evaluateJavascript(
+                "(function(){try{if(typeof window.__pandaHandleBack==='function'){var r=window.__pandaHandleBack();if(r==='handled'||r==='back'||r==='exit')return r;}var h=location.hash||'';if(h&&h!=='#/'&&h!=='#'){history.back();return 'back';}return 'exit';}catch(e){return 'exit';}})()",
+            ) { result ->
+                backInFlight = false
+                if (isFinishing || isDestroyed) return@evaluateJavascript
+                if (result == "\"handled\"" || result == "\"back\"") {
+                    lastBackExitPromptMs = 0L
+                    return@evaluateJavascript
+                }
+                confirmBackExit()
             }
+        } catch (_: Exception) {
+            backInFlight = false
+            confirmBackExit()
+        }
+    }
+
+    private fun confirmBackExit() {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastBackExitPromptMs <= BACK_EXIT_WINDOW_MS) {
+            exitToast?.cancel()
+            exitToast = null
+            finish()
+            return
+        }
+        lastBackExitPromptMs = now
+        exitToast?.cancel()
+        exitToast = Toast.makeText(this, "再按一次返回退出", Toast.LENGTH_SHORT).also { it.show() }
+    }
+
+    private fun evaluateJavascript(script: String, callback: ((String?) -> Unit)?) {
+        try {
+            if (!::webView.isInitialized || isFinishing || isDestroyed) return
+            webView.evaluateJavascript(script) { value -> callback?.invoke(value) }
+        } catch (_: Exception) {
+            // The WebView can be torn down between the check and the call.
         }
     }
 
@@ -213,7 +270,7 @@ class MainActivity : Activity() {
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 if (lastInsetsCss.isNotEmpty()) {
-                    view?.evaluateJavascript(lastInsetsCss, null)
+                    this@MainActivity.evaluateJavascript(lastInsetsCss, null)
                 }
             }
         }
@@ -343,8 +400,12 @@ class MainActivity : Activity() {
 
     private fun readAppVersion(): String = try {
         @Suppress("DEPRECATION")
-        packageManager.getPackageInfo(packageName, 0).versionName ?: "1.2.2"
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "1.2.3"
     } catch (_: Exception) {
-        "1.2.2"
+        "1.2.3"
+    }
+
+    companion object {
+        private const val BACK_EXIT_WINDOW_MS = 2000L
     }
 }

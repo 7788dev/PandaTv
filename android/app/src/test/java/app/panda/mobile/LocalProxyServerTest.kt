@@ -6,10 +6,17 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.IOException
+import java.io.OutputStream
 import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
 import java.net.URL
 import java.nio.charset.StandardCharsets
+import java.util.Base64
 
 class LocalProxyServerTest {
     private lateinit var tempDir: File
@@ -103,6 +110,95 @@ class LocalProxyServerTest {
         val out = LocalProxyServer.decompressBrotli(sampleBr)
         assertNotNull(out)
         assertEquals("Hello Panda!", String(out!!, StandardCharsets.UTF_8))
+    }
+
+    /** A player that seeks or switches sources closes its socket mid-response. Writing must never escape as an exception. */
+    @Test
+    fun responseWritersTolerateDisconnectedPlayer() {
+        val broken = object : OutputStream() {
+            override fun write(b: Int) {
+                throw IOException("Broken pipe")
+            }
+
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                throw IOException("Broken pipe")
+            }
+        }
+        val writeResponse = LocalProxyServer::class.java.getDeclaredMethod(
+            "writeResponse",
+            OutputStream::class.java,
+            Int::class.javaPrimitiveType,
+            Map::class.java,
+            ByteArray::class.java,
+        )
+        writeResponse.isAccessible = true
+        writeResponse.invoke(server, broken, 200, mapOf("Content-Type" to "text/plain"), "ok".toByteArray())
+
+        val writeStreaming = LocalProxyServer::class.java.getDeclaredMethod(
+            "writeStreamingResponse",
+            OutputStream::class.java,
+            Int::class.javaPrimitiveType,
+            Map::class.java,
+            Long::class.javaPrimitiveType,
+            java.io.InputStream::class.java,
+        )
+        writeStreaming.isAccessible = true
+        writeStreaming.invoke(
+            server,
+            broken,
+            200,
+            mapOf("Content-Type" to "video/mp2t"),
+            1024L,
+            ByteArrayInputStream(ByteArray(1024)),
+        )
+    }
+
+    /** Aborting an in-flight segment request must leave the proxy able to answer the next request. */
+    @Test
+    fun survivesClientAbortDuringSegmentStreaming() {
+        val upstream = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
+        val upstreamThread = Thread {
+            try {
+                upstream.accept().use { peer ->
+                    val input = peer.getInputStream()
+                    val buffer = ByteArray(4096)
+                    input.read(buffer)
+                    val head = "HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nContent-Length: 8388608\r\n\r\n"
+                    val out = peer.getOutputStream()
+                    out.write(head.toByteArray(StandardCharsets.US_ASCII))
+                    repeat(64) {
+                        out.write(ByteArray(64 * 1024))
+                        out.flush()
+                        Thread.sleep(15)
+                    }
+                }
+            } catch (_: Exception) {
+                // The proxy or test client aborted the transfer.
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+
+        val upstreamUrl = "http://127.0.0.1:${upstream.localPort}/segment.ts"
+        val encoded = Base64.getUrlEncoder().withoutPadding().encodeToString(upstreamUrl.toByteArray(StandardCharsets.UTF_8))
+        val client = Socket(InetAddress.getLoopbackAddress(), server.port)
+        client.use { socket ->
+            val request = "GET /__panda/seg/$testKey?u=$encoded HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\n\r\n"
+            socket.getOutputStream().write(request.toByteArray(StandardCharsets.US_ASCII))
+            socket.getOutputStream().flush()
+            val buffer = ByteArray(256)
+            socket.getInputStream().read(buffer)
+        }
+        // Force an RST so the proxy's next socket write fails, as it does when a player seeks.
+        client.close()
+        Thread.sleep(120)
+
+        val (code, body) = request("GET", "/__panda/config.json")
+        assertEquals(200, code)
+        assertTrue(body.contains("\"platform\":\"android\""))
+        upstream.close()
+        upstreamThread.interrupt()
     }
 
     private fun request(method: String, path: String, token: String? = null, body: String? = null): Pair<Int, String> {

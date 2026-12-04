@@ -9,7 +9,7 @@ import { t } from '../contract/copy'
 import sprite from './icons/sprite.svg?url'
 import type { Credit } from '../shared/api'
 import { errorText, useNotify, useUser } from './state'
-import { episodePath, go } from './router'
+import { episodePath, go, registerBackHandler } from './router'
 import { extra } from '../copy.extra'
 export { pagedEpisodeRanges } from './episode-ranges'
 
@@ -206,7 +206,15 @@ export function Tabs({ items, value, onChange, variant = '' }: { items: { value:
 export function SelectMenu<T extends string | number>({ items, value, onChange, children, className = 'select', label, side = 'bottom', align = 'end' }: {
   items: { value: T; label: string }[]; value: T; onChange: (value: T) => void; children: ReactNode; className?: string; label?: string; side?: 'top' | 'bottom'; align?: 'start' | 'center' | 'end'
 }) {
-  return <Menu.Root>
+  const [open, setOpen] = useState(false)
+  useEffect(() => {
+    if (!open) return
+    return registerBackHandler(() => {
+      setOpen(false)
+      return true
+    })
+  }, [open])
+  return <Menu.Root open={open} onOpenChange={setOpen}>
     <Menu.Trigger className={className} aria-label={label}>{children}</Menu.Trigger>
     <Menu.Portal><Menu.Positioner className="layer-popover" side={side} align={align} sideOffset={POPUP_OFFSET_PX} collisionPadding={POPUP_OFFSET_PX}>
       <Menu.Popup className="menu">
