@@ -6,6 +6,7 @@ const reportScope = process.env.npm_lifecycle_event === 'test:e2e:fixture' ? 'de
   : process.env.npm_lifecycle_event === 'test:e2e' ? liveRuntime : 'combined'
 
 export default defineConfig({
+  globalSetup: './e2e/global-setup.ts',
   testDir: './e2e',
   testMatch: '**/*.spec.ts',
   timeout: 180000,
