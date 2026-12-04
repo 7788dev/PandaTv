@@ -107,16 +107,16 @@ jobs:
             android=true
             ios=true
           else
-            if echo "$CHANGED" | grep -qE '^(src/|resources/|e2e/|tests/|package(-lock)?\.json|electron\.vite\.config\.ts|vite\.mobile\.config\.ts|tsconfig\.json|playwright\.config\.ts|vitest\.config\.ts|scripts/(ci-release|asar-check|check-rule-literals|generate-fixture-hls)|\.github/workflows/(ci|build)\.yml)'; then
+            if echo "$CHANGED" | grep -qE '^(src/|resources/|e2e/|tests/|package(-lock)?\.json|versions\.json|electron\.vite\.config\.ts|vite\.mobile\.config\.ts|tsconfig\.json|playwright\.config\.ts|vitest\.config\.ts|scripts/(ci-release|versions|asar-check|check-rule-literals|generate-fixture-hls)|\.github/workflows/(ci|build)\.yml)'; then
               desktop=true
             fi
-            if echo "$CHANGED" | grep -qE '^(tv/|src/contract/|src/shared/rules/|resources/(play-sources\.json|rule-calibration\.json|search-)|scripts/(export-tv-vectors|ci-release)|\.github/workflows/(ci|build)\.yml)'; then
+            if echo "$CHANGED" | grep -qE '^(tv/|src/contract/|src/shared/rules/|resources/(play-sources\.json|rule-calibration\.json|search-)|versions\.json|scripts/(export-tv-vectors|ci-release|versions)|\.github/workflows/(ci|build)\.yml)'; then
               tv=true
             fi
-            if echo "$CHANGED" | grep -qE '^(android/|src/(mobile|renderer|shared|main/(data|playback|danmu))/|src/copy[^/]*\.ts|resources/(play-sources\.json|rule-calibration\.json|search-)|vite\.mobile\.config\.ts|package(-lock)?\.json|tsconfig\.json|scripts/ci-release|\.github/workflows/(ci|build)\.yml)'; then
+            if echo "$CHANGED" | grep -qE '^(android/|src/(mobile|renderer|shared|main/(data|playback|danmu))/|src/copy[^/]*\.ts|resources/(play-sources\.json|rule-calibration\.json|search-)|vite\.mobile\.config\.ts|package(-lock)?\.json|versions\.json|tsconfig\.json|scripts/(ci-release|versions)|\.github/workflows/(ci|build)\.yml)'; then
               android=true
             fi
-            if echo "$CHANGED" | grep -qE '^(ios/|src/(mobile|renderer|shared|main/(data|playback|danmu))/|src/copy[^/]*\.ts|resources/(play-sources\.json|rule-calibration\.json|search-)|vite\.mobile\.config\.ts|package(-lock)?\.json|tsconfig\.json|scripts/ci-release|\.github/workflows/(ci|build)\.yml)'; then
+            if echo "$CHANGED" | grep -qE '^(ios/|src/(mobile|renderer|shared|main/(data|playback|danmu))/|src/copy[^/]*\.ts|resources/(play-sources\.json|rule-calibration\.json|search-)|vite\.mobile\.config\.ts|package(-lock)?\.json|versions\.json|tsconfig\.json|scripts/(ci-release|versions)|\.github/workflows/(ci|build)\.yml)'; then
               ios=true
             fi
           fi

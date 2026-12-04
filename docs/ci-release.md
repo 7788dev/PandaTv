@@ -29,12 +29,12 @@ gh run download <run-id> --dir release/cloud
 
 ## 正式发版
 
-1. 修改根 `package.json` 及 `package-lock.json` 的桌面版本。若更新 Android TV，递增 `tv/app/build.gradle.kts` 的 `versionName` 和 `versionCode`；若更新 Android 手机 / 平板，递增 `android/app/build.gradle.kts` 的 `versionName` 和 `versionCode`；若更新 iPhone & iPad，递增 `ios/project.yml` 的 `MARKETING_VERSION`。各端版本独立，发布标签跟随桌面版本。
+1. 只修改根目录的 [`versions.json`](../versions.json)：`desktop`、`android`、`tv`、`ios` 各自定义版本号，Android TV 和 Android 手机 / 平板同时维护 `versionCode`，iOS 维护 `buildNumber`。Gradle 工程直接读取该文件；`npm run versions:sync` 会将桌面镜像版本写入 `package.json`、`package-lock.json`，并将 iOS 版本写入 `ios/project.yml`。`npm run build` / `npm run build:mobile` / `npm run dev` 会自动先同步。各端版本独立，发布标签跟随桌面版本。
 2. 提交、推送代码，等待该提交的 CI 通过。
 3. 为已验收的提交创建并推送与新桌面版本对应的标签：
 
    ```powershell
-   $releaseVersion = node -p "require('./package.json').version"
+   $releaseVersion = node -p "require('./versions.json').desktop.version"
    git tag -a "v$releaseVersion" -m "Panda $releaseVersion"
    if ($LASTEXITCODE -eq 0) { git push origin "v$releaseVersion" }
    ```

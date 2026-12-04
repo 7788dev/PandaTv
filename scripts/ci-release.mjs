@@ -2,6 +2,7 @@ import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, read
 import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { checkVersions, readVersions, syncVersions } from './versions.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const versionPattern = /^\d+\.\d+\.\d+$/;
@@ -10,9 +11,8 @@ export function metadata(directory, tag = '') {
   const pkg = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8'));
   const lock = JSON.parse(readFileSync(join(directory, 'package-lock.json'), 'utf8'));
   const tvGradle = readFileSync(join(directory, 'tv/app/build.gradle.kts'), 'utf8');
-  const androidGradle = readFileSync(join(directory, 'android/app/build.gradle.kts'), 'utf8');
   const wrapper = readFileSync(join(directory, 'tv/gradle/wrapper/gradle-wrapper.properties'), 'utf8');
-  const ios = readFileSync(join(directory, 'ios/project.yml'), 'utf8');
+  const versions = readVersions(directory);
   const match = (pattern, text, label) => {
     const value = text.match(pattern)?.[1];
     if (!value) throw new Error(`Missing ${label}`);
@@ -24,14 +24,15 @@ export function metadata(directory, tag = '') {
     return value;
   };
   const values = {
-    desktop_version: pkg.version,
+    desktop_version: versions.desktop.version,
     electron_version: cleanVersion(pkg.devDependencies?.electron, 'electron version'),
     electron_builder_version: cleanVersion(pkg.devDependencies?.['electron-builder'], 'electron-builder version'),
-    tv_version: match(/versionName\s*=\s*"([^"]+)"/, tvGradle, 'TV version'),
-    tv_version_code: match(/versionCode\s*=\s*(\d+)/, tvGradle, 'TV versionCode'),
-    android_version: match(/versionName\s*=\s*"([^"]+)"/, androidGradle, 'Android mobile version'),
-    android_version_code: match(/versionCode\s*=\s*(\d+)/, androidGradle, 'Android mobile versionCode'),
-    ios_version: match(/^[ \t]*MARKETING_VERSION:[ \t]*"([^"]+)"/m, ios, 'iOS version'),
+    tv_version: versions.tv.version,
+    tv_version_code: String(versions.tv.versionCode),
+    android_version: versions.android.version,
+    android_version_code: String(versions.android.versionCode),
+    ios_version: versions.ios.version,
+    ios_build_number: String(versions.ios.buildNumber),
     compile_sdk: match(/compileSdk\s*=\s*(\d+)/, tvGradle, 'compileSdk'),
     build_tools: match(/buildToolsVersion\s*=\s*"([\d.]+)"/, tvGradle, 'buildToolsVersion'),
     gradle_version: match(/gradle-([\d.]+)-bin\.zip/, wrapper, 'Gradle version'),
@@ -128,10 +129,13 @@ export function checksums(directory, values) {
 }
 
 function main(command) {
+  if (command === 'prepare') syncVersions(root);
   const values = metadata(root, process.env.PANDA_RELEASE_TAG || '');
   const output = join(root, '.tmp/ci-dist');
   switch (command) {
     case 'check-metadata': {
+      const issues = checkVersions(root);
+      if (issues.length) throw new Error(issues.join('\n'));
       if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, Object.entries(values).map(([key, value]) => `${key}=${value}\n`).join(''));
       console.log(JSON.stringify(values));
       break;

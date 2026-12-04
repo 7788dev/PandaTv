@@ -6,6 +6,8 @@ export interface DanmuRenderOptions {
   fontSize: number
   area: number
   speed: number
+  topInset?: number
+  bottomInset?: number
   colorMode?: DanmuColorMode
   blockWords?: readonly string[]
 }
@@ -272,7 +274,11 @@ export class DanmuEngine {
     const fontSize = Math.max(14, Math.min(36, options.fontSize))
     const lineHeight = Math.round(fontSize * 1.38)
     const topMargin = Math.max(12, Math.round(viewportHeight * 0.04))
-    const usableHeight = Math.max(lineHeight, Math.floor((viewportHeight - topMargin * 2) * Math.max(0.2, Math.min(1, options.area))))
+    const topInset = Math.min(Math.max(0, options.topInset ?? 0), viewportHeight * 0.18)
+    const bottomInset = Math.min(Math.max(0, options.bottomInset ?? 0), viewportHeight * 0.26)
+    const safeTop = topMargin + topInset
+    const safeBottom = topMargin + bottomInset
+    const usableHeight = Math.max(lineHeight, Math.floor((viewportHeight - safeTop - safeBottom) * Math.max(0.2, Math.min(1, options.area))))
     const laneCount = Math.max(1, Math.floor(usableHeight / lineHeight))
     const speedFactor = Math.max(0.5, Math.min(2, options.speed))
 
@@ -331,7 +337,7 @@ export class DanmuEngine {
           lane,
           width: itemWidth,
           x: viewportWidth - vx * lag,
-          y: topMargin + lane * lineHeight,
+          y: safeTop + lane * lineHeight,
           vx,
           spawnVideoTime: t,
           expireVideoTime: t + duration,
@@ -345,8 +351,8 @@ export class DanmuEngine {
         const lane = this.allocateFixedLane(lanes, fixedLimit, videoTime)
         if (lane < 0) continue
         const y = mode === 5
-          ? topMargin + lane * lineHeight
-          : Math.max(topMargin, viewportHeight - topMargin - (lane + 1) * lineHeight)
+          ? safeTop + lane * lineHeight
+          : Math.max(safeTop, viewportHeight - safeBottom - (lane + 1) * lineHeight)
         const item: ActiveDanmu = {
           text,
           rawColor: color,

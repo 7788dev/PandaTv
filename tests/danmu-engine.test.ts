@@ -56,6 +56,36 @@ describe('DanmuEngine canvas layout, color modes, and block words', () => {
     expect(engine.activeCount()).toBe(0)
   })
 
+  it('keeps scrolling and fixed comments clear of the player controls', () => {
+    const engine = new DanmuEngine()
+    engine.setComments(sampleComments, 0)
+    const options = { opacity: 0.85, fontSize: 22, area: 1, speed: 1, topInset: 56, bottomInset: 88 }
+    const viewport = { width: 1280, height: 720 }
+    const safeTop = Math.max(12, Math.round(viewport.height * 0.04)) + options.topInset
+    const safeBottom = Math.max(12, Math.round(viewport.height * 0.04)) + options.bottomInset
+
+    const comments = engine.step(1.35, viewport.width, viewport.height, options)
+    expect(comments.filter(comment => comment.mode === 1 || comment.mode === 5).every(comment => comment.y >= safeTop)).toBe(true)
+    expect(comments.filter(comment => comment.mode === 4).every(comment => comment.y + options.fontSize <= viewport.height - safeBottom)).toBe(true)
+
+    engine.dispose()
+  })
+
+  it('scales protected control areas to fit a portrait mini player', () => {
+    const engine = new DanmuEngine()
+    engine.setComments(sampleComments, 0)
+    const options = { opacity: 0.85, fontSize: 22, area: 1, speed: 1, topInset: 56, bottomInset: 88 }
+    const viewport = { width: 390, height: 219 }
+    const safeTop = Math.max(12, Math.round(viewport.height * 0.04)) + Math.min(options.topInset, viewport.height * 0.18)
+    const safeBottom = Math.max(12, Math.round(viewport.height * 0.04)) + Math.min(options.bottomInset, viewport.height * 0.26)
+
+    const comments = engine.step(1.35, viewport.width, viewport.height, options)
+    expect(comments.filter(comment => comment.mode === 1 || comment.mode === 5).every(comment => comment.y >= safeTop)).toBe(true)
+    expect(comments.filter(comment => comment.mode === 4).every(comment => comment.y + options.fontSize <= viewport.height - safeBottom)).toBe(true)
+
+    engine.dispose()
+  })
+
   it('supports colorful, original, and white color modes and recolors active items live', () => {
     // Plain white comments receive deterministic palette colors in colorful mode.
     const distinctColors = new Set(

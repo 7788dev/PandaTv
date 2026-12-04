@@ -1,6 +1,6 @@
 {
   "name": "panda-desktop",
-  "version": "1.2.3",
+  "version": "1.2.4",
   "private": true,
   "description": "Panda 影视桌面应用",
   "author": "Panda",
@@ -9,14 +9,16 @@
     "node": ">=24 <25"
   },
   "scripts": {
-    "dev": "electron-vite dev",
+    "versions:sync": "node scripts/versions.mjs sync",
+    "versions:check": "node scripts/versions.mjs check",
+    "dev": "npm run versions:sync && electron-vite dev",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:release": "node --test scripts/ci-release.test.mjs",
     "test:media": "python scripts/generate-fixture-hls.py",
-    "build": "npm run typecheck && electron-vite build",
-    "build:bundle": "electron-vite build",
-    "build:mobile": "vite build --config vite.mobile.config.ts",
+    "build": "npm run versions:sync && npm run typecheck && electron-vite build",
+    "build:bundle": "npm run versions:sync && electron-vite build",
+    "build:mobile": "npm run versions:sync && vite build --config vite.mobile.config.ts",
     "preview": "electron-vite preview",
     "pack": "npm run build && electron-builder --dir",
     "dist": "npm run build && electron-builder --win nsis --x64",
