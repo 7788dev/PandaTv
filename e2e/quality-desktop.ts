@@ -4,8 +4,9 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { qualityNetwork } from './quality-network'
 
+let fixtureRunSeq = 0
 export async function fixtureDesktop(label: string) {
-  const dir = resolve('.tmp/quality-fixtures/runs', label + '-' + Date.now())
+  const dir = resolve('.tmp/quality-fixtures/runs', `${label}-${Date.now()}-${process.pid}-${++fixtureRunSeq}`)
   mkdirSync(dir, { recursive: true })
   const network = await qualityNetwork()
   const sourceConfig = join(dir, 'sources.json')

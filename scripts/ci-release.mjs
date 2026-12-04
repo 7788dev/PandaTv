@@ -18,8 +18,15 @@ export function metadata(directory, tag = '') {
     if (!value) throw new Error(`Missing ${label}`);
     return value;
   };
+  const cleanVersion = (raw, label) => {
+    const value = String(raw || '').trim().replace(/^[~^=v]+/, '');
+    if (!value) throw new Error(`Missing ${label}`);
+    return value;
+  };
   const values = {
     desktop_version: pkg.version,
+    electron_version: cleanVersion(pkg.devDependencies?.electron, 'electron version'),
+    electron_builder_version: cleanVersion(pkg.devDependencies?.['electron-builder'], 'electron-builder version'),
     tv_version: match(/versionName\s*=\s*"([^"]+)"/, tvGradle, 'TV version'),
     tv_version_code: match(/versionCode\s*=\s*(\d+)/, tvGradle, 'TV versionCode'),
     android_version: match(/versionName\s*=\s*"([^"]+)"/, androidGradle, 'Android mobile version'),
@@ -124,6 +131,11 @@ function main(command) {
   const values = metadata(root, process.env.PANDA_RELEASE_TAG || '');
   const output = join(root, '.tmp/ci-dist');
   switch (command) {
+    case 'check-metadata': {
+      if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, Object.entries(values).map(([key, value]) => `${key}=${value}\n`).join(''));
+      console.log(JSON.stringify(values));
+      break;
+    }
     case 'prepare': {
       if (!process.env.GITHUB_ACTIONS) throw new Error('Registry preparation is limited to GitHub Actions');
       // Keep local mirrors intact; hosted runners use upstream registries with the same lockfile integrity hashes.

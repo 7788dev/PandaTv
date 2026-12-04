@@ -22,6 +22,18 @@ on:
         description: Build and verify Universal iOS & iPadOS IPA and unit tests
         type: boolean
         default: true
+      all-mac-archs:
+        description: Build both macOS arm64 and x64 DMGs (CI defaults to arm64 only)
+        type: boolean
+        default: false
+      ios-test-mode:
+        description: iOS unit test mode (unit = fast native PandaCoreTests, simulator = iOS Simulator, none = IPA only)
+        type: choice
+        default: unit
+        options:
+          - unit
+          - simulator
+          - none
       signed-tv:
         description: Sign the TV APK with the existing release key
         type: boolean
@@ -52,7 +64,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event_name != 'workflow_dispatch'
         with:
-          fetch-depth: 2
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: .gitignore
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: Classify changed paths
         id: filter
@@ -67,10 +82,15 @@ jobs:
           fi
 
           if [[ "${{ github.event_name }}" == "pull_request" ]]; then
-            git fetch --no-tags --depth=1 origin "${{ github.base_ref }}" || true
+            git fetch --no-tags --filter=blob:none origin "${{ github.base_ref }}" || true
             CHANGED=$(git diff --name-only "origin/${{ github.base_ref }}...HEAD" || git diff --name-only HEAD~1 HEAD || true)
           else
-            CHANGED=$(git diff --name-only HEAD~1 HEAD 2>/dev/null || true)
+            BEFORE="${{ github.event.before }}"
+            if [[ -n "$BEFORE" && "$BEFORE" != "0000000000000000000000000000000000000000" ]] && git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+              CHANGED=$(git diff --name-only "$BEFORE..HEAD" 2>/dev/null || true)
+            else
+              CHANGED=$(git diff --name-only HEAD~1 HEAD 2>/dev/null || true)
+            fi
           fi
 
           echo "Changed files:"
@@ -85,6 +105,7 @@ jobs:
             desktop=true
             tv=true
             android=true
+            ios=true
           else
             if echo "$CHANGED" | grep -qE '^(src/|resources/|e2e/|tests/|package(-lock)?\.json|electron\.vite\.config\.ts|vite\.mobile\.config\.ts|tsconfig\.json|playwright\.config\.ts|vitest\.config\.ts|scripts/(ci-release|asar-check|check-rule-literals|generate-fixture-hls)|\.github/workflows/(ci|build)\.yml)'; then
               desktop=true
@@ -92,10 +113,10 @@ jobs:
             if echo "$CHANGED" | grep -qE '^(tv/|src/contract/|src/shared/rules/|resources/(play-sources\.json|rule-calibration\.json|search-)|scripts/(export-tv-vectors|ci-release)|\.github/workflows/(ci|build)\.yml)'; then
               tv=true
             fi
-            if echo "$CHANGED" | grep -qE '^(android/|src/(mobile|renderer|shared|copy|main/(data|playback|danmu))/|resources/(play-sources\.json|rule-calibration\.json|search-)|vite\.mobile\.config\.ts|package(-lock)?\.json|tsconfig\.json|scripts/ci-release|\.github/workflows/(ci|build)\.yml)'; then
+            if echo "$CHANGED" | grep -qE '^(android/|src/(mobile|renderer|shared|main/(data|playback|danmu))/|src/copy[^/]*\.ts|resources/(play-sources\.json|rule-calibration\.json|search-)|vite\.mobile\.config\.ts|package(-lock)?\.json|tsconfig\.json|scripts/ci-release|\.github/workflows/(ci|build)\.yml)'; then
               android=true
             fi
-            if echo "$CHANGED" | grep -qE '^(ios/|src/(mobile|renderer|shared|copy|main/(data|playback|danmu))/|resources/(play-sources\.json|rule-calibration\.json|search-)|vite\.mobile\.config\.ts|package(-lock)?\.json|tsconfig\.json|scripts/ci-release|\.github/workflows/(ci|build|ios)\.yml)'; then
+            if echo "$CHANGED" | grep -qE '^(ios/|src/(mobile|renderer|shared|main/(data|playback|danmu))/|src/copy[^/]*\.ts|resources/(play-sources\.json|rule-calibration\.json|search-)|vite\.mobile\.config\.ts|package(-lock)?\.json|tsconfig\.json|scripts/ci-release|\.github/workflows/(ci|build)\.yml)'; then
               ios=true
             fi
           fi
@@ -107,12 +128,15 @@ jobs:
 
   build:
     needs: changes
+    if: needs.changes.outputs.desktop == 'true' || needs.changes.outputs.tv == 'true' || needs.changes.outputs.android == 'true' || needs.changes.outputs.ios == 'true'
     uses: ./.github/workflows/build.yml
     with:
       run-desktop: ${{ needs.changes.outputs.desktop == 'true' }}
       run-tv: ${{ needs.changes.outputs.tv == 'true' }}
       run-android: ${{ needs.changes.outputs.android == 'true' }}
       run-ios: ${{ needs.changes.outputs.ios == 'true' }}
+      mac-arch: ${{ github.event_name == 'workflow_dispatch' && inputs.all-mac-archs && 'all' || 'arm64' }}
+      ios-test-mode: ${{ github.event_name == 'workflow_dispatch' && inputs.ios-test-mode || 'unit' }}
       signed-tv: ${{ github.event_name == 'workflow_dispatch' && inputs.signed-tv }}
       signed-android: ${{ github.event_name == 'workflow_dispatch' && inputs.signed-android }}
     secrets:

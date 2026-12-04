@@ -40,6 +40,8 @@ test('metadata matches independent desktop, TV, Android and iOS versions and the
   assert.ok(values.tv_version_code);
   assert.ok(values.android_version_code);
   assert.ok(values.gradle_version);
+  assert.match(values.electron_version, /^\d+\.\d+\.\d+/);
+  assert.match(values.electron_builder_version, /^\d+\.\d+\.\d+/);
   assert.match(values.android_version, /^\d+\.\d+\.\d+$/);
   assert.match(values.ios_version, /^\d+\.\d+\.\d+$/);
   assert.deepEqual(metadata(resolve('.'), `v${values.desktop_version}`), values);

@@ -4,11 +4,11 @@
 
 ## 平时提交（质量门槛 CI）
 
-推送 `master` 或提交 Pull Request 自动运行 [CI](../.github/workflows/ci.yml)，按变更路径只触发受影响平台，复用同一份[构建流程](../.github/workflows/build.yml)（`test-profile: ci`）：
+推送 `master` 或提交 Pull Request 自动运行 [CI](../.github/workflows/ci.yml)，按变更路径只触发受影响平台（纯文档提交直接跳过构建），全部复用唯一的[构建流程](../.github/workflows/build.yml)（`test-profile: ci`）：
 
-- 桌面端（Windows / Linux / macOS）并行执行：Ubuntu runner 运行 TypeScript、规则参数、移动端前端打包（`npm run build:mobile`）、单元测试和发布脚本；Windows、Ubuntu 与 macOS runner 分别打包 NSIS `.exe`、Linux `.AppImage` + `.deb` 与 macOS `arm64` / `x64` `.dmg`，核验 asar，并在编译后的 Electron 应用中运行离线交互、弹幕与远程更新回归（Windows 运行完整离线 E2E，Linux / macOS 运行核心冒烟验证）。
+- 桌面端（Windows / Linux / macOS）并行执行：Ubuntu runner 运行 TypeScript、规则参数、移动端前端打包（`npm run build:mobile`）、单元测试和发布脚本；Windows、Ubuntu 与 Apple（`macos-15`）runner 分别打包 NSIS `.exe`、Linux `.AppImage` + `.deb`（启用 `XZ_DEFAULTS=-T0` 多核并行压缩）与 macOS `.dmg`（`ULFO` 压缩；平时 CI 仅构建原生 `arm64` DMG，发版或手动勾选 `all-mac-archs` 时同时构建 `arm64` + `x64`），核验 asar，并在编译后的 Electron 应用中运行离线交互、弹幕与远程更新回归（Windows 以 `--workers=2` 并行运行完整 31 项离线 E2E，Linux / macOS 运行核心冒烟验证）。所有任务均使用稀疏检出跳过 `docs/` 历史大文件（TV 仅保留黄金用例所需的 `docs/evidence/manifest-*.m3u8`），Electron 与 electron-builder 缓存按精确版本号绑定，跨发版迭代不失效。
 - Android 手机 / 平板（`android/`）：先运行 `npm run build:mobile` 打包统一 React 移动端前端并注入 `android/app/src/main/assets/web/`，再在 JDK 21 + Android SDK 37 环境下执行 `testDebugUnitTest`、`lintRelease`（`NewApi` 致命检查，保持 `minSdk = 24`）与 `assembleRelease`，并校验 APK 内含 `assets/web/index.html` 与 `resources/play-sources.json`。
-- iPhone & iPad 通用包（`ios/`，[ios.yml](../.github/workflows/ios.yml)）：先运行 `npm run build:mobile` 并将产物复制至 `ios/App/WebBundle/`，通过 `xcodegen` 生成工程、使用 Xcode 16.4 编译并校验兼容 iOS / iPadOS 15.0+（`UIDeviceFamily = [1, 2]`）的未签名 arm64 真机 IPA（`Panda-iOS-<版本>-unsigned.ipa`），并在 iOS 模拟器上运行轻量原生单元测试 `PandaTests`。
+- iPhone & iPad 通用包（`ios/`）：在 [build.yml](../.github/workflows/build.yml) 中与 macOS 共用同一台 `macos-15` runner 以避免双 macOS 并发排队与重复依赖安装；先运行 `npm run build:mobile` 并将产物复制至 `ios/App/WebBundle/`，通过 `xcodegen` 生成工程、优先执行 macOS 原生 `xctest`（`PandaCoreTests`）快速验证代理逻辑（跳过 iOS Simulator 冷启动；在 CI 手动触发时仍可选 `simulator` 模式），通过后再使用 Xcode 16.4 编译并校验兼容 iOS / iPadOS 15.0+（`UIDeviceFamily = [1, 2]`）的未签名 arm64 真机 IPA（`Panda-iOS-<版本>-unsigned.ipa`）并上传。
 - Android TV（`tv/`）：JDK 21、从项目读取的 Gradle / Android SDK 版本、双端黄金向量一致性、单测、兼容性 lint、release APK。保持 `minSdk = 22`。
 - 安装包上传到该次 Actions 运行的 Artifacts（`windows-dist`、`linux-dist`、`macos-dist`、`tv-dist`、`android-dist` 保留 14 天，`Panda-iOS-unsigned` 保留 30 天，测试诊断和截图保留 7 天）。自动 CI 的 APK 包标为 `-unsigned.apk`，仅供编译检查，不能作为正常安装包使用。
 
@@ -16,7 +16,7 @@
 
 ## 手动获取新包
 
-GitHub → Actions → **CI** → **Run workflow**，选择分支，可按需勾选 **signed-tv** / **signed-android** 使用发行签名。成功后下载 `windows-dist`、`linux-dist`、`macos-dist`、`android-dist`、`tv-dist` 和 `Panda-iOS-unsigned`。iOS / iPadOS IPA 需自签后侧载安装到 iPhone / iPad。
+GitHub → Actions → **CI** → **Run workflow**，选择分支，可按需勾选单个或多个平台、`all-mac-archs`、`ios-test-mode`（`unit` / `simulator` / `none`）以及 **signed-tv** / **signed-android** 使用发行签名。成功后下载 `windows-dist`、`linux-dist`、`macos-dist`、`android-dist`、`tv-dist` 和 `Panda-iOS-unsigned`。iOS / iPadOS IPA 需自签后侧载安装到 iPhone / iPad。
 
 等价命令（在已有新代码的分支上）：
 

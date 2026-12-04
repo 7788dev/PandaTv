@@ -46,19 +46,37 @@ jobs:
         with:
           fetch-depth: 0
           fetch-tags: true
+          filter: blob:none
+          sparse-checkout: |
+            scripts/ci-release.mjs
+            package.json
+            package-lock.json
+            tv/app/build.gradle.kts
+            android/app/build.gradle.kts
+            tv/gradle/wrapper/gradle-wrapper.properties
+            ios/project.yml
+          sparse-checkout-cone-mode: false
           persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - name: Validate release tag, lockfile and version metadata (fail fast)
+        id: metadata
+        env:
+          PANDA_RELEASE_TAG: ${{ github.ref_name }}
+        run: node scripts/ci-release.mjs check-metadata
       - name: Decide which unchanged platform packages can be reused from the previous release
         id: scope
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          TV_VERSION: ${{ steps.metadata.outputs.tv_version }}
+          ANDROID_VERSION: ${{ steps.metadata.outputs.android_version }}
+          IOS_VERSION: ${{ steps.metadata.outputs.ios_version }}
           FORCE_REBUILD_TV: ${{ inputs.rebuild-tv }}
           FORCE_REBUILD_ANDROID: ${{ inputs.rebuild-android }}
           FORCE_REBUILD_IOS: ${{ inputs.rebuild-ios }}
         run: |
-          TV_VERSION=$(sed -nE 's/.*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' tv/app/build.gradle.kts | head -n 1)
-          ANDROID_VERSION=$(sed -nE 's/.*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' android/app/build.gradle.kts | head -n 1)
-          IOS_VERSION=$(sed -nE 's/^[[:space:]]*MARKETING_VERSION:[[:space:]]*"([^"]+)".*/\1/p' ios/project.yml | head -n 1)
           TV_NAME="Panda-TV-${TV_VERSION}.apk"
           ANDROID_NAME="Panda-Android-${ANDROID_VERSION}.apk"
           IPA_NAME="Panda-iOS-${IOS_VERSION}-unsigned.ipa"
@@ -89,7 +107,7 @@ jobs:
             fi
           fi
 
-          MOBILE_WEB_REGEX='^(src/(mobile|renderer|shared|copy|main/(data|playback|danmu))/|resources/(play-sources\.json|rule-calibration\.json|search-)|vite\.mobile\.config\.ts|package(-lock)?\.json|tsconfig\.json)'
+          MOBILE_WEB_REGEX='^(src/(mobile|renderer|shared|main/(data|playback|danmu))/|src/copy[^/]*\.ts|resources/(play-sources\.json|rule-calibration\.json|search-)|vite\.mobile\.config\.ts|package(-lock)?\.json|tsconfig\.json)'
 
           run_android=true
           if [[ "$FORCE_REBUILD_ANDROID" != "true" && "$CAN_DIFF" == "true" && -n "$ANDROID_VERSION" && "$HAS_ANDROID" == "true" ]]; then
@@ -100,7 +118,7 @@ jobs:
 
           run_ios=true
           if [[ "$FORCE_REBUILD_IOS" != "true" && "$CAN_DIFF" == "true" && -n "$IOS_VERSION" && "$HAS_IPA" == "true" ]]; then
-            if ! echo "$CHANGED" | grep -qE "^(ios/|\.github/workflows/ios\.yml)|${MOBILE_WEB_REGEX#^}"; then
+            if ! echo "$CHANGED" | grep -qE "^(ios/|\.github/workflows/build\.yml)|${MOBILE_WEB_REGEX#^}"; then
               run_ios=false
             fi
           fi
@@ -125,6 +143,7 @@ jobs:
       run-tv: ${{ needs.validate.outputs.run-tv == 'true' }}
       run-android: ${{ needs.validate.outputs.run-android == 'true' }}
       run-ios: ${{ needs.validate.outputs.run-ios == 'true' }}
+      mac-arch: all
       ios-test-mode: unit
       signed-tv: true
       signed-android: true
@@ -151,6 +170,16 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          filter: blob:none
+          sparse-checkout: |
+            scripts/ci-release.mjs
+            package.json
+            package-lock.json
+            tv/app/build.gradle.kts
+            android/app/build.gradle.kts
+            tv/gradle/wrapper/gradle-wrapper.properties
+            ios/project.yml
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:

@@ -17,6 +17,7 @@ xcodebuild -project Panda.xcodeproj -scheme Panda -configuration Release \
   -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$stage/build" \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= \
   COMPILER_INDEX_STORE_ENABLE=NO \
+  DEBUG_INFORMATION_FORMAT=dwarf \
   CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER:-1}" build
 
 app="$stage/build/Build/Products/Release-iphoneos/Panda.app"

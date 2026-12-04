@@ -1,6 +1,8 @@
 import Compression
 import XCTest
+#if os(iOS)
 @testable import Panda
+#endif
 
 final class PandaShellTests: XCTestCase {
   private let testKey = "panda-unit-key-0123456789"
