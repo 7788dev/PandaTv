@@ -88,6 +88,21 @@ test('settings checks and downloads the published platform installer through the
   await expect(page.getByRole('button', { name: actionLabel })).toBeVisible()
 })
 
+test('macOS traffic lights keep clear of the desktop topbar and player back controls', async () => {
+  const { page } = desktop
+  const macInset = async (selector: string) => {
+    await page.evaluate(() => {
+      const app = document.querySelector<HTMLElement>('.app')!
+      app.dataset.platform = 'darwin'
+      delete app.dataset.fullscreen
+    })
+    return page.locator(selector).evaluate(el => parseFloat(getComputedStyle(el).paddingLeft))
+  }
+  expect(await macInset('.topbar')).toBeGreaterThanOrEqual(88)
+  await openFixturePlayer(page)
+  expect(await macInset('.player__top')).toBeGreaterThanOrEqual(88)
+})
+
 test('an advancing HLS playhead with a short buffer keeps its original source', async () => {
   const { page, network } = desktop
   // Each segment supplies two seconds of moving AV. Keep the forward buffer small.

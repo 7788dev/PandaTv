@@ -41,7 +41,7 @@
 | 目标平台 | 安装包命名格式 | 安装说明 |
 | :--- | :--- | :--- |
 | **Windows x64** | `Panda-<版本>-Setup.exe` | 双击运行安装向导，按提示完成安装。 |
-| **macOS (Apple Silicon)** | `Panda-<版本>-mac-arm64.dmg` | 打开 DMG 拖入「应用程序」；若遇未签名拦截，在终端执行 `xattr -cr /Applications/Panda.app`。 |
+| **macOS (Apple Silicon)** | `Panda-<版本>-mac-arm64.dmg` | 打开 DMG 拖入「应用程序」；安装包使用 ad-hoc 签名且未公证，若首次启动被拦截，在终端执行 `xattr -cr /Applications/Panda.app` 后重试。 |
 | **macOS (Intel)** | `Panda-<版本>-mac-x64.dmg` | 同上，适用于 Intel 芯片 Mac。 |
 | **Linux x64 (通用)** | `Panda-<版本>-linux-x86_64.AppImage` | 执行 `chmod +x` 赋予可执行权限后直接运行。 |
 | **Linux x64 (Debian / Ubuntu)** | `Panda-<版本>-linux-amd64.deb` | 执行 `sudo apt install ./Panda-<版本>-linux-amd64.deb` 或通过图形包管理器安装。 |

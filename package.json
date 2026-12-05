@@ -73,7 +73,7 @@
     "mac": {
       "category": "public.app-category.entertainment",
       "icon": "resources/app-icon.png",
-      "identity": null,
+      "identity": "-",
       "target": [
         {
           "target": "dmg",

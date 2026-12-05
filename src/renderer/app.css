@@ -15,13 +15,6 @@
   .app[data-platform='darwin'][data-fullscreen] .topbar {
     padding-right: var(--gutter);
   }
-  .app[data-platform='darwin']:not([data-fullscreen]) .player__top {
-    padding-left: calc(var(--gutter) + 56px);
-    padding-right: var(--gutter);
-  }
-  .app[data-platform='darwin'][data-fullscreen] .player__top {
-    padding-right: var(--gutter);
-  }
   .app[data-platform='darwin'] .scroll--page > .scroll__bar {
     margin-top: var(--sp-05);
   }
@@ -143,6 +136,13 @@
 }
 
 @layer pages {
+  .app[data-platform='darwin']:not([data-fullscreen]) .player__top {
+    padding-left: calc(var(--gutter) + 56px);
+    padding-right: var(--gutter);
+  }
+  .app[data-platform='darwin'][data-fullscreen] .player__top {
+    padding-right: var(--gutter);
+  }
   .player .player__panel-scrim {
     position: absolute;
     inset: 0;
