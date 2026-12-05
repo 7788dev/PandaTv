@@ -513,6 +513,7 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
                 override fun getItemCount(): Int = ranges.size
                 override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
                     val tv = TextView(ctx).apply {
+                        Theme.applyTypeface(this)
                         setTextSize(TypedValue.COMPLEX_UNIT_PX, 12.5f * Theme.unit(ctx))
                         maxLines = 1
                         isFocusable = true
@@ -716,6 +717,7 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
             val tv = TextView(ctx).apply {
+                Theme.applyTypeface(this)
                 setTextSize(TypedValue.COMPLEX_UNIT_PX, 13.5f * Theme.unit(ctx))
                 gravity = Gravity.CENTER
                 minWidth = Theme.dp(ctx, 54)

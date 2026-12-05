@@ -1,12 +1,9 @@
 package app.panda.tv.ui
 
-import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
-import android.os.Build
-import android.provider.Settings
 import android.view.FocusFinder
 import android.view.Gravity
 import android.view.KeyEvent
@@ -123,9 +120,6 @@ class HomeScreen(ctx: Context, nav: Navigator, saved: android.os.Bundle? = null)
         scope.cancel()
     }
 
-    private fun animationsEnabled(): Boolean = if (Build.VERSION.SDK_INT >= 26) ValueAnimator.areAnimatorsEnabled()
-        else Settings.Global.getFloat(ctx.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f
-
     private fun startHeroAutoCycle() {
         heroAutoJob?.cancel()
         heroAutoJob = scope.launch {
@@ -135,7 +129,7 @@ class HomeScreen(ctx: Context, nav: Navigator, saved: android.os.Bundle? = null)
                 val heroItems = feed?.hero ?: emptyList()
                 if (visible && holder != null && holder.itemView.isAttachedToWindow &&
                     holder.itemView.hasWindowFocus() && !holder.itemView.hasFocus() && homeList.scrollState == RecyclerView.SCROLL_STATE_IDLE &&
-                    animationsEnabled() &&
+                    TvMotion.enabled(ctx) &&
                     heroItems.size > 1
                 ) {
                     heroIndex = (heroIndex + 1) % heroItems.size
@@ -227,7 +221,6 @@ class HomeScreen(ctx: Context, nav: Navigator, saved: android.os.Bundle? = null)
         if (firstMount) {
             container.removeAllViews()
             container.addView(homeList, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-            Theme.reveal(homeList)
         }
         syncBlocks()
         if (firstMount && savedInitialFocusAbsent() && container.findFocus() == null) {
@@ -540,7 +533,7 @@ class HomeScreen(ctx: Context, nav: Navigator, saved: android.os.Bundle? = null)
                 nav.openPlayer(item.id)
             }
             detailBtn.setOnClickListener { nav.openDetail(item.id) }
-            if (animate) {
+            if (animate && TvMotion.enabled(ctx)) {
                 titleTv.animate().cancel()
                 titleTv.alpha = 0.35f
                 titleTv.animate().alpha(1f).setDuration(140L).setInterpolator(Theme.decelerate).start()

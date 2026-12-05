@@ -6,8 +6,8 @@ export interface DanmuRenderOptions {
   fontSize: number
   area: number
   speed: number
-  topInset?: number
-  bottomInset?: number
+  topPadding?: number
+  bottomPadding?: number
   colorMode?: DanmuColorMode
   blockWords?: readonly string[]
 }
@@ -22,8 +22,17 @@ export interface ActiveDanmu {
   x: number
   y: number
   vx: number
-  spawnVideoTime: number
   expireVideoTime: number
+}
+
+interface DanmuLayout {
+  width: number
+  fontSize: number
+  lineHeight: number
+  top: number
+  laneCount: number
+  upperLanes: number
+  speed: number
 }
 
 const MAX_ACTIVE_ITEMS = 80
@@ -32,65 +41,41 @@ const SCROLL_BASE_DURATION_SEC = 8.5
 const MIN_LANE_GAP_PX = 28
 const MAX_MEASURE_CACHE = 512
 
-/**
- * Curated high-contrast cinema palette for colorful danmu mode.
- * Every swatch maintains strong readability against dark video frames with stroke outlines.
- */
-export const COLORFUL_DANMU_PALETTE = [
-  '#ffd166',
-  '#7ce8ff',
-  '#ff8fa3',
-  '#8cf0b5',
-  '#c8a8ff',
-  '#ffa96b',
-  '#fff275',
-  '#73d2de',
-  '#ff9cee',
-  '#ffffff',
-] as const
+function laneLimit(mode: ActiveDanmu['mode'], layout: DanmuLayout): number {
+  return mode === 1 ? layout.upperLanes : Math.min(layout.upperLanes, 6)
+}
+
+function laneRow(mode: ActiveDanmu['mode'], lane: number, layout: DanmuLayout): number {
+  return mode === 4 ? layout.laneCount - 1 - lane : lane
+}
+
+function canFollow(previous: ActiveDanmu, x: number, vx: number): boolean {
+  if (previous.mode !== 1) return false
+  const right = previous.x + previous.width
+  return right <= 0 || (x - right >= MIN_LANE_GAP_PX && x - vx * right / previous.vx >= MIN_LANE_GAP_PX)
+}
 
 export function colorIntToHex(color: number): string {
   const safe = Number.isFinite(color) ? Math.max(0, Math.min(0xffffff, Math.floor(color))) : 0xffffff
   return '#' + safe.toString(16).padStart(6, '0')
 }
 
-function hashDanmuSeed(text: string, time: number): number {
-  let h = 2166136261 >>> 0
-  const bucket = Math.round(time * 10)
-  h ^= bucket & 0xff
-  h = Math.imul(h, 16777619)
-  h ^= (bucket >>> 8) & 0xff
-  h = Math.imul(h, 16777619)
-  for (let i = 0; i < text.length; i++) {
-    h ^= text.charCodeAt(i)
-    h = Math.imul(h, 16777619)
-  }
-  return h >>> 0
-}
-
-/**
- * Resolves the display color for a comment under the active color mode:
- * - `white`: forces crisp `#ffffff`
- * - `original`: preserves the platform's original comment color
- * - `colorful`: preserves legible non-white platform colors and deterministically
- *   assigns vivid palette colors to plain white / near-black comments.
- */
-export function resolveDanmuColor(
-  rawColor: number,
-  text: string,
-  time: number,
-  mode: DanmuColorMode = 'colorful',
-): string {
+export function resolveDanmuColor(rawColor: number, mode: DanmuColorMode = 'colorful'): string {
   if (mode === 'white') return '#ffffff'
   const safe = Number.isFinite(rawColor) ? Math.max(0, Math.min(0xffffff, Math.floor(rawColor))) : 0xffffff
   if (mode === 'original') return colorIntToHex(safe)
   const r = (safe >> 16) & 0xff
   const g = (safe >> 8) & 0xff
   const b = safe & 0xff
-  const luminance = 0.299 * r + 0.587 * g + 0.114 * b
-  if (safe !== 0xffffff && luminance >= 56) return colorIntToHex(safe)
-  const idx = hashDanmuSeed(text, time) % COLORFUL_DANMU_PALETTE.length
-  return COLORFUL_DANMU_PALETTE[idx]!
+  const chroma = Math.max(r, g, b) - Math.min(r, g, b)
+  if (chroma < 12) return '#f6f5f3'
+
+  // Preserve the source hue while lifting dark colors and softening saturated ones.
+  const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
+  const brightness = Math.max(196, luma * 0.75 + 255 * 0.25)
+  const scale = Math.min(0.75, 84 / chroma)
+  const channel = (value: number) => Math.min(255, Math.round(brightness + (value - luma) * scale))
+  return colorIntToHex((channel(r) << 16) | (channel(g) << 8) | channel(b))
 }
 
 export function normalizeBlockWords(words?: readonly string[]): string[] {
@@ -148,9 +133,9 @@ export class DanmuEngine {
   private cursor = 0
   private lastVideoTime = -1
   private active: ActiveDanmu[] = []
-  private scrollLanes: Array<ActiveDanmu | undefined> = []
-  private topLanes: Array<ActiveDanmu | undefined> = []
-  private bottomLanes: Array<ActiveDanmu | undefined> = []
+  private lanes: Array<ActiveDanmu | undefined> = []
+  private layout?: DanmuLayout
+  private colorMode: DanmuColorMode = 'colorful'
   private widthCache = new Map<string, number>()
   private cachedFontSize = 0
   private lastClearedEmpty = true
@@ -164,9 +149,7 @@ export class DanmuEngine {
 
   reset(videoTime = 0): void {
     this.active.length = 0
-    this.scrollLanes.length = 0
-    this.topLanes.length = 0
-    this.bottomLanes.length = 0
+    this.lanes.length = 0
     this.lastVideoTime = videoTime
     this.cursor = lowerBoundComment(this.comments, Math.max(0, videoTime))
   }
@@ -174,9 +157,7 @@ export class DanmuEngine {
   dispose(): void {
     this.comments = []
     this.active.length = 0
-    this.scrollLanes.length = 0
-    this.topLanes.length = 0
-    this.bottomLanes.length = 0
+    this.lanes.length = 0
     this.widthCache.clear()
   }
 
@@ -191,12 +172,6 @@ export class DanmuEngine {
       this.normalizedBlocks = normalizeBlockWords(words)
     }
     return this.normalizedBlocks
-  }
-
-  private clearLaneRef(item: ActiveDanmu): void {
-    if (item.mode === 1 && this.scrollLanes[item.lane] === item) this.scrollLanes[item.lane] = undefined
-    else if (item.mode === 5 && this.topLanes[item.lane] === item) this.topLanes[item.lane] = undefined
-    else if (item.mode === 4 && this.bottomLanes[item.lane] === item) this.bottomLanes[item.lane] = undefined
   }
 
   private measureTextWidth(text: string, fontSize: number, measure?: (t: string) => number): number {
@@ -215,32 +190,70 @@ export class DanmuEngine {
     return width
   }
 
-  private allocateScrollLane(
-    laneCount: number,
+  private arrange(
     width: number,
-    itemWidth: number,
-    vx: number,
+    height: number,
+    options: DanmuRenderOptions,
     videoTime: number,
-  ): number {
-    for (let i = 0; i < laneCount; i++) {
-      const prev = this.scrollLanes[i]
-      if (!prev) return i
-      // Previous comment's right edge must have entered viewport with breathing room.
-      const prevRight = prev.x + prev.width
-      if (prevRight > width - MIN_LANE_GAP_PX) continue
-      // Also ensure faster new comment won't collide with slower previous comment before prev exits.
-      const prevRemainingSec = Math.max(0, prevRight / Math.max(1, prev.vx))
-      const newLeadTravel = vx * prevRemainingSec
-      if (width - newLeadTravel > MIN_LANE_GAP_PX) return i
-      if (prev.expireVideoTime <= videoTime) return i
+    dt: number,
+    measure?: (text: string) => number,
+  ): DanmuLayout {
+    const fontSize = Math.max(14, Math.min(36, options.fontSize))
+    const lineHeight = Math.round(fontSize * 1.38)
+    const maxPadding = Math.max(0, (height - lineHeight) / 2)
+    const defaultPadding = Math.min(Math.max(12, Math.round(height * 0.04)), maxPadding)
+    const top = options.topPadding ?? defaultPadding
+    const bottom = options.bottomPadding ?? defaultPadding
+    const usableHeight = Math.max(0, height - top - bottom)
+    const laneCount = Math.floor(usableHeight / lineHeight)
+    const upperLanes = Math.min(laneCount, Math.max(1, Math.floor(usableHeight * Math.max(0.2, Math.min(1, options.area)) / lineHeight)))
+    const speed = Math.max(0.5, Math.min(2, options.speed))
+    const previous = this.layout
+    const layout = previous && previous.width === width && previous.fontSize === fontSize && previous.top === top &&
+      previous.laneCount === laneCount && previous.upperLanes === upperLanes && previous.speed === speed
+      ? previous
+      : { width, fontSize, lineHeight, top, laneCount, upperLanes, speed }
+    this.layout = layout
+
+    const blocks = this.syncBlockWords(options.blockWords)
+    const colorMode = options.colorMode ?? 'colorful'
+    const recolor = colorMode !== this.colorMode
+    this.colorMode = colorMode
+    this.lanes.length = 0
+    let kept = 0
+    for (const item of this.active) {
+      if (item.lane >= laneLimit(item.mode, layout) || isDanmuBlocked(item.text, blocks)) continue
+      if (item.mode === 1) {
+        item.x -= item.vx * dt
+        if (item.x + item.width < -16) continue
+      } else if (item.expireVideoTime <= videoTime) continue
+
+      const row = laneRow(item.mode, item.lane, layout)
+      if (layout !== previous && previous) {
+        // Keep the comment at the same point in its journey when the picture or font resizes.
+        const progress = (previous.width - item.x) / (previous.width + item.width)
+        if (fontSize !== previous.fontSize) item.width = this.measureTextWidth(item.text, fontSize, measure)
+        const travel = width + item.width
+        item.x = item.mode === 1 ? width - progress * travel : Math.max(8, (width - item.width) / 2)
+        if (item.mode === 1) item.vx = travel * speed / SCROLL_BASE_DURATION_SEC
+        item.y = top + row * lineHeight
+
+        const occupant = this.lanes[row]
+        if (occupant && (item.mode !== 1 || !canFollow(occupant, item.x, item.vx))) continue
+      }
+      if (recolor) item.colorHex = resolveDanmuColor(item.rawColor, colorMode)
+      this.lanes[row] = item
+      this.active[kept++] = item
     }
-    return -1
+    this.active.length = kept
+    return layout
   }
 
-  private allocateFixedLane(lanes: Array<ActiveDanmu | undefined>, laneCount: number, videoTime: number): number {
-    for (let i = 0; i < laneCount; i++) {
-      const prev = lanes[i]
-      if (!prev || prev.expireVideoTime <= videoTime) return i
+  private allocateLane(mode: ActiveDanmu['mode'], layout: DanmuLayout, x: number, vx: number): number {
+    const limit = laneLimit(mode, layout)
+    for (let lane = 0; lane < limit; lane++) {
+      const occupant = this.lanes[laneRow(mode, lane, layout)]
+      if (!occupant || (mode === 1 && canFollow(occupant, x, vx))) return lane
     }
     return -1
   }
@@ -270,40 +283,8 @@ export class DanmuEngine {
 
     const dt = jumped ? 0 : Math.max(0, Math.min(0.25, videoTime - this.lastVideoTime))
     this.lastVideoTime = videoTime
-
-    const fontSize = Math.max(14, Math.min(36, options.fontSize))
-    const lineHeight = Math.round(fontSize * 1.38)
-    const topMargin = Math.max(12, Math.round(viewportHeight * 0.04))
-    const topInset = Math.min(Math.max(0, options.topInset ?? 0), viewportHeight * 0.18)
-    const bottomInset = Math.min(Math.max(0, options.bottomInset ?? 0), viewportHeight * 0.26)
-    const safeTop = topMargin + topInset
-    const safeBottom = topMargin + bottomInset
-    const usableHeight = Math.max(lineHeight, Math.floor((viewportHeight - safeTop - safeBottom) * Math.max(0.2, Math.min(1, options.area))))
-    const laneCount = Math.max(1, Math.floor(usableHeight / lineHeight))
-    const speedFactor = Math.max(0.5, Math.min(2, options.speed))
-
-    // Advance & prune existing active items in-place.
-    let writeIdx = 0
-    for (let i = 0; i < this.active.length; i++) {
-      const item = this.active[i]!
-      if (blocks.length && isDanmuBlocked(item.text, blocks)) {
-        this.clearLaneRef(item)
-        continue
-      }
-      if (item.mode === 1) {
-        item.x -= item.vx * dt
-        if (item.x + item.width < -16) {
-          this.clearLaneRef(item)
-          continue
-        }
-      } else if (videoTime >= item.expireVideoTime) {
-        this.clearLaneRef(item)
-        continue
-      }
-      item.colorHex = resolveDanmuColor(item.rawColor, item.text, item.spawnVideoTime, colorMode)
-      this.active[writeIdx++] = item
-    }
-    this.active.length = writeIdx
+    const layout = this.arrange(viewportWidth, viewportHeight, options, videoTime, dt, measure)
+    const duration = SCROLL_BASE_DURATION_SEC / layout.speed
 
     // Spawn newly due comments up to videoTime.
     let spawnedThisTick = 0
@@ -319,57 +300,28 @@ export class DanmuEngine {
       const [t, mode, color, text] = tuple
       if (blocks.length && isDanmuBlocked(text, blocks)) continue
 
-      const itemWidth = this.measureTextWidth(text, fontSize, measure)
-      const colorHex = resolveDanmuColor(color, text, t, colorMode)
-
-      if (mode === 1) {
-        const travel = viewportWidth + itemWidth
-        const duration = SCROLL_BASE_DURATION_SEC / speedFactor
-        const vx = travel / Math.max(2, duration)
-        const lane = this.allocateScrollLane(laneCount, viewportWidth, itemWidth, vx, videoTime)
-        if (lane < 0) continue
-        const lag = Math.max(0, videoTime - t)
-        const item: ActiveDanmu = {
-          text,
-          rawColor: color,
-          colorHex,
-          mode: 1,
-          lane,
-          width: itemWidth,
-          x: viewportWidth - vx * lag,
-          y: safeTop + lane * lineHeight,
-          vx,
-          spawnVideoTime: t,
-          expireVideoTime: t + duration,
-        }
-        this.scrollLanes[lane] = item
-        this.active.push(item)
-        spawnedThisTick++
-      } else {
-        const fixedLimit = Math.max(1, Math.min(laneCount, 6))
-        const lanes = mode === 5 ? this.topLanes : this.bottomLanes
-        const lane = this.allocateFixedLane(lanes, fixedLimit, videoTime)
-        if (lane < 0) continue
-        const y = mode === 5
-          ? safeTop + lane * lineHeight
-          : Math.max(safeTop, viewportHeight - safeBottom - (lane + 1) * lineHeight)
-        const item: ActiveDanmu = {
-          text,
-          rawColor: color,
-          colorHex,
-          mode,
-          lane,
-          width: itemWidth,
-          x: Math.max(8, (viewportWidth - itemWidth) / 2),
-          y,
-          vx: 0,
-          spawnVideoTime: t,
-          expireVideoTime: t + FIXED_DURATION_SEC,
-        }
-        lanes[lane] = item
-        this.active.push(item)
-        spawnedThisTick++
+      const itemWidth = this.measureTextWidth(text, layout.fontSize, measure)
+      const scrolling = mode === 1
+      const vx = scrolling ? (viewportWidth + itemWidth) / duration : 0
+      const x = scrolling ? viewportWidth - vx * (videoTime - t) : Math.max(8, (viewportWidth - itemWidth) / 2)
+      const lane = this.allocateLane(mode, layout, x, vx)
+      if (lane < 0) continue
+      const row = laneRow(mode, lane, layout)
+      const item: ActiveDanmu = {
+        text,
+        rawColor: color,
+        colorHex: resolveDanmuColor(color, colorMode),
+        mode,
+        lane,
+        width: itemWidth,
+        x,
+        y: layout.top + row * layout.lineHeight,
+        vx,
+        expireVideoTime: t + (scrolling ? duration : FIXED_DURATION_SEC),
       }
+      this.lanes[row] = item
+      this.active.push(item)
+      spawnedThisTick++
     }
 
     return this.active
@@ -389,30 +341,32 @@ export class DanmuEngine {
       return
     }
 
-    const fontSize = Math.max(14, Math.min(36, options.fontSize))
     this.lastClearedEmpty = false
     ctx.clearRect(0, 0, viewportWidth, viewportHeight)
-    ctx.font = `600 ${fontSize}px "Inter Variable","Noto Sans SC Variable","PingFang SC","Microsoft YaHei UI",sans-serif`
     ctx.globalAlpha = Math.max(0.2, Math.min(1, options.opacity))
     ctx.textBaseline = 'top'
-    ctx.lineJoin = 'round'
-    ctx.lineWidth = Math.max(2.4, fontSize * 0.14)
-    ctx.strokeStyle = 'rgba(0, 0, 0, 0.78)'
+    const pixelRatio = ctx.canvas.width / viewportWidth
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.64)'
+    ctx.shadowBlur = 1.5 * pixelRatio
+    ctx.shadowOffsetY = pixelRatio
 
     for (let i = 0; i < this.active.length; i++) {
       const item = this.active[i]!
       const x = Math.round(item.x)
       const y = Math.round(item.y)
-      ctx.strokeText(item.text, x, y)
       ctx.fillStyle = item.colorHex
       ctx.fillText(item.text, x, y)
     }
     ctx.globalAlpha = 1
   }
 
+  private setFont(ctx: CanvasRenderingContext2D, options: DanmuRenderOptions): void {
+    const fontSize = Math.max(14, Math.min(36, options.fontSize))
+    ctx.font = `500 ${fontSize}px "Inter Variable","Noto Sans SC Variable","PingFang SC","Microsoft YaHei UI",sans-serif`
+  }
+
   /**
-   * Immediately applies updated visual/filter options (colorMode, opacity, blockWords, fontSize)
-   * to currently active onscreen items and repaints without advancing video time — ideal while paused.
+   * Reflows and repaints active comments without advancing video time.
    */
   refreshOptions(
     ctx: CanvasRenderingContext2D,
@@ -421,24 +375,13 @@ export class DanmuEngine {
     options: DanmuRenderOptions,
   ): void {
     if (viewportWidth <= 0 || viewportHeight <= 0) return
-    const colorMode = options.colorMode ?? 'colorful'
-    const blocks = this.syncBlockWords(options.blockWords)
-    let writeIdx = 0
-    for (let i = 0; i < this.active.length; i++) {
-      const item = this.active[i]!
-      if (blocks.length && isDanmuBlocked(item.text, blocks)) {
-        this.clearLaneRef(item)
-        continue
-      }
-      item.colorHex = resolveDanmuColor(item.rawColor, item.text, item.spawnVideoTime, colorMode)
-      this.active[writeIdx++] = item
-    }
-    this.active.length = writeIdx
+    this.setFont(ctx, options)
+    this.arrange(viewportWidth, viewportHeight, options, this.lastVideoTime, 0, text => ctx.measureText(text).width)
     this.paint(ctx, viewportWidth, viewportHeight, options)
   }
 
   /**
-   * Renders active items onto a 2D canvas context with crisp stroke outline and zero shadowBlur overhead.
+   * Renders active items onto the canvas with a short shadow for contrast.
    */
   draw(
     ctx: CanvasRenderingContext2D,
@@ -447,8 +390,7 @@ export class DanmuEngine {
     viewportHeight: number,
     options: DanmuRenderOptions,
   ): void {
-    const fontSize = Math.max(14, Math.min(36, options.fontSize))
-    ctx.font = `600 ${fontSize}px "Inter Variable","Noto Sans SC Variable","PingFang SC","Microsoft YaHei UI",sans-serif`
+    this.setFont(ctx, options)
     this.step(videoTime, viewportWidth, viewportHeight, options, t => ctx.measureText(t).width)
     this.paint(ctx, viewportWidth, viewportHeight, options)
   }

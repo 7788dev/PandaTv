@@ -1349,9 +1349,15 @@
     -webkit-overflow-scrolling: touch;
   }
 
+  .app[data-mobile] .mobile-watch__body {
+    overflow-x: hidden;
+  }
+
   .app[data-mobile] .watch-head {
     padding: var(--sp-4) var(--gutter) var(--sp-3);
     border-bottom: 1px solid var(--c-line);
+    overflow-wrap: break-word;
+    overflow-wrap: anywhere;
   }
 
   .app[data-mobile] .watch-head--loading {
@@ -1394,6 +1400,10 @@
     font-size: var(--fs-13);
   }
 
+  .app[data-mobile] .watch-head__meta > * {
+    min-width: 0;
+  }
+
   .app[data-mobile] .watch-head .detail__synopsis {
     margin-top: var(--sp-2);
     font-size: var(--fs-13);
@@ -1412,6 +1422,7 @@
   }
 
   .app[data-mobile] .watch-head .credits {
+    grid-template-columns: minmax(0, 1fr);
     gap: 4px;
     margin-top: var(--sp-2);
     font-size: var(--fs-12);
@@ -1654,6 +1665,10 @@
   .app[data-mobile] .player {
     /* clip prevents browsers from programmatically scrolling .player off-axis on focus/popover */
     overflow: clip;
+  }
+
+  .app[data-mobile] .player__danmu {
+    margin: auto;
   }
 
   .app[data-mobile] .player__top {

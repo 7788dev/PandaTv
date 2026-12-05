@@ -57,6 +57,7 @@ class SearchScreen(
         setTextColor(Theme.PAPER_100)
         setTextSize(TypedValue.COMPLEX_UNIT_PX, 15f * Theme.unit(ctx))
         isSingleLine = true
+        Theme.applyTypeface(this)
         // Search uses the in-app D-pad keyboard below the field. Do not let a TV ROM
         // replace it with its vendor/system IME when the field receives focus.
         showSoftInputOnFocus = false
@@ -505,7 +506,7 @@ class SearchScreen(
                     tag = "pad:$keyText"
                     text = keyText
                     setTextSize(TypedValue.COMPLEX_UNIT_PX, 13.5f * Theme.unit(ctx))
-                    typeface = android.graphics.Typeface.DEFAULT_BOLD
+                    Theme.applyTypeface(this, bold = true)
                     maxLines = 1
                     gravity = Gravity.CENTER
                     isFocusable = true
@@ -586,6 +587,7 @@ class SearchScreen(
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
             val c = parent.context
             val tv = TextView(c).apply {
+                Theme.applyTypeface(this)
                 setTextSize(TypedValue.COMPLEX_UNIT_PX, 13f * Theme.unit(c))
                 setTextColor(Theme.PAPER_100)
                 maxLines = 1
@@ -629,6 +631,7 @@ class SearchScreen(
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
             val c = parent.context
             val tv = TextView(c).apply {
+                Theme.applyTypeface(this)
                 setTextSize(TypedValue.COMPLEX_UNIT_PX, 13f * Theme.unit(c))
                 maxLines = 1
                 isFocusable = true

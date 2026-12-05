@@ -42,10 +42,12 @@ import app.panda.tv.model.Quality
 import app.panda.tv.model.Rules
 import app.panda.tv.model.StateAction
 import app.panda.tv.playback.PandaMediaDataSource
+import app.panda.tv.playback.ChapterHistory
 import app.panda.tv.playback.ChapterMarks
 import app.panda.tv.playback.BufferRules
 import app.panda.tv.playback.BufferSample
 import app.panda.tv.playback.FailureKind
+import app.panda.tv.playback.OpeningSeek
 import app.panda.tv.playback.RemoteSeekTarget
 import app.panda.tv.playback.SwitchBudgetRules
 import app.panda.tv.playback.SwitchEvent
@@ -135,6 +137,14 @@ class PlayerScreen(
 
     private val chaptersBtn = Theme.pillButton(ctx, "片头片尾", padH = 15, padV = 7, sp = 13.5f).apply { visibility = View.GONE }
     private val chapterPrefs = ctx.getSharedPreferences("playback-chapters-v1", Context.MODE_PRIVATE)
+    private val chapterHistory = ChapterHistory(
+        read = { chapterPrefs.getString("observations", null) },
+        write = { chapterPrefs.edit().putString("observations", it).apply() },
+    )
+    private val openingSeek = OpeningSeek()
+    private var observedOpening = false
+    private var learnedChapters = ChapterMarks()
+    private var learnedDurationMs = 0L
     private var manualIntro: Double? = null
     private var manualOutroLength: Double? = null
     private var introSkipped = false
@@ -147,17 +157,13 @@ class PlayerScreen(
         setPadding(m.pageH, Theme.dp(ctx, 20), m.pageH, m.safeV + Theme.dp(ctx, 3))
         background = GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP, intArrayOf(0xEB0E0D0B.toInt(), Color.TRANSPARENT))
     }
-    private val seekBar = SeekBar(ctx).apply {
-        max = 1000
-        isFocusable = true
-        isFocusableInTouchMode = true
-        progressTintList = android.content.res.ColorStateList.valueOf(Theme.BAMBOO_400)
-        thumbTintList = android.content.res.ColorStateList(
-            arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()), intArrayOf(Theme.BAMBOO_400, Theme.PAPER_50),
-        )
-        background = Theme.focusBox(ctx, Color.TRANSPARENT, Theme.FILL, normalStroke = 0, radiusDp = 16)
+    private val seekBar = TvSeekBar(ctx)
+    private val timeTv = Theme.label(ctx, "00:00 / --:--", sp = 13.5f, color = Theme.PAPER_100).apply {
+        gravity = Gravity.CENTER
+        fontFeatureSettings = "tnum"
+        setPadding(Theme.dp(ctx, 6), Theme.dp(ctx, 4), Theme.dp(ctx, 6), Theme.dp(ctx, 4))
+        background = Theme.box(Theme.GLASS_STRONG, Theme.LINE, radiusDp = 7, ctx = ctx)
     }
-    private val timeTv = Theme.label(ctx, "00:00 / 00:00", sp = 13.5f, color = Theme.PAPER_70)
     private val playPauseBtn = Theme.pillButton(ctx, Copy.Player.PAUSE, primary = true, icon = TvIcon.PAUSE, padH = 18, padV = 8, sp = 13.5f)
     private val nextBtn = Theme.pillButton(ctx, Copy.Player.NEXT, icon = TvIcon.NEXT, padH = 16, padV = 8, sp = 13.5f)
     private val episodesBtn = Theme.pillButton(ctx, Copy.Player.EPISODES, icon = TvIcon.EPISODES, padH = 16, padV = 8, sp = 13.5f)
@@ -267,6 +273,7 @@ class PlayerScreen(
 
     private var loadJob: Job? = null
     private var tickJob: Job? = null
+    private var timelineJob: Job? = null
     private var idleJob: Job? = null
     private var osdJob: Job? = null
     private var startupWatchJob: Job? = null
@@ -288,8 +295,13 @@ class PlayerScreen(
         pauseStartupWatch()
         resetProgressWatch()
         idleJob?.cancel()
+        timelineJob?.cancel()
+        scrubbingOffJob?.cancel()
         seekCommitJob?.cancel()
+        userSeeking = false
+        scrubbing = false
         pendingRemoteSeekMs = null
+        exoPlayer?.setScrubbingModeEnabled(false)
         saveHistory()
         exoPlayer?.pause()
     }
@@ -507,25 +519,26 @@ class PlayerScreen(
             override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (fromUser) {
                     val dur = exoPlayer?.duration ?: 0L
-                    if (dur > 0L) {
-                        val posMs = dur * progress / 1000L
-                        timeTv.text = "${Rules.clock(posMs / 1000.0)} / ${Rules.clock(dur / 1000.0)}"
-                    }
+                    if (dur > 0L) updateClock(seekBar.positionAt(progress, dur), dur)
                 }
             }
             override fun onStartTrackingTouch(sb: SeekBar?) {
                 userSeeking = true
+                seekCommitJob?.cancel()
                 pendingRemoteSeekMs = null
                 beginScrubbing()
             }
             override fun onStopTrackingTouch(sb: SeekBar?) {
                 userSeeking = false
-                val dur = exoPlayer?.duration ?: 0L
-                if (dur > 0L) {
-                    pendingRemoteSeekMs = dur * (sb?.progress ?: 0) / 1000L
-                    exoPlayer?.seekTo(pendingRemoteSeekMs!!)
+                val player = exoPlayer
+                val dur = player?.duration ?: 0L
+                if (seekBar.isEnabled && player != null && dur > 0L) {
+                    val target = seekBar.positionAt(seekBar.progress, dur)
+                    pendingRemoteSeekMs = target
+                    seekByViewer(player, target)
                 }
                 endScrubbingSoon()
+                refreshTimelineUi()
                 scheduleIdleHide()
             }
         })
@@ -549,8 +562,15 @@ class PlayerScreen(
                 else -> false
             }
         }
-        bottomShade.addView(seekBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            bottomMargin = Theme.dp(ctx, 12)
+        val timelineRow = LinearLayout(ctx).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(seekBar, LinearLayout.LayoutParams(0, Theme.dp(ctx, 36), 1f))
+            addView(timeTv, LinearLayout.LayoutParams(Theme.dp(ctx, 149), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                leftMargin = Theme.dp(ctx, 10)
+            })
+        }
+        bottomShade.addView(timelineRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = Theme.dp(ctx, 9)
         })
 
         val barRow = LinearLayout(ctx).apply {
@@ -560,7 +580,7 @@ class PlayerScreen(
             clipToPadding = false
         }
         playPauseBtn.setOnClickListener { togglePlayPause(); scheduleIdleHide() }
-        nextBtn.setOnClickListener { advanceToNext() }
+        nextBtn.setOnClickListener { advanceToNext(fromButton = true) }
         episodesBtn.setOnClickListener { openPanel(Panel.EPISODES, episodesBtn) }
         lineBtn.setOnClickListener { openPanel(Panel.LINES, lineBtn) }
         qualityBtn.setOnClickListener { openPanel(Panel.QUALITY, qualityBtn) }
@@ -574,9 +594,7 @@ class PlayerScreen(
         }
         addControl(playPauseBtn)
         addControl(nextBtn)
-        barRow.addView(timeTv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-            leftMargin = Theme.dp(ctx, 8)
-        })
+        barRow.addView(View(ctx), LinearLayout.LayoutParams(0, 1, 1f))
         addControl(episodesBtn)
         addControl(lineBtn)
         addControl(qualityBadgeTv)
@@ -643,6 +661,18 @@ class PlayerScreen(
         player.addListener(object : Player.Listener {
             private fun isCurrentMedia(): Boolean = !destroyed && playbackData != null &&
                 activeMediaId != null && player.currentMediaItem?.mediaId == activeMediaId
+
+            override fun onEvents(player: Player, events: Player.Events) {
+                if (!isCurrentMedia()) return
+                if (events.containsAny(
+                        Player.EVENT_TIMELINE_CHANGED, Player.EVENT_PLAYBACK_STATE_CHANGED,
+                        Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_POSITION_DISCONTINUITY,
+                        Player.EVENT_AVAILABLE_COMMANDS_CHANGED,
+                    )) refreshTimelineUi()
+                if (events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_AVAILABLE_COMMANDS_CHANGED)) {
+                    syncChapterButton()
+                }
+            }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 if (!isCurrentMedia()) return
@@ -834,10 +864,8 @@ class PlayerScreen(
                 stop()
                 clearMediaItems()
             }
-            seekBar.progress = 0
-            seekBar.secondaryProgress = 0
-            timeTv.text = "00:00 / 00:00"
             userSeeking = false
+            syncTimeline()
             hideUpNext(restoreFocus = false)
             osdJob?.cancel()
             osdBox.visibility = View.GONE
@@ -899,6 +927,10 @@ class PlayerScreen(
                 val prefix = "$itemId:${resolved.sourceKey}:"
                 manualIntro = chapterPrefs.getFloat(prefix + "intro", 0f).takeIf { it > 0 }?.toDouble()
                 manualOutroLength = chapterPrefs.getFloat(prefix + "outro", 0f).takeIf { it > 0 }?.toDouble()
+                openingSeek.clear()
+                observedOpening = false
+                learnedChapters = ChapterMarks()
+                learnedDurationMs = 0L
                 introSkipped = false
                 outroSkipped = false
                 startExoPlayer(item, resolved, targetEpisode, position, generation)
@@ -1078,6 +1110,7 @@ class PlayerScreen(
         osdBox.visibility = View.GONE
         topShade.visibility = View.GONE
         bottomShade.visibility = View.GONE
+        timelineJob?.cancel()
         topShade.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
         bottomShade.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
         errorBox.removeAllViews()
@@ -1108,6 +1141,47 @@ class PlayerScreen(
         val hadFocus = upNextBox.hasFocus()
         upNextBox.visibility = View.GONE
         if (hadFocus && restoreFocus) showOverlay(lastControl?.takeIf { it.visibility == View.VISIBLE } ?: playPauseBtn)
+    }
+
+    private fun updateClock(positionMs: Long, durationMs: Long) {
+        val total = if (durationMs > 0L) Rules.clock(durationMs / 1000.0) else "--:--"
+        val clock = "${Rules.clock(positionMs / 1000.0)} / $total"
+        if (timeTv.text != clock) timeTv.text = clock
+    }
+
+    private fun syncTimeline() {
+        val active = exoPlayer?.takeIf { activeMediaId != null && it.currentMediaItem?.mediaId == activeMediaId }
+        val duration = (active?.duration ?: 0L).coerceAtLeast(0L)
+        val available = duration > 0L && active?.isCurrentMediaItemSeekable == true
+        seekBar.setAvailable(available)
+        if (userSeeking && available) return
+        val actual = (active?.currentPosition ?: 0L).coerceAtLeast(0L)
+        val position = if (duration > 0L) (pendingRemoteSeekMs ?: actual).coerceIn(0L, duration) else actual
+        seekBar.showPosition(position, active?.bufferedPosition ?: 0L, duration)
+        updateClock(position, duration)
+    }
+
+    private fun timelineVisible(): Boolean = screenShown && overlayVisible && bottomShade.isShown && panelMode == null
+
+    private fun refreshTimelineUi() {
+        if (!timelineVisible()) {
+            timelineJob?.cancel()
+            return
+        }
+        syncTimeline()
+        val player = exoPlayer
+        if (player?.isPlaying != true && player?.playbackState != Player.STATE_BUFFERING) {
+            timelineJob?.cancel()
+            return
+        }
+        if (timelineJob?.isActive == true) return
+        val interval = if (TvMotion.isConstrained(ctx)) 500L else 250L
+        timelineJob = scope.launch {
+            while (timelineVisible()) {
+                delay(interval)
+                if (timelineVisible()) syncTimeline()
+            }
+        }
     }
 
     private fun startTickLoop() {
@@ -1163,13 +1237,8 @@ class PlayerScreen(
                 }
 
                 if (durMs > 0L && !userSeeking) {
-                    val shownPosition = pendingRemoteSeekMs ?: posMs
-                    seekBar.progress = ((shownPosition * 1000L) / durMs).toInt().coerceIn(0, 1000)
-                    seekBar.secondaryProgress = ((p.bufferedPosition * 1000L) / durMs).toInt().coerceIn(0, 1000)
                     val posSec = posMs / 1000.0
                     val durSec = durMs / 1000.0
-                    val clock = "${Rules.clock(shownPosition / 1000.0)} / ${Rules.clock(durSec)}"
-                    if (timeTv.text != clock) timeTv.text = clock
 
                     val settings = nav.app.userStore.get().settings
                     val following = nextEpisode()
@@ -1189,19 +1258,44 @@ class PlayerScreen(
                     if (startedPlayback && System.currentTimeMillis() - lastSavedAt >= Constants.HISTORY_SAVE_SECONDS * 1000L) {
                         saveHistory()
                     }
-                    val marks = ChapterMarks(playbackData?.intro, playbackData?.outro).withManual(manualIntro, manualOutroLength, durSec)
-                    val end = if (settings.skipIntro) marks.outro ?: durSec else durSec
-                    if (monitoring && settings.skipIntro) {
-                        val opening = marks.intro
-                        if (!introSkipped && opening != null && posSec >= opening.start && posSec < opening.end && opening.end < durSec) {
+                    val source = playbackData ?: continue
+                    val series = source.chapterSeriesKey
+                    val currentEpisode = playingEpisode
+                    val explicit = ChapterMarks(source.intro, source.outro).withManual(manualIntro, manualOutroLength, durSec)
+                    if (settings.skipIntro && series != null && currentEpisode != null && learnedDurationMs != durMs) {
+                        learnedChapters = chapterHistory.marks(series, currentEpisode, durSec)
+                        learnedDurationMs = durMs
+                    }
+                    val opening = explicit.intro ?: learnedChapters.intro?.takeIf { it.end <= (explicit.outro ?: durSec) }
+                    val closing = explicit.outro ?: learnedChapters.outro?.takeIf { following != null && it >= (opening?.end ?: 0.0) }
+                    val end = if (settings.skipIntro) closing ?: durSec else durSec
+                    if (monitoring && p.isPlaying && p.isCurrentMediaItemSeekable && settings.skipIntro) {
+                        if (series != null && currentEpisode != null && explicit.intro == null) {
+                            openingSeek.confirm(posSec)?.let {
+                                chapterHistory.recordOpening(series, currentEpisode, durSec, it)
+                                observedOpening = true
+                            }
+                        }
+                        val previousSec = previousPosition / 1000.0
+                        // Inferred marks only trigger during natural playback across the boundary.
+                        if (!introSkipped && opening != null && posSec >= opening.start && posSec < opening.end &&
+                            (explicit.intro != null || (previousSec <= opening.start && posSec - opening.start <= 3.0))) {
                             introSkipped = true
+                            openingSeek.clear()
                             p.seekTo((opening.end * 1000).toLong())
                             showOsd(TvIcon.FORWARD, "已跳过片头")
                             continue
                         }
-                        if (!outroSkipped && marks.outro != null && posSec >= end && end < durSec) {
+                        if (!outroSkipped && closing != null && posSec >= end && posSec < durSec &&
+                            (explicit.outro != null || (previousSec < end && posSec - end <= 3.0 && !upNextCancelled))) {
                             outroSkipped = true
-                            if (hasNextEpisode() && settings.autoNext && !upNextCancelled) advanceToNext() else p.seekTo(durMs)
+                            openingSeek.clear()
+                            if (following != null && settings.autoNext && !upNextCancelled) {
+                                advanceToNext()
+                            } else {
+                                p.seekTo(durMs)
+                                showOsd(TvIcon.FORWARD, "已跳过片尾")
+                            }
                             continue
                         }
                     }
@@ -1254,11 +1348,20 @@ class PlayerScreen(
             }
         }
 
-        chaptersBtn.visibility = if (pb?.sourceKey != null && sourceStarted && (exoPlayer?.duration ?: 0L) > 0) View.VISIBLE else View.GONE
+        syncChapterButton()
         val srcs = playSources
         lineBtn.visibility = if (srcs != null && srcs.list.size > 1) View.VISIBLE else View.GONE
         val curName = srcs?.list?.firstOrNull { it.key == srcs.current }?.name
         (lineBtn.getChildAt(1) as? TextView)?.text = if (curName != null) "${Copy.Extra.LINE}: $curName" else Copy.Extra.LINE
+    }
+
+    private fun chapterPlayer(): ExoPlayer? = exoPlayer?.takeIf {
+        sourceStarted && activeMediaId != null && it.currentMediaItem?.mediaId == activeMediaId &&
+            it.duration > 0L && it.isCurrentMediaItemSeekable
+    }
+
+    private fun syncChapterButton() {
+        chaptersBtn.visibility = if (chapterPlayer() != null) View.VISIBLE else View.GONE
     }
 
     private fun togglePlayPause() {
@@ -1281,7 +1384,10 @@ class PlayerScreen(
     private fun seekRelative(deltaSec: Int, focusSeekBar: Boolean, repeat: Int = 0) {
         val p = exoPlayer ?: return
         val dur = p.duration
-        if (dur <= 0L) return
+        if (activeMediaId == null || p.currentMediaItem?.mediaId != activeMediaId || dur <= 0L || !p.isCurrentMediaItemSeekable) {
+            showOverlay()
+            return
+        }
         val multiplier = when {
             repeat >= 12 -> 3
             repeat >= 5 -> 2
@@ -1295,16 +1401,23 @@ class PlayerScreen(
             delay(110L)
             if (!screenShown || destroyed || exoPlayer !== p) return@launch
             beginScrubbing()
-            p.seekTo(target)
+            seekByViewer(p, target)
             endScrubbingSoon()
         }
-        seekBar.progress = ((target * 1000L) / dur).toInt().coerceIn(0, 1000)
-        timeTv.text = "${Rules.clock(target / 1000.0)} / ${Rules.clock(dur / 1000.0)}"
         showOsd(
             if (deltaSec >= 0) TvIcon.FORWARD else TvIcon.REWIND,
             Copy.fmt(Copy.Player.SEEK_TO, "time" to Rules.clock(target / 1000.0)),
         )
         showOverlay(focusTarget = if (focusSeekBar) seekBar else null)
+    }
+
+    private fun seekByViewer(player: ExoPlayer, target: Long) {
+        val source = playbackData
+        if (sourceStarted && source?.chapterSeriesKey != null && source.intro == null && manualIntro == null &&
+            !observedOpening && nav.app.userStore.get().settings.skipIntro) {
+            openingSeek.seek(player.currentPosition / 1000.0, target / 1000.0)
+        }
+        player.seekTo(target)
     }
 
     /** Keep rapid remote seeks responsive; Media3 uses a higher codec operating rate while this is on. */
@@ -1331,6 +1444,7 @@ class PlayerScreen(
                             scrubbing = false
                             pendingRemoteSeekMs = null
                             player.setScrubbingModeEnabled(false)
+                            refreshTimelineUi()
                         }
                         return@launch
                     }
@@ -1342,6 +1456,7 @@ class PlayerScreen(
                 scrubbing = false
                 pendingRemoteSeekMs = null
                 player.setScrubbingModeEnabled(false)
+                refreshTimelineUi()
             }
         }
     }
@@ -1416,9 +1531,16 @@ class PlayerScreen(
 
     private fun hasNextEpisode(): Boolean = nextEpisode() != null
 
-    private fun advanceToNext() {
+    private fun advanceToNext(fromButton: Boolean = false) {
         val target = nextEpisode() ?: return
         if (autoAdvanced) return
+        val player = exoPlayer
+        val source = playbackData
+        val series = source?.chapterSeriesKey
+        if (fromButton && sourceStarted && playingEpisode == episode && player != null && !outroSkipped &&
+            series != null && source.outro == null && manualOutroLength == null && nav.app.userStore.get().settings.skipIntro) {
+            chapterHistory.recordClosing(series, episode, player.duration / 1000.0, (player.duration - player.currentPosition) / 1000.0)
+        }
         autoAdvanced = true
         selectEpisode(target)
     }
@@ -1494,19 +1616,23 @@ class PlayerScreen(
                 pick = { changeQuality(qualities[it]) }
             }
             Panel.CHAPTERS -> {
-                val player = exoPlayer ?: return
-                val duration = player.duration / 1000.0
-                val position = player.currentPosition / 1000.0
                 val source = playbackData?.sourceKey ?: return
-                if (duration <= 0.0) return
+                val mediaId = activeMediaId ?: return
+                val player = chapterPlayer() ?: return
+                val position = player.currentPosition / 1000.0
+                val duration = player.duration / 1000.0
                 val at = Rules.clock(position)
                 val labels = mutableListOf("片头结束于 $at", "片尾开始于 $at")
                 if (manualIntro != null || manualOutroLength != null) labels.add("清除手动标记")
-                title = "设置片头片尾 · 本作品当前线路"
+                title = "本线路的片头片尾标记"
                 count = labels.size
                 selected = -1
                 label = { labels[it] }
-                pick = { index -> saveChapterMark("$itemId:$source:", index, position, duration) }
+                pick = { index ->
+                    if (activeMediaId == mediaId && chapterPlayer() === player) {
+                        saveChapterMark(source, index, position, duration)
+                    }
+                }
             }
             Panel.SPEED -> {
                 count = Constants.SPEEDS.size
@@ -1546,9 +1672,11 @@ class PlayerScreen(
         }
         sidePanel.visibility = View.VISIBLE
         sidePanel.animate().cancel()
-        sidePanel.alpha = 0.85f
-        sidePanel.translationX = Theme.dp(ctx, 14).toFloat()
-        sidePanel.animate().alpha(1f).translationX(0f).setDuration(135L).setInterpolator(Theme.decelerate).start()
+        val motion = TvMotion.enabled(ctx)
+        sidePanel.alpha = if (motion) 0.85f else 1f
+        sidePanel.translationX = if (motion) Theme.dp(ctx, 14).toFloat() else 0f
+        if (motion) sidePanel.animate().alpha(1f).translationX(0f).setDuration(135L).setInterpolator(Theme.decelerate).start()
+        refreshTimelineUi()
         sideGrid.selectedPosition = selected.coerceAtLeast(0)
         sideGrid.requestFocus()
         sideGrid.post {
@@ -1556,7 +1684,8 @@ class PlayerScreen(
         }
     }
 
-    private fun saveChapterMark(prefix: String, index: Int, position: Double, duration: Double) {
+    private fun saveChapterMark(source: String, index: Int, position: Double, duration: Double) {
+        val prefix = "$itemId:$source:"
         if (index == 2) {
             chapterPrefs.edit().remove(prefix + "intro").remove(prefix + "outro").apply()
             manualIntro = null
@@ -1573,13 +1702,15 @@ class PlayerScreen(
         if (index == 0) {
             chapterPrefs.edit().putFloat(prefix + "intro", position.toFloat()).apply()
             manualIntro = position
+            openingSeek.clear()
             introSkipped = true
             nav.toast("已记住片头结束时间 " + Rules.clock(position))
         } else {
-            chapterPrefs.edit().putFloat(prefix + "outro", (duration - position).toFloat()).apply()
-            manualOutroLength = duration - position
+            val length = duration - position
+            chapterPrefs.edit().putFloat(prefix + "outro", length.toFloat()).apply()
+            manualOutroLength = length
             outroSkipped = true
-            nav.toast("已记住片尾时长 " + Rules.clock(duration - position))
+            nav.toast("已记住片尾时长 " + Rules.clock(length))
         }
     }
 
@@ -1598,6 +1729,7 @@ class PlayerScreen(
     }
 
     private fun panelRowView(): TextView = TextView(ctx).apply {
+        Theme.applyTypeface(this)
         setTextSize(TypedValue.COMPLEX_UNIT_PX, 14f * Theme.unit(ctx))
         maxLines = 1
         ellipsize = android.text.TextUtils.TruncateAt.END
@@ -1617,18 +1749,21 @@ class PlayerScreen(
         if (panelMode != null) return
         val wasVisible = overlayVisible
         val controlsHaveFocus = topShade.hasFocus() || bottomShade.hasFocus() || upNextBox.hasFocus()
-        val target = focusTarget ?: if (!wasVisible || !controlsHaveFocus) lastControl?.takeIf { it.visibility == View.VISIBLE } ?: playPauseBtn else null
+        val target = focusTarget ?: if (!wasVisible || !controlsHaveFocus) defaultControl() else null
         setOverlayVisible(true, focusTarget = target)
         scheduleIdleHide()
     }
 
-    private fun setOverlayVisible(visible: Boolean, focusTarget: View? = if (visible) lastControl?.takeIf { it.visibility == View.VISIBLE } ?: playPauseBtn else null) {
+    private fun defaultControl() = lastControl?.takeIf { it.visibility == View.VISIBLE && it.isEnabled } ?: playPauseBtn
+
+    private fun setOverlayVisible(visible: Boolean, focusTarget: View? = if (visible) defaultControl() else null) {
         if (!visible && overlayVisible) lastControl = topShade.findFocus() ?: bottomShade.findFocus() ?: lastControl
         overlayVisible = visible
         val vis = if (visible) View.VISIBLE else View.GONE
         val wasVisible = bottomShade.visibility == View.VISIBLE
         topShade.visibility = vis
         bottomShade.visibility = vis
+        refreshTimelineUi()
         if (visible) {
             if (!wasVisible) {
                 Theme.reveal(topShade, -Theme.dp(ctx, 4))
@@ -1637,7 +1772,7 @@ class PlayerScreen(
             focusTarget?.let { target ->
                 target.post {
                     if (!destroyed && overlayVisible && panelMode == null && errorBox.visibility != View.VISIBLE && target.isShown && !target.hasFocus()) {
-                        target.requestFocus()
+                        if (target.isEnabled) target.requestFocus() else playPauseBtn.requestFocus()
                     }
                 }
             }

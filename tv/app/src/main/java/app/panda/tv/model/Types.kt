@@ -145,6 +145,7 @@ data class Playback(
     val healthHint: HealthHint? = null,
     val candidateId: String? = null,
     val headers: Map<String, String> = emptyMap(),
+    val chapterSeriesKey: String? = null,
 )
 
 data class HistoryEntry(

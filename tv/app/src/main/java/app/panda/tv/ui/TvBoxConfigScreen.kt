@@ -564,9 +564,10 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             hint = hintText
             setTextColor(Theme.PAPER_100)
             setHintTextColor(Theme.PAPER_52)
-            textSize = 14f
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 14f * Theme.unit(ctx))
             isSingleLine = true
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            Theme.applyTypeface(this)
             imeOptions = EditorInfo.IME_ACTION_DONE
             setPadding(Theme.dp(ctx, 14), Theme.dp(ctx, 10), Theme.dp(ctx, 14), Theme.dp(ctx, 10))
             background = Theme.focusBox(ctx, Theme.INK_900, Theme.INK_850, Theme.LINE_2, Theme.BAMBOO_400, radiusDp = 10)
@@ -657,7 +658,7 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             hint = hintText
             setTextColor(Theme.PAPER_100)
             setHintTextColor(Theme.PAPER_52)
-            textSize = 14f
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 14f * Theme.unit(ctx))
             if (multiline) {
                 isSingleLine = false
                 minLines = 3
@@ -667,6 +668,7 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                 inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             }
             imeOptions = EditorInfo.IME_ACTION_DONE
+            Theme.applyTypeface(this)
             setPadding(Theme.dp(ctx, 14), Theme.dp(ctx, 10), Theme.dp(ctx, 14), Theme.dp(ctx, 10))
             background = Theme.focusBox(ctx, Theme.INK_900, Theme.INK_850, Theme.LINE_2, Theme.BAMBOO_400, radiusDp = 10)
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {

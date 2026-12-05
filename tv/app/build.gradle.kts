@@ -32,6 +32,7 @@ android {
 
     androidResources {
         localeFilters += listOf("zh", "zh-rCN")
+        noCompress += "ttf"
     }
 
     dependenciesInfo {

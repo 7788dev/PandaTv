@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
@@ -68,6 +69,16 @@ object Theme {
 
     val decelerate = DecelerateInterpolator(1.8f)
     private var lastFocusChangeMs = 0L
+    private var bundledTypeface: Typeface? = null
+
+    fun applyTypeface(view: TextView, bold: Boolean = false) {
+        // Static instance of Google Fonts' Noto Sans SC 2.004, usable on Android 5.1.
+        val face = bundledTypeface ?: Typeface.createFromAsset(view.context.assets, "fonts/NotoSansSC-Regular.ttf")
+            .also { bundledTypeface = it }
+        view.typeface = face
+        view.paint.isFakeBoldText = bold
+        view.includeFontPadding = false
+    }
 
     /**
      * Canonical 960x540 TV viewport scale factor.
@@ -169,9 +180,10 @@ object Theme {
             val rapid = (now - lastFocusChangeMs) < 140L
             if (hasFocus) lastFocusChangeMs = now
             v.animate().cancel()
-            val target = if (hasFocus) scale else 1f
+            val motion = TvMotion.enabled(v.context)
+            val target = if (hasFocus && motion) scale else 1f
             v.translationZ = if (hasFocus) 1f else 0f
-            if (!hasFocus || rapid) {
+            if (!hasFocus || rapid || !motion) {
                 v.scaleX = target
                 v.scaleY = target
             } else {
@@ -199,6 +211,11 @@ object Theme {
 
     fun reveal(view: View, risePx: Int = 0) {
         view.animate().cancel()
+        if (!TvMotion.enabled(view.context)) {
+            view.alpha = 1f
+            view.translationY = 0f
+            return
+        }
         view.alpha = 0.8f
         view.translationY = risePx.toFloat()
         view.animate().alpha(1f).translationY(0f).setStartDelay(0L)
@@ -215,9 +232,9 @@ object Theme {
     ): TextView {
         return TextView(ctx).apply {
             this.text = text
+            applyTypeface(this, bold)
             setTextSize(TypedValue.COMPLEX_UNIT_PX, sp * unit(ctx))
             setTextColor(color)
-            if (bold) typeface = android.graphics.Typeface.DEFAULT_BOLD
             if (maxLines > 0) {
                 this.maxLines = maxLines
                 ellipsize = TextUtils.TruncateAt.END
@@ -328,7 +345,7 @@ object Theme {
         grid.itemAnimator = null
         grid.setAnimateChildLayout(false)
         grid.setSmoothScrollSpeedFactor(if (vertical) 0.55f else 0.6f)
-        grid.setSmoothScrollMaxPendingMoves(12)
+        grid.setSmoothScrollMaxPendingMoves(if (TvMotion.isConstrained(ctx)) 4 else 8)
         grid.setItemViewCacheSize(cacheSize)
         grid.setInitialPrefetchItemCount(prefetchCount)
         if (vertical) {
@@ -521,6 +538,7 @@ object Theme {
     fun navPill(ctx: Context, text: String): TextView {
         return TextView(ctx).apply {
             this.text = text
+            applyTypeface(this)
             setTextSize(TypedValue.COMPLEX_UNIT_PX, 13.5f * unit(ctx))
             gravity = Gravity.CENTER
             maxLines = 1
@@ -761,9 +779,9 @@ class MediaCardView(ctx: Context, private val wide: Boolean) : LinearLayout(ctx)
         imageContainer.addView(image)
 
         scoreBadge.apply {
+            Theme.applyTypeface(this, bold = true)
             setTextSize(TypedValue.COMPLEX_UNIT_PX, 11f * Theme.unit(ctx))
             setTextColor(Theme.AMBER_400)
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
             visibility = View.INVISIBLE
             setPadding(Theme.dp(ctx, 6), Theme.dp(ctx, 2), Theme.dp(ctx, 6), Theme.dp(ctx, 2))
             background = Theme.box(0xD90E0D0B.toInt(), Theme.LINE, radiusDp = 6, ctx = ctx)
@@ -774,6 +792,7 @@ class MediaCardView(ctx: Context, private val wide: Boolean) : LinearLayout(ctx)
         imageContainer.addView(scoreBadge)
 
         statusBadge.apply {
+            Theme.applyTypeface(this)
             setTextSize(TypedValue.COMPLEX_UNIT_PX, 10.5f * Theme.unit(ctx))
             setTextColor(Theme.PAPER_70)
             maxLines = 1

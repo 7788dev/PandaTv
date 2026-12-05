@@ -261,23 +261,16 @@ function PlayerMedia({
   const danmuColorMode: DanmuColorMode = state.settings.danmuColorMode ?? DEFAULT_DANMU.colorMode
   const danmuBlockWords = state.settings.danmuBlockWords ?? DEFAULT_DANMU.blockWords
   const mini = Boolean(embedded && !fullscreen)
-  const effectiveDanmuFontSize = mini
-    ? Math.max(12, Math.round(danmuFontSize * 0.65))
-    : embedded
-      ? Math.max(14, Math.round(danmuFontSize * 0.82))
-      : danmuFontSize
   const platform = window.panda?.app.platform ?? 'win32'
   const mobile = isMobilePlatform(platform)
   const appleMobile = isAppleMobile(platform)
   const danmuOptions = {
     opacity: danmuOpacity,
-    fontSize: effectiveDanmuFontSize,
+    fontSize: danmuFontSize,
     area: danmuArea,
     speed: danmuSpeed,
     colorMode: danmuColorMode,
     blockWords: danmuBlockWords,
-    topInset: mobile ? 56 : 0,
-    bottomInset: mobile ? 88 : 0,
   }
   const blockedDanmuCount = useMemo(() => countBlockedDanmu(danmuData?.comments ?? [], danmuBlockWords), [danmuData?.comments, danmuBlockWords])
   const episodeTitle = item.episodeTitles?.[episode - 1]
@@ -1123,11 +1116,13 @@ function PlayerMedia({
     </form>
   </div> : null
   const appHost = embedded ? (root.current?.closest('.app') ?? document.body) : null
+  const shade = <div className="player__shade" />
   return <Dialog.Root open={panelOpen} onOpenChange={setPanelOpen}><Shell className="player" ref={root} data-embedded={dataAttr(embedded)} data-mini={dataAttr(mini)} data-paused={dataAttr(paused)} data-waiting={dataAttr(busy && !error)} data-error={dataAttr(error)} data-idle={dataAttr(idle && !error && !busy)} onPointerDown={mobile ? undefined : wake} onFocus={wake} onKeyDown={wake}>
     <video className="player__video" ref={video} playsInline preload="auto" crossOrigin="anonymous" poster={embedded ? undefined : (item.backdrop ?? undefined)} onClick={onVideoTap} onDoubleClick={mobile ? undefined : toggleFullscreen} />
     <img className="player__handoff" ref={handoff} alt="" aria-hidden="true" />
-    <DanmuOverlay videoRef={video} comments={danmuData?.comments ?? []} enabled={danmuEnabled && !error} options={danmuOptions} />
-    <div className="player__shade" />
+    {mobile && shade}
+    <DanmuOverlay videoRef={video} comments={danmuData?.comments} enabled={danmuEnabled && !error} options={danmuOptions} mobile={mobile} mini={mini} />
+    {!mobile && shade}
     <header className="player__top" inert={idle && !error && !busy} onPointerDown={mobile ? wake : undefined}>
       <IconButton name="arrow-left" className="icon-btn--lg" label={fullscreen && embedded ? t.player.exitFullscreen : t.action.back} shortcut="Esc" onClick={leave} />
       <div className="player__heading"><span className="player__title" role="heading" aria-level={1} title={item.title}>{item.title}</span>{episodeHeading(item, episode) && <span className="player__ep">{episodeHeading(item, episode)}</span>}</div>

@@ -14,7 +14,8 @@ import { adultShelf } from '../adult'
 import { REGIONS, REGION_GROUPS } from '../data/taxonomy'
 import { compareDelivery, compareSourceOrder, playbackMargin, PLAYBACK_HEADROOM, type DeliveryScore, type SourceOrderScore } from './delivery'
 import { compareHealthRank } from '../health/rank'
-import { hlsChapters, mp4Chapters } from './chapters'
+import { hlsChapters } from '../../shared/playback-chapters'
+import { mp4Chapters } from './chapters'
 import type { SourceHealthStore } from '../health/store'
 
 interface RawVod { vod_id?: string | number; vod_name?: string; vod_year?: string | number; type_name?: string; vod_area?: string; vod_play_from?: string; vod_play_url?: string }

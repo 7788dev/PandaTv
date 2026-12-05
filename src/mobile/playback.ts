@@ -1,6 +1,7 @@
 import type { MediaItem, Playback, Quality } from '../contract/types'
 import { extra } from '../copy.extra'
 import type { Availability, PlaybackRuntimeRules, PlaySources } from '../shared/api'
+import { hlsChapters } from '../shared/playback-chapters'
 import {
   hlsPlaylistDuration,
   manifestVariants,
@@ -383,6 +384,7 @@ export class MobilePlaybackService {
       duration: meta.duration,
       durationSource: meta.duration !== undefined ? 'hls-extinf' : 'missing',
       manifestFingerprint: meta.fingerprint,
+      ...hlsChapters(filtered.text),
     }
   }
 

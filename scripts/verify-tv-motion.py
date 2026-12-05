@@ -128,12 +128,12 @@ def main():
         raise AssertionError("Home hero was not reachable")
 
     def grid_scroll():
-        chip = h.find_focused(h.dump_nodes(d))
-        assert chip and chip["childTexts"] == ["全部"], f"Genre drawer did not focus its current option: {chip}"
+        toolbar = h.find_focused(h.dump_nodes(d))
+        assert toolbar and "筛选" in " ".join(toolbar["childTexts"]), f"Filter button lost focus: {toolbar}"
 
         def grid_focus():
             focus = h.find_focused(h.dump_nodes(d))
-            assert focus and focus["cy"] > chip["bounds"][3] and focus["childTexts"], f"Focus did not remain on a card: {focus}"
+            assert focus and focus["cy"] > toolbar["bounds"][3] and focus["childTexts"], f"Focus did not remain on a card: {focus}"
             return {"labels": focus["childTexts"], "bounds": focus["bounds"]}
 
         h.key("dpad_down", wait=.35)
@@ -186,10 +186,10 @@ def main():
             h.key("dpad_center", wait=.4)
             h.wait_for(d, lambda ns: "最热" in h.texts(ns) and sum(n["focusable"] and n["cy"] > 250 for n in ns) >= 6, timeout=35)
             h.key("dpad_down", wait=.2)
-            h.move_focus_to_text(d, "类型:", max_steps=8)
+            h.move_focus_to_text(d, "筛选", max_steps=8)
             h.key("dpad_center", wait=.4)
-            measure(f"channel-expanded-{repeat + 1}", grid_scroll)
             h.key("back", wait=.2)
+            measure(f"channel-grid-{repeat + 1}", grid_scroll)
     except Exception as error:
         report["failures"].append(str(error))
         capture("failure")
