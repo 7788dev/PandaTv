@@ -22,6 +22,7 @@ jobs:
         arch: [arm64, x64]
     env:
       GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
       RELEASE_TAG: ${{ inputs.release-tag }}
       ARCH: ${{ matrix.arch }}
     steps:
@@ -30,11 +31,11 @@ jobs:
           set -euo pipefail
           root="$RUNNER_TEMP/panda-install"
           mkdir -p "$root"
-          gh release download "$RELEASE_TAG" --pattern "Panda-*-mac-${ARCH}.dmg" --dir "$root"
+          gh release download "$RELEASE_TAG" -R "$GH_REPO" --pattern "Panda-*-mac-${ARCH}.dmg" --dir "$root"
           dmg=$(find "$root" -maxdepth 1 -name '*.dmg' | head -1)
           test -n "$dmg"
           name=$(basename "$dmg")
-          expected=$(gh release view "$RELEASE_TAG" --json assets --jq ".assets[] | select(.name == \"$name\") | .digest | sub(\"^sha256:\"; \"\")")
+          expected=$(gh release view "$RELEASE_TAG" -R "$GH_REPO" --json assets --jq ".assets[] | select(.name == \"$name\") | .digest | sub(\"^sha256:\"; \"\")")
           actual=$(shasum -a 256 "$dmg" | awk '{print $1}')
           test "$actual" = "$expected"
           echo "Verified $name SHA-256: $actual"
