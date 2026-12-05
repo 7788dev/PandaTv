@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest'
-import { hlsChapters, mp4Chapters } from '../src/main/playback/chapters'
+import { mp4Chapters } from '../src/main/playback/chapters'
+import { hlsChapters } from '../src/shared/playback-chapters'
 
 it('maps VOD date ranges to the media clock using segment anchors', () => {
   const text = [

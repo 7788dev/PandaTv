@@ -648,7 +648,12 @@ class PlaybackService(
     private data class CachedPlayback(val value: CompletableDeferred<Playback>, val expires: Long)
     private data class SelectionIntent(val intent: Long, val key: String)
     private data class FailureState(val count: Int, val until: Long, val since: Long)
-    private data class Attempt(val source: PlaySource, val line: Line, val target: Episode) {
+    private data class Attempt(
+        val source: PlaySource,
+        val line: Line,
+        val target: Episode,
+        val chapterSeriesKey: String?,
+    ) {
         val candidateId: String by lazy {
             val identity = source.key + "\n" + target.url
             MessageDigest.getInstance("SHA-256").digest(identity.toByteArray(Charsets.UTF_8)).toHexString()
@@ -915,7 +920,14 @@ class PlaybackService(
                             ?: if (isTvBox && number in 1..line.episodes.size) line.episodes[number - 1] else null
                     }
                 }
-                if (target != null) out.add(Attempt(c.source, line, target))
+                if (target == null) continue
+                val chapterSeriesKey = if (!single && key == null && !c.weak && plan?.numeric == true &&
+                    other.numeric && target.number == episode && (item.type == MediaType.TV || item.type == MediaType.ANIME) &&
+                    c.lines.count { it.name == line.name } == 1) {
+                    val identity = Json.stringify(listOf(item.id, c.source.key, c.vodId, c.run, line.name, target.format))
+                    MessageDigest.getInstance("SHA-256").digest(identity.toByteArray(Charsets.UTF_8)).toHexString()
+                } else null
+                out.add(Attempt(c.source, line, target, chapterSeriesKey))
             }
         }
         if (out.isEmpty() && !complete) return attempts(item, episode, hints, complete = true)
@@ -1026,7 +1038,7 @@ class PlaybackService(
                             startupSec = (finished - started).coerceAtLeast(0L) / 1000.0, quality = playback.quality)
                     }
                 }
-                winner.complete(playback.copy(candidateId = attempt.candidateId))
+                winner.complete(playback.copy(candidateId = attempt.candidateId, chapterSeriesKey = attempt.chapterSeriesKey))
             }
 
             fun settleNow() {

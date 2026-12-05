@@ -299,10 +299,12 @@ def main():
                 if args.extended:
                     open_channel(channel)
                     h.key("dpad_down", wait=.3)
-                    h.move_focus_to_text(d, "类型:", max_steps=8)
+                    h.move_focus_to_text(d, "筛选", max_steps=8)
                     h.key("enter", wait=.4)
-                    record(f"{channel}筛选展开回顶", lambda: round_trip(f"{channel}筛选展开回顶"))
+                    h.wait_for(d, lambda ns: {"类型", "地区", "年份"} <= set(h.texts(ns)), timeout=5)
                     h.key("back", wait=.3)
+                    h.move_focus_to_text(d, "筛选", max_steps=2)
+                    record(f"{channel}筛选返回回顶", lambda: round_trip(f"{channel}筛选返回回顶"))
         if args.extended:
             record("搜索与影人页面流程", search_person)
         if args.library:

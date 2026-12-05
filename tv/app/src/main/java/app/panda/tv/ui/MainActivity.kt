@@ -323,12 +323,14 @@ class MainActivity : Activity(), Navigator {
                 setOnClickListener { onClick() }
                 setOnKeyListener { _, code, event ->
                     val screen = stack.lastOrNull()
-                    if (event.action == KeyEvent.ACTION_DOWN && code == KeyEvent.KEYCODE_DPAD_DOWN &&
-                        resumeRootContent && stack.size == 1 && screen?.activeTab == key
-                    ) {
+                    if (event.action != KeyEvent.ACTION_DOWN || code != KeyEvent.KEYCODE_DPAD_DOWN ||
+                        stack.size != 1 || screen?.activeTab != key
+                    ) return@setOnKeyListener false
+                    if (resumeRootContent) {
                         resumeRootContent = false
-                        screen.restoreContentFocus()
-                    } else false
+                        if (screen.restoreContentFocus()) return@setOnKeyListener true
+                    }
+                    (screen as? ChannelScreen)?.focusFilter() == true
                 }
             }
             navPills[key] = pill
@@ -400,7 +402,6 @@ class MainActivity : Activity(), Navigator {
             stack.add(screen)
             contentFrame.addView(screen.view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             syncChrome(screen)
-            if (hadPrior) animateScreenIn(screen.view, rise = false)
             screen.onShown()
             resumeRootContent = cached != null || screen.hasContentFocusMemory()
             if (hadPrior) navPills[screen.activeTab]?.requestFocus()

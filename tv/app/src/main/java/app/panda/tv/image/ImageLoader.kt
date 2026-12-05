@@ -15,6 +15,7 @@ import android.util.LruCache
 import android.view.animation.DecelerateInterpolator
 import android.widget.ImageView
 import app.panda.tv.R
+import app.panda.tv.ui.TvMotion
 import app.panda.tv.data.Normalize
 import app.panda.tv.net.PublicNetwork
 import kotlinx.coroutines.CancellationException
@@ -39,7 +40,7 @@ class ImageLoader(context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val netSemaphore = Semaphore(6)
     /** Cap concurrent Bitmap decodes so 4-core Cortex-A53 TVs keep UI & RenderThread at 60fps while scrolling. */
-    private val decodeSemaphore = Semaphore(3)
+    private val decodeSemaphore = Semaphore(if (TvMotion.isConstrained(context)) 2 else 3)
     private val flights = HashMap<String, CompletableDeferred<ByteArray?>>()
     private val diskWriteLock = Any()
     private val writeCounter = AtomicInteger(0)
@@ -144,7 +145,7 @@ class ImageLoader(context: Context) {
                         if (bitmap != null) {
                             val elapsed = SystemClock.uptimeMillis() - startedAt
                             view.setImageBitmap(bitmap)
-                            if (elapsed >= 32L) {
+                            if (elapsed >= 32L && TvMotion.enabled(view.context)) {
                                 view.alpha = 0f
                                 view.animate()
                                     .alpha(1f)

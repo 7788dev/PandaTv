@@ -271,6 +271,8 @@ jobs:
       PANDA_RELEASE_TAG: ${{ inputs.release-tag }}
       PANDA_E2E_EVIDENCE_DIR: .tmp/ci-evidence
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      # PR builds also need the ad-hoc signature. This job receives no signing certificate.
+      CSC_FOR_PULL_REQUEST: ${{ github.event_name == 'pull_request' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

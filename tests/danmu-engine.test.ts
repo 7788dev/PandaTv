@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { initialUserState, reduceUser } from '../src/main/state'
 import {
-  COLORFUL_DANMU_PALETTE,
   colorIntToHex,
   countBlockedDanmu,
   DanmuEngine,
@@ -44,6 +43,7 @@ describe('DanmuEngine canvas layout, color modes, and block words', () => {
     const topItem = frame1.find(item => item.mode === 5)!
     const bottomItem = frame1.find(item => item.mode === 4)!
     expect(topItem.y).toBeLessThan(bottomItem.y)
+    expect(new Set(frame1.map(item => item.y)).size).toBe(frame1.length)
 
     // Seek forward to 9.9s -> old active items cleared, new comment spawns at 10.1s.
     engine.step(9.9, 1280, 720, opts)
@@ -56,58 +56,77 @@ describe('DanmuEngine canvas layout, color modes, and block words', () => {
     expect(engine.activeCount()).toBe(0)
   })
 
-  it('keeps scrolling and fixed comments clear of the player controls', () => {
+  it('repositions active comments when the picture and font resize at the same playback time', () => {
     const engine = new DanmuEngine()
     engine.setComments(sampleComments, 0)
-    const options = { opacity: 0.85, fontSize: 22, area: 1, speed: 1, topInset: 56, bottomInset: 88 }
-    const viewport = { width: 1280, height: 720 }
-    const safeTop = Math.max(12, Math.round(viewport.height * 0.04)) + options.topInset
-    const safeBottom = Math.max(12, Math.round(viewport.height * 0.04)) + options.bottomInset
+    const options = { opacity: 0.85, fontSize: 17, area: 0.5, speed: 1 }
+    const before = engine.step(1.35, 390, 219, options).map(item => ({ ...item }))
+    expect(before[0]!.y).toBe(12)
 
-    const comments = engine.step(1.35, viewport.width, viewport.height, options)
-    expect(comments.filter(comment => comment.mode === 1 || comment.mode === 5).every(comment => comment.y >= safeTop)).toBe(true)
-    expect(comments.filter(comment => comment.mode === 4).every(comment => comment.y + options.fontSize <= viewport.height - safeBottom)).toBe(true)
+    const after = engine.step(1.35, 1280, 720, { ...options, fontSize: 22, speed: 1.5 })
+    expect(after.map(item => item.text)).toEqual(before.map(item => item.text))
+    expect(after[0]!.y).toBe(29)
+    expect(new Set(after.map(item => item.y)).size).toBe(after.length)
+    const scroll = after[0]!
+    expect((1280 - scroll.x) / (1280 + scroll.width)).toBeCloseTo((390 - before[0]!.x) / (390 + before[0]!.width))
+    expect(scroll.vx / (1280 + scroll.width)).toBeCloseTo(1.5 * before[0]!.vx / (390 + before[0]!.width))
+    const fixedTop = after.find(item => item.mode === 5)!
+    const fixedBottom = after.find(item => item.mode === 4)!
+    expect(fixedTop.x + fixedTop.width / 2).toBeCloseTo(640)
+    expect(fixedBottom.y + 22).toBeLessThanOrEqual(720 - 29)
 
-    engine.dispose()
+    const letterboxed = engine.step(1.35, 794, 696, { ...options, topPadding: 60, bottomPadding: 80 })
+    expect(letterboxed[0]!.y).toBe(60)
+    const fullscreen = engine.step(1.35, 694, 390, { ...options, topPadding: 6, bottomPadding: 8 })
+    expect(fullscreen[0]!.y).toBe(6)
   })
 
-  it('scales protected control areas to fit a portrait mini player', () => {
+  it('removes rows that no longer fit when switching to a smaller display area', () => {
     const engine = new DanmuEngine()
-    engine.setComments(sampleComments, 0)
-    const options = { opacity: 0.85, fontSize: 22, area: 1, speed: 1, topInset: 56, bottomInset: 88 }
-    const viewport = { width: 390, height: 219 }
-    const safeTop = Math.max(12, Math.round(viewport.height * 0.04)) + Math.min(options.topInset, viewport.height * 0.18)
-    const safeBottom = Math.max(12, Math.round(viewport.height * 0.04)) + Math.min(options.bottomInset, viewport.height * 0.26)
+    engine.setComments(Array.from({ length: 12 }, (_, i) => [1, 1, 0xffffff, `滚动弹幕 ${i}`]), 0)
+    const options = { opacity: 0.85, fontSize: 17, area: 1, speed: 1 }
+    const before = engine.step(1.1, 390, 219, options).length
+    const after = engine.step(1.1, 390, 219, { ...options, area: 0.25 })
 
-    const comments = engine.step(1.35, viewport.width, viewport.height, options)
-    expect(comments.filter(comment => comment.mode === 1 || comment.mode === 5).every(comment => comment.y >= safeTop)).toBe(true)
-    expect(comments.filter(comment => comment.mode === 4).every(comment => comment.y + options.fontSize <= viewport.height - safeBottom)).toBe(true)
+    expect(after.length).toBeLessThan(before)
+    expect(after.length).toBeGreaterThan(0)
+    expect(after.every(item => item.y + 17 <= 12 + (219 - 24) / 4)).toBe(true)
+  })
 
-    engine.dispose()
+  it('keeps fixed comments outside tall controls in compact players', () => {
+    const engine = new DanmuEngine()
+    engine.setComments([[1, 4, 0xffffff, '底部固定弹幕']], 0)
+    const options = { opacity: 0.85, fontSize: 20, area: 1, speed: 1, topPadding: 12, bottomPadding: 88 }
+
+    const visible = engine.step(1.1, 320, 140, options)
+    expect(visible.map(item => item.y)).toEqual([12])
+    expect(engine.step(1.1, 320, 140, { ...options, topPadding: 28 })).toHaveLength(0)
   })
 
   it('supports colorful, original, and white color modes and recolors active items live', () => {
-    // Plain white comments receive deterministic palette colors in colorful mode.
-    const distinctColors = new Set(
-      Array.from({ length: 24 }, (_, i) => resolveDanmuColor(0xffffff, `测试弹幕-${i}`, i * 0.5, 'colorful')),
-    )
-    expect(distinctColors.size).toBeGreaterThanOrEqual(5)
-    for (const hex of distinctColors) expect(COLORFUL_DANMU_PALETTE).toContain(hex)
+    expect(resolveDanmuColor(0xffffff)).toBe('#f6f5f3')
+    expect(resolveDanmuColor(0x050505)).toBe('#f6f5f3')
 
-    // Legible native platform colors stay intact in colorful mode; near-black gets lifted to palette.
-    expect(resolveDanmuColor(0x79d4a1, '原生彩色', 3, 'colorful')).toBe('#79d4a1')
-    expect(COLORFUL_DANMU_PALETTE).toContain(resolveDanmuColor(0x050505, '极暗颜色', 3, 'colorful'))
+    const tintedPurple = Number.parseInt(resolveDanmuColor(0x7f4069).slice(1), 16)
+    const r = tintedPurple >> 16
+    const g = (tintedPurple >> 8) & 0xff
+    const b = tintedPurple & 0xff
+    expect(g).toBeGreaterThanOrEqual(170)
+    expect(r).toBeGreaterThan(b)
+    expect(b).toBeGreaterThan(g)
+    expect(r - g).toBeLessThanOrEqual(84)
 
     // Original keeps exact raw color; white forces #ffffff.
-    expect(resolveDanmuColor(0xffffff, '白色原色', 3, 'original')).toBe('#ffffff')
-    expect(resolveDanmuColor(0x79d4a1, '彩色原色', 3, 'original')).toBe('#79d4a1')
-    expect(resolveDanmuColor(0x79d4a1, '纯白强制', 3, 'white')).toBe('#ffffff')
+    expect(resolveDanmuColor(0xffffff, 'original')).toBe('#ffffff')
+    expect(resolveDanmuColor(0x7f4069, 'original')).toBe('#7f4069')
+    expect(resolveDanmuColor(0x79d4a1, 'white')).toBe('#ffffff')
 
     // Switching colorMode on active items updates colorHex immediately.
     const engine = new DanmuEngine()
     engine.setComments(sampleComments, 0)
     const activeColorful = engine.step(1.35, 1280, 720, { opacity: 0.85, fontSize: 22, area: 0.5, speed: 1, colorMode: 'colorful' })
-    expect(activeColorful.find(i => i.text === '第二条弹幕')!.colorHex).toBe('#79d4a1')
+    expect(activeColorful.find(i => i.text === '第一条弹幕')!.colorHex).toBe('#f6f5f3')
+    expect(activeColorful.find(i => i.text === '第二条弹幕')!.colorHex).toBe(resolveDanmuColor(0x79d4a1))
 
     const activeWhite = engine.step(1.4, 1280, 720, { opacity: 0.85, fontSize: 22, area: 0.5, speed: 1, colorMode: 'white' })
     expect(activeWhite.every(i => i.colorHex === '#ffffff')).toBe(true)

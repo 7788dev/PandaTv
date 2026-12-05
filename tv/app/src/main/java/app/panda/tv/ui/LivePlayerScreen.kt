@@ -562,6 +562,7 @@ class LivePlayerScreen(
     }
 
     private fun drawerRow(): TextView = TextView(ctx).apply {
+        Theme.applyTypeface(this)
         setTextSize(TypedValue.COMPLEX_UNIT_PX, 14f * Theme.unit(ctx))
         maxLines = 1
         ellipsize = android.text.TextUtils.TruncateAt.END
@@ -592,9 +593,10 @@ class LivePlayerScreen(
         drawerScrim.visibility = View.VISIBLE
         drawerPanel.visibility = View.VISIBLE
         drawerPanel.animate().cancel()
-        drawerPanel.alpha = 0.9f
-        drawerPanel.translationX = -Theme.dp(ctx, 18).toFloat()
-        drawerPanel.animate().alpha(1f).translationX(0f).setDuration(120L).setInterpolator(Theme.decelerate).start()
+        val motion = TvMotion.enabled(ctx)
+        drawerPanel.alpha = if (motion) 0.9f else 1f
+        drawerPanel.translationX = if (motion) -Theme.dp(ctx, 18).toFloat() else 0f
+        if (motion) drawerPanel.animate().alpha(1f).translationX(0f).setDuration(120L).setInterpolator(Theme.decelerate).start()
         drawerGrid.requestFocus()
     }
 
