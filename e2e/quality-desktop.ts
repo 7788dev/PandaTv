@@ -1,5 +1,6 @@
 import { _electron, expect, type ElectronApplication, type Page } from '@playwright/test'
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { qualityNetwork } from './quality-network'
@@ -132,6 +133,18 @@ export async function screenshot(page: Page, path: string, app?: ElectronApplica
     } finally { await cdp.detach() }
   }
 }
+
+export async function windowScreenshot(app: ElectronApplication, path: string) {
+  if (process.platform !== 'darwin') return false
+  const bounds = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getBounds())
+  try {
+    execFileSync('/usr/sbin/screencapture', ['-x', `-R${bounds.x},${bounds.y},${bounds.width},${bounds.height}`, path], { stdio: 'pipe' })
+    return true
+  } catch {
+    return false
+  }
+}
+
 export async function contrast(element: ReturnType<Page['locator']>) {
   return element.evaluate(e => {
     const rgba = (text: string) => { const v = text.match(/[\d.]+/g)!.map(Number); return [v[0], v[1], v[2], v[3] ?? 1] }

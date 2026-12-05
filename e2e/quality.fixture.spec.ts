@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test'
 import { join } from 'node:path'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import { choose, clickPlayerControl, clickPlayerLocator, contrast, fixtureDesktop, openFixturePlayer, playing, resize, screenshot } from './quality-desktop'
+import { choose, clickPlayerControl, clickPlayerLocator, contrast, fixtureDesktop, openFixturePlayer, playing, resize, screenshot, windowScreenshot } from './quality-desktop'
 import { t } from '../src/contract/copy'
 import { extra } from '../src/copy.extra'
 
@@ -753,6 +753,9 @@ test('desktop player loads danmu through the core bridge, renders on canvas, and
   await expect(page.getByRole('button', { name: '移除屏蔽词 剧透', exact: true })).toBeHidden()
   await page.waitForTimeout(400)
   await saveUi('desktop-player-danmu.png')
+  if (uiDir && await windowScreenshot(app, join(uiDir, 'desktop-player-window.png'))) {
+    writeFileSync(join(dir, 'player-window-bounds.json'), JSON.stringify(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getBounds()), null, 2))
+  }
   await clickPlayerLocator(page, page.locator('.player__danmu-btn'))
   await expect(canvas).not.toHaveAttribute('data-enabled', '')
   await expect(page.locator('.danmu-pop')).toBeHidden()
