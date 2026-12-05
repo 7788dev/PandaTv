@@ -14,12 +14,16 @@ permissions:
 jobs:
   install:
     name: Install ${{ matrix.arch }}
-    runs-on: macos-26
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        arch: [arm64, x64]
+        include:
+          - arch: arm64
+            os: macos-26
+          - arch: x64
+            os: macos-26-intel
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -61,10 +65,8 @@ jobs:
       - name: Launch installed app
         run: |
           set -euo pipefail
-          if [[ "$ARCH" == "x64" ]] && ! arch -x86_64 /usr/bin/true >/dev/null 2>&1; then
-            sudo softwareupdate --install-rosetta --agree-to-license
-          fi
           open /Applications/Panda.app
+          sleep 5
           for attempt in $(seq 1 30); do
             if pgrep -f '/Applications/Panda.app/Contents/MacOS/Panda' >/dev/null; then
               break
