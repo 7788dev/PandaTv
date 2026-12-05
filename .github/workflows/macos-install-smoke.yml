@@ -74,6 +74,9 @@ jobs:
           pgrep -fl '/Applications/Panda.app/Contents/MacOS/Panda'
           sleep 8
           pgrep -fl '/Applications/Panda.app/Contents/MacOS/Panda'
+          test -n "$(pgrep -f '/Applications/Panda.app/Contents/Frameworks/.*Helper' || true)"
+          open -a /Applications/Panda.app
+          sleep 3
           screencapture -x "$RUNNER_TEMP/panda-installed-${ARCH}.png"
           test -s "$RUNNER_TEMP/panda-installed-${ARCH}.png"
 
