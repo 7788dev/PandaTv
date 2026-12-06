@@ -19,7 +19,7 @@
 
 <br />
 
-![Panda 桌面端首页：顶部导航与全宽轮播剧照，下方展示横向浏览的内容推荐栏](docs/screenshots/windows-home.webp)
+![Panda 桌面端首页：顶部导航与全宽轮播剧照，下方展示横向浏览的内容推荐栏](docs/screenshots/windows-home-062e7a5d3c.webp)
 
 ---
 
@@ -66,11 +66,11 @@
 
 | 全局搜索与作品匹配 | 作品详情与分集选择 |
 | :---: | :---: |
-| [![桌面端搜索结果页，突出展示匹配作品与相关结果](docs/screenshots/windows-search.webp)](docs/screenshots/windows-search.webp) | [![桌面端详情页展示海报、简介、分集选择与演职人员](docs/screenshots/windows-detail.webp)](docs/screenshots/windows-detail.webp) |
+| [![桌面端搜索结果页，突出展示匹配作品与相关结果](docs/screenshots/windows-search-6a5688cec3.webp)](docs/screenshots/windows-search-6a5688cec3.webp) | [![桌面端详情页展示海报、简介、分集选择与演职人员](docs/screenshots/windows-detail-17db18bb53.webp)](docs/screenshots/windows-detail-17db18bb53.webp) |
 
 | 多彩实时弹幕与屏蔽词设置 | 播放偏好与应用内远程更新 |
 | :---: | :---: |
-| [![桌面端播放器：画面上方展示多彩滚动弹幕，右下角展开弹幕设置面板，支持色彩模式、屏蔽词过滤与多源切换](docs/screenshots/windows-danmu.webp)](docs/screenshots/windows-danmu.webp) | [![桌面端设置页：提供自动跳过片头片尾、默认开启弹幕及应用内检查更新入口](docs/screenshots/windows-settings.webp)](docs/screenshots/windows-settings.webp) |
+| [![桌面端播放器：画面上方展示多彩滚动弹幕，右下角展开弹幕设置面板，支持色彩模式、屏蔽词过滤与多源切换](docs/screenshots/windows-danmu-3e4fb3321d.webp)](docs/screenshots/windows-danmu-3e4fb3321d.webp) | [![桌面端设置页：提供自动跳过片头片尾、默认开启弹幕及应用内检查更新入口](docs/screenshots/windows-settings-a7845d996f.webp)](docs/screenshots/windows-settings-a7845d996f.webp) |
 
 ### 手机端（iPhone / Android 手机）
 
@@ -78,7 +78,7 @@
 
 | 首页推荐与底部导航 | 频道筛选与 3 列海报网格 | 竖屏播放与 5 列选集 |
 | :---: | :---: | :---: |
-| [![手机端首页展示顶部搜索、频道标签、推荐轮播与底部导航](docs/screenshots/mobile-home.webp)](docs/screenshots/mobile-home.webp) | [![手机端频道页展示类型、地区、年份筛选与 3 列海报网格](docs/screenshots/mobile-channel.webp)](docs/screenshots/mobile-channel.webp) | [![手机端竖屏播放页在播放器下方展示影片简介、收藏入口和 5 列选集](docs/screenshots/mobile-detail.webp)](docs/screenshots/mobile-detail.webp) |
+| [![手机端首页展示顶部搜索、频道标签、推荐轮播与底部导航](docs/screenshots/mobile-home-e25ae0771a.webp)](docs/screenshots/mobile-home-e25ae0771a.webp) | [![手机端频道页展示类型、地区、年份筛选与 3 列海报网格](docs/screenshots/mobile-channel-1f982e482c.webp)](docs/screenshots/mobile-channel-1f982e482c.webp) | [![手机端竖屏播放页在播放器下方展示影片简介、收藏入口和 5 列选集](docs/screenshots/mobile-detail-576cb5df47.webp)](docs/screenshots/mobile-detail-576cb5df47.webp) |
 
 ### 平板端（iPad / Android 平板）
 
@@ -86,7 +86,7 @@
 
 | 横屏首页 | 竖屏播放与选集 |
 | :---: | :---: |
-| [![平板横屏首页展示侧边导航、顶部搜索、推荐轮播与右侧榜单](docs/screenshots/ipad-home.webp)](docs/screenshots/ipad-home.webp) | [![平板竖屏播放页展示视频画面、作品简介、收藏入口和多列选集](docs/screenshots/ipad-detail.webp)](docs/screenshots/ipad-detail.webp) |
+| [![平板横屏首页展示侧边导航、顶部搜索、推荐轮播与右侧榜单](docs/screenshots/ipad-home-af963dfe6b.webp)](docs/screenshots/ipad-home-af963dfe6b.webp) | [![平板竖屏播放页展示视频画面、作品简介、收藏入口和多列选集](docs/screenshots/ipad-detail-00ae857277.webp)](docs/screenshots/ipad-detail-00ae857277.webp) |
 
 ### Android TV
 
@@ -94,11 +94,11 @@
 
 | 频道浏览（含顶部「线路」入口） | 自定义 TVBox 路线与局域网扫码推送 |
 | :---: | :---: |
-| [![电视端电影频道页展示筛选、排序和海报网格，顶部导航提供线路入口](docs/screenshots/tv-movies.webp)](docs/screenshots/tv-movies.webp) | [![电视端线路配置页左侧管理播放线路与直播源，右侧展示同 Wi-Fi 扫码推送二维码](docs/screenshots/tv-routes.webp)](docs/screenshots/tv-routes.webp) |
+| [![电视端电影频道页展示筛选、排序和海报网格，顶部导航提供线路入口](docs/screenshots/tv-movies-d8c672c6f8.webp)](docs/screenshots/tv-movies-d8c672c6f8.webp) | [![电视端线路配置页左侧管理播放线路与直播源，右侧展示同 Wi-Fi 扫码推送二维码](docs/screenshots/tv-routes-71a99c1f95.webp)](docs/screenshots/tv-routes-71a99c1f95.webp) |
 
 | 大屏播放控制栏 |
 | :---: |
-| [![电视端播放器展示播放进度、暂停、下一集、选集、线路、画质、倍速与片头片尾设置](docs/screenshots/tv-player.webp)](docs/screenshots/tv-player.webp) |
+| [![电视端播放器展示播放进度、暂停、下一集、选集、线路、画质、倍速与片头片尾设置](docs/screenshots/tv-player-fcb788ee07.webp)](docs/screenshots/tv-player-fcb788ee07.webp) |
 
 ---
 
