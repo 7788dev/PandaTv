@@ -58,7 +58,7 @@
 
 ## 界面预览
 
-> 点击预览图可查看原图。浏览与播放使用演示片库、无广告视频和示例弹幕。手机和平板预览来自浏览器中的移动端构建，按对应设备尺寸截图。
+> 点击预览图可查看原图。片库、搜索与播放画面均使用真实影视数据。手机和平板预览来自浏览器中的移动端构建，按对应设备尺寸截图。
 
 ### 桌面端（Windows / macOS / Linux）
 
@@ -66,7 +66,7 @@
 
 | 全局搜索与作品匹配 | 作品详情与分集选择 |
 | :---: | :---: |
-| [![桌面端搜索结果页，突出展示匹配作品与相关结果](docs/screenshots/windows-search.webp)](docs/screenshots/windows-search.webp) | [![桌面端详情页展示海报、简介、分集选择与相关推荐](docs/screenshots/windows-detail.webp)](docs/screenshots/windows-detail.webp) |
+| [![桌面端搜索结果页，突出展示匹配作品与相关结果](docs/screenshots/windows-search.webp)](docs/screenshots/windows-search.webp) | [![桌面端详情页展示海报、简介、分集选择与演职人员](docs/screenshots/windows-detail.webp)](docs/screenshots/windows-detail.webp) |
 
 | 多彩实时弹幕与屏蔽词设置 | 播放偏好与应用内远程更新 |
 | :---: | :---: |
@@ -96,9 +96,9 @@
 | :---: | :---: |
 | [![电视端电影频道页展示筛选、排序和海报网格，顶部导航提供线路入口](docs/screenshots/tv-movies.webp)](docs/screenshots/tv-movies.webp) | [![电视端线路配置页左侧管理播放线路与直播源，右侧展示同 Wi-Fi 扫码推送二维码](docs/screenshots/tv-routes.webp)](docs/screenshots/tv-routes.webp) |
 
-| 大屏直播播放与遥控换台 |
+| 大屏播放控制栏 |
 | :---: |
-| [![电视端直播播放器展示频道名称、频道列表入口与遥控换台提示](docs/screenshots/tv-player.webp)](docs/screenshots/tv-player.webp) |
+| [![电视端播放器展示播放进度、暂停、下一集、选集、线路、画质、倍速与片头片尾设置](docs/screenshots/tv-player.webp)](docs/screenshots/tv-player.webp) |
 
 ---
 
