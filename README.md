@@ -9,7 +9,7 @@
 桌面端、iPhone / iPad 与 Android 手机 / 平板共用一套现代 React 界面与多彩实时弹幕引擎，自动适配桌面、平板与手机三种交互形态；Android TV 提供原生遥控大屏体验，支持自定义 TVBox 路线、局域网扫码推送与多网盘账号挂载。收藏记录与观看进度均保存在本地设备。
 
 [![Release](https://img.shields.io/github/v/release/7788dev/PandaTv?style=flat-square&color=2ea44f&label=Release)](https://github.com/7788dev/PandaTv/releases/latest)
-[![License](https://img.shields.io/license/7788dev/PandaTv?style=flat-square&color=blue&label=License)](LICENSE)
+[![License](https://img.shields.io/github/license/7788dev/PandaTv?style=flat-square&color=blue&label=License)](LICENSE)
 [![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20iOS%20%26%20iPadOS%20%7C%20Android%20TV-1f6feb?style=flat-square)](#下载与安装)
 [![CI](https://img.shields.io/github/actions/workflow/status/7788dev/PandaTv/ci.yml?style=flat-square&label=CI)](https://github.com/7788dev/PandaTv/actions/workflows/ci.yml)
 
@@ -26,7 +26,7 @@
 ## 核心特性
 
 - **全平台统一架构**：桌面端（**Windows / macOS / Linux**）、手机与平板端（**iPhone / iPad iOS 15.0+、Android 手机与平板 API 24+**）共享同一套 React 界面、片库检索、27 源播放调度与 Canvas 2D 弹幕引擎，通过轻量原生外壳与本地环回代理运行，并按设备尺寸自动切换桌面、平板与手机三套响应式布局；**Android TV（API 22+）** 保留原生大屏焦点体验。
-- **手机与平板专属触控适配**：手机端自动启用底部四标签栏（首页 / 频道 / 我的 / 设置）、横向频道切换胶囊、紧凑双栏详情抬头、5 列选集网格与安全区适配；播放器支持单击呼出控制栏、双击左右快退/快进 10 秒与横屏全屏切换。iPad 与 Android 平板自动呈现宽屏顶部导航与多栏瀑布布局。
+- **手机与平板专属触控适配**：手机端提供底部四标签栏（首页 / 频道 / 我的 / 设置）、顶部频道切换与 5 列选集网格。手机和平板将播放器、影片信息与选集放在同一页，支持单击呼出控制栏、双击左右快退或快进 10 秒、横屏全屏与安全区适配。平板横屏首页并排展示推荐轮播与榜单。
 - **全端多彩弹幕引擎**：桌面端、手机端与平板端均内置基于独立 Canvas 2D 渲染层的多源弹幕引擎；支持 **多彩 / 原色 / 纯白** 三种色彩模式、**自定义弹幕屏蔽词**（支持批量逗号添加与实时过滤计数），并支持开关、字号、不透明度、显示区域、滚动速度与弹幕源切换。
 - **Android TV 自定义路线与扫码推送**：电视端「线路」页支持导入自定义 TVBox 单仓 / 多仓路线，提供同局域网手机扫码推送（远程推送路线配置、网盘凭证与检索关键词）；支持主流网盘扫码登录，已登录凭证自动同步给内置蜘蛛运行时。
 - **高可用播放调度**：多线路并发探测与故障自动切源，内置 HLS 广告切片过滤、画质切换、片头片尾跳过以及二级频道超时重试与兜底机制；iPhone / iPad 优先使用系统原生 AVPlayer 硬解 HLS，Android 使用优化缓冲策略的 `hls.js`。
@@ -58,15 +58,15 @@
 
 ## 界面预览
 
-> 点击任意预览图可查看高清原图。
+> 点击预览图可查看原图。浏览与播放使用演示片库、无广告视频和示例弹幕。手机和平板预览来自浏览器中的移动端构建，按对应设备尺寸截图。
 
 ### 桌面端（Windows / macOS / Linux）
 
 按下 `Ctrl + K`（macOS 为 `Cmd + K`）可随时呼出全局搜索框，支持按片名及拼音首字母快速联想；详情页汇总作品简介、演职员与分集导航；播放界面内置多彩实时弹幕、屏蔽词过滤与多线路切换。
 
-| 全局搜索与首字母联想 | 作品详情与分集选择 |
+| 全局搜索与作品匹配 | 作品详情与分集选择 |
 | :---: | :---: |
-| [![桌面端搜索面板：按关键词或拼音首字母快速匹配作品列表](docs/screenshots/windows-search.webp)](docs/screenshots/windows-search.webp) | [![桌面端详情页：展示海报、简介、分集选择网格与演职人员列表](docs/screenshots/windows-detail.webp)](docs/screenshots/windows-detail.webp) |
+| [![桌面端搜索结果页，突出展示匹配作品与相关结果](docs/screenshots/windows-search.webp)](docs/screenshots/windows-search.webp) | [![桌面端详情页展示海报、简介、分集选择与相关推荐](docs/screenshots/windows-detail.webp)](docs/screenshots/windows-detail.webp) |
 
 | 多彩实时弹幕与屏蔽词设置 | 播放偏好与应用内远程更新 |
 | :---: | :---: |
@@ -74,31 +74,31 @@
 
 ### 手机端（iPhone / Android 手机）
 
-复用统一 React 界面并深度适配小屏单手操作：顶部全宽搜索栏支持拼音首字母联想，底部四标签栏快速切换，频道页提供横向多维筛选与 3 列海报网格，详情页采用紧凑封面抬头与 5 列触控选集网格。
+顶部搜索栏支持拼音首字母联想，底部四标签栏用于切换页面。频道页提供横向筛选与 3 列海报网格。竖屏播放页在播放器下方展示影片信息、收藏入口和 5 列选集。
 
-| 首页推荐与底部导航 | 频道筛选与 3 列海报网格 | 作品详情与 5 列选集网格 |
+| 首页推荐与底部导航 | 频道筛选与 3 列海报网格 | 竖屏播放与 5 列选集 |
 | :---: | :---: | :---: |
-| [![手机端首页：顶部全宽搜索栏、全宽剧照推荐、横向频道胶囊、海报行与底部四标签导航](docs/screenshots/mobile-home.webp)](docs/screenshots/mobile-home.webp) | [![手机端频道页：横向频道胶囊、类型地区年份筛选与 3 列海报网格](docs/screenshots/mobile-channel.webp)](docs/screenshots/mobile-channel.webp) | [![手机端详情页：紧凑双栏封面抬头、全宽播放与收藏按钮、简介以及 5 列选集网格](docs/screenshots/mobile-detail.webp)](docs/screenshots/mobile-detail.webp) |
+| [![手机端首页展示顶部搜索、频道标签、推荐轮播与底部导航](docs/screenshots/mobile-home.webp)](docs/screenshots/mobile-home.webp) | [![手机端频道页展示类型、地区、年份筛选与 3 列海报网格](docs/screenshots/mobile-channel.webp)](docs/screenshots/mobile-channel.webp) | [![手机端竖屏播放页在播放器下方展示影片简介、收藏入口和 5 列选集](docs/screenshots/mobile-detail.webp)](docs/screenshots/mobile-detail.webp) |
 
 ### 平板端（iPad / Android 平板）
 
-与桌面端共享同一套界面与多彩弹幕引擎，横竖屏自适应顶部导航、多列海报推荐、排行榜与多列分集视图，完整适配全面屏安全区与触控交互。
+平板布局使用侧边导航与顶部频道标签。横屏首页并排展示推荐轮播与榜单，竖屏播放页将播放器、影片信息和多列选集放在同一页。
 
-| 横屏首页 | 竖屏详情 |
+| 横屏首页 | 竖屏播放与选集 |
 | :---: | :---: |
-| [![iPad 横屏首页：顶部频道导航、搜索栏、全宽剧照轮播与横向海报推荐栏](docs/screenshots/ipad-home.webp)](docs/screenshots/ipad-home.webp) | [![iPad 竖屏详情页：海报抬头、播放与收藏入口、简介、9 列选集网格与演职人员列表](docs/screenshots/ipad-detail.webp)](docs/screenshots/ipad-detail.webp) |
+| [![平板横屏首页展示侧边导航、顶部搜索、推荐轮播与右侧榜单](docs/screenshots/ipad-home.webp)](docs/screenshots/ipad-home.webp) | [![平板竖屏播放页展示视频画面、作品简介、收藏入口和多列选集](docs/screenshots/ipad-detail.webp)](docs/screenshots/ipad-detail.webp) |
 
 ### Android TV
 
-专为大屏与遥控器 D-Pad 导航打造，焦点移动清晰直观。顶部导航内置「线路」入口，支持配置自定义 TVBox 单仓 / 多仓接口、手机同局域网扫码推送以及网盘账号挂载。
+专为大屏与遥控器 D-Pad 导航打造。顶部导航内置「线路」入口，支持配置自定义 TVBox 单仓 / 多仓接口、手机同局域网扫码推送以及网盘账号挂载。导入直播源后可从「直播」入口进入频道列表。
 
 | 频道浏览（含顶部「线路」入口） | 自定义 TVBox 路线与局域网扫码推送 |
 | :---: | :---: |
-| [![电视端频道页：横向海报行布局与绿色焦点边框，顶部导航栏提供线路配置入口](docs/screenshots/tv-movies.webp)](docs/screenshots/tv-movies.webp) | [![电视端播放线路配置页：左侧管理内置与自定义路线仓库，右侧展示同 Wi-Fi 手机扫码推送二维码](docs/screenshots/tv-routes.webp)](docs/screenshots/tv-routes.webp) |
+| [![电视端电影频道页展示筛选、排序和海报网格，顶部导航提供线路入口](docs/screenshots/tv-movies.webp)](docs/screenshots/tv-movies.webp) | [![电视端线路配置页左侧管理播放线路与直播源，右侧展示同 Wi-Fi 扫码推送二维码](docs/screenshots/tv-routes.webp)](docs/screenshots/tv-routes.webp) |
 
-| 大屏播放控制栏 |
+| 大屏直播播放与遥控换台 |
 | :---: |
-| [![电视端播放控制界面：包含进度条、播放暂停、下一集、选集与倍速切换](docs/screenshots/tv-player.webp)](docs/screenshots/tv-player.webp) |
+| [![电视端直播播放器展示频道名称、频道列表入口与遥控换台提示](docs/screenshots/tv-player.webp)](docs/screenshots/tv-player.webp) |
 
 ---
 
