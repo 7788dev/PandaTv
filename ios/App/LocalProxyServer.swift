@@ -551,14 +551,16 @@ final class LocalProxyServer {
     let fileURL = storageRoot.appendingPathComponent("\(decodedKey).json")
 
     if req.method == "GET" {
-      guard let data = try? Data(contentsOf: fileURL) else {
-        sendResponse(connection, status: 404, headers: ["Content-Type": "text/plain"], body: Data("Not Found".utf8))
-        return
+      do {
+        let data = try Data(contentsOf: fileURL)
+        sendResponse(connection, status: 200, headers: [
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "no-store",
+        ], body: data)
+      } catch let error as NSError {
+        let missing = error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError
+        sendResponse(connection, status: missing ? 404 : 500, headers: ["Content-Type": "text/plain"], body: Data())
       }
-      sendResponse(connection, status: 200, headers: [
-        "Content-Type": "application/json; charset=utf-8",
-        "Cache-Control": "no-store",
-      ], body: data)
       return
     }
 

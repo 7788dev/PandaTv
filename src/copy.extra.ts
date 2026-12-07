@@ -86,6 +86,7 @@ export const extra = {
   personWorks: '全部作品',
   personNotFound: '未找到这位影人',
   recoveryDescription: '可导出恢复文件，或恢复上次备份。恢复和重置都会保留原文件。',
+  mobileRecoveryDescription: '可恢复上次备份或重置数据。原记录会保存在应用存储中。',
   exportRecovery: '导出恢复文件',
   recoveryExported: '恢复文件已导出',
   restoreBackup: '恢复备份',

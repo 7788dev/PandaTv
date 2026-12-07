@@ -56,6 +56,7 @@ data class TvBoxConfig(
     val parses: List<TvBoxParse> = emptyList(),
     val hostHeaders: List<TvBoxHostHeader> = emptyList(),
     val lives: List<TvBoxLiveSpec> = emptyList(),
+    val pluginScope: String = sourceUrl,
 )
 
 sealed class ParsedTvBoxPayload {

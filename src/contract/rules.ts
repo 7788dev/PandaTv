@@ -27,7 +27,8 @@ export function nextEpisode(item: EpisodeList, current: number): number | undefi
 export function episodeToPlay(item: EpisodeList, preferred: number, episodeKey?: string): number {
   const index = episodeKey ? item.episodeKeys?.indexOf(episodeKey) ?? -1 : -1
   if (index >= 0) return index + 1
-  if (item.episodeNumbers) return item.episodeNumbers.find(number => number >= preferred) ?? item.episodeNumbers.at(-1) ?? 1
+  const numbers = item.episodeNumbers
+  if (numbers) return numbers.find(number => number >= preferred) ?? numbers[numbers.length - 1] ?? 1
   return Math.min(preferred, item.episodes ?? 1)
 }
 

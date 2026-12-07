@@ -176,27 +176,28 @@ class LiveTvTest {
             },
             onActivateLive = { id -> liveStore.setActive(id) },
             onDeleteLive = { id -> liveStore.deleteSource(id) },
+            lanAddress = { "127.0.0.1" },
         )
-        val port = server.start(0)
+        val phone = TvBoxPhoneFixture(server.startPairing().url)
         try {
-            val html = httpGet("http://127.0.0.1:$port/")
+            val html = phone.get("/")
             assertTrue(html.contains("直播源"))
 
-            val pushed = httpPost("http://127.0.0.1:$port/api/live/push", """{"name":"我的直播","url":"http://live.example.com/list.txt"}""")
+            val pushed = phone.post("/api/live/push", """{"name":"我的直播","url":"http://live.example.com/list.txt"}""")
             assertTrue(pushed.contains("\"kind\":\"live\""))
             assertEquals(1, liveStore.get().sources.size)
             val sourceId = liveStore.get().sources.single().id
 
-            val status = httpGet("http://127.0.0.1:$port/api/status")
+            val status = phone.get("/api/status")
             assertTrue(status.contains("我的直播"))
             assertTrue(status.contains("\"channelCount\":1"))
             assertTrue(status.contains(sourceId))
 
-            val activated = httpPost("http://127.0.0.1:$port/api/live/activate", """{"id":"$sourceId"}""")
+            val activated = phone.post("/api/live/activate", """{"id":"$sourceId"}""")
             assertTrue(activated.contains("\"ok\":true"))
             assertEquals(sourceId, liveStore.get().activeSourceId)
 
-            val deleted = httpPost("http://127.0.0.1:$port/api/live/delete", """{"id":"$sourceId"}""")
+            val deleted = phone.post("/api/live/delete", """{"id":"$sourceId"}""")
             assertTrue(deleted.contains("\"ok\":true"))
             assertTrue(liveStore.get().sources.isEmpty())
         } finally {
@@ -250,22 +251,4 @@ class LiveTvTest {
         assertTrue(lines.all { line -> line.headers.keys.none { it.equals("User-Agent", ignoreCase = true) } })
     }
 
-    private fun httpGet(url: String): String {
-        val conn = URL(url).openConnection() as HttpURLConnection
-        conn.connectTimeout = 5000
-        conn.readTimeout = 5000
-        return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-    }
-
-    private fun httpPost(url: String, jsonBody: String): String {
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            doOutput = true
-            connectTimeout = 5000
-            readTimeout = 5000
-            setRequestProperty("Content-Type", "application/json; charset=utf-8")
-        }
-        conn.outputStream.use { it.write(jsonBody.toByteArray(Charsets.UTF_8)) }
-        return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-    }
 }

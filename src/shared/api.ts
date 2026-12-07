@@ -43,7 +43,7 @@ export type UpdateDownloadProgress = { transferred: number; total: number }
 export type AppNotice = { code: string; message: string }
 export type LibraryFailure = { id: string; code: string }
 export type LibraryPage = Page<MediaItem> & { failures: LibraryFailure[]; pending: string[] }
-export type StateRecovery = { needed: boolean; canRestore: boolean }
+export type StateRecovery = { needed: boolean; canRestore: boolean; canExport?: boolean }
 export type PlaybackRuntimeRules = { alignment: ResolvedAlignmentConfig; buffer: ResolvedBufferConfig; budget: ResolvedBudgetConfig }
 export interface PandaBridge {
   data: Omit<DataSource, 'detail'> & {

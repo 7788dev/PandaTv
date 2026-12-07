@@ -18,14 +18,19 @@ import app.panda.tv.model.Copy
 import app.panda.tv.tvbox.LiveSourceEntry
 import app.panda.tv.tvbox.LiveSourceState
 import app.panda.tv.tvbox.QrCodeRenderer
+import app.panda.tv.tvbox.SpiderJarSpec
+import app.panda.tv.tvbox.TvBoxConfig
 import app.panda.tv.tvbox.TvBoxRouteEntry
+import app.panda.tv.tvbox.TvBoxLanServer
 import app.panda.tv.tvbox.TvBoxStoreState
 import app.panda.tv.tvbox.TvBoxSubRoute
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -81,6 +86,9 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     private var dialogOverlay: View? = null
     private var unsubscribeStore: (() -> Unit)? = null
     private var unsubscribeLive: (() -> Unit)? = null
+    private var pairing: TvBoxLanServer.Pairing? = null
+    private var pairingJob: Job? = null
+    private var pluginJob: Job? = null
     private lateinit var addBtn: LinearLayout
     private lateinit var addLiveBtn: LinearLayout
 
@@ -106,11 +114,26 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     }
 
     override fun onDestroy() {
+        onHidden()
         unsubscribeStore?.invoke()
         unsubscribeStore = null
         unsubscribeLive?.invoke()
         unsubscribeLive = null
         scope.cancel()
+    }
+
+    override fun onHidden() {
+        pluginJob?.cancel()
+        pluginJob = null
+        stopLanPairing()
+    }
+
+    private fun stopLanPairing() {
+        pairingJob?.cancel()
+        pairingJob = null
+        pairing?.let(nav.app.tvBox::closePairing)
+        pairing = null
+        qrImage.setImageDrawable(null)
     }
 
     override fun onBackPressed(): Boolean {
@@ -172,6 +195,7 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             setOnClickListener { openAddLiveModal() }
         }
         val cloudBtn = Theme.pillButton(ctx, "网盘登录管理", icon = TvIcon.SETTINGS, padH = 16, padV = 9, sp = 13.5f).apply {
+            id = View.generateViewId()
             setOnClickListener { nav.openCloudDrives() }
         }
         actionsRow.addView(addBtn)
@@ -238,12 +262,19 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         qrCard.addView(
             Theme.label(
                 ctx,
-                "手机与电视连接同一 WiFi，扫码推送 TVBox 线路、直播源与网盘凭证。",
+                "手机与电视连接同一 WiFi。二维码 5 分钟内有效，离开页面后失效。",
                 sp = 12f,
                 color = Theme.PAPER_70,
                 maxLines = 4,
             ).apply { gravity = Gravity.CENTER },
         )
+        val refreshPairing = Theme.pillButton(ctx, "刷新配对二维码", padH = 12, padV = 7, sp = 12.5f).apply {
+            id = View.generateViewId()
+            nextFocusLeftId = cloudBtn.id
+            setOnClickListener { startLanPushServer() }
+        }
+        cloudBtn.nextFocusRightId = refreshPairing.id
+        qrCard.addView(refreshPairing)
 
         mainRow.addView(leftScroll, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
         mainRow.addView(qrCard)
@@ -252,11 +283,19 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     }
 
     private fun startLanPushServer() {
-        scope.launch {
-            val url = withContext(Dispatchers.IO) { nav.app.tvBox.ensureLanServerStarted() }
-            pushUrlTv.text = url
-            val bmp = withContext(Dispatchers.Default) { QrCodeRenderer.render(url, 360) }
+        stopLanPairing()
+        val session = runCatching { nav.app.tvBox.startPairing() }.getOrElse {
+            pushUrlTv.text = "局域网推送不可用，请检查电视网络"
+            return
+        }
+        pairing = session
+        pushUrlTv.text = "扫码配对"
+        pairingJob = scope.launch {
+            val bmp = withContext(Dispatchers.Default) { QrCodeRenderer.render(session.url, 360) }
             if (bmp != null) qrImage.setImageBitmap(bmp)
+            delay(session.lifetimeMs)
+            qrImage.setImageDrawable(null)
+            pushUrlTv.text = "配对已过期，请刷新二维码"
         }
     }
 
@@ -403,8 +442,10 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         if (!isActive) {
             val switchBtn = Theme.pillButton(ctx, "切回内置", primary = true, padH = 12, padV = 6, sp = 12.5f).apply {
                 setOnClickListener {
-                    nav.app.tvBox.useBuiltInRoutes()
-                    nav.toast("已切回内置默认线路")
+                    scope.launch {
+                        val result = withContext(Dispatchers.IO) { runCatching { nav.app.tvBox.useBuiltInRoutes() } }
+                        nav.toast(if (result.isSuccess) "已切回内置默认线路" else "无法切回内置线路，请重试")
+                    }
                 }
             }
             card.addView(switchBtn)
@@ -469,11 +510,20 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             btnCol.addView(subBtn)
         }
 
+        btnCol.addView(Theme.pillButton(ctx, "插件", padH = 12, padV = 6, sp = 12.5f).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                rightMargin = Theme.dp(ctx, 8)
+            }
+            setOnClickListener { openPlugins(route) }
+        })
+
         val delBtn = Theme.pillButton(ctx, "删除", danger = true, padH = 12, padV = 6, sp = 12.5f).apply {
             setOnClickListener {
                 nav.confirm("删除线路「${route.name}」？", "删除", destructive = true) {
-                    nav.app.tvBox.deleteRoute(route.id)
-                    nav.toast("已删除线路")
+                    scope.launch {
+                        val result = withContext(Dispatchers.IO) { runCatching { nav.app.tvBox.deleteRoute(route.id) } }
+                        nav.toast(if (result.isSuccess) "已删除线路" else "无法删除线路，请重试")
+                    }
                 }
             }
         }
@@ -493,6 +543,118 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                 throw c
             } catch (e: Exception) {
                 nav.toast("线路加载失败：${e.message ?: "请检查地址"}")
+            }
+        }
+    }
+
+    private fun openPlugins(route: TvBoxRouteEntry) {
+        pluginJob?.cancel()
+        pluginJob = scope.launch {
+            try {
+                val config = nav.app.tvBox.pluginConfig(route)
+                if (config == null) nav.toast("该线路没有可授权的插件")
+                else showPlugins(route, config)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Exception) {
+                nav.toast("无法加载插件配置，请检查线路")
+            }
+        }
+    }
+
+    private fun showPlugins(route: TvBoxRouteEntry, config: TvBoxConfig) {
+        val runtime = nav.app.tvBox.runtime
+        val plugins = runtime.pluginSpecs(config)
+        if (plugins.isEmpty()) {
+            nav.toast("该线路不需要 Android 插件")
+            return
+        }
+        closeDialog()
+        val scrim = FrameLayout(ctx).apply {
+            setBackgroundColor(Theme.SCRIM)
+            isClickable = true
+        }
+        val card = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(Theme.dp(ctx, 24), Theme.dp(ctx, 20), Theme.dp(ctx, 24), Theme.dp(ctx, 20))
+            background = Theme.box(Theme.GLASS_STRONG, Theme.LINE_2, radiusDp = 16, ctx = ctx)
+            layoutParams = FrameLayout.LayoutParams(minOf(Theme.dp(ctx, 640), m.innerW), (m.screenH * 0.72f).toInt(), Gravity.CENTER)
+        }
+        card.addView(Theme.label(ctx, "TVBox 插件 · ${route.name}", sp = 17f, bold = true, maxLines = 1))
+        val scroll = Theme.focusScrollView(ctx).apply { isFocusable = false }
+        val list = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        for (spec in plugins) {
+            val sharing = runtime.jarApproval(config.pluginScope, spec)
+            val label = when (sharing) {
+                true -> "已允许执行和访问网盘"
+                false -> "已允许执行"
+                null -> "待确认"
+            }
+            list.addView(Theme.label(ctx, "${pluginSource(spec)} · $label", sp = 13f, maxLines = 2))
+            val actions = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+            actions.addView(Theme.pillButton(ctx, "检查并授权", padH = 12, padV = 6).apply {
+                setOnClickListener { reviewPlugin(config, spec, shareCloud = false) }
+            })
+            if (sharing == false) {
+                actions.addView(Theme.pillButton(ctx, "允许访问网盘", padH = 12, padV = 6).apply {
+                    setOnClickListener { reviewPlugin(config, spec, shareCloud = true) }
+                })
+            }
+            if (sharing != null) {
+                actions.addView(Theme.pillButton(ctx, "撤销", padH = 12, padV = 6).apply {
+                    setOnClickListener {
+                        closeDialog()
+                        nav.confirm("撤销此插件的执行和网盘访问授权？", "撤销") {
+                            changePlugin { nav.app.tvBox.revokeJar(config.pluginScope, spec) }
+                        }
+                    }
+                })
+            }
+            list.addView(actions)
+        }
+        scroll.addView(list)
+        card.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        val close = Theme.pillButton(ctx, Copy.Action.CANCEL).apply { setOnClickListener { closeDialog() } }
+        card.addView(close)
+        scrim.addView(card)
+        dialogOverlay = scrim
+        mainRow.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        root.addView(scrim, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        close.requestFocus()
+    }
+
+    private fun pluginSource(spec: SpiderJarSpec): String =
+        runCatching { java.net.URI(spec.url).let { it.host.orEmpty() + it.path.orEmpty().takeLast(48) } }.getOrDefault("插件地址")
+
+    private fun reviewPlugin(config: TvBoxConfig, spec: SpiderJarSpec, shareCloud: Boolean) {
+        closeDialog()
+        nav.toast("正在检查插件文件…")
+        pluginJob?.cancel()
+        pluginJob = scope.launch {
+            try {
+                val review = withContext(Dispatchers.IO) { nav.app.tvBox.runtime.reviewJar(config.pluginScope, spec) }
+                val prompt = if (shareCloud) "允许此插件访问已登录的网盘？" else "仅在信任来源时运行此插件。"
+                nav.confirm("$prompt\n${pluginSource(spec)}\nSHA-256 ${review.sha256.take(16)}", "确认授权") {
+                    changePlugin { nav.app.tvBox.approveJar(review, shareCloud) }
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (error: Exception) {
+                nav.toast(error.message?.takeIf { it.startsWith("插件") || it.startsWith("TVBox") } ?: "插件检查失败")
+            }
+        }
+    }
+
+    private fun changePlugin(change: suspend () -> Unit) {
+        pluginJob?.cancel()
+        pluginJob = scope.launch {
+            try {
+                change()
+                nav.toast("已更新插件授权")
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Exception) {
+                nav.toast("无法保存插件授权，请重试")
             }
         }
     }

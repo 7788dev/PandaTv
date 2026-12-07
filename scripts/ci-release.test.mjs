@@ -6,6 +6,21 @@ import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createPackage } from '@electron/asar';
 import { metadata, propertyValue, prepareSigning, cleanSigning, packageNames, checksums } from './ci-release.mjs';
+import { changedTargets } from './changed-targets.mjs';
+
+test('CI and release classification rebuild consumers of shared files', () => {
+  const all = { desktop: true, tv: true, android: true, ios: true };
+  const none = { desktop: false, tv: false, android: false, ios: false };
+  assert.deepEqual(changedTargets(['src/contract/constants.ts']), all);
+  assert.deepEqual(changedTargets(['src/main/adult.ts']), all);
+  assert.deepEqual(changedTargets(['src/shared/playback-rules.ts']), all);
+  assert.deepEqual(changedTargets(['scripts/changed-targets.mjs']), all);
+  assert.deepEqual(changedTargets(['e2e/mobile.production.spec.ts']), { ...all, tv: false });
+  assert.deepEqual(changedTargets(['android/app/build.gradle.kts']), { ...none, android: true });
+  assert.deepEqual(changedTargets(['README.md']), none);
+  assert.deepEqual(changedTargets([]), all);
+  assert.deepEqual(changedTargets([], { allowEmpty: true }), none);
+});
 
 function temporary(t) {
   const path = mkdtempSync(join(tmpdir(), 'panda-release-'));

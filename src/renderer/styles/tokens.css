@@ -80,7 +80,7 @@
     /* ── 3. 字体 ── */
     --font-sans: 'Inter Variable', 'Noto Sans SC Variable', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei',
       system-ui, sans-serif;
-    --font-serif: 'Noto Serif SC Variable', 'Songti SC', 'STSong', 'SimSun', serif;
+    --font-serif: 'Songti SC', 'STSong', 'SimSun', 'Noto Sans SC Variable', serif;
 
     /* 字号：只有这 11 档，没有别的 */
     --fs-12: 12px;

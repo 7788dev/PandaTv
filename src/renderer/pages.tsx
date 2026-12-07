@@ -243,7 +243,7 @@ function PagedGrid({ load, cacheKey, empty }: { load: (cursor?: string) => Promi
     }, problem => { if (at === epoch.current) setError(problem) }).finally(() => { if (at === epoch.current) setLoading(false) })
     return () => { epoch.current++ }
   }, [load, cacheKey, revision])
-  const next = pages.at(-1)?.next
+  const next = pages[pages.length - 1]?.next
   const loadMore = useCallback(async () => {
     if (!next || busy.current || loading) return
     const at = epoch.current
@@ -522,8 +522,8 @@ export function RecoveryPage({ error }: { error: unknown }) {
   }
   if (!recovery.data?.needed) return <main className="page"><ErrorState error={recovery.error ?? error} retry={user.reload} /></main>
   return <main className="page"><header className="page__head"><h1 className="page__title">{extra.stateCorrupt}</h1></header><div className="settings__body">
-    <p>{extra.recoveryDescription}</p><div className="detail__actions">
-      <button className="btn" disabled={busy} onClick={() => void exportFile()}>{extra.exportRecovery}</button>
+    <p>{recovery.data.canExport === false ? extra.mobileRecoveryDescription : extra.recoveryDescription}</p><div className="detail__actions">
+      {recovery.data.canExport !== false && <button className="btn" disabled={busy} onClick={() => void exportFile()}>{extra.exportRecovery}</button>}
       {recovery.data.canRestore && <button className="btn btn--primary" disabled={busy} onClick={() => void restore(true)}>{extra.restoreBackup}</button>}
       <button className="btn btn--danger" disabled={busy} onClick={() => void restore(false)}>{extra.resetData}</button>
       <button className="btn btn--ghost" disabled={busy} onClick={user.reload}>{t.action.retry}</button>

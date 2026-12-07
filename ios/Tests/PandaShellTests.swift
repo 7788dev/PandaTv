@@ -60,6 +60,11 @@ final class PandaShellTests: XCTestCase {
 
   func testStorageRoundTripAndInvalidKeyRejection() throws {
     let payload = Data("{\"favorites\":[\"db-1292052\"]}".utf8)
+    var getReq = URLRequest(url: URL(string: "\(server.origin)/__panda/storage/user-state")!)
+    getReq.setValue(testKey, forHTTPHeaderField: "X-Panda-Token")
+    let (_, missingResp) = try syncRequest(getReq)
+    XCTAssertEqual(missingResp.statusCode, 404)
+
     var putReq = URLRequest(url: URL(string: "\(server.origin)/__panda/storage/user-state")!)
     putReq.httpMethod = "PUT"
     putReq.setValue(testKey, forHTTPHeaderField: "X-Panda-Token")
@@ -67,16 +72,40 @@ final class PandaShellTests: XCTestCase {
     let (_, putResp) = try syncRequest(putReq)
     XCTAssertEqual(putResp.statusCode, 204)
 
-    var getReq = URLRequest(url: URL(string: "\(server.origin)/__panda/storage/user-state")!)
-    getReq.setValue(testKey, forHTTPHeaderField: "X-Panda-Token")
     let (getData, getResp) = try syncRequest(getReq)
     XCTAssertEqual(getResp.statusCode, 200)
     XCTAssertEqual(getData, payload)
+
+    let replacement = Data("{\"favorites\":[]}".utf8)
+    putReq.httpBody = replacement
+    let (_, replacementResp) = try syncRequest(putReq)
+    XCTAssertEqual(replacementResp.statusCode, 204)
+    let (reloaded, reloadedResp) = try syncRequest(getReq)
+    XCTAssertEqual(reloadedResp.statusCode, 200)
+    XCTAssertEqual(reloaded, replacement)
 
     var badReq = URLRequest(url: URL(string: "\(server.origin)/__panda/storage/..%2Fescape")!)
     badReq.setValue(testKey, forHTTPHeaderField: "X-Panda-Token")
     let (_, badResp) = try syncRequest(badReq)
     XCTAssertEqual(badResp.statusCode, 400)
+  }
+
+  func testStorageReadAndWriteErrors() throws {
+    let target = tempDir.appendingPathComponent("storage/user-state.json")
+    try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+    let marker = target.appendingPathComponent("marker")
+    let original = Data("preserved".utf8)
+    try original.write(to: marker)
+
+    var request = URLRequest(url: URL(string: "\(server.origin)/__panda/storage/user-state")!)
+    request.setValue(testKey, forHTTPHeaderField: "X-Panda-Token")
+    let (_, readResp) = try syncRequest(request)
+    XCTAssertEqual(readResp.statusCode, 500)
+    request.httpMethod = "PUT"
+    request.httpBody = Data("{}".utf8)
+    let (_, writeResp) = try syncRequest(request)
+    XCTAssertEqual(writeResp.statusCode, 500)
+    XCTAssertEqual(try Data(contentsOf: marker), original)
   }
 
   func testPlaylistRegistrationAndRetrieval() throws {

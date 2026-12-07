@@ -6,20 +6,21 @@ import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
 import java.util.Locale
-import java.util.concurrent.ExecutorService
+import java.security.MessageDigest
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.TimeUnit
 
 /**
- * Lightweight pure-Kotlin LAN HTTP server (API 22+ compatible, zero external server deps) serving:
- * 1. Same-WiFi QR Code Push Config Web UI (`GET /`)
- * 2. REST APIs for pushing TVBox repository routes, switching routes, and saving Cloud Drive credentials
- * 3. CatVod Spider local `/proxy` endpoint (`http://127.0.0.1:9978/proxy?...`)
+ * Separate listeners for phone pairing and the CatVod player proxy. The proxy is bound to loopback.
  */
 class TvBoxLanServer(
     private val tvBoxStore: TvBoxStore,
@@ -38,95 +39,156 @@ class TvBoxLanServer(
     private val onCloudDeleted: (provider: CloudDriveProvider) -> Unit = {},
     private val onSearchPushed: (query: String) -> Unit = {},
     private val onProxyRequest: (Map<String, String>) -> Array<Any>? = { null },
+    private val lanAddress: () -> String? = { discoverLanIpv4() },
+    private val elapsedNanos: () -> Long = System::nanoTime,
 ) {
-    private val running = AtomicBoolean(false)
-    private var serverSocket: ServerSocket? = null
-    private var acceptThread: Thread? = null
-    private var pool: ExecutorService? = null
+    private class Listener(val socket: ServerSocket, workers: Int) {
+        val clients = ConcurrentHashMap<Socket, Unit>()
+        val pool = Executors.newFixedThreadPool(workers) { runnable ->
+            Thread(runnable, "PandaTvHttpWorker").apply { isDaemon = true }
+        }
 
-    @Volatile
-    var port: Int = 0
-        private set
-
-    fun start(preferredPort: Int = 9978): Int {
-        if (running.get() && port > 0) return port
-        synchronized(this) {
-            if (running.get() && port > 0) return port
-            val socket = bindAvailable(preferredPort)
-            serverSocket = socket
-            port = socket.localPort
-            running.set(true)
-            pool = Executors.newCachedThreadPool { runnable ->
-                Thread(runnable, "PandaTvLanWorker").apply {
-                    isDaemon = true
-                    // ExoPlayer aborts /proxy reads on seek and source switches; a socket write
-                    // failure must never reach Android's default uncaught handler and kill the app.
-                    setUncaughtExceptionHandler { _, _ -> }
-                }
-            }
-            acceptThread = Thread({
-                while (running.get()) {
-                    try {
-                        val client = socket.accept()
-                        pool?.execute {
-                            try {
-                                handleClient(client)
-                            } catch (_: Throwable) {
-                                // Client aborts and malformed LAN requests are routine.
-                            } finally {
-                                runCatching { client.close() }
-                            }
-                        }
-                    } catch (_: Exception) {
-                        if (!running.get()) break
-                    }
-                }
-            }, "PandaTvLanServer").apply {
-                isDaemon = true
-                start()
-            }
-            return port
+        fun close() {
+            runCatching { socket.close() }
+            for (client in clients.keys) runCatching { client.close() }
+            pool.shutdownNow()
         }
     }
 
+    class Pairing internal constructor(val url: String, val lifetimeMs: Long)
+
+    private class PairingSession(
+        val listener: Listener,
+        val pairing: Pairing,
+        val token: String,
+        val expiresAt: Long,
+    )
+
+    private val expiration = Executors.newSingleThreadScheduledExecutor { runnable ->
+        Thread(runnable, "PandaTvPairingExpiry").apply { isDaemon = true }
+    }
+    private var expirationTask: java.util.concurrent.ScheduledFuture<*>? = null
+    private var proxy: Listener? = null
+    @Volatile private var paired: PairingSession? = null
+
+    @Synchronized
+    fun startProxy(preferredPort: Int = 9978): Int {
+        proxy?.let { return it.socket.localPort }
+        val created = Listener(bind(InetAddress.getByName("127.0.0.1"), preferredPort), 8)
+        proxy = created
+        accept(created, proxyOnly = true)
+        return created.socket.localPort
+    }
+
+    @Synchronized
+    fun startPairing(provider: CloudDriveProvider? = null): Pairing {
+        paired?.let { closePairing(it.pairing) }
+        val ip = lanAddress() ?: throw IllegalStateException("电视尚未连接到局域网")
+        val listener = Listener(bind(InetAddress.getByName(ip), 0), 6)
+        val token = UUID.randomUUID().toString()
+        val fragment = if (provider == null) "" else "&cloud=${provider.id}"
+        val pairing = Pairing("http://$ip:${listener.socket.localPort}/#pair=$token$fragment", PAIRING_MS)
+        paired = PairingSession(listener, pairing, token, elapsedNanos() + TimeUnit.MILLISECONDS.toNanos(PAIRING_MS))
+        accept(listener, proxyOnly = false)
+        expirationTask = expiration.schedule({ closePairing(pairing) }, PAIRING_MS, TimeUnit.MILLISECONDS)
+        return pairing
+    }
+
+    @Synchronized
+    fun closePairing(pairing: Pairing) {
+        val session = paired ?: return
+        if (session.pairing !== pairing) return
+        paired = null
+        expirationTask?.cancel(false)
+        expirationTask = null
+        session.listener.close()
+    }
+
+    @Synchronized
     fun stop() {
-        synchronized(this) {
-            running.set(false)
-            runCatching { serverSocket?.close() }
-            serverSocket = null
-            pool?.shutdownNow()
-            pool = null
-            acceptThread = null
-            port = 0
-        }
+        paired?.let { closePairing(it.pairing) }
+        proxy?.close()
+        proxy = null
     }
 
-    fun pushUrl(fragment: String = ""): String {
-        val ip = discoverLanIpv4() ?: "127.0.0.1"
-        val p = if (port > 0) port else 9978
-        return if (fragment.isBlank()) "http://$ip:$p/" else "http://$ip:$p/#$fragment"
-    }
-
-    private fun bindAvailable(preferredPort: Int): ServerSocket {
-        if (preferredPort > 0) {
-            for (candidate in preferredPort..(preferredPort + 20)) {
-                try {
-                    return ServerSocket(candidate).apply { reuseAddress = true }
-                } catch (_: Exception) {
-                    // Try next port
-                }
+    private fun bind(address: InetAddress, preferredPort: Int): ServerSocket {
+        fun listen(port: Int): ServerSocket = ServerSocket().apply {
+            try {
+                reuseAddress = true
+                bind(InetSocketAddress(address, port))
+            } catch (error: Exception) {
+                close()
+                throw error
             }
         }
-        return ServerSocket(0).apply { reuseAddress = true }
+        if (preferredPort > 0) {
+            try { return listen(preferredPort) } catch (_: java.net.BindException) {
+                // The player receives the actual proxy port when the standard port is occupied.
+            }
+        }
+        return listen(0)
     }
 
-    private fun handleClient(socket: Socket) {
+    private fun accept(listener: Listener, proxyOnly: Boolean) {
+        Thread({
+            while (!listener.socket.isClosed) {
+                val client = try { listener.socket.accept() } catch (_: java.io.IOException) { break }
+                if (listener.clients.size >= MAX_CLIENTS || listener.socket.isClosed) {
+                    runCatching { client.close() }
+                    continue
+                }
+                listener.clients[client] = Unit
+                try {
+                    listener.pool.execute {
+                        try {
+                            if (!listener.socket.isClosed) handleClient(client, listener, proxyOnly)
+                        } catch (_: Exception) {
+                            // A phone or player may disconnect before completing a request.
+                        } finally {
+                            listener.clients.remove(client)
+                            runCatching { client.close() }
+                        }
+                    }
+                } catch (_: java.util.concurrent.RejectedExecutionException) {
+                    listener.clients.remove(client)
+                    runCatching { client.close() }
+                }
+            }
+        }, "PandaTvHttpListener").apply { isDaemon = true; start() }
+    }
+
+    private fun handleClient(socket: Socket, listener: Listener, proxyOnly: Boolean) {
         socket.use { s ->
             s.soTimeout = 15_000
             val input = BufferedInputStream(s.getInputStream())
             val output = s.getOutputStream()
             val req = readRequest(input) ?: return
             try {
+                if (proxyOnly) {
+                    val port = listener.socket.localPort
+                    val localHost = req.headers["host"] in setOf("127.0.0.1:$port", "localhost:$port")
+                    if (req.path != "/proxy" || !localHost || req.headers.containsKey("origin") ||
+                        req.headers["sec-fetch-site"] == "cross-site" || req.method !in setOf("GET", "HEAD", "POST")) {
+                        writeResponse(output, 404, "text/plain", ByteArray(0), responseHeaders)
+                        return
+                    }
+                    dispatchProxy(req, output)
+                    return
+                }
+                val session = paired
+                val host = "${listener.socket.inetAddress.hostAddress}:${listener.socket.localPort}"
+                if (session?.listener !== listener || elapsedNanos() - session.expiresAt >= 0 ||
+                    req.headers["host"] != host || (req.headers["origin"]?.let { it != "http://$host" } == true)) {
+                    writeJson(output, 403, mapOf("ok" to false, "error" to "配对已失效，请重新扫码"))
+                    return
+                }
+                if (req.path.startsWith("/api/") && !MessageDigest.isEqual(
+                        session.token.toByteArray(Charsets.US_ASCII),
+                        req.headers["x-panda-pairing"].orEmpty().toByteArray(Charsets.US_ASCII),
+                    )) {
+                    writeJson(output, 401, mapOf("ok" to false, "error" to "请扫描电视上的配对二维码"))
+                    return
+                }
                 dispatch(req, output)
             } catch (e: Exception) {
                 writeJson(output, 400, linkedMapOf("ok" to false, "error" to (e.message ?: "请求处理失败")))
@@ -135,13 +197,9 @@ class TvBoxLanServer(
     }
 
     private fun dispatch(req: HttpReq, out: OutputStream) {
-        if (req.method == "OPTIONS") {
-            writeResponse(out, 204, "text/plain; charset=utf-8", ByteArray(0), corsHeaders())
-            return
-        }
         when {
-            req.path == "/" || req.path == "/index.html" -> {
-                writeResponse(out, 200, "text/html; charset=utf-8", WEB_CONSOLE_HTML.toByteArray(Charsets.UTF_8), corsHeaders())
+            (req.path == "/" || req.path == "/index.html") && req.method == "GET" -> {
+                writeResponse(out, 200, "text/html; charset=utf-8", WEB_CONSOLE_HTML.toByteArray(Charsets.UTF_8), consoleHeaders)
             }
             req.path == "/api/status" && req.method == "GET" -> {
                 val tvState = tvBoxStore.get()
@@ -319,47 +377,48 @@ class TvBoxLanServer(
                 if (q.isNotEmpty()) onSearchPushed(q)
                 writeJson(out, 200, linkedMapOf("ok" to true))
             }
-            req.path == "/proxy" -> {
-                val params = LinkedHashMap<String, String>(req.query)
-                for ((k, v) in req.headers) params[k] = v
-                req.headers["range"]?.let { params["Range"] = it }
-                req.headers["user-agent"]?.let { params["User-Agent"] = it }
-                req.headers["referer"]?.let { params["Referer"] = it }
-                if (req.body.isNotEmpty()) params["postData"] = req.body.toString(Charsets.UTF_8)
-                val result = onProxyRequest(params)
-                if (result == null || result.size < 3) {
-                    writeResponse(out, 404, "text/plain; charset=utf-8", "Not Found".toByteArray(), corsHeaders())
-                    return
-                }
-                val code = (result[0] as? Number)?.toInt() ?: 200
-                val mime = result[1]?.toString().orEmpty().ifBlank { "application/octet-stream" }
-                val payload = result[2]
-                val extraHeaders = LinkedHashMap<String, String>(corsHeaders())
-                val rawHeaders = result.getOrNull(3) as? Map<*, *>
-                if (rawHeaders != null) {
-                    for ((k, v) in rawHeaders) {
-                        if (k != null && v != null) extraHeaders[k.toString()] = v.toString()
-                    }
-                }
-                if (req.method == "HEAD") {
-                    if (payload is InputStream) runCatching { payload.close() }
-                    writeResponse(out, code, mime, ByteArray(0), extraHeaders)
-                } else {
-                    when (payload) {
-                        is InputStream -> streamResponse(out, code, mime, payload, extraHeaders)
-                        is ByteArray -> writeResponse(out, code, mime, payload, extraHeaders)
-                        is String -> writeResponse(out, code, mime, payload.toByteArray(Charsets.UTF_8), extraHeaders)
-                        else -> writeResponse(out, code, mime, ByteArray(0), extraHeaders)
-                    }
-                }
+            else -> writeResponse(out, 404, "text/plain; charset=utf-8", "Not Found".toByteArray(), responseHeaders)
+        }
+    }
+
+    private fun dispatchProxy(req: HttpReq, out: OutputStream) {
+        val params = LinkedHashMap<String, String>(req.query)
+        for ((k, v) in req.headers) params[k] = v
+        req.headers["range"]?.let { params["Range"] = it }
+        req.headers["user-agent"]?.let { params["User-Agent"] = it }
+        req.headers["referer"]?.let { params["Referer"] = it }
+        if (req.body.isNotEmpty()) params["postData"] = req.body.toString(Charsets.UTF_8)
+        val result = onProxyRequest(params)
+        if (result == null || result.size < 3) {
+            writeResponse(out, 404, "text/plain; charset=utf-8", "Not Found".toByteArray(), responseHeaders)
+            return
+        }
+        val code = (result[0] as? Number)?.toInt() ?: 200
+        val mime = result[1]?.toString().orEmpty().ifBlank { "application/octet-stream" }
+        val payload = result[2]
+        val extraHeaders = LinkedHashMap<String, String>(responseHeaders)
+        val rawHeaders = result.getOrNull(3) as? Map<*, *>
+        if (rawHeaders != null) {
+            for ((k, v) in rawHeaders) {
+                if (k != null && v != null) extraHeaders[k.toString()] = v.toString()
             }
-            else -> writeResponse(out, 404, "text/plain; charset=utf-8", "Not Found".toByteArray(), corsHeaders())
+        }
+        if (req.method == "HEAD") {
+            if (payload is InputStream) runCatching { payload.close() }
+            writeResponse(out, code, mime, ByteArray(0), extraHeaders)
+        } else {
+            when (payload) {
+                is InputStream -> streamResponse(out, code, mime, payload, extraHeaders)
+                is ByteArray -> writeResponse(out, code, mime, payload, extraHeaders)
+                is String -> writeResponse(out, code, mime, payload.toByteArray(Charsets.UTF_8), extraHeaders)
+                else -> writeResponse(out, code, mime, ByteArray(0), extraHeaders)
+            }
         }
     }
 
     private fun writeJson(out: OutputStream, status: Int, data: Map<String, Any?>) {
         val bytes = Json.stringify(data).toByteArray(Charsets.UTF_8)
-        writeResponse(out, status, "application/json; charset=utf-8", bytes, corsHeaders())
+        writeResponse(out, status, "application/json; charset=utf-8", bytes, responseHeaders)
     }
 
     private fun writeResponse(
@@ -422,11 +481,14 @@ class TvBoxLanServer(
         }
     }
 
-    private fun corsHeaders(): Map<String, String> = mapOf(
-        "Access-Control-Allow-Origin" to "*",
-        "Access-Control-Allow-Methods" to "GET, POST, OPTIONS",
-        "Access-Control-Allow-Headers" to "Content-Type",
+    private val responseHeaders = mapOf(
         "Cache-Control" to "no-store",
+        "X-Content-Type-Options" to "nosniff",
+    )
+    private val consoleHeaders = responseHeaders + mapOf(
+        "Content-Security-Policy" to "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        "Referrer-Policy" to "no-referrer",
+        "X-Frame-Options" to "DENY",
     )
 
     private data class HttpReq(
@@ -452,7 +514,7 @@ class TvBoxLanServer(
             }
             if (matched == 4) break
         }
-        if (headerBuf.size() == 0) return null
+        if (matched != 4) return null
         val headerText = headerBuf.toByteArray().toString(Charsets.UTF_8)
         val lines = headerText.split("\r\n")
         val first = lines.firstOrNull()?.split(' ') ?: return null
@@ -482,7 +544,9 @@ class TvBoxLanServer(
                 val k = line.substring(0, colon).trim().lowercase(Locale.US)
                 val v = line.substring(colon + 1).trim()
                 headers[k] = v
-                if (k == "content-length") contentLength = v.toIntOrNull()?.coerceIn(0, 2 * 1024 * 1024) ?: 0
+                if (k == "content-length") {
+                    contentLength = v.toIntOrNull()?.takeIf { it in 0..2 * 1024 * 1024 } ?: return null
+                }
             }
         }
         val body = if (contentLength > 0) {
@@ -493,7 +557,8 @@ class TvBoxLanServer(
                 if (n <= 0) break
                 off += n
             }
-            if (off == contentLength) data else data.copyOf(off)
+            if (off != contentLength) return null
+            data
         } else ByteArray(0)
         return HttpReq(method, path, query, headers, body)
     }
@@ -504,11 +569,15 @@ class TvBoxLanServer(
         206 -> "Partial Content"
         302 -> "Found"
         400 -> "Bad Request"
+        401 -> "Unauthorized"
+        403 -> "Forbidden"
         404 -> "Not Found"
         else -> "Status"
     }
 
     companion object {
+        private const val PAIRING_MS = 5 * 60_000L
+        private const val MAX_CLIENTS = 32
         fun discoverLanIpv4(): String? {
             return try {
                 val interfaces = NetworkInterface.getNetworkInterfaces() ?: return null
@@ -642,6 +711,8 @@ class TvBoxLanServer(
 </div>
 <div class="toast" id="toast"></div>
 <script>
+const pairing = new URLSearchParams(location.hash.slice(1));
+const pairToken = pairing.get('pair');
 let statusData = null;
 function toast(msg){const el=document.getElementById('toast');el.textContent=msg;el.style.display='block';clearTimeout(el._t);el._t=setTimeout(()=>el.style.display='none',2600)}
 function switchTab(name){
@@ -651,11 +722,34 @@ function switchTab(name){
   });
 }
 async function loadStatus(){
-  const res = await fetch('/api/status');
-  statusData = await res.json();
+  statusData = await request('/api/status');
+  if(!statusData.ok){
+    document.getElementById('routeList').textContent=statusData.error;
+    return;
+  }
   renderRoutes();
   renderLives();
   renderClouds();
+}
+async function request(path, body){
+  if(!pairToken) return {ok:false,error:'请扫描电视上的配对二维码'};
+  try {
+    const headers = {'X-Panda-Pairing':pairToken};
+    const options = {headers,cache:'no-store',redirect:'error'};
+    if(body !== undefined){
+      options.method = 'POST';
+      headers['Content-Type'] = 'application/json';
+      options.body = JSON.stringify(body);
+    }
+    return await (await fetch(path,options)).json();
+  } catch {
+    return {ok:false,error:'无法连接电视，请确认同一网络并重新扫码'};
+  }
+}
+async function change(path, body, message, refresh = true){
+  const data = await request(path,body);
+  toast(data.ok ? message : (data.error || '操作失败'));
+  if(data.ok && refresh) await loadStatus();
 }
 function renderRoutes(){
   const box = document.getElementById('routeList');
@@ -703,8 +797,7 @@ async function pushRoute(){
   const rawJson=document.getElementById('routeJson').value.trim();
   if(!url && !rawJson){ toast('请填写线路地址或粘贴 JSON'); return; }
   toast('正在解析并推送线路…');
-  const res = await fetch('/api/route/push',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,url,rawJson})});
-  const data = await res.json();
+  const data = await request('/api/route/push',{name,url,rawJson});
   if(data.ok){ toast(data.message||'推送成功！'); document.getElementById('routeName').value=''; document.getElementById('routeUrl').value=''; document.getElementById('routeJson').value=''; loadStatus(); }
   else toast('失败：'+(data.error||'未知错误'));
 }
@@ -714,54 +807,46 @@ async function pushLive(){
   const rawJson=document.getElementById('liveText').value.trim();
   if(!url && !rawJson){ toast('请填写直播源地址或粘贴内容'); return; }
   toast('正在解析直播源…');
-  const res = await fetch('/api/live/push',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,url,rawJson})});
-  const data = await res.json();
+  const data = await request('/api/live/push',{name,url,rawJson});
   if(data.ok){ toast('直播源导入成功：'+(data.live?.channelCount||0)+' 个频道'); document.getElementById('liveName').value=''; document.getElementById('liveUrl').value=''; document.getElementById('liveText').value=''; loadStatus(); }
   else toast('失败：'+(data.error||'未知错误'));
 }
 async function activateLive(id){
-  await fetch('/api/live/activate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})});
-  toast('已切换直播源'); loadStatus();
+  await change('/api/live/activate',{id},'已切换直播源');
 }
 async function deleteLive(id){
-  await fetch('/api/live/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})});
-  toast('已删除直播源'); loadStatus();
+  await change('/api/live/delete',{id},'已删除直播源');
 }
 async function activateRoute(id){
-  await fetch('/api/route/activate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})});
-  toast('已切换线路'); loadStatus();
+  await change('/api/route/activate',{id},'已切换线路');
 }
 async function useBuiltIn(){
-  await fetch('/api/route/builtin',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
-  toast('已切回内置默认线路'); loadStatus();
+  await change('/api/route/builtin',{},'已切回内置默认线路');
 }
 async function deleteRoute(id){
-  await fetch('/api/route/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})});
-  toast('已删除线路'); loadStatus();
+  await change('/api/route/delete',{id},'已删除线路');
 }
 async function saveCloud(){
   const provider=document.getElementById('cloudProvider').value;
   const userName=document.getElementById('cloudUser').value.trim();
   const credential=document.getElementById('cloudCred').value.trim();
   if(!credential){ toast('请填写网盘凭证'); return; }
-  const res = await fetch('/api/cloud/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({provider,userName,credential})});
-  const data = await res.json();
+  const data = await request('/api/cloud/save',{provider,userName,credential});
   if(data.ok){ toast('网盘凭证已同步到电视！'); document.getElementById('cloudCred').value=''; loadStatus(); }
   else toast('保存失败：'+(data.error||'未知错误'));
 }
 async function deleteCloud(provider){
-  await fetch('/api/cloud/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({provider})});
-  toast('已清除凭证'); loadStatus();
+  await change('/api/cloud/delete',{provider},'已清除凭证');
 }
 async function pushSearch(){
   const query=document.getElementById('searchQuery').value.trim();
   if(!query){ toast('请输入搜索词'); return; }
-  await fetch('/api/search/push',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({query})});
-  toast('已发送搜索请求到电视');
+  await change('/api/search/push',{query},'已发送搜索请求到电视',false);
 }
-if(location.hash.startsWith('#cloud=')){
+const provider = pairing.get('cloud');
+if(provider){
   switchTab('cloud');
-  loadStatus().then(()=>{const p=location.hash.slice(7);if(p)document.getElementById('cloudProvider').value=p;});
+  loadStatus().then(()=>{if(statusData.ok)document.getElementById('cloudProvider').value=provider;});
 } else { loadStatus(); }
 </script>
 </body>

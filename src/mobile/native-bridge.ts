@@ -219,29 +219,23 @@ export async function registerPlaylist(m3u8Text: string): Promise<string> {
 
 export async function storageRead(key: string): Promise<string | null> {
   const cfg = getNativeConfigSync()
-  if (!cfg.token) {
-    try { return window.localStorage.getItem(`panda:${key}`) } catch { return null }
-  }
-  try {
-    const res = await fetch(`${cfg.origin}/__panda/storage/${encodeURIComponent(key)}`, {
-      headers: { 'X-Panda-Token': cfg.token },
-      cache: 'no-store',
-    })
-    if (res.status === 404) return null
-    if (!res.ok) return null
-    return await res.text()
-  } catch {
-    return null
-  }
+  if (!cfg.token) return window.localStorage.getItem(`panda:${key}`)
+  const res = await fetch(`${cfg.origin}/__panda/storage/${encodeURIComponent(key)}`, {
+    headers: { 'X-Panda-Token': cfg.token },
+    cache: 'no-store',
+  })
+  if (res.status === 404) return null
+  if (!res.ok) throw new Error(`Storage read failed (${res.status})`)
+  return res.text()
 }
 
 export async function storageWrite(key: string, value: string): Promise<void> {
   const cfg = getNativeConfigSync()
   if (!cfg.token) {
-    try { window.localStorage.setItem(`panda:${key}`, value) } catch { /* ignore */ }
+    window.localStorage.setItem(`panda:${key}`, value)
     return
   }
-  await fetch(`${cfg.origin}/__panda/storage/${encodeURIComponent(key)}`, {
+  const res = await fetch(`${cfg.origin}/__panda/storage/${encodeURIComponent(key)}`, {
     method: 'PUT',
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
@@ -249,6 +243,7 @@ export async function storageWrite(key: string, value: string): Promise<void> {
     },
     body: value,
   })
+  if (!res.ok) throw new Error(`Storage write failed (${res.status})`)
 }
 
 export async function nativeAction(name: 'fullscreen' | 'orientation' | 'open-url', payload: Record<string, unknown>): Promise<void> {

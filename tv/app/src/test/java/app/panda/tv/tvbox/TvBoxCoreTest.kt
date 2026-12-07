@@ -135,7 +135,7 @@ class TvBoxCoreTest {
     }
 
     @Test
-    fun `persists TVBox routes and mirrors cloud drive credentials into spider files`() {
+    fun `persists TVBox routes and shares cloud files only for the approved plugin`() {
         val routeFile = File(tempFolder.root, "tvbox-routes.json")
         val store = TvBoxStore(routeFile)
         val r1 = store.upsertRoute(
@@ -173,26 +173,33 @@ class TvBoxCoreTest {
 
         val syncDir = tempFolder.newFolder("spider-sync")
         val cloudFile = File(tempFolder.root, "cloud-drives.json")
-        val syncedSnapshots = ArrayList<Set<CloudDriveProvider>>()
-        val cloudStore = CloudDriveStore(cloudFile, listOf(syncDir)) { syncedSnapshots.add(it.keys.toSet()) }
+        val cloudStore = CloudDriveStore(cloudFile)
         cloudStore.save(CloudDriveProvider.QUARK, "__pus=abc123; __puus=xyz789", "测试用户")
         cloudStore.save(CloudDriveProvider.ALIPAN, "refresh-token-1234567890", "阿里用户")
 
+        assertTrue(syncDir.list().orEmpty().isEmpty())
+        SpiderCloudFiles.sync(syncDir, cloudStore.all())
         assertEquals("__pus=abc123; __puus=xyz789", File(syncDir, "TV/quark_cookie.txt").readText())
         assertEquals("__pus=abc123; __puus=xyz789", File(syncDir, ".quark").readText())
         assertEquals("__pus=abc123; __puus=xyz789", File(syncDir, "TV/.quark").readText())
         assertEquals("refresh-token-1234567890", File(syncDir, "TV/token.txt").readText())
         assertEquals("refresh-token-1234567890", File(syncDir, ".aliyun").readText())
         assertTrue(File(syncDir, "TV/cloud_drives.json").readText().contains("refresh-token-1234567890"))
-        assertTrue(syncedSnapshots.last().containsAll(setOf(CloudDriveProvider.QUARK, CloudDriveProvider.ALIPAN)))
-
-        val reloadedCloud = CloudDriveStore(cloudFile, listOf(syncDir))
+        val secondPlugin = tempFolder.newFolder("second-plugin")
+        SpiderCloudFiles.sync(secondPlugin, emptyMap())
+        assertTrue(secondPlugin.list().orEmpty().isEmpty())
+        val reloadedCloud = CloudDriveStore(cloudFile)
         assertEquals("测试用户", reloadedCloud.get(CloudDriveProvider.QUARK)?.userName)
         reloadedCloud.remove(CloudDriveProvider.QUARK)
+        SpiderCloudFiles.sync(syncDir, reloadedCloud.all())
         assertNull(reloadedCloud.get(CloudDriveProvider.QUARK))
         assertFalse(File(syncDir, "TV/quark_cookie.txt").exists())
         assertFalse(File(syncDir, ".quark").exists())
         assertFalse(File(syncDir, "TV/.quark").exists())
+        SpiderCloudFiles.sync(syncDir, emptyMap())
+        assertFalse(File(syncDir, "TV/token.txt").exists())
+        assertFalse(File(syncDir, "TV/cloud_drives.json").exists())
+        assertNotNull(reloadedCloud.get(CloudDriveProvider.ALIPAN))
     }
 
     @Test
@@ -217,9 +224,10 @@ class TvBoxCoreTest {
     }
 
     @Test
-    fun `LAN QR push server serves web console, route push, cloud save, and spider proxy`() {
+    fun `paired LAN console manages routes and cloud settings while the player proxy remains local`() {
         val routeStore = TvBoxStore(File(tempFolder.root, "lan-routes.json"))
         val cloudStore = CloudDriveStore(File(tempFolder.root, "lan-cloud.json"))
+        var elapsed = 0L
         val server = TvBoxLanServer(
             tvBoxStore = routeStore,
             cloudStore = cloudStore,
@@ -233,43 +241,52 @@ class TvBoxCoreTest {
                 if (params["do"] == "ping") arrayOf(200, "text/plain", ByteArrayInputStream("pong".toByteArray()))
                 else null
             },
+            lanAddress = { "127.0.0.1" },
+            elapsedNanos = { elapsed },
         )
-        val port = server.start(0)
+        val proxyPort = server.startProxy(0)
         try {
-            // 1. Web console HTML
-            val html = httpGet("http://127.0.0.1:$port/")
-            assertTrue(html.contains("Panda TV 扫码推送中心"))
-
-            // 2. Push TVBox route
-            val pushRes = httpPost(
-                "http://127.0.0.1:$port/api/route/push",
+            val pairing = server.startPairing(CloudDriveProvider.QUARK)
+            val phone = TvBoxPhoneFixture(pairing.url)
+            assertTrue(pairing.url.endsWith("&cloud=quark"))
+            assertTrue(phone.get("/").contains("Panda TV 扫码推送中心"))
+            assertEquals(401, phone.request("/api/status", token = null).first)
+            assertEquals(401, phone.request("/api/route/builtin", "{}", token = "other-session").first)
+            assertEquals(404, phone.request("/proxy").first)
+            assertEquals(404, TvBoxPhoneFixture("http://127.0.0.1:$proxyPort/").request("/api/status").first)
+            val pushRes = phone.post(
+                "/api/route/push",
                 """{"name":"肥猫","url":"https://6296.kstore.vip/facat.json"}""",
             )
             assertTrue(pushRes.contains("\"ok\":true"))
             assertEquals("https://6296.kstore.vip/facat.json", routeStore.get().activeRoute()?.url)
 
-            // 3. Push Cloud Drive cookie
-            val cloudRes = httpPost(
-                "http://127.0.0.1:$port/api/cloud/save",
+            val cloudRes = phone.post(
+                "/api/cloud/save",
                 """{"provider":"quark","userName":"手机推送","credential":"__pus=hello_world_123"}""",
             )
             assertTrue(cloudRes.contains("\"ok\":true"))
             assertEquals("__pus=hello_world_123", cloudStore.get(CloudDriveProvider.QUARK)?.credential)
 
-            // 4. Status endpoint masks credentials and returns routes
-            val status = httpGet("http://127.0.0.1:$port/api/status")
+            val status = phone.get("/api/status")
             assertTrue(status.contains("facat.json"))
             assertFalse(status.contains("__pus=hello_world_123"))
 
-            // 5. Switch back to built-in default route
-            val builtInRes = httpPost("http://127.0.0.1:$port/api/route/builtin", "{}")
+            val builtInRes = phone.post("/api/route/builtin", "{}")
             assertTrue(builtInRes.contains("\"ok\":true"))
             assertNull(routeStore.get().activeRoute())
 
-            // 6. Local CatVod spider /proxy bridge
-            val proxyOut = httpGet("http://127.0.0.1:$port/proxy?do=ping")
-            assertEquals("pong", proxyOut)
-            assertNotNull(server.pushUrl("cloud=quark"))
+            elapsed += java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(pairing.lifetimeMs)
+            assertEquals(403, phone.request("/api/cloud/delete", """{"provider":"quark"}""").first)
+            assertNotNull(cloudStore.get(CloudDriveProvider.QUARK))
+            val next = server.startPairing()
+            val nextPhone = TvBoxPhoneFixture(next.url)
+            server.closePairing(pairing)
+            assertEquals(401, nextPhone.request("/api/status", token = phone.token).first)
+            assertEquals(200, nextPhone.request("/api/status").first)
+            server.closePairing(next)
+            assertTrue(runCatching { nextPhone.get("/api/status") }.isFailure)
+            assertEquals("pong", TvBoxPhoneFixture("http://127.0.0.1:$proxyPort/").get("/proxy?do=ping"))
         } finally {
             server.stop()
         }
@@ -424,22 +441,4 @@ class TvBoxCoreTest {
         assertEquals("tvbox:csp_Duopan", resolved.sourceKey)
     }
 
-    private fun httpGet(url: String): String {
-        val conn = URL(url).openConnection() as HttpURLConnection
-        conn.connectTimeout = 5000
-        conn.readTimeout = 5000
-        return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-    }
-
-    private fun httpPost(url: String, jsonBody: String): String {
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            doOutput = true
-            connectTimeout = 5000
-            readTimeout = 5000
-            setRequestProperty("Content-Type", "application/json; charset=utf-8")
-        }
-        conn.outputStream.use { it.write(jsonBody.toByteArray(Charsets.UTF_8)) }
-        return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-    }
 }

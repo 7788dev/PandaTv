@@ -71,16 +71,33 @@ class LocalProxyServerTest {
 
     @Test
     fun persistsStorageAtomicallyAndRejectsInvalidKeys() {
+        val path = "/__panda/storage/user-state"
+        assertEquals(404, request("GET", path, testKey).first)
         val payload = "{\"favorites\":[\"db-1292052\"]}"
-        val (putCode, _) = request("PUT", "/__panda/storage/user-state", testKey, payload)
+        val (putCode, _) = request("PUT", path, testKey, payload)
         assertEquals(204, putCode)
 
-        val (getCode, getBody) = request("GET", "/__panda/storage/user-state", testKey)
+        val (getCode, getBody) = request("GET", path, testKey)
         assertEquals(200, getCode)
         assertEquals(payload, getBody)
 
+        val replacement = "{\"favorites\":[]}"
+        assertEquals(204, request("PUT", path, testKey, replacement).first)
+        assertEquals(200 to replacement, request("GET", path, testKey))
+
         val (badCode, _) = request("GET", "/__panda/storage/..%2Fescape", testKey)
         assertEquals(400, badCode)
+    }
+
+    @Test
+    fun reportsStorageFailuresAndCleansTemporaryFile() {
+        val path = "/__panda/storage/user-state"
+        val target = File(tempDir, "storage/user-state.json").apply { mkdirs() }
+        val marker = File(target, "marker").apply { writeText("preserved") }
+        assertEquals(500, request("GET", path, testKey).first)
+        assertEquals(500, request("PUT", path, testKey, "{}").first)
+        assertEquals("preserved", marker.readText())
+        assertEquals(listOf(target.name), target.parentFile!!.list()!!.toList())
     }
 
     @Test

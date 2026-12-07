@@ -4,23 +4,14 @@ import app.panda.tv.model.Json
 import app.panda.tv.storage.writeAtomic
 import java.io.File
 
-/**
- * Atomic JSON store for cloud drive credentials (Quark, UC, Alipan, 115, Baidu, Tianyi, 123, PikPak, Mobile).
- * Also mirrors credentials into standard TVBox/CatVod app-private paths so loaded spider jars
- * (`wex.json`, `facat.json`, etc.) automatically inherit logged-in accounts.
- */
-class CloudDriveStore(
-    private val file: File,
-    private val spiderSyncDirs: List<File> = emptyList(),
-    private val onSpiderSync: ((Map<CloudDriveProvider, CloudDriveAccount>) -> Unit)? = null,
-) {
+/** Atomic private store for cloud drive credentials. */
+class CloudDriveStore(private val file: File) {
     private val lock = Any()
     private val listeners = ArrayList<(Map<CloudDriveProvider, CloudDriveAccount>) -> Unit>()
     private val accounts = LinkedHashMap<CloudDriveProvider, CloudDriveAccount>()
 
     init {
         loadInitial()
-        syncSpiderFilesLocked()
     }
 
     fun all(): Map<CloudDriveProvider, CloudDriveAccount> = synchronized(lock) { LinkedHashMap(accounts) }
@@ -44,9 +35,8 @@ class CloudDriveStore(
         val snapshot: Map<CloudDriveProvider, CloudDriveAccount>
         val targets: List<(Map<CloudDriveProvider, CloudDriveAccount>) -> Unit>
         synchronized(lock) {
+            persistLocked(accounts + (provider to account))
             accounts[provider] = account
-            persistLocked()
-            syncSpiderFilesLocked()
             snapshot = LinkedHashMap(accounts)
             targets = listeners.toList()
         }
@@ -58,17 +48,12 @@ class CloudDriveStore(
         val snapshot: Map<CloudDriveProvider, CloudDriveAccount>
         val targets: List<(Map<CloudDriveProvider, CloudDriveAccount>) -> Unit>
         synchronized(lock) {
+            persistLocked(accounts - provider)
             accounts.remove(provider)
-            persistLocked()
-            syncSpiderFilesLocked()
             snapshot = LinkedHashMap(accounts)
             targets = listeners.toList()
         }
         for (l in targets) l(snapshot)
-    }
-
-    fun syncSpiderFiles() {
-        synchronized(lock) { syncSpiderFilesLocked() }
     }
 
     private fun loadInitial() {
@@ -93,9 +78,9 @@ class CloudDriveStore(
         }
     }
 
-    private fun persistLocked() {
+    private fun persistLocked(next: Map<CloudDriveProvider, CloudDriveAccount>) {
         val encoded = linkedMapOf<String, Any?>()
-        for ((provider, account) in accounts) {
+        for ((provider, account) in next) {
             encoded[provider.id] = linkedMapOf(
                 "credential" to account.credential,
                 "userName" to account.userName,
@@ -105,41 +90,4 @@ class CloudDriveStore(
         writeAtomic(file, Json.stringify(linkedMapOf("accounts" to encoded)).toByteArray(Charsets.UTF_8))
     }
 
-    private fun syncSpiderFilesLocked() {
-        if (spiderSyncDirs.isEmpty()) return
-        for (dir in spiderSyncDirs) {
-            try {
-                dir.mkdirs()
-                val tvDir = File(dir, "TV").apply { mkdirs() }
-                for (provider in CloudDriveProvider.values()) {
-                    val account = accounts[provider]
-                    for (fileName in provider.spiderFileNames) {
-                        val targets = listOf(File(dir, fileName), File(tvDir, fileName))
-                        for (target in targets) {
-                            if (account != null) {
-                                writeAtomic(target, account.credential.toByteArray(Charsets.UTF_8))
-                            } else if (target.exists()) {
-                                target.delete()
-                            }
-                        }
-                    }
-                }
-                val combined = linkedMapOf<String, Any?>(
-                    "quark_cookie" to accounts[CloudDriveProvider.QUARK]?.credential.orEmpty(),
-                    "uc_cookie" to accounts[CloudDriveProvider.UC]?.credential.orEmpty(),
-                    "ali_token" to accounts[CloudDriveProvider.ALIPAN]?.credential.orEmpty(),
-                    "115_cookie" to accounts[CloudDriveProvider.PAN115]?.credential.orEmpty(),
-                    "baidu_cookie" to accounts[CloudDriveProvider.BAIDU]?.credential.orEmpty(),
-                    "tianyi_cookie" to accounts[CloudDriveProvider.TIANYI]?.credential.orEmpty(),
-                    "123_cookie" to accounts[CloudDriveProvider.PAN123]?.credential.orEmpty(),
-                    "pikpak" to accounts[CloudDriveProvider.PIKPAK]?.credential.orEmpty(),
-                    "yd_cookie" to accounts[CloudDriveProvider.MOBILE]?.credential.orEmpty(),
-                )
-                writeAtomic(File(tvDir, "cloud_drives.json"), Json.stringify(combined).toByteArray(Charsets.UTF_8))
-            } catch (_: Exception) {
-                // Best-effort mirror; primary store in `file` remains authoritative.
-            }
-        }
-        runCatching { onSpiderSync?.invoke(LinkedHashMap(accounts)) }
-    }
 }

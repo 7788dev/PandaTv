@@ -1,5 +1,6 @@
 import { copyFileSync, mkdirSync } from 'node:fs'
 import { resolve } from 'node:path'
+import cascadeLayers from '@csstools/postcss-cascade-layers'
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 
@@ -31,6 +32,7 @@ export default defineConfig({
   root: mobileRoot,
   base: './',
   plugins: [react(), copyMobileResources()],
+  css: { postcss: { plugins: [cascadeLayers()] } },
   resolve: {
     alias: [
       {

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEve
 import { createPortal } from 'react-dom'
 import { Dialog } from '@base-ui/react/dialog'
 import { Slider } from '@base-ui/react/slider'
-import Hls from 'hls.js'
+import type Hls from 'hls.js'
 import type { DanmuColorMode, MediaItem, Playback, Quality, Speed } from '../contract/types'
 import type { IconName } from './icons/names'
 import { DANMU_AREAS, DANMU_COLOR_MODES, DANMU_MAX_BLOCK_WORD_LENGTH, DANMU_MAX_BLOCK_WORDS, DANMU_SPEEDS, DEFAULT_DANMU, HISTORY_SAVE_SECONDS, OSD_MS, PLAYER_IDLE_MS, QUALITIES, SEEK_STEP_SECONDS, SPEEDS, UNMUTE_VOLUME, VOLUME_STEP } from '../contract/constants'
@@ -25,6 +25,7 @@ import { playbackPreferences as sessionPreferences } from './playback-preference
 import { StartupWatchdog } from './startup-watchdog'
 import { scorePlaybackOffsets, videoFrameSample, waitForSeek } from './playback-alignment'
 import { isAppleMobile, isMobilePlatform } from './device'
+import { checkAbort } from './abort'
 
 /** A source that has shown nothing this long after it was chosen is replaced. */
 const START_MS = 15_000
@@ -645,6 +646,7 @@ function PlayerMedia({
     pendingSwitch.current = controller
     const { signal } = controller
     const initialize = async () => {
+      const nativeHls = appleMobile && Boolean(v.canPlayType('application/vnd.apple.mpegurl'))
       const origin = activeSource.current
       const fromKey = origin?.sourceKey
       const originAttached = origin === installed.current?.source
@@ -656,7 +658,7 @@ function PlayerMedia({
         // A seek during frame verification invalidates the old anchor. The old media
         // stays attached and retains its clock, event handlers and playback intent.
         for (;;) {
-          signal.throwIfAborted()
+          checkAbort(signal)
           if (v.seeking && sourceHealthy.current) await waitForSeek(v, signal)
           // Only a source that is still healthy can be sampled now; a failed one supplies
           // the frame it decoded last, together with the position that frame belongs to.
@@ -672,7 +674,7 @@ function PlayerMedia({
             elapsedMs: 0,
           }
           let verdict = await window.panda.data.align(input)
-          signal.throwIfAborted()
+          checkAbort(signal)
           if (revision !== seekRevision.current) continue
           if (verdict.candidateOffsets?.length) {
             const frame = anchor?.frame ?? (originAttached ? videoFrameSample(v) : undefined)
@@ -680,21 +682,22 @@ function PlayerMedia({
             const samplePosition = anchor?.position ?? v.currentTime
             const remaining = rules.alignment.frameBudgetMs - (performance.now() - startedAt)
             if (remaining <= 0) throw new Error('over-budget')
-            const samples = await scorePlaybackOffsets(source, samplePosition, verdict.candidateOffsets.slice(0, rules.alignment.sampleLimit), frame, remaining, signal)
-            signal.throwIfAborted()
+            const samples = await scorePlaybackOffsets(source, samplePosition, verdict.candidateOffsets.slice(0, rules.alignment.sampleLimit), frame, remaining, signal, nativeHls)
+            checkAbort(signal)
             if (revision !== seekRevision.current) continue
             verdict = await window.panda.data.align({ ...input, position: samplePosition, samples, elapsedMs: performance.now() - startedAt })
           }
-          signal.throwIfAborted()
+          checkAbort(signal)
           if (revision !== seekRevision.current) continue
           if (verdict.offsetSeconds === undefined || (verdict.layer !== 'offset-cache' && !verdict.verified)) throw new Error(verdict.reason ?? 'no-match')
           offset = verdict.offsetSeconds
           break
         }
       }
-      signal.throwIfAborted()
+      const Hls = source.format === 'hls' && !nativeHls ? (await import('hls.js')).default : undefined
+      checkAbort(signal)
       if (source.selectionId !== undefined && !await window.panda.data.acceptSwitch(item.id, requested, source.selectionId, episodeKey)) throw new Error(extra.lineSwitchFailed)
-      signal.throwIfAborted()
+      checkAbort(signal)
       if (request.retainCurrent && sourceHealthy.current && origin?.candidateId && origin.candidateId === source.candidateId) {
         handoffPending.current = false
         bridgeActive.current = false
@@ -828,8 +831,7 @@ function PlayerMedia({
       })
       on('ended', advance)
       on('error', () => { if (!hls.current) fail() })
-      const preferNativeHls = appleMobile && Boolean(v.canPlayType('application/vnd.apple.mpegurl'))
-      if (source.format === 'hls' && !preferNativeHls && Hls.isSupported()) {
+      if (Hls?.isSupported()) {
         // Keep a larger forward buffer for the rotating public CDNs, while bounding the reverse
         // buffer so long viewing sessions do not retain hundreds of megabytes in the renderer.
         // Failed fragments retry briefly, then the player watchdog can move to another source.

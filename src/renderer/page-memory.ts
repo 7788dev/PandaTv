@@ -37,7 +37,7 @@ class PageMemory {
   savePages(key: string, pages: Page<MediaItem>[]) {
     const size = pages.reduce((sum, page) => sum + page.items.length, 0)
     // An empty answer must be read again on return, including after a filter request retry.
-    if (!size && !pages.at(-1)?.next) { this.entries.delete(key); return }
+    if (!size && !pages[pages.length - 1]?.next) { this.entries.delete(key); return }
     const value = this.entry(key)
     if (size > 600) { value.pages = undefined; value.top = 0; value.href = undefined; value.rebuild = true }
     else { value.pages = pages; value.rebuild = false }

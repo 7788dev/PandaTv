@@ -29,6 +29,7 @@
     "dist:linux": "npm run build:bundle && electron-builder --linux AppImage deb --x64",
     "test:e2e": "playwright test --project=desktop-live",
     "test:e2e:fixture": "playwright test --project=desktop-fixture",
+    "test:e2e:mobile": "playwright test --config=playwright.mobile.config.ts",
     "audit:ads": "esbuild scripts/audit-ads.ts --bundle --platform=node --format=cjs --log-level=warning --outfile=.tmp/audit-ads.cjs && node .tmp/audit-ads.cjs",
     "probe:filters": "esbuild scripts/probe-filters.ts --bundle --platform=node --format=cjs --log-level=warning --outfile=.tmp/probe-filters.cjs && node .tmp/probe-filters.cjs",
     "probe:start": "esbuild scripts/probe-start.ts --bundle --platform=node --format=cjs --log-level=warning --outfile=.tmp/probe-start.cjs && node .tmp/probe-start.cjs",
@@ -124,12 +125,12 @@
     "@base-ui/react": "1.9.0",
     "@fontsource-variable/inter": "5.3.0",
     "@fontsource-variable/noto-sans-sc": "5.3.1",
-    "@fontsource-variable/noto-serif-sc": "5.3.1",
     "hls.js": "1.7.4",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
   "devDependencies": {
+    "@csstools/postcss-cascade-layers": "5.0.2",
     "@playwright/test": "1.65.1",
     "@types/node": "24.19.2",
     "@types/react": "19.3.0",

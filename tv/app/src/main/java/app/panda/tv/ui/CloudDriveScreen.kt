@@ -16,6 +16,7 @@ import app.panda.tv.tvbox.CloudDriveAccount
 import app.panda.tv.tvbox.CloudDriveProvider
 import app.panda.tv.tvbox.QrCodeRenderer
 import app.panda.tv.tvbox.QrPollResult
+import app.panda.tv.tvbox.TvBoxLanServer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -58,6 +59,7 @@ class CloudDriveScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     }
     private var modalOverlay: View? = null
     private var qrPollJob: Job? = null
+    private var phonePairing: TvBoxLanServer.Pairing? = null
     private var unsubscribeCloud: (() -> Unit)? = null
 
     override val view: View get() = root
@@ -79,10 +81,14 @@ class CloudDriveScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     }
 
     override fun onDestroy() {
-        qrPollJob?.cancel()
+        closeModal()
         unsubscribeCloud?.invoke()
         unsubscribeCloud = null
         scope.cancel()
+    }
+
+    override fun onHidden() {
+        if (phonePairing != null) closeModal()
     }
 
     override fun onBackPressed(): Boolean {
@@ -288,11 +294,18 @@ class CloudDriveScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         closeModal()
         val (scrim, qrImg, statusTv, closeBtn) = buildQrModalShell("手机推送 ${provider.displayName} 凭证", "正在启动同 WiFi 推送服务…")
         showModal(scrim, closeBtn)
+        val session = runCatching { nav.app.tvBox.startPairing(provider) }.getOrElse {
+            statusTv.text = "局域网推送不可用，请检查电视网络"
+            return
+        }
+        phonePairing = session
         qrPollJob = scope.launch {
-            val url = withContext(Dispatchers.IO) { nav.app.tvBox.pushUrl("cloud=${provider.id}") }
-            val bmp = withContext(Dispatchers.Default) { QrCodeRenderer.render(url, 420) }
+            val bmp = withContext(Dispatchers.Default) { QrCodeRenderer.render(session.url, 420) }
             if (bmp != null) qrImg.setImageBitmap(bmp)
-            statusTv.text = "同 WiFi 手机扫码打开：$url\n粘贴 ${provider.displayName} 的 ${provider.credentialKind} 并提交即可。"
+            statusTv.text = "同 WiFi 手机扫码后提交 ${provider.displayName} 的 ${provider.credentialKind}，二维码 5 分钟内有效。"
+            delay(session.lifetimeMs)
+            qrImg.setImageDrawable(null)
+            statusTv.text = "配对已过期，请关闭后重新打开"
         }
     }
 
@@ -348,6 +361,8 @@ class CloudDriveScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     }
 
     private fun closeModal() {
+        phonePairing?.let(nav.app.tvBox::closePairing)
+        phonePairing = null
         qrPollJob?.cancel()
         qrPollJob = null
         val overlay = modalOverlay ?: return

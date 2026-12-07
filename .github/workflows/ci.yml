@@ -66,9 +66,13 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:none
-          sparse-checkout: .gitignore
+          sparse-checkout: scripts/changed-targets.mjs
           sparse-checkout-cone-mode: false
           persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: github.event_name != 'workflow_dispatch'
+        with:
+          node-version: '24'
       - name: Classify changed paths
         id: filter
         shell: bash
@@ -96,35 +100,7 @@ jobs:
           echo "Changed files:"
           echo "$CHANGED"
 
-          desktop=false
-          tv=false
-          android=false
-          ios=false
-
-          if [[ -z "$CHANGED" ]]; then
-            desktop=true
-            tv=true
-            android=true
-            ios=true
-          else
-            if echo "$CHANGED" | grep -qE '^(src/|resources/|e2e/|tests/|package(-lock)?\.json|versions\.json|electron\.vite\.config\.ts|vite\.mobile\.config\.ts|tsconfig\.json|playwright\.config\.ts|vitest\.config\.ts|scripts/(ci-release|versions|asar-check|check-rule-literals|generate-fixture-hls)|\.github/workflows/(ci|build)\.yml)'; then
-              desktop=true
-            fi
-            if echo "$CHANGED" | grep -qE '^(tv/|src/contract/|src/shared/rules/|resources/(play-sources\.json|rule-calibration\.json|search-)|versions\.json|scripts/(export-tv-vectors|ci-release|versions)|\.github/workflows/(ci|build)\.yml)'; then
-              tv=true
-            fi
-            if echo "$CHANGED" | grep -qE '^(android/|src/(mobile|renderer|shared|main/(data|playback|danmu))/|src/copy[^/]*\.ts|resources/(play-sources\.json|rule-calibration\.json|search-)|vite\.mobile\.config\.ts|package(-lock)?\.json|versions\.json|tsconfig\.json|scripts/(ci-release|versions)|\.github/workflows/(ci|build)\.yml)'; then
-              android=true
-            fi
-            if echo "$CHANGED" | grep -qE '^(ios/|src/(mobile|renderer|shared|main/(data|playback|danmu))/|src/copy[^/]*\.ts|resources/(play-sources\.json|rule-calibration\.json|search-)|vite\.mobile\.config\.ts|package(-lock)?\.json|versions\.json|tsconfig\.json|scripts/(ci-release|versions)|\.github/workflows/(ci|build)\.yml)'; then
-              ios=true
-            fi
-          fi
-
-          echo "desktop=$desktop" >> "$GITHUB_OUTPUT"
-          echo "tv=$tv" >> "$GITHUB_OUTPUT"
-          echo "android=$android" >> "$GITHUB_OUTPUT"
-          echo "ios=$ios" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "$CHANGED" | node scripts/changed-targets.mjs >> "$GITHUB_OUTPUT"
 
   build:
     needs: changes

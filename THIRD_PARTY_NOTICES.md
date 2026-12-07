@@ -1,6 +1,6 @@
 # Third-party notices
 
-Panda uses Electron, React, Base UI, electron-vite, Vite, TypeScript, electron-builder and other dependencies under their respective licenses. The installed hls.js 1.7.4 uses Apache-2.0. Inter, Noto Sans SC and Noto Serif SC fonts use the SIL Open Font License. Lucide artwork license is included at resources/LICENSE-lucide.txt. Runtime package license texts are included under resources/licenses; versions and identifiers are recorded in resources/dependency-licenses.json.
+Panda uses Electron, React, Base UI, electron-vite, Vite, TypeScript, electron-builder and other dependencies under their respective licenses. The installed hls.js 1.7.4 uses Apache-2.0. Inter and Noto Sans SC fonts use the SIL Open Font License. Lucide artwork license is included at resources/LICENSE-lucide.txt. Runtime package license texts are included under resources/licenses. The dependency-licenses.json file records their versions and licenses.
 
 The shared pinyin initials dictionary is generated from pinyin-pro 3.29.5, Copyright (c) 2022-present zh-lx, MIT License (resources/LICENSE-pinyin-pro.txt). The JavaScript library is a build-time dependency; neither client ships a JavaScript pinyin runtime. The title vocabulary contains public catalogue names used only to resolve search queries; displayed metadata is retrieved from its upstream provider.
 

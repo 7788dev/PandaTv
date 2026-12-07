@@ -36,7 +36,7 @@ const root = resolve(process.cwd());
 const initialsDictionary = JSON.parse(readFileSync(resolve(root, 'resources/search-initials.json'), 'utf8')) as InitialsDictionary;
 const titleVocabulary = readFileSync(resolve(root, 'resources/search-titles.tsv'), 'utf8');
 const titleIndex = new TitleSearchIndex(initialsDictionary, titleVocabulary);
-for (const name of ['search-initials.json', 'search-titles.tsv', 'LICENSE-pinyin-pro.txt', 'rule-calibration.json']) {
+for (const name of ['search-initials.json', 'search-titles.tsv', 'LICENSE-pinyin-pro.txt', 'rule-calibration.json', 'play-sources.json']) {
   writeFileSync(resolve(root, 'tv/app/src/main/assets', name), readFileSync(resolve(root, 'resources', name)));
 }
 const rulesConfig = loadSourceRules(resolve(root, 'resources/play-sources.json'));

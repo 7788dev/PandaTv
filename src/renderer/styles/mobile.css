@@ -681,6 +681,7 @@
   /* Contained, swipeable tablet feature; shelves remain visible below it. */
   .app[data-mobile][data-form-factor='tablet'] .m-hero__card,
   .app[data-mobile][data-form-factor='tablet'] .m-hero.skel {
+    height: clamp(180px, 30vh, 280px);
     height: clamp(180px, 30svh, 280px);
     aspect-ratio: auto;
     border-radius: var(--r-lg);
@@ -1618,6 +1619,7 @@
     right: max(24px, var(--sar));
     bottom: auto;
     width: min(360px, calc(100vw - 48px));
+    max-height: calc(100vh - 48px - var(--sat) - var(--sab));
     max-height: calc(100svh - 48px - var(--sat) - var(--sab));
   }
 
@@ -1747,6 +1749,7 @@
 
   .app[data-mobile] .danmu-pop {
     width: min(364px, calc(100vw - var(--sp-6)));
+    max-height: min(520px, calc(100vh - 116px - var(--sat) - var(--sab)));
     max-height: min(520px, calc(100svh - 116px - var(--sat) - var(--sab)));
   }
 

@@ -3,6 +3,7 @@ package app.panda.tv.tvbox
 import android.content.Context
 import android.util.Log
 import app.panda.tv.model.Json
+import app.panda.tv.net.PublicNetwork
 import com.github.catvod.crawler.Spider
 import dalvik.system.DexClassLoader
 import okhttp3.Dns
@@ -10,14 +11,13 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
 import java.net.Inet4Address
 import java.net.URLEncoder
-import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.net.UnknownHostException
 
 /**
  * Executes TVBox routes across all major TVBox site types:
@@ -45,14 +45,39 @@ class TvBoxSpiderRuntime(
         .build(),
 ) {
     private val lock = Any()
-    private val jarLocks = ConcurrentHashMap<String, Any>()
+    private val contextLocks = ConcurrentHashMap<String, Any>()
     private val spiderLocks = ConcurrentHashMap<String, Any>()
-    private val loaders = ConcurrentHashMap<String, DexClassLoader>()
+    private val loaders = LinkedHashMap<SpiderJarSpec, LoadedJar>()
     private val spiders = ConcurrentHashMap<String, Spider>()
+    private val trust = SpiderJarTrust(File(jarCacheDir.parentFile, "tvbox-spider-trust.json"), jarCacheDir, ::downloadJar)
+    private val jarClient = client.newBuilder()
+        .followSslRedirects(false)
+        .dns(object : Dns {
+            override fun lookup(hostname: String) = client.dns.lookup(hostname).also { addresses ->
+                if (addresses.isEmpty() || addresses.any { !PublicNetwork.isPublicAddress(it.hostAddress.orEmpty()) }) {
+                    throw UnknownHostException("插件地址必须指向公网")
+                }
+            }
+        })
+        .build()
     @Volatile
     private var activeConfig: TvBoxConfig? = null
-    @Volatile
-    private var primaryJarKey: String? = null
+    private var primaryJar: LoadedJar? = null
+
+    private class LoadedJar(
+        val loader: DexClassLoader,
+        val context: SpiderContext,
+        val contextId: String,
+        val cloudLock: Any,
+        val shareCloud: Boolean,
+    ) {
+        var initialized = false
+    }
+
+    init {
+        // A force stop can leave mirrors behind. Repopulate them only when a shared JAR loads.
+        for (id in trust.sharedContextIds()) clearCloud(SpiderContext(appContext, id))
+    }
 
     fun currentConfig(): TvBoxConfig? = activeConfig
 
@@ -69,88 +94,136 @@ class TvBoxSpiderRuntime(
     }
 
     fun activateConfig(config: TvBoxConfig) {
-        cloudStore.syncSpiderFiles()
-        synchronized(lock) {
-            if (activeConfig?.spider != config.spider) {
-                destroySpidersLocked()
-            }
+        val retired = synchronized(lock) {
+            if (activeConfig == config) return
             activeConfig = config
+            detachPlugins()
+        }
+        destroySpiders(retired)
+    }
+
+    fun pluginSpecs(config: TvBoxConfig): List<SpiderJarSpec> = config.sites.mapNotNull { config.jarFor(it) }.distinct()
+
+    fun reviewJar(route: String, spec: SpiderJarSpec): SpiderJarReview = trust.review(route, spec)
+
+    fun approveJar(review: SpiderJarReview, shareCloud: Boolean) {
+        val retired = synchronized(lock) {
+            val previous = trust.current(review.route, review.spec)
+            trust.approve(review, shareCloud)
+            detachPlugins().also { clearPreviousSharing(review.route, review.spec, previous) }
+        }
+        destroySpiders(retired)
+    }
+
+    fun revokeJar(route: String, spec: SpiderJarSpec) {
+        val retired = synchronized(lock) {
+            val previous = trust.current(route, spec)
+            trust.revoke(route, spec)
+            detachPlugins().also { clearPreviousSharing(route, spec, previous) }
+        }
+        destroySpiders(retired)
+    }
+
+    fun jarApproval(route: String, spec: SpiderJarSpec): Boolean? = trust.current(route, spec)?.shareCloud
+
+    private fun clearPreviousSharing(route: String, spec: SpiderJarSpec, approval: SpiderJarTrust.Approval?) {
+        if (approval?.shareCloud == true) {
+            clearCloud(SpiderContext(appContext, SpiderJarTrust.contextId(route, spec, approval.sha256)))
         }
     }
 
-    fun ensureSpiderJarLoaded(jarSpec: String = activeConfig?.spider.orEmpty(), expectedMd5: String = activeConfig?.spiderMd5.orEmpty()): DexClassLoader? {
-        val (url, specMd5) = TvBoxConfigParser.splitSpider(jarSpec, activeConfig?.sourceUrl.orEmpty())
-        if (url.isBlank()) return null
-        val md5 = specMd5.ifEmpty { expectedMd5 }.ifEmpty { sha256Short(url) }
-        loaders[md5]?.let {
-            primaryJarKey = md5
-            return it
+    private fun clearCloud(context: SpiderContext) {
+        runCatching { context.clearCloud() }.onFailure { Log.w(TAG, "Unable to clear plugin cloud mirrors") }
+    }
+
+    private fun loadJar(config: TvBoxConfig, spec: SpiderJarSpec): LoadedJar {
+        val existing = synchronized(lock) {
+            check(activeConfig === config) { "TVBox 线路已切换" }
+            loaders[spec]
         }
-        val jarLock = jarLocks.getOrPut(md5) { Any() }
-        synchronized(jarLock) {
-            loaders[md5]?.let {
-                primaryJarKey = md5
-                return it
-            }
-
-            val jarFile = File(jarCacheDir, "spider-$md5.jar")
-            val optDir = File(jarCacheDir, "opt-$md5").apply { mkdirs() }
-            jarCacheDir.mkdirs()
-
-            if (!jarFile.exists() || jarFile.length() == 0L) {
-                val raw = httpGetBytes(url)
-                val zipBytes = extractZipPayload(raw)
-                val tmp = File(jarCacheDir, "spider-$md5.tmp")
-                if (tmp.exists()) {
-                    tmp.setWritable(true)
-                    tmp.delete()
+        val loaded = existing ?: registerJar(config, spec)
+        synchronized(loaded.cloudLock) {
+            if (!loaded.initialized) {
+                synchronized(lock) {
+                    check(loaders[spec] === loaded) { "TVBox 插件授权已切换" }
+                    lanPortProvider()
+                    if (loaded.shareCloud) loaded.context.syncCloud(cloudStore.all())
+                    if (primaryJar == null) primaryJar = loaded
                 }
-                FileOutputStream(tmp).use { it.write(zipBytes) }
-                if (jarFile.exists()) {
-                    jarFile.setWritable(true)
-                    jarFile.delete()
+                try {
+                    initSpiderJar(loaded)
+                    if (loaded.shareCloud) syncJarCloud(config, spec, loaded)
+                    loaded.initialized = true
+                } finally {
+                    clearDetachedCloud(loaded)
                 }
-                tmp.renameTo(jarFile)
             }
+        }
+        synchronized(lock) {
+            check(loaders[spec] === loaded) { "TVBox 插件授权已切换" }
+        }
+        return loaded
+    }
 
-            // Android 14+ (targetSdk 34) requires dynamic DEX/JAR files to be read-only before DexClassLoader loads them.
-            jarFile.setReadOnly()
-
-            val loader = DexClassLoader(
-                jarFile.absolutePath,
-                optDir.absolutePath,
-                appContext.applicationInfo.nativeLibraryDir,
-                appContext.classLoader,
+    private fun registerJar(config: TvBoxConfig, spec: SpiderJarSpec): LoadedJar {
+        val jar = trust.authorizedJar(config.pluginScope, spec)
+        return synchronized(lock) {
+            check(activeConfig === config && trust.current(config.pluginScope, spec) == jar.approval) { "TVBox 插件授权已切换" }
+            loaders[spec]?.let { return@synchronized it }
+            val contextId = SpiderJarTrust.contextId(config.pluginScope, spec, jar.approval.sha256)
+            val context = SpiderContext(appContext, contextId)
+            val optDir = File(context.cacheDir, "dex").apply { mkdirs() }
+            val loaded = LoadedJar(
+                DexClassLoader(jar.file.absolutePath, optDir.absolutePath, appContext.applicationInfo.nativeLibraryDir, appContext.classLoader),
+                context,
+                contextId,
+                contextLocks.getOrPut(contextId) { Any() },
+                jar.approval.shareCloud,
             )
-            cloudStore.syncSpiderFiles()
-            initSpiderJar(loader)
-            loaders[md5] = loader
-            primaryJarKey = md5
-            syncCloudCredentialsToSpider(loader)
-            return loader
+            loaders[spec] = loaded
+            loaded
         }
     }
 
-    /**
-     * Pushes Panda TV's logged-in cloud drive credentials into spiders that expose a CatVod/Wex
-     * `do=pan` configuration proxy (e.g. `wex.jar`'s `csp_PanConfigGuard`), so users never have
-     * to log in twice when switching between routes.
-     */
     fun syncActiveSpiderCloudCredentials() {
-        val loader = primaryJarKey?.let { loaders[it] } ?: return
-        syncCloudCredentialsToSpider(loader)
+        val (config, sharedJars) = synchronized(lock) {
+            (activeConfig ?: return) to loaders.filterValues { it.shareCloud }
+        }
+        for ((spec, loaded) in sharedJars) {
+            synchronized(loaded.cloudLock) {
+                if (loaded.initialized) syncJarCloud(config, spec, loaded)
+            }
+        }
     }
 
-    private fun syncCloudCredentialsToSpider(loader: DexClassLoader) {
-        val cfgSite = activeConfig?.sites?.firstOrNull {
-            it.type == 3 && it.api.contains("PanConfig", ignoreCase = true)
-        } ?: return
+    private fun syncJarCloud(config: TvBoxConfig, spec: SpiderJarSpec, loaded: LoadedJar) {
+        val accounts = synchronized(lock) {
+            if (loaders[spec] !== loaded) return
+            cloudStore.all().also { loaded.context.syncCloud(it) }
+        }
+        try { syncPanConfig(config, spec, loaded, accounts) }
+        finally { clearDetachedCloud(loaded) }
+    }
+
+    private fun clearDetachedCloud(loaded: LoadedJar) {
+        if (!loaded.shareCloud) return
+        synchronized(lock) {
+            if (loaders.values.none { it.contextId == loaded.contextId && it.shareCloud }) clearCloud(loaded.context)
+        }
+    }
+
+    private fun syncPanConfig(
+        config: TvBoxConfig,
+        spec: SpiderJarSpec,
+        loaded: LoadedJar,
+        accounts: Map<CloudDriveProvider, CloudDriveAccount>,
+    ) {
+        val cfgSite = config.sites.firstOrNull { config.jarFor(it) == spec && it.api.contains("PanConfig", ignoreCase = true) } ?: return
         runCatching {
             val simpleName = cfgSite.api.removePrefix("csp_").trim()
-            val clazz = loader.loadClass("com.github.catvod.spider.$simpleName")
+            val clazz = loaded.loader.loadClass("com.github.catvod.spider.$simpleName")
             val inst = clazz.getDeclaredConstructor().newInstance() as Spider
-            if (cfgSite.ext.isNotBlank()) inst.init(appContext, cfgSite.ext) else inst.init(appContext)
-            val accounts = cloudStore.all()
+            if (cfgSite.ext.isNotBlank()) inst.init(loaded.context, cfgSite.ext) else inst.init(loaded.context)
             val mappings = listOf(
                 Triple(CloudDriveProvider.QUARK, "setQuarkCookie", "clearQuarkCookie"),
                 Triple(CloudDriveProvider.UC, "setUcCookie", "clearUc"),
@@ -161,49 +234,55 @@ class TvBoxSpiderRuntime(
             for ((provider, setAction, clearAction) in mappings) {
                 val cred = accounts[provider]?.credential?.trim().orEmpty()
                 if (cred.isNotEmpty()) {
-                    handleProxy(mapOf("do" to "pan", "action" to setAction, "value" to cred))
+                    invokeProxy(loaded.loader, mapOf("do" to "pan", "action" to setAction, "value" to cred))
                 } else {
-                    handleProxy(mapOf("do" to "pan", "action" to clearAction))
+                    invokeProxy(loaded.loader, mapOf("do" to "pan", "action" to clearAction))
                 }
             }
-            Log.i(TAG, "Synced ${accounts.keys.joinToString { it.id }} cloud credentials to ${cfgSite.key}")
         }.onFailure {
-            Log.w(TAG, "syncCloudCredentialsToSpider(${cfgSite.key}) warning: ${it.message}")
+            Log.w(TAG, "Plugin cloud synchronization failed")
         }
     }
 
-    private fun initSpiderJar(loader: DexClassLoader) {
+    private fun initSpiderJar(loaded: LoadedJar) {
         try {
-            val initClass = loader.loadClass("com.github.catvod.spider.Init")
+            val initClass = loaded.loader.loadClass("com.github.catvod.spider.Init")
             val initMethod = initClass.getMethod("init", Context::class.java)
-            initMethod.invoke(null, appContext)
+            initMethod.invoke(null, loaded.context)
         } catch (t: Throwable) {
             Log.w(TAG, "Spider Init.init warning: ${t.cause?.message ?: t.message}")
         }
     }
 
     private fun resolveSpider(site: TvBoxSite): Spider {
-        val jarSpec = site.jar.ifBlank { activeConfig?.spider.orEmpty() }
-        val cacheKey = "${jarSpec}|${site.key}|${site.api}"
+        val config = activeConfig ?: throw IllegalStateException("未启用 TVBox 线路")
+        require(site in config.sites) { "TVBox 线路已切换" }
+        val spec = config.jarFor(site) ?: throw IllegalStateException("该线路未配置可用的 Spider JAR")
+        val loaded = loadJar(config, spec)
+        val cacheKey = "${loaded.context}|${site.key}|${site.api}"
         spiders[cacheKey]?.let { return it }
 
         val spiderLock = spiderLocks.getOrPut(cacheKey) { Any() }
         synchronized(spiderLock) {
             spiders[cacheKey]?.let { return it }
 
-            val loader = ensureSpiderJarLoaded(jarSpec)
-                ?: throw IllegalStateException("该线路未配置可用的 Spider JAR")
             val simpleName = site.api.removePrefix("csp_").trim()
             val className = if (simpleName.contains('.')) simpleName else "com.github.catvod.spider.$simpleName"
-            val clazz = loader.loadClass(className)
+            val clazz = loaded.loader.loadClass(className)
             val instance = clazz.getDeclaredConstructor().newInstance() as Spider
-            cloudStore.syncSpiderFiles()
             if (site.ext.isNotBlank()) {
-                instance.init(appContext, site.ext)
+                instance.init(loaded.context, site.ext)
             } else {
-                instance.init(appContext)
+                instance.init(loaded.context)
             }
-            spiders[cacheKey] = instance
+            val active = synchronized(lock) {
+                (loaders[spec] === loaded).also { if (it) spiders[cacheKey] = instance }
+            }
+            if (!active) {
+                runCatching { instance.destroy() }
+                clearDetachedCloud(loaded)
+                throw IllegalStateException("TVBox 插件已切换")
+            }
             return instance
         }
     }
@@ -307,6 +386,10 @@ class TvBoxSpiderRuntime(
         val raw = when (site.type) {
             3 -> {
                 val spider = resolveSpider(site)
+                synchronized(lock) {
+                    check(spiders.values.any { it === spider }) { "TVBox 插件已切换" }
+                    activeConfig?.jarFor(site)?.let { primaryJar = loaders[it] }
+                }
                 spider.playerContent(flag, id, emptyList()).orEmpty()
             }
             4 -> {
@@ -339,7 +422,11 @@ class TvBoxSpiderRuntime(
      * Supports both standard `Proxy.proxy(Map)` and WexGuard `Init.proxyInvoke(Map)`.
      */
     fun handleProxy(params: Map<String, String>): Array<Any>? {
-        val loader = primaryJarKey?.let { loaders[it] } ?: loaders.values.firstOrNull() ?: return null
+        val loader = synchronized(lock) { primaryJar?.loader } ?: return null
+        return invokeProxy(loader, params)
+    }
+
+    private fun invokeProxy(loader: DexClassLoader, params: Map<String, String>): Array<Any>? {
         val mapArg = HashMap(params)
         try {
             val proxyClass = loader.loadClass("com.github.catvod.spider.Proxy")
@@ -348,7 +435,7 @@ class TvBoxSpiderRuntime(
             val result = method.invoke(null, mapArg) as? Array<Any>
             if (result != null) return result
         } catch (t: Throwable) {
-            Log.w(TAG, "Spider Proxy.proxy failed: ${t.cause?.message ?: t.message}")
+            Log.w(TAG, "Spider Proxy.proxy failed")
         }
         return try {
             val initClass = loader.loadClass("com.github.catvod.spider.Init")
@@ -361,18 +448,26 @@ class TvBoxSpiderRuntime(
     }
 
     fun destroyAll() {
-        synchronized(lock) {
-            destroySpidersLocked()
-            loaders.clear()
-            primaryJarKey = null
+        val retired = synchronized(lock) {
+            activeConfig = null
+            detachPlugins()
         }
+        destroySpiders(retired)
     }
 
-    private fun destroySpidersLocked() {
-        for (spider in spiders.values) {
-            runCatching { spider.destroy() }
-        }
+    private fun detachPlugins(): List<Spider> {
+        val retired = spiders.values.toList()
+        val sharedJars = loaders.values.filter { it.shareCloud }
         spiders.clear()
+        spiderLocks.clear()
+        loaders.clear()
+        primaryJar = null
+        for (loaded in sharedJars) clearCloud(loaded.context)
+        return retired
+    }
+
+    private fun destroySpiders(retired: List<Spider>) {
+        for (spider in retired) runCatching { spider.destroy() }
     }
 
     private fun normalizePlayUrl(raw: String): String {
@@ -507,6 +602,17 @@ class TvBoxSpiderRuntime(
 
     private fun httpGetText(url: String, headers: Map<String, String> = emptyMap()): String {
         return httpGetBytes(url, headers).toString(Charsets.UTF_8)
+    }
+
+    private fun downloadJar(url: String): ByteArray {
+        val uri = PublicNetwork.validatePublicUrl(url)
+        require(uri.scheme.equals("https", ignoreCase = true)) { "TVBox 插件下载地址必须使用 HTTPS" }
+        val request = Request.Builder().url(url).build()
+        jarClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw IOException("插件下载失败（HTTP ${response.code}）")
+            val body = response.body ?: throw IOException("插件下载为空")
+            return body.byteStream().use { PublicNetwork.readLimited(it, body.contentLength(), SpiderJarTrust.MAX_JAR_BYTES) }
+        }
     }
 
     companion object {
@@ -646,9 +752,5 @@ class TvBoxSpiderRuntime(
             return "$base$sep$qs"
         }
 
-        private fun sha256Short(input: String): String {
-            val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
-            return digest.take(8).joinToString("") { String.format(Locale.US, "%02x", it) }
-        }
     }
 }

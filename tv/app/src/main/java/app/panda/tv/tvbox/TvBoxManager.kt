@@ -32,30 +32,24 @@ class TvBoxManager(
 ) : CustomRouteResolver {
     val routeStore = TvBoxStore(File(baseDir, "tvbox-routes.json"))
     val liveStore = LiveSourceStore(File(baseDir, "live-sources.json"), File(baseDir, "live-cache"))
-    val cloudStore = CloudDriveStore(
-        file = File(baseDir, "cloud-drives.json"),
-        spiderSyncDirs = listOfNotNull(
-            baseDir,
-            appContext.cacheDir,
-            appContext.getExternalFilesDir(null),
-            runCatching {
-                @Suppress("DEPRECATION")
-                Environment.getExternalStorageDirectory()
-            }.getOrNull(),
-        ),
-        onSpiderSync = { accounts -> syncSpiderSharedPreferences(accounts) },
-    )
+    val cloudStore = CloudDriveStore(File(baseDir, "cloud-drives.json"))
     val cloudAuth = CloudDriveAuth()
     val runtime = TvBoxSpiderRuntime(
         appContext = appContext,
         jarCacheDir = File(baseDir, "tvbox-jars"),
         cloudStore = cloudStore,
-        lanPortProvider = { lanServer.port.takeIf { it > 0 } ?: 9978 },
+        lanPortProvider = { lanServer.startProxy() },
     )
 
     private val routeCacheDir = File(baseDir, "tvbox-route-cache").apply { mkdirs() }
 
     init {
+        val accounts = cloudStore.all()
+        @Suppress("DEPRECATION")
+        val legacyDirectories = listOfNotNull(baseDir, appContext.cacheDir, appContext.getExternalFilesDir(null),
+            runCatching { Environment.getExternalStorageDirectory() }.getOrNull())
+        for (dir in legacyDirectories) SpiderCloudFiles.clearLegacy(dir, accounts)
+        SpiderContext.clearLegacyPreferences(appContext)
         cloudStore.subscribe {
             Thread { runCatching { runtime.syncActiveSpiderCloudCredentials() } }.start()
         }
@@ -70,7 +64,7 @@ class TvBoxManager(
     @Volatile
     var onLiveSourcesChanged: (() -> Unit)? = null
 
-    val lanServer: TvBoxLanServer = TvBoxLanServer(
+    private val lanServer: TvBoxLanServer = TvBoxLanServer(
         tvBoxStore = routeStore,
         liveStore = liveStore,
         cloudStore = cloudStore,
@@ -85,7 +79,7 @@ class TvBoxManager(
             source
         },
         onActivateRoute = { routeId, subUrl ->
-            routeStore.selectRoute(routeId, subUrl)
+            selectStoredRoute(routeId, subUrl)
             val config = runCatching { loadActiveConfigBlocking(forceReload = true) }.getOrNull()
             val active = routeStore.get().activeRoute()
             if (config != null && active != null) syncRouteLivesAsync(active, config)
@@ -139,15 +133,22 @@ class TvBoxManager(
     override fun play(site: TvBoxSite, flag: String, id: String): TvBoxPlayResult =
         runtime.play(site, flag, id)
 
-    fun ensureLanServerStarted(): String {
-        val port = lanServer.start(9978)
-        Log.i(TAG, "LAN push & spider proxy server listening on port $port (${lanServer.pushUrl()})")
-        return lanServer.pushUrl()
+    fun startPairing(provider: CloudDriveProvider? = null) = lanServer.startPairing(provider)
+
+    fun closePairing(pairing: TvBoxLanServer.Pairing) = lanServer.closePairing(pairing)
+
+    suspend fun pluginConfig(route: TvBoxRouteEntry): TvBoxConfig? = withContext(Dispatchers.IO) {
+        (readRoute(route, refresh = false) as? ParsedTvBoxPayload.SingleConfig)?.config?.forRoute(route)
     }
 
-    fun pushUrl(fragment: String = ""): String {
-        lanServer.start(9978)
-        return lanServer.pushUrl(fragment)
+    suspend fun approveJar(review: SpiderJarReview, shareCloud: Boolean) = withContext(Dispatchers.IO) {
+        runtime.approveJar(review, shareCloud)
+        onActiveRouteChanged?.invoke()
+    }
+
+    suspend fun revokeJar(route: String, spec: SpiderJarSpec) = withContext(Dispatchers.IO) {
+        runtime.revokeJar(route, spec)
+        onActiveRouteChanged?.invoke()
     }
 
     suspend fun importRoute(name: String, url: String, rawJson: String? = null): TvBoxImportResult =
@@ -157,7 +158,6 @@ class TvBoxManager(
         withContext(Dispatchers.IO) { importLiveBlocking(name, url, rawText) }
 
     fun importRouteBlocking(name: String, url: String, rawJson: String? = null): TvBoxImportResult {
-        ensureLanServerStarted()
         val parsed = try {
             runtime.fetchAndParseRoute(url, rawJson)
         } catch (jsonError: Exception) {
@@ -185,7 +185,6 @@ class TvBoxManager(
                 runCatching {
                     val subPayload = runtime.fetchAndParseRoute(firstSub.url)
                     if (subPayload is ParsedTvBoxPayload.SingleConfig) {
-                        runtime.activateConfig(subPayload.config)
                         firstCount = subPayload.config.sites.size
                         firstConfig = subPayload.config
                     }
@@ -200,7 +199,10 @@ class TvBoxManager(
                     siteCount = firstCount,
                     activate = true,
                 )
-                firstConfig?.let { config -> syncRouteLivesBlocking(saved, config) }
+                firstConfig?.let { config ->
+                    runtime.activateConfig(config.forRoute(saved))
+                    syncRouteLivesBlocking(saved, config)
+                } ?: discardInactiveConfig(saved)
                 TvBoxImportResult(route = saved)
             }
             is ParsedTvBoxPayload.SingleConfig -> {
@@ -208,7 +210,6 @@ class TvBoxManager(
                     val source = importLiveSpecsBlocking(name, parsed.config.lives, url, rawJson)
                     TvBoxImportResult(liveSource = source, channelCount = source.channelCount, groupCount = source.groupCount)
                 } else {
-                    runtime.activateConfig(parsed.config)
                     val saved = routeStore.upsertRoute(
                         name = name,
                         url = url,
@@ -219,6 +220,7 @@ class TvBoxManager(
                         siteCount = parsed.config.sites.size,
                         activate = true,
                     )
+                    runtime.activateConfig(parsed.config.forRoute(saved))
                     val live = syncRouteLivesBlocking(saved, parsed.config)
                     TvBoxImportResult(
                         route = saved,
@@ -234,7 +236,6 @@ class TvBoxManager(
     }
 
     fun importLiveBlocking(name: String, url: String, rawText: String? = null): LiveSourceEntry {
-        ensureLanServerStarted()
         val playlist = buildLivePlaylistBlocking(url, rawText)
         val sourceName = name.trim().ifBlank {
             if (url.isNotBlank()) TvBoxConfigParser.guessNameFromUrl(url) else "直播源"
@@ -461,30 +462,15 @@ class TvBoxManager(
         val active = routeStore.get().activeRoute() ?: return null
         val effectiveUrl = active.effectiveUrl()
         val existing = runtime.currentConfig()
-        if (!forceReload && existing != null && existing.sourceUrl == effectiveUrl && existing.sites.isNotEmpty()) {
+        if (!forceReload && existing?.pluginScope == pluginScope(active, effectiveUrl) && existing.sites.isNotEmpty()) {
             return existing
         }
-        ensureLanServerStarted()
-        val cacheFile = File(routeCacheDir, "${active.id}.bin")
-        val payload = try {
-            if (!active.isMultiRepo && !active.rawJson.isNullOrBlank()) {
-                runtime.fetchAndParseRoute(effectiveUrl, active.rawJson)
-            } else {
-                val bytes = runtime.fetchRawRouteBytes(effectiveUrl)
-                runCatching { cacheFile.writeBytes(bytes) }
-                TvBoxConfigParser.parse(bytes, effectiveUrl)
-            }
-        } catch (err: Exception) {
-            if (cacheFile.exists() && cacheFile.length() > 0L) {
-                Log.w(TAG, "Remote route fetch failed for ${active.name}, using cached route: ${err.message}")
-                TvBoxConfigParser.parse(cacheFile.readBytes(), effectiveUrl)
-            } else {
-                throw err
-            }
-        }
+        val payload = readRoute(active)
+        if (routeStore.get().activeRoute()?.let { it.id to it.effectiveUrl() } != (active.id to effectiveUrl)) return null
         return when (payload) {
             is ParsedTvBoxPayload.SingleConfig -> {
-                runtime.activateConfig(payload.config)
+                val config = payload.config.forRoute(active)
+                runtime.activateConfig(config)
                 if (payload.config.sites.size != active.siteCount) {
                     routeStore.upsertRoute(
                         name = active.name,
@@ -497,22 +483,65 @@ class TvBoxManager(
                         activate = true,
                     )
                 }
-                payload.config
+                config
             }
             is ParsedTvBoxPayload.MultiRepo -> {
                 val first = payload.subRoutes.firstOrNull() ?: return null
                 val sub = runtime.fetchAndParseRoute(first.url)
                 if (sub is ParsedTvBoxPayload.SingleConfig) {
-                    runtime.activateConfig(sub.config)
-                    sub.config
+                    val config = sub.config.forRoute(active)
+                    runtime.activateConfig(config)
+                    config
                 } else null
             }
             is ParsedTvBoxPayload.LiveOnly -> null
         }
     }
 
+    private fun readRoute(route: TvBoxRouteEntry, refresh: Boolean = true): ParsedTvBoxPayload {
+        val url = route.effectiveUrl()
+        val saved = route.rawJson?.takeUnless { route.isMultiRepo }
+        if (!saved.isNullOrBlank()) return runtime.fetchAndParseRoute(url, saved)
+        if (!refresh) {
+            val current = runtime.currentConfig()
+            if (current?.pluginScope == pluginScope(route, url)) return ParsedTvBoxPayload.SingleConfig(current)
+        }
+        val cache = routeCache(route, url)
+        val oldSingleRouteCache = File(routeCacheDir, "${route.id}.bin").takeUnless { route.isMultiRepo }
+        try {
+            val bytes = runtime.fetchRawRouteBytes(url)
+            val parsed = TvBoxConfigParser.parse(bytes, url)
+            runCatching { app.panda.tv.storage.writeAtomic(cache, bytes) }
+            return parsed
+        } catch (error: Exception) {
+            val fallback = listOfNotNull(cache, oldSingleRouteCache).firstOrNull { it.isFile && it.length() > 0 }
+                ?: throw error
+            Log.w(TAG, "Using cached TVBox route")
+            return TvBoxConfigParser.parse(fallback.readBytes(), url)
+        }
+    }
+
+    private fun routeCache(route: TvBoxRouteEntry, url: String): File {
+        val key = MessageDigest.getInstance("SHA-256").digest(url.toByteArray()).joinToString("") { "%02x".format(it) }
+        return File(routeCacheDir, "${route.id}-$key.bin")
+    }
+
+    private fun pluginScope(route: TvBoxRouteEntry, url: String) = "${route.id}:$url"
+
+    private fun TvBoxConfig.forRoute(route: TvBoxRouteEntry) = copy(pluginScope = pluginScope(route, sourceUrl))
+
+    private fun discardInactiveConfig(route: TvBoxRouteEntry?) {
+        val active = runtime.currentConfig() ?: return
+        if (route == null || active.pluginScope != pluginScope(route, route.effectiveUrl())) runtime.destroyAll()
+    }
+
+    private fun selectStoredRoute(routeId: String, subRouteUrl: String?) {
+        val selected = routeStore.selectRoute(routeId, subRouteUrl).activeRoute()
+        discardInactiveConfig(selected)
+    }
+
     suspend fun selectRoute(routeId: String, subRouteUrl: String? = null): TvBoxConfig? = withContext(Dispatchers.IO) {
-        routeStore.selectRoute(routeId, subRouteUrl)
+        selectStoredRoute(routeId, subRouteUrl)
         val cfg = loadActiveConfigBlocking(forceReload = true)
         val active = routeStore.get().activeRoute()
         if (cfg != null && active != null) syncRouteLivesAsync(active, cfg)
@@ -531,7 +560,7 @@ class TvBoxManager(
     fun deleteRoute(routeId: String) {
         routeStore.deleteRoute(routeId)
         liveStore.deleteOwnedByRoute(routeId)
-        if (routeStore.get().activeRoute() == null) runtime.destroyAll()
+        discardInactiveConfig(routeStore.get().activeRoute())
         onLiveSourcesChanged?.invoke()
         onActiveRouteChanged?.invoke()
     }
@@ -541,54 +570,8 @@ class TvBoxManager(
         runtime.destroyAll()
     }
 
-    /**
-     * Mirrors logged-in cloud drive credentials into standard spider SharedPreferences
-     * (e.g. `<pkg>_preferences` used by CatVod/facat spiders via `.quark`/`mi.quark`)
-     * so users never have to scan a duplicate QR code inside spider dialogs.
-     */
-    private fun syncSpiderSharedPreferences(accounts: Map<CloudDriveProvider, CloudDriveAccount>) {
-        val defaultPrefs = appContext.getSharedPreferences("${appContext.packageName}_preferences", Context.MODE_PRIVATE)
-        val markerPrefs = appContext.getSharedPreferences("panda_cloud_sync_markers", Context.MODE_PRIVATE)
-        val mappings = listOf(
-            Triple(CloudDriveProvider.QUARK, ".quark", "mi.quark"),
-            Triple(CloudDriveProvider.UC, ".uc", "mi.uc"),
-            Triple(CloudDriveProvider.BAIDU, ".baidu", "mi.baidu"),
-            Triple(CloudDriveProvider.ALIPAN, ".aliyun", "mi.aliyun"),
-        )
-        val defEdit = defaultPrefs.edit()
-        val markEdit = markerPrefs.edit()
-        var dirty = false
-        for ((provider, plainKey, encryptedKey) in mappings) {
-            val cred = accounts[provider]?.credential?.trim().orEmpty()
-            val hash = if (cred.isEmpty()) "" else sha256Hex(cred)
-            val prevHash = markerPrefs.getString(provider.id, null)
-            val hasSpiderEntry = !defaultPrefs.getString(encryptedKey, "").isNullOrBlank() ||
-                !defaultPrefs.getString(plainKey, "").isNullOrBlank()
-            if (cred.isEmpty()) {
-                if (prevHash != "" || hasSpiderEntry) {
-                    defEdit.remove(plainKey).remove(encryptedKey).remove(provider.id)
-                    markEdit.putString(provider.id, "")
-                    dirty = true
-                }
-            } else if (prevHash != hash || !hasSpiderEntry) {
-                defEdit.remove(encryptedKey).putString(plainKey, cred).putString(provider.id, cred)
-                markEdit.putString(provider.id, hash)
-                dirty = true
-            }
-        }
-        if (dirty) {
-            defEdit.apply()
-            markEdit.apply()
-        }
-    }
-
     companion object {
         private const val TAG = "PandaTvBox"
-
-        private fun sha256Hex(text: String): String =
-            MessageDigest.getInstance("SHA-256")
-                .digest(text.toByteArray(Charsets.UTF_8))
-                .joinToString("") { "%02x".format(it) }
     }
 }
 

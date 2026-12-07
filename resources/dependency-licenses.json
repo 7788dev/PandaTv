@@ -72,14 +72,6 @@
     ]
   },
   {
-    "name": "@fontsource-variable/noto-serif-sc",
-    "version": "5.3.1",
-    "license": "OFL-1.1",
-    "files": [
-      "licenses/_fontsource-variable_noto-serif-sc/LICENSE"
-    ]
-  },
-  {
     "name": "@types/react",
     "version": "19.3.0",
     "license": "MIT",

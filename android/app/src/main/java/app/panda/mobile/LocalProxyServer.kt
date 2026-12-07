@@ -8,10 +8,14 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.brotli.dec.BrotliInputStream
+import android.annotation.SuppressLint
+import android.os.Build
 import java.io.BufferedInputStream
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
+import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.OutputStream
 import java.net.InetAddress
@@ -19,6 +23,8 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.SecureRandom
 import java.util.LinkedHashMap
 import java.util.Locale
@@ -514,35 +520,43 @@ class LocalProxyServer(
         val target = File(storageRoot, "$key.json")
         when (req.method) {
             "GET" -> {
-                if (!target.exists()) {
-                    writeResponse(output, 404, mapOf("Content-Type" to "text/plain"), "Not Found".toByteArray())
-                    return
+                try {
+                    val contents = target.readBytes()
+                    writeResponse(output, 200, mapOf("Content-Type" to "application/json; charset=utf-8", "Cache-Control" to "no-store"), contents)
+                } catch (error: IOException) {
+                    val missing = error is FileNotFoundException && !target.exists() && storageRoot.isDirectory &&
+                        storageRoot.list()?.contains(target.name) == false
+                    writeResponse(output, if (missing) 404 else 500, mapOf("Content-Type" to "text/plain"), ByteArray(0))
                 }
-                writeResponse(
-                    output,
-                    200,
-                    mapOf("Content-Type" to "application/json; charset=utf-8", "Cache-Control" to "no-store"),
-                    target.readBytes(),
-                )
             }
             "PUT" -> {
                 try {
                     storageRoot.mkdirs()
                     val tmp = File.createTempFile("panda-", ".tmp", storageRoot)
-                    tmp.writeBytes(req.body)
-                    if (!tmp.renameTo(target)) {
-                        target.delete()
-                        if (!tmp.renameTo(target)) {
-                            target.writeBytes(req.body)
-                            tmp.delete()
+                    try {
+                        FileOutputStream(tmp).use {
+                            it.write(req.body)
+                            it.fd.sync()
                         }
+                        replaceStorageFile(tmp, target)
+                    } finally {
+                        tmp.delete()
                     }
                     writeResponse(output, 204, emptyMap(), ByteArray(0))
                 } catch (e: Exception) {
-                    writeResponse(output, 500, mapOf("Content-Type" to "text/plain"), (e.message ?: "Write failed").toByteArray())
+                    writeResponse(output, 500, mapOf("Content-Type" to "text/plain"), "Write failed".toByteArray())
                 }
             }
             else -> writeResponse(output, 405, mapOf("Content-Type" to "text/plain"), "Method Not Allowed".toByteArray())
+        }
+    }
+
+    @SuppressLint("NewApi") // SDK 0 is used by the local JVM test stubs.
+    private fun replaceStorageFile(source: File, target: File) {
+        if (Build.VERSION.SDK_INT == 0 || Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Files.move(source.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+        } else if (!source.renameTo(target)) {
+            throw IOException("Cannot replace storage file")
         }
     }
 

@@ -22,7 +22,7 @@ import {
   type WorkHints,
 } from '../shared/playback-rules'
 import { filterPlaylist } from '../main/playback/filter'
-import { durationVerdict } from '../shared/rules/alignment'
+import { align } from '../shared/rules/switch-alignment'
 import type { AlignInput, AlignmentResult, SourceHealthGlobalView, SourceHealthSnapshot } from '../shared/rules/types'
 import type { AlignmentConfig, BudgetConfig, BufferConfig } from '../shared/rules/config'
 import { proxyFetch, proxyMediaUrl, registerPlaylist } from './native-bridge'
@@ -54,6 +54,7 @@ interface CalibrationFile {
 }
 
 const CATALOGUE_TTL = 5 * 60_000
+const selectionKey = (id: string, episode: number, episodeKey?: string) => [id, episodeKey ?? episode].join(':')
 const PLAYBACK_HEADERS = {
   Accept: '*/*',
   'User-Agent':
@@ -99,7 +100,7 @@ export class MobilePlaybackService {
   private readonly catalogues = new Map<string, Catalogue>()
   private readonly catalogueFlights = new Map<string, Promise<Candidate[]>>()
   private readonly selectedSource = new Map<string, string>()
-  private readonly pendingSelections = new Map<number, { key: string; sourceKey: string }>()
+  private readonly pendingSelections = new Map<string, { id: number; sourceKey: string | undefined }>()
   private readonly sourceStats = new Map<string, { ok: number; fail: number; play: number; stall: number }>()
   private readonly catalogueListeners = new Set<(id: string) => void>()
   private nextSelectionId = 1
@@ -312,7 +313,7 @@ export class MobilePlaybackService {
       seen.add(opt.source.key)
       list.push({ key: opt.source.key, name: opt.source.name })
     }
-    const selKey = `${id}:${episode}:${episodeKey ?? ''}`
+    const selKey = selectionKey(id, episode, episodeKey)
     return { current: this.selectedSource.get(selKey) ?? list[0]?.key, list }
   }
 
@@ -396,15 +397,23 @@ export class MobilePlaybackService {
   }
 
   async playback(id: string, episode: number, quality: Quality = '1080P', episodeKey?: string): Promise<Playback> {
-    return this.resolveEpisode(id, episode, { quality, episodeKey })
+    return this.selectEpisode(id, episode, { quality, episodeKey })
   }
 
   async retryPlayback(id: string, episode: number, quality: Quality = '1080P'): Promise<Playback> {
-    return this.resolveEpisode(id, episode, { quality, retry: true })
+    return this.selectEpisode(id, episode, { quality, retry: true })
   }
 
   async playbackFrom(id: string, episode: number, source: string, quality: Quality = '1080P'): Promise<Playback> {
-    return this.resolveEpisode(id, episode, { quality, from: source })
+    return this.selectEpisode(id, episode, { quality, from: source })
+  }
+
+  private async selectEpisode(
+    id: string, episode: number, options: { quality: Quality; episodeKey?: string; from?: string; retry?: boolean },
+  ): Promise<Playback> {
+    const { selectionId, ...playback } = await this.prepareSwitch(id, episode, options)
+    await this.acceptSwitch(id, episode, selectionId, options.episodeKey)
+    return playback
   }
 
   async prepareSwitch(
@@ -419,19 +428,29 @@ export class MobilePlaybackService {
       episodeKey?: string
       failedCandidates?: string[]
     },
-  ): Promise<Playback> {
-    const result = await this.resolveEpisode(id, episode, options)
+  ): Promise<Playback & { selectionId: number }> {
     const selectionId = this.nextSelectionId++
-    const selKey = `${id}:${episode}:${options.episodeKey ?? ''}`
-    if (result.sourceKey) this.pendingSelections.set(selectionId, { key: selKey, sourceKey: result.sourceKey })
-    return { ...result, selectionId }
+    const key = selectionKey(id, episode, options.episodeKey)
+    this.pendingSelections.delete(key)
+    this.pendingSelections.set(key, { id: selectionId, sourceKey: undefined })
+    while (this.pendingSelections.size > 512) this.pendingSelections.delete(this.pendingSelections.keys().next().value!)
+    try {
+      const result = await this.resolveEpisode(id, episode, options)
+      const current = this.pendingSelections.get(key)
+      if (current?.id === selectionId) current.sourceKey = result.sourceKey
+      return { ...result, selectionId }
+    } catch (error) {
+      if (this.pendingSelections.get(key)?.id === selectionId) this.pendingSelections.delete(key)
+      throw error
+    }
   }
 
-  async acceptSwitch(_id: string, _episode: number, selectionId: number): Promise<boolean> {
-    const pending = this.pendingSelections.get(selectionId)
-    if (!pending) return true
-    this.pendingSelections.delete(selectionId)
-    this.selectedSource.set(pending.key, pending.sourceKey)
+  async acceptSwitch(id: string, episode: number, selectionId: number, episodeKey?: string): Promise<boolean> {
+    const key = selectionKey(id, episode, episodeKey)
+    const pending = this.pendingSelections.get(key)
+    if (pending?.id !== selectionId || !pending.sourceKey) return false
+    this.pendingSelections.delete(key)
+    this.selectedSource.set(key, pending.sourceKey)
     return true
   }
 
@@ -460,8 +479,6 @@ export class MobilePlaybackService {
       try {
         const prepared = await this.prepareOption(opt, options.quality, rules)
         this.recordResult(opt.source.key, true)
-        const selKey = `${id}:${episode}:${options.episodeKey ?? ''}`
-        this.selectedSource.set(selKey, opt.source.key)
         return prepared
       } catch (err) {
         this.recordResult(opt.source.key, false)
@@ -473,29 +490,7 @@ export class MobilePlaybackService {
 
   async align(input: AlignInput): Promise<AlignmentResult> {
     const rules = await this.playbackRules()
-    const judge = durationVerdict(
-      {
-        fromSeconds: input.from.duration ?? null,
-        fromSource: input.from.durationSource ?? 'missing',
-        toSeconds: input.to.duration ?? null,
-        toSource: input.to.durationSource ?? 'missing',
-      },
-      { sourceSamples: [], workRatios: [] },
-      rules.alignment,
-    )
-    return {
-      layer: 'duration',
-      offsetSeconds: 0,
-      verified: true,
-      durationJudge: {
-        basisVersion: judge.basisVersion,
-        ratioDeviation: judge.ratioDeviation,
-        absDeviation: judge.absDeviation,
-        verdict: judge.verdict,
-      },
-      samplesUsed: 0,
-      elapsedMs: input.elapsedMs,
-    }
+    return align({ ...input, history: { sourceSamples: [], workRatios: [] } }, { config: rules.alignment })
   }
 
   async health(): Promise<SourceHealthSnapshot> {
