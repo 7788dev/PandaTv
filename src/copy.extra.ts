@@ -97,7 +97,7 @@ export const extra = {
   danmuArea: '显示区域',
   danmuSpeed: '滚动速度',
   danmuColor: '弹幕颜色',
-  danmuColorColorful: '多彩',
+  danmuColorColorful: '全彩',
   danmuColorOriginal: '原色',
   danmuColorWhite: '纯白',
   danmuBlockWords: '屏蔽词',
