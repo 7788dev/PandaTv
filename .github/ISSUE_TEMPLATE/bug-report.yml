@@ -14,6 +14,8 @@ body:
     id: platform
     attributes:
       label: 问题发生的平台
+      description: 请选择能复现问题的平台。多个平台出现同一问题时可以多选。
+      multiple: true
       options:
         - Windows
         - macOS
