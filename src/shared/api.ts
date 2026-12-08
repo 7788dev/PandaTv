@@ -2,6 +2,7 @@ import type { DataSource, HistoryEntry, HomeFeed, MediaItem, Page, Person, Playb
 import type { AlignInput, AlignmentResult, SourceHealthSnapshot } from './rules/types'
 import type { ResolvedAlignmentConfig, ResolvedBudgetConfig, ResolvedBufferConfig } from './rules/config'
 import type { DanmuCandidateSummary, DanmuFetchResult, DanmuPlatform, DanmuTuple } from '../main/danmu/types'
+import type { CustomRoutesApi } from './custom-routes'
 
 export type { DanmuCandidateSummary, DanmuFetchResult, DanmuPlatform, DanmuTuple }
 export type DesktopPlatform = 'win32' | 'darwin' | 'linux'
@@ -45,7 +46,23 @@ export type LibraryFailure = { id: string; code: string }
 export type LibraryPage = Page<MediaItem> & { failures: LibraryFailure[]; pending: string[] }
 export type StateRecovery = { needed: boolean; canRestore: boolean; canExport?: boolean }
 export type PlaybackRuntimeRules = { alignment: ResolvedAlignmentConfig; buffer: ResolvedBufferConfig; budget: ResolvedBudgetConfig }
+export type CastDevice = { id: string; name: string }
+export type CastSession = { id: string; name: string; position: number; paused: boolean; stopped: boolean; resumed?: boolean }
+export type CastMedia = Pick<Playback, 'url' | 'format'>
+export type MobileCast = {
+  kind: 'dlna'
+  discover(): Promise<CastDevice[]>
+  start(input: CastMedia & { deviceId: string; title: string; position: number }): Promise<CastSession>
+  control(id: string, action: 'play' | 'pause' | 'status' | 'stop'): Promise<CastSession>
+} | {
+  kind: 'airplay'
+  prepare(input: CastMedia): Promise<{ id: string; url: string }>
+  stop(id: string): Promise<void>
+}
+
 export interface PandaBridge {
+  cast?: MobileCast
+  routes: CustomRoutesApi
   data: Omit<DataSource, 'detail'> & {
     detail(id: string): Promise<Detail>
     /** Primary verified metadata, without waiting for optional credits and photos. */

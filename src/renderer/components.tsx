@@ -203,8 +203,8 @@ export function Tabs({ items, value, onChange, variant = '' }: { items: { value:
   </div>
 }
 
-export function SelectMenu<T extends string | number>({ items, value, onChange, children, className = 'select', label, side = 'bottom', align = 'end' }: {
-  items: { value: T; label: string }[]; value: T; onChange: (value: T) => void; children: ReactNode; className?: string; label?: string; side?: 'top' | 'bottom'; align?: 'start' | 'center' | 'end'
+export function SelectMenu<T extends string | number>({ items, value, onChange, children, className = 'select', label, side = 'bottom', align = 'end', disabled }: {
+  items: { value: T; label: string }[]; value: T; onChange: (value: T) => void; children: ReactNode; className?: string; label?: string; side?: 'top' | 'bottom'; align?: 'start' | 'center' | 'end'; disabled?: boolean
 }) {
   const [open, setOpen] = useState(false)
   useEffect(() => {
@@ -215,7 +215,7 @@ export function SelectMenu<T extends string | number>({ items, value, onChange, 
     })
   }, [open])
   return <Menu.Root open={open} onOpenChange={setOpen}>
-    <Menu.Trigger className={className} aria-label={label}>{children}</Menu.Trigger>
+    <Menu.Trigger className={className} aria-label={label} disabled={disabled}>{children}</Menu.Trigger>
     <Menu.Portal><Menu.Positioner className="layer-popover" side={side} align={align} sideOffset={POPUP_OFFSET_PX} collisionPadding={POPUP_OFFSET_PX}>
       <Menu.Popup className="menu">
         <Menu.RadioGroup value={value} onValueChange={next => onChange(next as T)}>

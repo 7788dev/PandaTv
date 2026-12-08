@@ -59,7 +59,7 @@ export async function qualityNetwork() {
       ] }])
       return
     }
-    if (host === 'ghfast.top' && installerUrls.has(url.pathname.slice(1))) {
+    if (host === 'gh-proxy.com' && installerUrls.has(url.pathname.slice(1))) {
       res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': installer.length })
       res.end(installer)
       return
@@ -131,6 +131,49 @@ export async function qualityNetwork() {
     }
     if (host.includes('.catalog.qa.')) {
       const source = host[0] as Source
+      if (url.pathname === '/routes.json') {
+        json(res, { urls: [{ name: 'XML 子仓', url: '/xml.json' }, { name: '暂不可用子仓', url: '/missing.json' }] })
+        return
+      }
+      if (url.pathname === '/mixed-routes.json') {
+        json(res, { urls: [{ name: '无点播子仓', url: '/no-vod.json' }, { name: 'XML 子仓', url: '/xml.json' },
+          { name: 'JSON 子仓', url: '/single-route.json' }] })
+        return
+      }
+      if (url.pathname === '/no-vod.json' || url.pathname === '/single-route.json') {
+        json(res, {
+          lives: [{ name: '直播', url: '/live.m3u' }], parses: [{ name: '解析', url: '/parser' }], spider: '/spider.jar',
+          sites: [
+            { name: '推送', type: 3, api: '/push' },
+            { name: '关闭搜索', type: 1, api: '/no-search', searchable: 0 },
+            { name: '频道列表', type: 1, api: '/channels' },
+            ...(url.pathname === '/single-route.json' ? [{ name: '仓库 JSON 采集站', type: 1, api: '/repo-vod' }] : []),
+          ],
+        })
+        return
+      }
+      if (url.pathname === '/channels') {
+        json(res, { list: [{ id: 1, name: '频道', url: 'https://b.media.qa.example.org/live.m3u8' }] })
+        return
+      }
+      if (url.pathname === '/api.php/provide') {
+        res.writeHead(200, { 'content-type': 'text/html' })
+        res.end('<!doctype html><title>采集资源站</title>')
+        return
+      }
+      if (url.pathname === '/missing.json') { json(res, {}, 503); return }
+      if (url.pathname === '/xml.json') {
+        json(res, { sites: [{ name: '回归 XML 采集站', type: 0, api: '/xml-vod' }, { name: '插件站点', type: 3, api: 'csp_fixture' }] })
+        return
+      }
+      if (url.pathname === '/xml-vod') {
+        const episodes = [1, 2, 3].map(n => `第${n}集$https://b.media.qa.example.org/episode-${n}.m3u8$fixture`).join('#')
+        const title = url.searchParams.get('wd') === '回归剧集' || url.searchParams.has('ids') ? '回归剧集' : '其他剧'
+        const list = `<video><id>1</id><name>${title}</name><year>2023</year><type>电视剧</type><dl><dd flag="hls"><![CDATA[${episodes}]]></dd></dl></video>`
+        res.writeHead(200, { 'content-type': 'application/xml' })
+        res.end(`<?xml version="1.0" encoding="UTF-8"?><rss><list pagecount="1">${list}</list></rss>`)
+        return
+      }
       await catalogueGates.get(source)
       if (res.destroyed) return
       const title = url.searchParams.get('wd') || '回归影片'

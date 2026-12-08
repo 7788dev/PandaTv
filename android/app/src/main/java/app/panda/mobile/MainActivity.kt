@@ -5,7 +5,10 @@ import android.content.ClipData
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.Color
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
@@ -27,6 +30,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import java.io.File
+import java.net.Inet4Address
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -73,6 +77,8 @@ class MainActivity : Activity() {
             updater = updater,
             onInstallApk = { apk -> requestInstallApkSync(apk) },
         )
+        val dlna = Dlna()
+        server.casting = MobileCasting({ discoverReceivers(dlna) }, dlna, server::prepareCast)
         server.start()
         proxyServer = server
 
@@ -226,6 +232,27 @@ class MainActivity : Activity() {
     }
 
     private fun isPhone(): Boolean = resources.configuration.smallestScreenWidthDp < 600
+
+    @Suppress("DEPRECATION")
+    private fun discoverReceivers(dlna: Dlna): List<DlnaDevice> {
+        val connectivity = getSystemService(ConnectivityManager::class.java) ?: return emptyList()
+        val links = connectivity.allNetworks.flatMap { network ->
+            val capabilities = connectivity.getNetworkCapabilities(network) ?: return@flatMap emptyList()
+            if (!capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) return@flatMap emptyList()
+            connectivity.getLinkProperties(network)?.linkAddresses.orEmpty().mapNotNull { link ->
+                (link.address as? Inet4Address)?.let { CastLink(it, link.prefixLength, network.socketFactory, network::bindSocket) }
+            }
+        }.distinctBy { it.address }
+        if (links.isEmpty()) return emptyList()
+        val lock = applicationContext.getSystemService(WifiManager::class.java)?.createMulticastLock("panda-cast")
+        lock?.acquire()
+        return try {
+            links.flatMap { link -> runCatching { dlna.discover(link) }.getOrDefault(emptyList()) }.distinctBy { it.id }
+        } finally {
+            lock?.release()
+        }
+    }
 
     private fun configureEdgeToEdge() {
         WindowCompat.setDecorFitsSystemWindows(window, false)

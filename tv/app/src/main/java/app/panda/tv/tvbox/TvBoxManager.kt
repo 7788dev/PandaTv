@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Environment
 import android.util.Log
 import app.panda.tv.model.Json
+import app.panda.tv.net.PublicNetwork
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -15,6 +16,7 @@ import java.security.MessageDigest
  */
 interface CustomRouteResolver {
     fun hasActiveRoute(): Boolean
+    fun usesBuiltInRoutes(): Boolean = !hasActiveRoute()
     fun configuredCloudProviders(): Set<CloudDriveProvider> = emptySet()
     suspend fun loadActiveConfig(): TvBoxConfig?
     fun search(site: TvBoxSite, keyword: String, quick: Boolean = true): List<TvBoxVod>
@@ -29,6 +31,7 @@ interface CustomRouteResolver {
 class TvBoxManager(
     private val appContext: Context,
     baseDir: File,
+    private val builtInSourceNames: () -> List<String> = { emptyList() },
 ) : CustomRouteResolver {
     val routeStore = TvBoxStore(File(baseDir, "tvbox-routes.json"))
     val liveStore = LiveSourceStore(File(baseDir, "live-sources.json"), File(baseDir, "live-cache"))
@@ -40,6 +43,9 @@ class TvBoxManager(
         cloudStore = cloudStore,
         lanPortProvider = { lanServer.startProxy() },
     )
+
+    private val configs = java.util.concurrent.ConcurrentHashMap<String, Pair<TvBoxRouteEntry, TvBoxConfig>>()
+    private val configurationLock = Any()
 
     private val routeCacheDir = File(baseDir, "tvbox-route-cache").apply { mkdirs() }
 
@@ -82,9 +88,13 @@ class TvBoxManager(
             selectStoredRoute(routeId, subUrl)
             val config = runCatching { loadActiveConfigBlocking(forceReload = true) }.getOrNull()
             val active = routeStore.get().activeRoute()
-            if (config != null && active != null) syncRouteLivesAsync(active, config)
+            if (config != null && active != null) syncRouteLivesAsync(active, loadRouteConfig(active))
             onActiveRouteChanged?.invoke()
             onRemoteEvent?.invoke(TvBoxRemoteEvent.RouteActivated(routeId))
+        },
+        onSetRouteEnabled = { id, enabled ->
+            routeStore.setEnabled(id, enabled)
+            invalidateConfiguration()
         },
         onUseBuiltIn = {
             useBuiltInRoutes()
@@ -115,10 +125,56 @@ class TvBoxManager(
         onSearchPushed = { query ->
             onRemoteEvent?.invoke(TvBoxRemoteEvent.SearchPushed(query))
         },
+        onSaveRoute = { id, name, url, raw -> importRouteBlocking(name, url, raw, id, activate = false) },
+        onBuiltInSources = builtInSourceNames,
+        onRouteDetail = { id ->
+            val route = routeStore.get().routes.firstOrNull { it.id == id } ?: error("线路已删除")
+            val config = runCatching { loadRouteConfig(route) }.getOrNull()
+            mapOf("sites" to config?.sites.orEmpty().map { mapOf("name" to it.name, "api" to it.api) },
+                "plugins" to config?.let { cfg -> runtime.pluginSpecs(cfg).map { spec -> mapOf("url" to spec.url,
+                    "md5" to spec.md5, "approval" to runtime.jarApproval(cfg.pluginScope, spec)) } }.orEmpty())
+        },
+        onRefreshRoute = { id -> refreshRouteBlocking(id) },
+        onSelectChild = { id, url ->
+            selectStoredRoute(id, url, activate = false)
+            try {
+                val route = routeStore.get().routes.firstOrNull { it.id == id } ?: error("线路已删除")
+                syncRouteLivesBlocking(route, loadRouteConfig(route))
+            } finally {
+                invalidateConfiguration()
+            }
+        },
+        onSaveLive = { id, name, url, raw -> importLiveBlocking(name, url, raw, id) },
+        onRefreshLive = { id -> refreshLiveSourceBlocking(id) },
+        onPluginAction = { id, spec, action, sha, share, expectedScope ->
+            val route = routeStore.get().routes.firstOrNull { it.id == id } ?: error("线路已删除")
+            val config = loadRouteConfig(route)
+            require(spec in runtime.pluginSpecs(config)) { "插件已更新，请重新查看" }
+            when (action) {
+                "review" -> {
+                    val review = runtime.reviewJar(config.pluginScope, spec)
+                    mapOf("sha256" to review.sha256, "scope" to config.pluginScope)
+                }
+                "approve" -> {
+                    require(expectedScope == config.pluginScope && sha?.matches(Regex("[a-f0-9]{64}")) == true) { "插件已更新，请重新检查" }
+                    runtime.approveJar(SpiderJarReview(config.pluginScope, spec, sha!!), share)
+                    onActiveRouteChanged?.invoke()
+                    emptyMap()
+                }
+                "revoke" -> {
+                    runtime.revokeJar(config.pluginScope, spec)
+                    onActiveRouteChanged?.invoke()
+                    emptyMap()
+                }
+                else -> error("操作无效")
+            }
+        },
         onProxyRequest = { params -> runtime.handleProxy(params) },
     )
 
-    override fun hasActiveRoute(): Boolean = routeStore.get().activeRoute() != null
+    override fun hasActiveRoute(): Boolean = routeStore.get().enabledRoutes().isNotEmpty()
+
+    override fun usesBuiltInRoutes(): Boolean = routeStore.get().builtInEnabled
 
     override fun configuredCloudProviders(): Set<CloudDriveProvider> = cloudStore.all().keys
 
@@ -137,49 +193,65 @@ class TvBoxManager(
 
     fun closePairing(pairing: TvBoxLanServer.Pairing) = lanServer.closePairing(pairing)
 
-    suspend fun pluginConfig(route: TvBoxRouteEntry): TvBoxConfig? = withContext(Dispatchers.IO) {
-        (readRoute(route, refresh = false) as? ParsedTvBoxPayload.SingleConfig)?.config?.forRoute(route)
-    }
+    suspend fun importRoute(name: String, url: String, rawJson: String? = null, editingId: String? = null, activate: Boolean = true): TvBoxImportResult =
+        withContext(Dispatchers.IO) { importRouteBlocking(name, url, rawJson, editingId, activate) }
 
-    suspend fun approveJar(review: SpiderJarReview, shareCloud: Boolean) = withContext(Dispatchers.IO) {
-        runtime.approveJar(review, shareCloud)
-        onActiveRouteChanged?.invoke()
-    }
+    suspend fun importLive(name: String, url: String, rawText: String? = null, editingId: String? = null): LiveSourceEntry =
+        withContext(Dispatchers.IO) { importLiveBlocking(name, url, rawText, editingId) }
 
-    suspend fun revokeJar(route: String, spec: SpiderJarSpec) = withContext(Dispatchers.IO) {
-        runtime.revokeJar(route, spec)
-        onActiveRouteChanged?.invoke()
-    }
-
-    suspend fun importRoute(name: String, url: String, rawJson: String? = null): TvBoxImportResult =
-        withContext(Dispatchers.IO) { importRouteBlocking(name, url, rawJson) }
-
-    suspend fun importLive(name: String, url: String, rawText: String? = null): LiveSourceEntry =
-        withContext(Dispatchers.IO) { importLiveBlocking(name, url, rawText) }
-
-    fun importRouteBlocking(name: String, url: String, rawJson: String? = null): TvBoxImportResult {
+    fun importRouteBlocking(name: String, url: String, rawJson: String? = null, editingId: String? = null, activate: Boolean = true): TvBoxImportResult {
+        val addresses = if (rawJson.isNullOrBlank()) TvBoxVodImport.addresses(url) else emptyList()
+        if (addresses.size > 1) return importVodRoutes(name, url.trim(), addresses, editingId, activate)
+        val address = addresses.singleOrNull() ?: url
+        // TVBox configurations can also be hosted on a local NAS or a custom port.
+        val publicFetch = addresses.singleOrNull()
+            ?.takeIf { TvBoxVodImport.isCmsAddress(it) && runCatching { PublicNetwork.validatePublicUrl(it) }.isSuccess }
+            ?.let { vodFetcher() }
+        val downloaded = addresses.singleOrNull()?.let {
+            runCatching { publicFetch?.invoke(it, emptyMap()) ?: (runtime.fetchText(it) to it) }
+        }
+        fun importVod(): TvBoxImportResult {
+            val fetch = publicFetch ?: vodFetcher()
+            return importVodRoutes(name, url.trim(), addresses, editingId, activate) { target, headers ->
+                if (publicFetch != null && downloaded != null && target == address && headers.isEmpty()) downloaded.getOrThrow()
+                else fetch(target, headers)
+            }
+        }
         val parsed = try {
-            runtime.fetchAndParseRoute(url, rawJson)
+            if (downloaded == null) runtime.fetchAndParseRoute(address, rawJson)
+            else {
+                val (body, finalUrl) = downloaded.getOrThrow()
+                TvBoxConfigParser.parse(body.toByteArray(Charsets.UTF_8), finalUrl)
+            }
         } catch (jsonError: Exception) {
             // A direct M3U/TXT live playlist pasted into the route box is imported as live.
             val raw = rawJson?.trim().orEmpty()
             if (raw.isNotEmpty() && looksLikeLivePlaylist(raw)) {
+                require(editingId == null) { "请在直播源中添加此内容" }
                 val source = importLiveBlocking(name, "", raw)
                 return TvBoxImportResult(liveSource = source, channelCount = source.channelCount, groupCount = source.groupCount)
             }
-            if (raw.isEmpty() && url.isNotBlank() && looksLikeLivePlaylist(runtime.fetchText(url))) {
-                val source = importLiveBlocking(name, url)
-                return TvBoxImportResult(liveSource = source, channelCount = source.channelCount, groupCount = source.groupCount)
+            if (raw.isEmpty() && address.isNotBlank()) {
+                val response = downloaded?.getOrNull()
+                if (response != null && looksLikeLivePlaylist(response.first)) {
+                    require(editingId == null) { "请在直播源中添加此地址" }
+                    val playlist = buildLivePlaylistBlocking(response.second, response.first)
+                    val source = saveLiveSource(name, address, rawText = null, playlist = playlist)
+                    return TvBoxImportResult(liveSource = source, channelCount = source.channelCount, groupCount = source.groupCount)
+                }
+                return importVod()
             }
             throw jsonError
         }
         val result = when (parsed) {
             is ParsedTvBoxPayload.LiveOnly -> {
-                val source = importLiveSpecsBlocking(name, parsed.lives, url, rawJson)
+                require(editingId == null) { "请在直播源中添加此配置" }
+                val source = importLiveSpecsBlocking(name, parsed.lives, address, rawJson)
                 TvBoxImportResult(liveSource = source, channelCount = source.channelCount, groupCount = source.groupCount)
             }
             is ParsedTvBoxPayload.MultiRepo -> {
-                val firstSub = parsed.subRoutes.first()
+                val previous = routeStore.get().routes.firstOrNull { it.id == editingId || it.url == address }
+                val firstSub = parsed.subRoutes.firstOrNull { it.url == previous?.activeSubRouteUrl } ?: parsed.subRoutes.first()
                 var firstCount = 0
                 var firstConfig: TvBoxConfig? = null
                 runCatching {
@@ -191,13 +263,14 @@ class TvBoxManager(
                 }
                 val saved = routeStore.upsertRoute(
                     name = name,
-                    url = url,
+                    url = address,
                     rawJson = rawJson,
                     isMultiRepo = true,
                     subRoutes = parsed.subRoutes,
                     activeSubRouteUrl = firstSub.url,
                     siteCount = firstCount,
-                    activate = true,
+                    activate = activate,
+                    routeId = editingId,
                 )
                 firstConfig?.let { config ->
                     runtime.activateConfig(config.forRoute(saved))
@@ -206,19 +279,24 @@ class TvBoxManager(
                 TvBoxImportResult(route = saved)
             }
             is ParsedTvBoxPayload.SingleConfig -> {
+                if (addresses.isNotEmpty() && (parsed.config.vodOnly || (parsed.config.sites.isEmpty() && parsed.config.lives.isEmpty()))) {
+                    return importVod()
+                }
                 if (parsed.config.sites.isEmpty() && parsed.config.lives.isNotEmpty()) {
-                    val source = importLiveSpecsBlocking(name, parsed.config.lives, url, rawJson)
+                    require(editingId == null) { "请在直播源中添加此配置" }
+                    val source = importLiveSpecsBlocking(name, parsed.config.lives, address, rawJson)
                     TvBoxImportResult(liveSource = source, channelCount = source.channelCount, groupCount = source.groupCount)
                 } else {
                     val saved = routeStore.upsertRoute(
                         name = name,
-                        url = url,
+                        url = address,
                         rawJson = rawJson,
                         isMultiRepo = false,
                         subRoutes = emptyList(),
                         activeSubRouteUrl = null,
                         siteCount = parsed.config.sites.size,
-                        activate = true,
+                        activate = activate,
+                        routeId = editingId,
                     )
                     runtime.activateConfig(parsed.config.forRoute(saved))
                     val live = syncRouteLivesBlocking(saved, parsed.config)
@@ -231,12 +309,52 @@ class TvBoxManager(
                 }
             }
         }
-        if (result.hasRoute) onActiveRouteChanged?.invoke()
+        if (result.hasRoute) invalidateConfiguration()
         return result
     }
 
-    fun importLiveBlocking(name: String, url: String, rawText: String? = null): LiveSourceEntry {
-        val playlist = buildLivePlaylistBlocking(url, rawText)
+    private fun vodFetcher(): (String, Map<String, String>) -> Pair<String, String> {
+        val started = System.nanoTime()
+        return { url, headers ->
+            val timeout = minOf(3500, 16000 - ((System.nanoTime() - started) / 1_000_000).toInt())
+            check(timeout > 0) { "线路请求超时" }
+            PublicNetwork.getText(url, headers, connectTimeoutMs = timeout, readTimeoutMs = timeout, limitBytes = 2 * 1024 * 1024)
+        }
+    }
+
+    private fun importVodRoutes(
+        name: String, input: String, addresses: List<String>, editingId: String?, activate: Boolean,
+        fetch: (String, Map<String, String>) -> Pair<String, String> = vodFetcher(),
+    ): TvBoxImportResult {
+        val previous = routeStore.get().routes.firstOrNull { it.vodOnly && (if (editingId != null) it.id == editingId else it.url == input) }
+        val route = TvBoxVodImport.prepare(addresses, previous?.activeSubRouteUrl, fetch)
+        val saved = routeStore.upsertRoute(
+            name = name.ifBlank { TvBoxConfigParser.guessNameFromUrl(addresses.first()) }, url = input,
+            rawJson = TvBoxVodImport.encode(route.baseSites), isMultiRepo = route.children.isNotEmpty(), subRoutes = route.children,
+            activeSubRouteUrl = route.child?.url, siteCount = route.sites.size, vodOnly = true,
+            vodChildJson = route.child?.let { TvBoxVodImport.encode(route.childSites) },
+            activate = activate, routeId = editingId,
+        )
+        val config = TvBoxConfig(sourceUrl = saved.effectiveUrl(), sites = route.sites, vodOnly = true).forRoute(saved)
+        runtime.activateConfig(config)
+        syncRouteLivesBlocking(saved, config)
+        invalidateConfiguration()
+        return TvBoxImportResult(route = saved)
+    }
+
+    fun importLiveBlocking(name: String, url: String, rawText: String? = null, editingId: String? = null): LiveSourceEntry {
+        val previous = editingId?.let { id ->
+            liveStore.get().sources.firstOrNull { it.id == id } ?: error("直播源已删除")
+        }
+        val address = if (url.isBlank() && previous != null && rawText != null && previous.rawText?.trim() == rawText.trim()) {
+            previous.url
+        } else url
+        return saveLiveSource(name, address, rawText, buildLivePlaylistBlocking(address, rawText), editingId)
+    }
+
+    private fun saveLiveSource(
+        name: String, url: String, rawText: String?, playlist: ParsedLivePlaylist, editingId: String? = null,
+    ): LiveSourceEntry {
         val sourceName = name.trim().ifBlank {
             if (url.isNotBlank()) TvBoxConfigParser.guessNameFromUrl(url) else "直播源"
         }
@@ -245,6 +363,7 @@ class TvBoxManager(
             url = url.trim(),
             kind = if (rawText?.trimStart()?.trim()?.startsWith("{") == true) "tvbox" else "playlist",
             rawText = rawText,
+            sourceId = editingId,
             channelCount = playlist.channelCount,
             groupCount = playlist.groupCount,
             activate = true,
@@ -425,7 +544,7 @@ class TvBoxManager(
 
     fun loadLivePlaylistBlocking(sourceId: String? = null): ParsedLivePlaylist? {
         val state = liveStore.get()
-        val source = sourceId?.let { id -> state.sources.firstOrNull { it.id == id } } ?: state.activeSource() ?: return null
+        val source = sourceId?.let { id -> state.sources.firstOrNull { it.id == id && it.enabled } } ?: state.activeSource() ?: return null
         liveStore.readCache(source.id)?.let { cached ->
             LivePlaylistParser.fromCacheJson(cached)?.let { if (it.channels.isNotEmpty()) return it }
         }
@@ -441,7 +560,11 @@ class TvBoxManager(
 
     fun refreshLiveSourceBlocking(sourceId: String): ParsedLivePlaylist? {
         val source = liveStore.get().sources.firstOrNull { it.id == sourceId } ?: return null
-        val playlist = buildLivePlaylistBlocking(source.url, source.rawText)
+        val playlist = if (source.kind == "playlist" && source.url.isNotBlank() && source.rawText != null) {
+            // Older imports could keep downloaded text alongside the address.
+            runCatching { buildLivePlaylistBlocking(source.url) }
+                .getOrElse { buildLivePlaylistBlocking(source.url, source.rawText) }
+        } else buildLivePlaylistBlocking(source.url, source.rawText)
         liveStore.updateCounts(source.id, playlist.channelCount, playlist.groupCount, LivePlaylistParser.toCacheJson(playlist))
         onLiveSourcesChanged?.invoke()
         return playlist
@@ -459,43 +582,49 @@ class TvBoxManager(
         withContext(Dispatchers.IO) { loadActiveConfigBlocking(forceReload) }
 
     fun loadActiveConfigBlocking(forceReload: Boolean = false): TvBoxConfig? {
-        val active = routeStore.get().activeRoute() ?: return null
-        val effectiveUrl = active.effectiveUrl()
-        val existing = runtime.currentConfig()
-        if (!forceReload && existing?.pluginScope == pluginScope(active, effectiveUrl) && existing.sites.isNotEmpty()) {
-            return existing
+        val state = routeStore.get()
+        val loaded = state.enabledRoutes().mapNotNull { route ->
+            runCatching { loadRouteConfig(route, forceReload) }.getOrNull()
         }
-        val payload = readRoute(active)
-        if (routeStore.get().activeRoute()?.let { it.id to it.effectiveUrl() } != (active.id to effectiveUrl)) return null
-        return when (payload) {
-            is ParsedTvBoxPayload.SingleConfig -> {
-                val config = payload.config.forRoute(active)
-                runtime.activateConfig(config)
-                if (payload.config.sites.size != active.siteCount) {
-                    routeStore.upsertRoute(
-                        name = active.name,
-                        url = active.url,
-                        rawJson = active.rawJson,
-                        isMultiRepo = active.isMultiRepo,
-                        subRoutes = active.subRoutes,
-                        activeSubRouteUrl = active.activeSubRouteUrl,
-                        siteCount = payload.config.sites.size,
-                        activate = true,
-                    )
-                }
-                config
-            }
+        return synchronized(configurationLock) {
+            if (routeStore.get() != state) return@synchronized null
+            runtime.activateConfigs(loaded)
+            runtime.currentConfig()
+        }
+    }
+
+    private fun loadRouteConfig(route: TvBoxRouteEntry, forceReload: Boolean = false): TvBoxConfig {
+        configs[route.id]?.takeIf { it.first == route && !forceReload }?.let { return it.second }
+        val config = if (route.vodOnly) {
+            val sites = TvBoxVodImport.merge(listOf(TvBoxVodImport.savedSites(route.rawJson), TvBoxVodImport.savedSites(route.vodChildJson)))
+            TvBoxConfig(sourceUrl = route.effectiveUrl(), sites = sites, vodOnly = true)
+        } else when (val payload = readRoute(route)) {
+            is ParsedTvBoxPayload.SingleConfig -> payload.config
             is ParsedTvBoxPayload.MultiRepo -> {
-                val first = payload.subRoutes.firstOrNull() ?: return null
-                val sub = runtime.fetchAndParseRoute(first.url)
-                if (sub is ParsedTvBoxPayload.SingleConfig) {
-                    val config = sub.config.forRoute(active)
-                    runtime.activateConfig(config)
-                    config
-                } else null
+                val child = payload.subRoutes.firstOrNull() ?: throw IllegalStateException("暂无可用子仓")
+                (runtime.fetchAndParseRoute(child.url) as? ParsedTvBoxPayload.SingleConfig)?.config
+                    ?: throw IllegalStateException("子仓暂无可用站点")
             }
-            is ParsedTvBoxPayload.LiveOnly -> null
+            is ParsedTvBoxPayload.LiveOnly -> throw IllegalStateException("该配置仅包含直播源")
         }
+        val scoped = config.forRoute(route).copy(sites = config.sites.map { site ->
+            site.copy(key = "${route.id}:${site.key}", vodOnly = config.vodOnly || site.vodOnly)
+        })
+        configs[route.id] = route to scoped
+        return scoped
+    }
+
+    private fun invalidateConfiguration() {
+        synchronized(configurationLock) {
+            configs.clear()
+            runtime.destroyAll()
+        }
+        onActiveRouteChanged?.invoke()
+    }
+
+    fun refreshRouteBlocking(routeId: String): TvBoxImportResult {
+        val route = routeStore.get().routes.firstOrNull { it.id == routeId } ?: error("线路已删除")
+        return importRouteBlocking(route.name, route.url, if (route.url.isBlank()) route.rawJson else null, route.id, activate = false)
     }
 
     private fun readRoute(route: TvBoxRouteEntry, refresh: Boolean = true): ParsedTvBoxPayload {
@@ -535,22 +664,31 @@ class TvBoxManager(
         if (route == null || active.pluginScope != pluginScope(route, route.effectiveUrl())) runtime.destroyAll()
     }
 
-    private fun selectStoredRoute(routeId: String, subRouteUrl: String?) {
-        val selected = routeStore.selectRoute(routeId, subRouteUrl).activeRoute()
-        discardInactiveConfig(selected)
+    private fun selectStoredRoute(routeId: String, subRouteUrl: String?, activate: Boolean = true) {
+        val previous = routeStore.get().routes.firstOrNull { it.id == routeId } ?: return
+        if (previous.vodOnly && subRouteUrl != null && subRouteUrl != previous.activeSubRouteUrl) {
+            require(previous.subRoutes.any { it.url == subRouteUrl }) { "该子仓已不存在" }
+            val child = TvBoxVodImport.read(subRouteUrl, vodFetcher()).sites
+            require(child.isNotEmpty()) { "该子仓没有可用的点播站点" }
+            val sites = TvBoxVodImport.merge(listOf(TvBoxVodImport.savedSites(previous.rawJson), child))
+            routeStore.selectRoute(routeId, subRouteUrl, TvBoxVodImport.encode(child), sites.size, expected = previous, activate = activate).activeRoute()
+        } else routeStore.selectRoute(routeId, subRouteUrl, activate = activate).activeRoute()
+        configs.remove(routeId)
+        runtime.destroyAll()
     }
 
     suspend fun selectRoute(routeId: String, subRouteUrl: String? = null): TvBoxConfig? = withContext(Dispatchers.IO) {
         selectStoredRoute(routeId, subRouteUrl)
         val cfg = loadActiveConfigBlocking(forceReload = true)
         val active = routeStore.get().activeRoute()
-        if (cfg != null && active != null) syncRouteLivesAsync(active, cfg)
+        if (cfg != null && active != null) syncRouteLivesAsync(active, loadRouteConfig(active))
         onActiveRouteChanged?.invoke()
         cfg
     }
 
     fun useBuiltInRoutes() {
         routeStore.useBuiltIn()
+        configs.clear()
         runtime.destroyAll()
         liveStore.deleteAllRouteOwned()
         onLiveSourcesChanged?.invoke()
@@ -560,9 +698,8 @@ class TvBoxManager(
     fun deleteRoute(routeId: String) {
         routeStore.deleteRoute(routeId)
         liveStore.deleteOwnedByRoute(routeId)
-        discardInactiveConfig(routeStore.get().activeRoute())
+        invalidateConfiguration()
         onLiveSourcesChanged?.invoke()
-        onActiveRouteChanged?.invoke()
     }
 
     fun shutdown() {

@@ -32,12 +32,27 @@ class TvBoxLanServer(
     },
     private val onActivateRoute: (routeId: String, subRouteUrl: String?) -> Unit = { _, _ -> },
     private val onUseBuiltIn: () -> Unit = {},
+    private val onSetRouteEnabled: (String?, Boolean) -> Unit = { id, enabled -> tvBoxStore.setEnabled(id, enabled) },
     private val onDeleteRoute: (routeId: String) -> Unit = {},
     private val onActivateLive: (sourceId: String) -> Unit = {},
     private val onDeleteLive: (sourceId: String) -> Unit = {},
     private val onCloudSaved: (provider: CloudDriveProvider, credential: String, userName: String) -> Unit = { _, _, _ -> },
     private val onCloudDeleted: (provider: CloudDriveProvider) -> Unit = {},
     private val onSearchPushed: (query: String) -> Unit = {},
+    private val onSaveRoute: (String?, String, String, String?) -> TvBoxImportResult = { id, name, url, raw ->
+        require(id == null) { "暂不支持编辑" }
+        onPushRoute(name, url, raw)
+    },
+    private val onBuiltInSources: () -> List<String> = { emptyList() },
+    private val onRouteDetail: (String) -> Map<String, Any?> = { emptyMap() },
+    private val onRefreshRoute: (String) -> Unit = {},
+    private val onSelectChild: (String, String) -> Unit = { id, url -> onActivateRoute(id, url) },
+    private val onSaveLive: (String?, String, String, String?) -> LiveSourceEntry = { id, name, url, raw ->
+        require(id == null) { "暂不支持编辑" }
+        onPushLive(name, url, raw)
+    },
+    private val onRefreshLive: (String) -> Unit = {},
+    private val onPluginAction: (String, SpiderJarSpec, String, String?, Boolean, String?) -> Map<String, Any?> = { _, _, _, _, _, _ -> emptyMap() },
     private val onProxyRequest: (Map<String, String>) -> Array<Any>? = { null },
     private val lanAddress: () -> String? = { discoverLanIpv4() },
     private val elapsedNanos: () -> Long = System::nanoTime,
@@ -207,12 +222,15 @@ class TvBoxLanServer(
                 val body = linkedMapOf<String, Any?>(
                     "ok" to true,
                     "activeRouteId" to tvState.activeRouteId,
+                    "builtInEnabled" to tvState.builtInEnabled,
+                    "builtInSources" to onBuiltInSources(),
                     "routes" to tvState.routes.map { r ->
                         linkedMapOf<String, Any?>(
                             "id" to r.id,
                             "name" to r.name,
                             "url" to r.url,
                             "isMultiRepo" to r.isMultiRepo,
+                            "enabled" to r.enabled,
                             "activeSubRouteUrl" to r.activeSubRouteUrl,
                             "siteCount" to r.siteCount,
                             "subRoutes" to r.subRoutes.map { sr -> linkedMapOf("name" to sr.name, "url" to sr.url) },
@@ -236,11 +254,68 @@ class TvBoxLanServer(
                             "url" to source.url,
                             "channelCount" to source.channelCount,
                             "groupCount" to source.groupCount,
+                            "enabled" to source.enabled,
                         )
                     },
                     "activeLiveSourceId" to liveStore?.get()?.activeSourceId,
                 )
                 writeJson(out, 200, body)
+            }
+            req.path == "/api/route/detail" && req.method == "GET" -> {
+                val id = req.query["id"].orEmpty()
+                val route = tvBoxStore.get().routes.firstOrNull { it.id == id } ?: error("线路已删除")
+                val info = linkedMapOf<String, Any?>("id" to route.id, "name" to route.name, "url" to route.url,
+                    "rawJson" to route.rawJson.takeIf { route.url.isBlank() }, "enabled" to route.enabled,
+                    "activeSubRouteUrl" to route.activeSubRouteUrl,
+                    "subRoutes" to route.subRoutes.map { mapOf("name" to it.name, "url" to it.url) })
+                info.putAll(onRouteDetail(id))
+                writeJson(out, 200, mapOf("ok" to true, "detail" to info))
+            }
+            req.path == "/api/live/detail" && req.method == "GET" -> {
+                val source = liveStore?.get()?.sources?.firstOrNull { it.id == req.query["id"] } ?: error("直播源已删除")
+                writeJson(out, 200, mapOf("ok" to true, "detail" to mapOf("id" to source.id, "name" to source.name,
+                    "url" to source.url, "rawJson" to source.rawText, "enabled" to source.enabled,
+                    "channelCount" to source.channelCount, "groupCount" to source.groupCount)))
+            }
+            req.path == "/api/route/save" && req.method == "POST" -> {
+                val body = Json.parseObject(req.body.toString(Charsets.UTF_8))
+                val result = onSaveRoute(Json.text(body["id"]), Json.text(body["name"]).orEmpty(),
+                    Json.text(body["url"]).orEmpty(), Json.text(body["rawJson"])?.takeIf { it.isNotBlank() })
+                writeJson(out, 200, mapOf("ok" to true, "id" to result.route?.id, "liveId" to result.liveSource?.id))
+            }
+            req.path == "/api/live/save" && req.method == "POST" -> {
+                val body = Json.parseObject(req.body.toString(Charsets.UTF_8))
+                val source = onSaveLive(Json.text(body["id"]), Json.text(body["name"]).orEmpty(),
+                    Json.text(body["url"]).orEmpty(), Json.text(body["rawJson"])?.takeIf { it.isNotBlank() })
+                writeJson(out, 200, mapOf("ok" to true, "id" to source.id))
+            }
+            req.path == "/api/route/refresh" && req.method == "POST" -> {
+                val body = Json.parseObject(req.body.toString(Charsets.UTF_8))
+                onRefreshRoute(Json.text(body["id"]).orEmpty())
+                writeJson(out, 200, mapOf("ok" to true))
+            }
+            req.path == "/api/live/refresh" && req.method == "POST" -> {
+                val body = Json.parseObject(req.body.toString(Charsets.UTF_8))
+                onRefreshLive(Json.text(body["id"]).orEmpty())
+                writeJson(out, 200, mapOf("ok" to true))
+            }
+            req.path == "/api/live/enabled" && req.method == "POST" -> {
+                val body = Json.parseObject(req.body.toString(Charsets.UTF_8))
+                val enabled = body["enabled"] as? Boolean ?: error("缺少启用状态")
+                liveStore?.setEnabled(Json.text(body["id"]).orEmpty(), enabled) ?: error("直播源不可用")
+                writeJson(out, 200, mapOf("ok" to true))
+            }
+            req.path == "/api/route/child" && req.method == "POST" -> {
+                val body = Json.parseObject(req.body.toString(Charsets.UTF_8))
+                onSelectChild(Json.text(body["id"]).orEmpty(), Json.text(body["url"]).orEmpty())
+                writeJson(out, 200, mapOf("ok" to true))
+            }
+            req.path == "/api/route/plugin" && req.method == "POST" -> {
+                val body = Json.parseObject(req.body.toString(Charsets.UTF_8))
+                val result = onPluginAction(Json.text(body["id"]).orEmpty(),
+                    SpiderJarSpec(Json.text(body["url"]).orEmpty(), Json.text(body["md5"]).orEmpty()),
+                    Json.text(body["action"]).orEmpty(), Json.text(body["sha256"]), body["shareCloud"] == true, Json.text(body["scope"]))
+                writeJson(out, 200, mapOf("ok" to true) + result)
             }
             req.path == "/api/live/push" && req.method == "POST" -> {
                 val body = Json.parseObject(req.body.toString(Charsets.UTF_8))
@@ -328,6 +403,16 @@ class TvBoxLanServer(
                     ),
                 )
             }
+            req.path == "/api/route/enabled" && req.method == "POST" -> {
+                val body = Json.parseObject(req.body.toString(Charsets.UTF_8))
+                val enabled = body["enabled"] as? Boolean
+                if (enabled == null) {
+                    writeJson(out, 400, linkedMapOf("ok" to false, "error" to "缺少启用状态"))
+                    return
+                }
+                onSetRouteEnabled(Json.text(body["id"]), enabled)
+                writeJson(out, 200, linkedMapOf("ok" to true))
+            }
             req.path == "/api/route/activate" && req.method == "POST" -> {
                 val body = Json.parseObject(req.body.toString(Charsets.UTF_8))
                 val id = Json.text(body["id"]).orEmpty().trim()
@@ -383,7 +468,9 @@ class TvBoxLanServer(
 
     private fun dispatchProxy(req: HttpReq, out: OutputStream) {
         val params = LinkedHashMap<String, String>(req.query)
-        for ((k, v) in req.headers) params[k] = v
+        for ((k, v) in req.headers) {
+            if (k != TvBoxSpiderRuntime.PROXY_SCOPE_PARAM && k != TvBoxSpiderRuntime.PROXY_JAR_PARAM) params[k] = v
+        }
         req.headers["range"]?.let { params["Range"] = it }
         req.headers["user-agent"]?.let { params["User-Agent"] = it }
         req.headers["referer"]?.let { params["Referer"] = it }
@@ -602,255 +689,10 @@ class TvBoxLanServer(
             }
         }
 
-        private val WEB_CONSOLE_HTML = """
-<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1" />
-<title>Panda TV 扫码配置中心</title>
-<style>
-  :root{--bg:#0e0d0b;--card:#171613;--line:#2d2a26;--text:#efeae2;--sub:#a9a398;--accent:#79d4a1;--danger:#f3705e}
-  *{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;padding:16px}
-  .wrap{max-width:560px;margin:0 auto}
-  h1{font-size:20px;margin:4px 0 4px} .sub{color:var(--sub);font-size:13px;margin:0 0 16px}
-  .tabs{display:flex;gap:8px;margin-bottom:14px}
-  .tab{flex:1;padding:10px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--sub);font-weight:600;cursor:pointer}
-  .tab.active{background:rgba(121,212,161,.16);border-color:var(--accent);color:var(--accent)}
-  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px}
-  label{display:block;font-size:13px;color:var(--sub);margin:10px 0 6px}
-  input,textarea,select{width:100%;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:#0e0d0b;color:var(--text);font-size:14px}
-  textarea{min-height:84px;resize:vertical}
-  .row{display:flex;gap:8px;margin-top:12px}
-  .btn{padding:10px 16px;border-radius:999px;border:none;font-weight:600;font-size:14px;cursor:pointer}
-  .btn-primary{background:var(--accent);color:#0e0d0b;flex:1}
-  .btn-ghost{background:#24221e;color:var(--text)}
-  .btn-danger{background:rgba(243,112,94,.16);color:var(--danger)}
-  .item{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}
-  .item:last-child{border-bottom:none}
-  .item-title{font-weight:600;font-size:14px} .item-meta{font-size:12px;color:var(--sub);word-break:break-all}
-  .badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;background:rgba(121,212,161,.18);color:var(--accent);margin-left:6px}
-  .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#23211d;border:1px solid var(--accent);color:var(--text);padding:10px 18px;border-radius:999px;font-size:13px;display:none}
-  .hidden{display:none}
-</style>
-</head>
-<body>
-<div class="wrap">
-  <h1>Panda TV 扫码推送中心</h1>
-  <p class="sub">同 WiFi 推送 TVBox 线路、直播源与网盘凭证</p>
-  <div class="tabs">
-    <button class="tab active" id="tab-route" onclick="switchTab('route')">TVBox 线路</button>
-    <button class="tab" id="tab-live" onclick="switchTab('live')">直播源</button>
-    <button class="tab" id="tab-cloud" onclick="switchTab('cloud')">网盘凭证</button>
-    <button class="tab" id="tab-search" onclick="switchTab('search')">快捷搜索</button>
-  </div>
-
-  <div id="pane-route">
-    <div class="card">
-      <label>线路名称（可选）</label>
-      <input id="routeName" placeholder="例如：肥猫线路 / 王二小线路" />
-      <label>TVBox 仓库 / 线路地址（支持单仓、多仓 JSON，也支持只含 lives 的直播配置）</label>
-      <input id="routeUrl" placeholder="https://example.com/tvbox.json" />
-      <label>或直接粘贴 JSON 配置（可选，留空则拉取上方地址）</label>
-      <textarea id="routeJson" placeholder='{"spider":"...","sites":[...]}'></textarea>
-      <div class="row">
-        <button class="btn btn-primary" onclick="pushRoute()">推送并启用线路</button>
-      </div>
-    </div>
-    <div class="card">
-      <div class="item-title" style="margin-bottom:8px">已保存线路</div>
-      <div id="routeList"><div class="item-meta">加载中…</div></div>
-    </div>
-  </div>
-
-  <div id="pane-live" class="hidden">
-    <div class="card">
-      <label>直播源名称（可选）</label>
-      <input id="liveName" placeholder="例如：央视频道 / IPTV 直播" />
-      <label>直播源地址（支持 M3U / M3U8 / TXT / TVBox JSON 的 lives 配置）</label>
-      <input id="liveUrl" placeholder="https://example.com/live.m3u 或 https://example.com/tvbox.json" />
-      <label>或直接粘贴 M3U / TXT / TVBox JSON（可选）</label>
-      <textarea id="liveText" placeholder="#EXTM3U&#10;#EXTINF:-1 group-title=&quot;央视频道&quot;,CCTV1&#10;http://..."></textarea>
-      <div class="row">
-        <button class="btn btn-primary" onclick="pushLive()">导入直播源</button>
-      </div>
-    </div>
-    <div class="card">
-      <div class="item-title" style="margin-bottom:8px">已导入直播源</div>
-      <div id="liveList"><div class="item-meta">加载中…</div></div>
-    </div>
-  </div>
-
-  <div id="pane-cloud" class="hidden">
-    <div class="card">
-      <label>选择网盘</label>
-      <select id="cloudProvider"></select>
-      <label>备注账号名（可选）</label>
-      <input id="cloudUser" placeholder="例如：我的夸克账号" />
-      <label id="cloudCredLabel">Cookie / Refresh Token</label>
-      <textarea id="cloudCred" placeholder="粘贴网盘 Cookie 或 Refresh Token"></textarea>
-      <div class="row">
-        <button class="btn btn-primary" onclick="saveCloud()">推送并同步到电视</button>
-      </div>
-    </div>
-    <div class="card">
-      <div class="item-title" style="margin-bottom:8px">网盘登录状态</div>
-      <div id="cloudList"><div class="item-meta">加载中…</div></div>
-    </div>
-  </div>
-
-  <div id="pane-search" class="hidden">
-    <div class="card">
-      <label>推送搜索词到电视</label>
-      <input id="searchQuery" placeholder="输入片名或演员名" />
-      <div class="row">
-        <button class="btn btn-primary" onclick="pushSearch()">发送到电视搜索</button>
-      </div>
-    </div>
-  </div>
-</div>
-<div class="toast" id="toast"></div>
-<script>
-const pairing = new URLSearchParams(location.hash.slice(1));
-const pairToken = pairing.get('pair');
-let statusData = null;
-function toast(msg){const el=document.getElementById('toast');el.textContent=msg;el.style.display='block';clearTimeout(el._t);el._t=setTimeout(()=>el.style.display='none',2600)}
-function switchTab(name){
-  ['route','live','cloud','search'].forEach(k=>{
-    document.getElementById('pane-'+k).classList.toggle('hidden',k!==name);
-    document.getElementById('tab-'+k).classList.toggle('active',k===name);
-  });
-}
-async function loadStatus(){
-  statusData = await request('/api/status');
-  if(!statusData.ok){
-    document.getElementById('routeList').textContent=statusData.error;
-    return;
-  }
-  renderRoutes();
-  renderLives();
-  renderClouds();
-}
-async function request(path, body){
-  if(!pairToken) return {ok:false,error:'请扫描电视上的配对二维码'};
-  try {
-    const headers = {'X-Panda-Pairing':pairToken};
-    const options = {headers,cache:'no-store',redirect:'error'};
-    if(body !== undefined){
-      options.method = 'POST';
-      headers['Content-Type'] = 'application/json';
-      options.body = JSON.stringify(body);
-    }
-    return await (await fetch(path,options)).json();
-  } catch {
-    return {ok:false,error:'无法连接电视，请确认同一网络并重新扫码'};
-  }
-}
-async function change(path, body, message, refresh = true){
-  const data = await request(path,body);
-  toast(data.ok ? message : (data.error || '操作失败'));
-  if(data.ok && refresh) await loadStatus();
-}
-function renderRoutes(){
-  const box = document.getElementById('routeList');
-  if(!statusData){ box.innerHTML='<div class="item-meta">加载中…</div>'; return; }
-  const isBuiltIn = !statusData.activeRouteId;
-  const builtInRow = '<div class="item"><div><div class="item-title">内置默认线路'+(isBuiltIn?'<span class="badge">当前使用</span>':'')+'</div><div class="item-meta">默认播放片源，未启用自定义线路时自动使用</div></div>'
-    + '<div style="display:flex;gap:6px">'+(isBuiltIn?'':'<button class="btn btn-ghost" onclick="useBuiltIn()">切回内置</button>')+'</div></div>';
-  const customRows = (statusData.routes||[]).map(r=>{
-    const active = r.id === statusData.activeRouteId;
-    const sub = r.isMultiRepo ? ('多仓 · ' + (r.subRoutes||[]).length + ' 条线路') : ('站点数 ' + (r.siteCount||0));
-    return '<div class="item"><div><div class="item-title">'+esc(r.name)+(active?'<span class="badge">当前使用</span>':'')+'</div><div class="item-meta">'+esc(r.url||'本地 JSON')+' · '+sub+'</div></div>'
-      + '<div style="display:flex;gap:6px">'
-      + (active?'':'<button class="btn btn-ghost" onclick="activateRoute(\''+esc(r.id)+'\')">启用</button>')
-      + '<button class="btn btn-danger" onclick="deleteRoute(\''+esc(r.id)+'\')">删除</button></div></div>';
-  }).join('');
-  box.innerHTML = builtInRow + customRows;
-}
-function renderLives(){
-  const box = document.getElementById('liveList');
-  if(!statusData){ box.innerHTML='<div class="item-meta">加载中…</div>'; return; }
-  const lives = statusData.liveSources || [];
-  if(!lives.length){ box.innerHTML='<div class="item-meta">暂未导入直播源。导入后电视导航栏会自动出现「直播」分类。</div>'; return; }
-  box.innerHTML = lives.map(s=>{
-    const active = s.id === statusData.activeLiveSourceId;
-    const meta = (s.channelCount||0) + ' 个频道 · ' + (s.groupCount||0) + ' 个分组';
-    return '<div class="item"><div><div class="item-title">'+esc(s.name)+(active?'<span class="badge">当前使用</span>':'')+'</div><div class="item-meta">'+esc(s.url||'本地导入')+' · '+meta+'</div></div>'
-      + '<div style="display:flex;gap:6px">'
-      + (active?'':'<button class="btn btn-ghost" onclick="activateLive(\''+esc(s.id)+'\')">启用</button>')
-      + '<button class="btn btn-danger" onclick="deleteLive(\''+esc(s.id)+'\')">删除</button></div></div>';
-  }).join('');
-}
-function renderClouds(){
-  const sel = document.getElementById('cloudProvider');
-  const prev = sel.value;
-  sel.innerHTML = (statusData.clouds||[]).map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+' ('+esc(c.kind)+')</option>').join('');
-  if(prev) sel.value = prev;
-  const box = document.getElementById('cloudList');
-  box.innerHTML = (statusData.clouds||[]).map(c=>'<div class="item"><div><div class="item-title">'+esc(c.name)+(c.loggedIn?'<span class="badge">已登录</span>':'')+'</div><div class="item-meta">'+(c.loggedIn?esc((c.userName?c.userName+' · ':'')+c.masked):'未登录')+'</div></div>'
-    + (c.loggedIn?'<button class="btn btn-danger" onclick="deleteCloud(\''+esc(c.id)+'\')">退出</button>':'')+'</div>').join('');
-}
-function esc(s){return String(s||'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]))}
-async function pushRoute(){
-  const name=document.getElementById('routeName').value.trim();
-  const url=document.getElementById('routeUrl').value.trim();
-  const rawJson=document.getElementById('routeJson').value.trim();
-  if(!url && !rawJson){ toast('请填写线路地址或粘贴 JSON'); return; }
-  toast('正在解析并推送线路…');
-  const data = await request('/api/route/push',{name,url,rawJson});
-  if(data.ok){ toast(data.message||'推送成功！'); document.getElementById('routeName').value=''; document.getElementById('routeUrl').value=''; document.getElementById('routeJson').value=''; loadStatus(); }
-  else toast('失败：'+(data.error||'未知错误'));
-}
-async function pushLive(){
-  const name=document.getElementById('liveName').value.trim();
-  const url=document.getElementById('liveUrl').value.trim();
-  const rawJson=document.getElementById('liveText').value.trim();
-  if(!url && !rawJson){ toast('请填写直播源地址或粘贴内容'); return; }
-  toast('正在解析直播源…');
-  const data = await request('/api/live/push',{name,url,rawJson});
-  if(data.ok){ toast('直播源导入成功：'+(data.live?.channelCount||0)+' 个频道'); document.getElementById('liveName').value=''; document.getElementById('liveUrl').value=''; document.getElementById('liveText').value=''; loadStatus(); }
-  else toast('失败：'+(data.error||'未知错误'));
-}
-async function activateLive(id){
-  await change('/api/live/activate',{id},'已切换直播源');
-}
-async function deleteLive(id){
-  await change('/api/live/delete',{id},'已删除直播源');
-}
-async function activateRoute(id){
-  await change('/api/route/activate',{id},'已切换线路');
-}
-async function useBuiltIn(){
-  await change('/api/route/builtin',{},'已切回内置默认线路');
-}
-async function deleteRoute(id){
-  await change('/api/route/delete',{id},'已删除线路');
-}
-async function saveCloud(){
-  const provider=document.getElementById('cloudProvider').value;
-  const userName=document.getElementById('cloudUser').value.trim();
-  const credential=document.getElementById('cloudCred').value.trim();
-  if(!credential){ toast('请填写网盘凭证'); return; }
-  const data = await request('/api/cloud/save',{provider,userName,credential});
-  if(data.ok){ toast('网盘凭证已同步到电视！'); document.getElementById('cloudCred').value=''; loadStatus(); }
-  else toast('保存失败：'+(data.error||'未知错误'));
-}
-async function deleteCloud(provider){
-  await change('/api/cloud/delete',{provider},'已清除凭证');
-}
-async function pushSearch(){
-  const query=document.getElementById('searchQuery').value.trim();
-  if(!query){ toast('请输入搜索词'); return; }
-  await change('/api/search/push',{query},'已发送搜索请求到电视',false);
-}
-const provider = pairing.get('cloud');
-if(provider){
-  switchTab('cloud');
-  loadStatus().then(()=>{if(statusData.ok)document.getElementById('cloudProvider').value=provider;});
-} else { loadStatus(); }
-</script>
-</body>
-</html>
-        """.trimIndent()
+        private val WEB_CONSOLE_HTML: String by lazy {
+            requireNotNull(TvBoxLanServer::class.java.getResourceAsStream("/tv-manager.html")) {
+                "手机管理页面不可用"
+            }.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        }
     }
 }

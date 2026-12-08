@@ -124,19 +124,6 @@ class CloudDriveScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         head.addView(backBtn)
         col.addView(head)
 
-        col.addView(
-            Theme.label(
-                ctx,
-                "登录后的网盘凭证将自动同步至已加载的 TVBox 线路（夸克 / UC / 阿里云盘 / 115 支持电视端直接扫码登录，全部网盘均支持同 WiFi 手机推送凭证）。",
-                sp = 13f,
-                color = Theme.PAPER_70,
-                maxLines = 2,
-            ).apply {
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = Theme.dp(ctx, 18)
-                }
-            }
-        )
         col.addView(listContainer)
     }
 
@@ -197,13 +184,11 @@ class CloudDriveScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                 maxLines = 1,
             )
         )
-        val detail = if (loggedIn) {
-            "${provider.credentialKind}：${account!!.maskedCredential()}"
-        } else {
-            if (provider.supportsQrLogin) "支持网盘 App 扫码登录，或同 WiFi 手机推送 ${provider.credentialKind}"
-            else "支持同 WiFi 手机扫码推送 ${provider.credentialKind}"
+        if (account != null) {
+            infoCol.addView(
+                Theme.label(ctx, "${provider.credentialKind}：${account.maskedCredential()}", sp = 12.5f, color = Theme.PAPER_70, maxLines = 1)
+            )
         }
-        infoCol.addView(Theme.label(ctx, detail, sp = 12.5f, color = Theme.PAPER_70, maxLines = 1))
         card.addView(infoCol)
 
         val actions = LinearLayout(ctx).apply {

@@ -1,6 +1,6 @@
 {
   "name": "panda-desktop",
-  "version": "1.2.6",
+  "version": "1.2.7",
   "private": true,
   "description": "Panda 影视桌面应用",
   "author": "Panda",
@@ -125,6 +125,7 @@
     "@base-ui/react": "1.9.0",
     "@fontsource-variable/inter": "5.3.0",
     "@fontsource-variable/noto-sans-sc": "5.3.1",
+    "@xmldom/xmldom": "0.9.12",
     "hls.js": "1.7.4",
     "react": "19.3.1",
     "react-dom": "19.3.1"

@@ -1,4 +1,6 @@
 import type { AppNotice, PandaBridge, UpdateDownloadProgress, WindowState } from '../shared/api'
+import { mobileCast } from './casting'
+import { mobileCustomRoutes } from './custom-routes'
 import { MobileDoubanService } from './douban'
 import { loadNativeConfig, nativeAction } from './native-bridge'
 import { MobilePlaybackService } from './playback'
@@ -8,7 +10,8 @@ import { mobileUserStore } from './user-store'
 export async function installMobileBridge(): Promise<PandaBridge> {
   const cfg = await loadNativeConfig()
   const douban = new MobileDoubanService()
-  const playback = new MobilePlaybackService(douban)
+  const routes = mobileCustomRoutes()
+  const playback = new MobilePlaybackService(douban, routes)
   let danmu: Promise<InstanceType<typeof import('../main/danmu/service').DanmuService>> | undefined
   const danmuStarts = new Map<string, symbol>()
   const updater = createMobileUpdater()
@@ -50,6 +53,17 @@ export async function installMobileBridge(): Promise<PandaBridge> {
   }
 
   const bridge: PandaBridge = {
+    cast: mobileCast(cfg),
+    routes: {
+      get: () => routes.get(),
+      config: id => routes.config(id),
+      builtInSources: () => playback.builtInSources(),
+      add: (name, input) => routes.add(name, input),
+      edit: (id, name, input) => routes.edit(id, name, input),
+      setEnabled: (id, enabled) => routes.setEnabled(id, enabled),
+      selectChild: (id, childUrl) => routes.selectChild(id, childUrl),
+      remove: id => routes.remove(id),
+    },
     data: {
       home: () => douban.home(),
       filters: type => douban.filters(type),

@@ -31,7 +31,7 @@ function Highlight({ title, query }: { title: string; query: string }) {
   return index < 0 ? title : <>{title.slice(0, index)}<mark>{title.slice(index, index + query.length)}</mark>{title.slice(index + query.length)}</>
 }
 
-function SearchBox({ currentQuery, routeKey }: { currentQuery: string; routeKey: string }) {
+function SearchBox({ currentQuery, routeKey, onOpenChange, phoneRootTab }: { currentQuery: string; routeKey: string; onOpenChange?(open: boolean): void; phoneRootTab?: boolean }) {
   const [value, setValue] = useState(currentQuery)
   const [open, setOpen] = useState(false)
   const [debounced, setDebounced] = useState('')
@@ -44,6 +44,11 @@ function SearchBox({ currentQuery, routeKey }: { currentQuery: string; routeKey:
   const notify = useNotify()
   const query = value.trim()
   const close = () => { setActive(-1); setOpen(false) }
+  const dismiss = () => { close(); input.current?.blur() }
+  useLayoutEffect(() => {
+    onOpenChange?.(open)
+    return () => onOpenChange?.(false)
+  }, [open, onOpenChange])
   useEffect(() => { const timer = setTimeout(() => setDebounced(query), query ? 220 : 0); return () => clearTimeout(timer) }, [query])
   const results = useRemote(async (): Promise<{ suggestions?: MediaItem[]; titles?: string[]; hot?: string[] }> => {
     if (!open) return {}
@@ -54,8 +59,7 @@ function SearchBox({ currentQuery, routeKey }: { currentQuery: string; routeKey:
   useEffect(() => {
     if (!open) return
     return registerBackHandler(() => {
-      close()
-      input.current?.blur()
+      dismiss()
       return true
     })
   }, [open])
@@ -87,8 +91,11 @@ function SearchBox({ currentQuery, routeKey }: { currentQuery: string; routeKey:
     if (targets[index]) go(targets[index])
   }
   return <div className="search" role="search" ref={root} data-open={dataAttr(open)} onBlur={event => { if (!root.current?.contains(event.relatedTarget as Node)) close() }}>
+    {phoneRootTab !== undefined && (phoneRootTab && !open
+      ? <a className="topbar__logo" href="#/" aria-label={t.nav.home}><img src={logo} alt="" /></a>
+      : <IconButton name="arrow-left" label={t.action.back} className="topbar__back" onClick={open ? dismiss : () => back()} />)}
     <label className="field" data-filled={dataAttr(value)}><Icon name="search" size="sm" className="field__icon" />
-      <input className="field__input" type="search" ref={input} value={value} placeholder={extra.searchInitialsPlaceholder} aria-label={t.search.label} autoComplete="off" spellCheck={false}
+      <input className="field__input" type={phoneRootTab === undefined ? 'search' : 'text'} enterKeyHint="search" ref={input} value={value} placeholder={extra.searchInitialsPlaceholder} aria-label={t.search.label} autoComplete="off" spellCheck={false}
         role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded={open && hasPanel} aria-controls="search-suggestions" aria-activedescendant={open && active >= 0 && active < targets.length ? `search-item-${active}` : undefined}
         onChange={event => { setActive(-1); setValue(event.target.value); setOpen(true) }} onFocus={() => setOpen(true)} onClick={() => setOpen(true)} onKeyDown={event => {
           if (event.nativeEvent.isComposing) return
@@ -114,7 +121,7 @@ function SearchBox({ currentQuery, routeKey }: { currentQuery: string; routeKey:
   </div>
 }
 
-function Topbar({ path, query, routeKey, scrolled, hidden, formFactor }: { path: string; query: string; routeKey: string; scrolled: boolean; hidden: boolean; formFactor: FormFactor }) {
+function Topbar({ path, query, routeKey, scrolled, hidden, formFactor, onSearchOpenChange }: { path: string; query: string; routeKey: string; scrolled: boolean; hidden: boolean; formFactor: FormFactor; onSearchOpenChange(open: boolean): void }) {
   const isPhone = formFactor === 'phone'
   const showPhoneTabs = isPhone && (path === '/' || path.startsWith('/channel/'))
   const isRootTab = path === '/' || path.startsWith('/channel/') || (formFactor !== 'desktop' && (path === '/me' || path === '/me/favorites' || path === '/me/history' || path === '/settings'))
@@ -134,8 +141,7 @@ function Topbar({ path, query, routeKey, scrolled, hidden, formFactor }: { path:
     const phoneChannels = [{ path: '/', label: extra.navRecommend }, ...mediaTypes.map(type => ({ path: `/channel/${type}`, label: t.nav[type] }))]
     return <header className="topbar" inert={hidden} data-scrolled={dataAttr(scrolled)} data-has-tabs={dataAttr(showPhoneTabs)} data-topbar-hidden={dataAttr(hidden)}>
       <div className="topbar__row">
-        {isRootTab ? <a className="topbar__logo" href="#/" aria-label={t.nav.home}><img src={logo} alt="" /></a> : <IconButton name="arrow-left" label={t.action.back} className="topbar__back" onClick={() => back()} />}
-        <SearchBox currentQuery={query} routeKey={routeKey} />
+        <SearchBox currentQuery={query} routeKey={routeKey} onOpenChange={onSearchOpenChange} phoneRootTab={isRootTab} />
       </div>
       {showPhoneTabs && <nav className="topbar__tabs" aria-label={extra.channelSwitcher}>
         {phoneChannels.map(entry => <a className="topbar__tab" key={entry.path} href={`#${entry.path}`} aria-current={entry.path === path ? 'page' : undefined}>{entry.label}</a>)}
@@ -290,7 +296,9 @@ function AppContent() {
   const playing = route.path.match(/^\/play\/([^/]+)(?:\/(\d+))?$/)
   const detailing = route.path.match(/^\/detail\/([^/]+)$/)
   const mobileWatch = mobile && Boolean(playing || detailing)
-  const showBottomNav = !playing && !mobileWatch && isPhone
+  const [phoneSearchOpen, setPhoneSearchOpen] = useState(false)
+  const phoneSearchActive = isPhone && (phoneSearchOpen || route.path === '/search')
+  const showBottomNav = !playing && !mobileWatch && isPhone && !phoneSearchActive
   useEffect(() => {
     setTopbarHidden(false)
     lastScrollTop.current = null
@@ -365,9 +373,9 @@ function AppContent() {
   const showTabs = mobile && !mobileWatch && (route.path === '/' || route.path.startsWith('/channel/'))
   const hidePhoneTopbar = isPhone && !mobileWatch && ['/me', '/me/favorites', '/me/history', '/settings'].includes(route.path)
   const fullStage = (Boolean(playing) || mobileWatch) && user.ready && !user.error
-  return <div className="app" data-platform={platform} data-mobile={dataAttr(mobile)} data-form-factor={formFactor} data-fullscreen={dataAttr(windowState.fullscreen)} data-topbar={hidePhoneTopbar ? 'none' : showTabs ? 'tabs' : undefined}>
+  return <div className="app" data-platform={platform} data-mobile={dataAttr(mobile)} data-form-factor={formFactor} data-fullscreen={dataAttr(windowState.fullscreen)} data-search-active={dataAttr(phoneSearchActive)} data-topbar={hidePhoneTopbar ? 'none' : showTabs ? 'tabs' : undefined}>
     {formFactor === 'tablet' && !mobileWatch && <TabletRail path={route.path} />}
-    {!playing && !mobileWatch && !hidePhoneTopbar && <Topbar path={route.path} query={route.path === '/search' ? route.query.get('q') ?? '' : ''} routeKey={route.key} scrolled={scrolled} hidden={mobile && topbarHidden} formFactor={formFactor} />}
+    {!playing && !mobileWatch && !hidePhoneTopbar && <Topbar path={route.path} query={route.path === '/search' ? route.query.get('q') ?? '' : ''} routeKey={route.key} scrolled={scrolled} hidden={mobile && topbarHidden} formFactor={formFactor} onSearchOpenChange={setPhoneSearchOpen} />}
     {fullStage ? page : <PageScroll pageKey={scrollKey} onScroll={handlePageScroll}>{page}</PageScroll>}
     {showBottomNav && <BottomNav path={route.path} />}
     {!mobile && platform !== 'darwin' && <WindowControls state={windowState} />}

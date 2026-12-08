@@ -213,6 +213,35 @@
     margin-top: 28px;
   }
 
+  .cast-dialog {
+    max-height: 80vh;
+    overflow: auto;
+  }
+
+  .cast-dialog__heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+  }
+
+  .cast-dialog__devices {
+    display: grid;
+    gap: var(--sp-2);
+    margin-top: var(--sp-4);
+  }
+
+  .cast-dialog__devices .btn {
+    justify-content: flex-start;
+    min-width: 0;
+  }
+
+  .cast-dialog__devices span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   /* ── 轻提示（Toast）：底部居中，一次只显示一条 ── */
   .toast-viewport {
     position: fixed;

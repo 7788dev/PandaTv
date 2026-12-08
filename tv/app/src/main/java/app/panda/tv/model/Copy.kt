@@ -127,6 +127,13 @@ object Copy {
         const val CLEAR_SEARCHES_TITLE = "清空搜索记录？"
     }
 
+    object Pairing {
+        const val GENERATING = "正在生成二维码"
+        const val READY = "二维码 5 分钟内有效"
+        const val EXPIRED = "二维码已过期，请刷新"
+        const val NETWORK_REQUIRED = "请连接 Wi-Fi 后重试"
+    }
+
     object Player {
         const val PLAY = "播放"
         const val PAUSE = "暂停"
@@ -146,7 +153,7 @@ object Copy {
     }
 
     object Live {
-        const val TITLE = "电视直播"
+        const val TITLE = "直播"
         const val SOURCES = "直播源"
         const val CHANNELS = "频道"
         const val GROUPS = "频道分组"
@@ -164,15 +171,14 @@ object Copy {
         const val CHANNEL_COUNT = "{n} 个频道"
         const val GROUP_COUNT = "{n} 个分组"
         const val PLAYER_HINT = "上下 换台 · 左右 换线路 · 确认 / 菜单 选频道 · 返回 退出播放"
-        const val BROWSE_HINT = "上下 选分类 · 向右 选频道 · 确认 播放"
         const val SOURCE_HINT = "上下 选择直播源 · 确认 切换 · 返回 关闭"
         const val DRAWER_HINT = "左右 切换分类 / 频道 · 确认 播放 · 返回 关闭"
         const val ERROR_HINT = "确认 重试 · 上下 换台 · 菜单 选频道 · 返回 退出播放"
         const val SOURCE_UNAVAILABLE = "直播源加载失败"
         const val NO_CHANNEL = "该分组暂无频道"
-        const val IMPORTING = "正在解析直播源…"
-        const val IMPORTED = "已导入「{name}」：{channels} 个频道"
-        const val IMPORT_FAILED = "导入失败：{message}"
+        const val IMPORTING = "正在添加直播源"
+        const val IMPORTED = "已添加 {name} · {channels} 个频道"
+        const val IMPORT_FAILED = "添加失败，请检查地址或内容"
         const val REFRESHED = "已刷新"
         const val DELETED = "已删除直播源"
     }

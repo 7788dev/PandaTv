@@ -144,9 +144,15 @@ class LiveTvTest {
         assertNotNull(cached)
         assertEquals("CCTV1", cached!!.channels.single().name)
 
+        val edited = store.upsertSource(name = "客厅线路", url = owned.url, sourceId = owned.id, activate = false)
+        assertEquals("route-1", edited.ownerRouteId)
         val reloaded = LiveSourceStore(index, File(tempFolder.root, "live-cache"))
         assertEquals(2, reloaded.get().sources.size)
-        assertEquals(owned.id, reloaded.findOwnedByRoute("route-1")?.id)
+        assertEquals("客厅线路", reloaded.findOwnedByRoute("route-1")?.name)
+        val synced = reloaded.upsertSource(name = owned.name, url = owned.url, kind = "route",
+            ownerRouteId = "route-1", activate = false)
+        assertEquals(owned.id, synced.id)
+        assertEquals(2, reloaded.get().sources.size)
 
         reloaded.deleteAllRouteOwned()
         assertEquals(1, reloaded.get().sources.size)
@@ -251,4 +257,25 @@ class LiveTvTest {
         assertTrue(lines.all { line -> line.headers.keys.none { it.equals("User-Agent", ignoreCase = true) } })
     }
 
+
+    @Test
+    fun `disabled live sources leave the picker and survive edits and restarts`() {
+        val file = File(tempFolder.root, "live-switches.json")
+        val store = LiveSourceStore(file)
+        val a = store.upsertSource("A", "https://live.example.org/a")
+        val b = store.upsertSource("B", "https://live.example.org/b")
+        store.setEnabled(b.id, false)
+        assertEquals(a.id, store.get().activeSource()?.id)
+        assertEquals(listOf(a.id), store.get().enabledSources().map { it.id })
+        store.upsertSource("B 新", "https://live.example.org/new", sourceId = b.id)
+        assertEquals(2, store.get().sources.size)
+        val restored = LiveSourceStore(file)
+        assertEquals(a.id, restored.get().activeSource()?.id)
+        assertTrue(restored.get().sources.first { it.id == b.id }.enabled == false)
+        restored.setEnabled(a.id, false)
+        assertNull(restored.get().activeSource())
+        assertTrue(LiveSourceStore(file).get().enabledSources().isEmpty())
+        restored.setEnabled(b.id, true)
+        assertEquals(b.id, restored.get().activeSource()?.id)
+    }
 }

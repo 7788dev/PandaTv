@@ -226,6 +226,116 @@
     color: var(--c-text-3);
   }
 
+  .route-settings__header {
+    display: flex;
+    gap: var(--sp-3);
+    align-items: center;
+    padding: var(--sp-4) var(--sp-5);
+    border-bottom: 1px solid var(--c-line);
+  }
+
+  .route-settings__header .dialog__title {
+    flex: 1;
+  }
+
+  .route-settings__header .dialog__title:focus-visible {
+    outline: none;
+  }
+
+  .route-settings__name {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .route-settings__actions {
+    display: flex;
+    flex: none;
+    gap: var(--sp-1);
+  }
+
+  .route-settings__viewport {
+    grid-template-rows: minmax(0, 1fr);
+    padding: clamp(16px, 4vw, 32px);
+  }
+
+  .route-settings__dialog {
+    display: flex;
+    flex-direction: column;
+    width: min(520px, 100%);
+    max-height: 100%;
+    padding: 0;
+    overflow: hidden;
+  }
+
+  .route-settings__body {
+    min-height: 0;
+    padding: var(--sp-1) var(--sp-5);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .route-settings__body .setrow {
+    gap: var(--sp-2);
+  }
+
+  .route-settings__sources {
+    list-style: none;
+  }
+
+  .route-settings__form {
+    display: grid;
+    gap: var(--sp-4);
+    padding-block: var(--sp-4);
+  }
+
+  .route-settings__form .dialog__actions {
+    margin-top: 0;
+  }
+
+  .route-settings__detail-actions {
+    justify-content: space-between;
+  }
+
+  .route-settings__delete {
+    color: var(--c-danger);
+  }
+
+  .route-settings__form label {
+    display: grid;
+    gap: var(--sp-2);
+    width: 100%;
+    font-size: var(--fs-13);
+    color: var(--c-text-2);
+  }
+
+  .route-settings__input {
+    width: 100%;
+    min-width: 0;
+    padding: var(--sp-2) var(--sp-3);
+    font-size: var(--fs-16);
+    color: var(--c-text);
+    user-select: text;
+    background: var(--c-fill);
+    border: 1px solid var(--c-line);
+    border-radius: var(--r-md);
+  }
+
+  textarea.route-settings__input {
+    resize: none;
+  }
+
+  .route-settings__feedback {
+    font-size: var(--fs-13);
+  }
+
+  .route-settings__body > .route-settings__feedback {
+    padding-bottom: var(--sp-3);
+  }
+
+  .route-settings__feedback--error {
+    color: var(--c-danger);
+  }
+
   /* 关于：标志 + 名称 + 版本 */
   .about {
     display: flex;

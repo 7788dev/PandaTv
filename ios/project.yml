@@ -7,8 +7,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.2.5"
-    CURRENT_PROJECT_VERSION: "9"
+    MARKETING_VERSION: "1.2.6"
+    CURRENT_PROJECT_VERSION: "10"
 targets:
   Panda:
     type: application
@@ -46,6 +46,8 @@ targets:
     platform: macOS
     sources:
       - path: App/LocalProxyServer.swift
+        group: App
+      - path: App/PublicRouteProxy.swift
         group: App
       - path: Tests
     settings:

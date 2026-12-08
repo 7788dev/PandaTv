@@ -14,6 +14,7 @@ import { playbackPreferences } from './playback-preferences'
 import { pageMemory, pageMemoryKey } from './page-memory'
 import { usePagedLibrary } from './library'
 import { useDeviceLayout } from './device'
+import { RouteSettings } from './RouteSettings'
 
 const WatchPlayer = lazy(() => import('./Player'))
 
@@ -704,6 +705,7 @@ export function SettingsPage() {
       <div className="setrow"><span className="setrow__label">{extra.danmuDefaultEnabled}</span><Switch.Root className="switch" checked={state.settings.danmuEnabled ?? DEFAULT_DANMU.enabled} onCheckedChange={value => change({ danmuEnabled: value })} aria-label={extra.danmuDefaultEnabled}><Switch.Thumb className="switch__thumb" /></Switch.Root></div>
       <div className="setrow"><span className="setrow__label">{t.settings.quality}</span><SelectMenu label={t.settings.quality} items={QUALITIES.map(value => ({ value, label: value }))} value={state.settings.quality} onChange={quality => change({ quality })}><span>{state.settings.quality}</span><Icon name="chevron-down" size="sm" /></SelectMenu></div>
       <div className="setrow"><span className="setrow__label">{t.settings.speed}</span><SelectMenu label={t.settings.speed} items={SPEEDS.map(value => ({ value, label: speedLabel(value) }))} value={state.settings.speed} onChange={speed => change({ speed })}><span>{speedLabel(state.settings.speed)}</span><Icon name="chevron-down" size="sm" /></SelectMenu></div>
+      <RouteSettings />
     </section>
     <section className="setgroup"><h2 className="setgroup__label">{t.settings.data}</h2><div className="setrow"><span className="setrow__label">{t.settings.clearHistory}</span><button className="btn btn--sm" onClick={() => void clear('history')}>{t.action.clear}</button></div><div className="setrow"><span className="setrow__label">{t.settings.clearSearches}</span><button className="btn btn--sm" onClick={() => void clear('search')}>{t.action.clear}</button></div></section>
     <section className="setgroup"><h2 className="setgroup__label">{t.settings.about}</h2><div className="about"><img className="about__mark" src={logo} alt="" /><div><div className="about__name">{t.app.name}</div>{info.data && <div className="about__version">{fmt(t.app.version, { v: info.data.version })}</div>}</div><button className="btn btn--sm" disabled={checking || downloading || installing} onClick={() => void check()}>{checking ? extra.updateChecking : t.settings.checkUpdate}</button></div>

@@ -3,10 +3,14 @@ package app.panda.mobile
 import com.google.gson.Gson
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import okhttp3.Dns
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.brotli.dec.BrotliInputStream
 import android.annotation.SuppressLint
 import android.os.Build
@@ -19,9 +23,11 @@ import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.OutputStream
 import java.net.InetAddress
+import java.net.Proxy
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
+import java.net.UnknownHostException
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -29,6 +35,7 @@ import java.security.SecureRandom
 import java.util.LinkedHashMap
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -46,6 +53,7 @@ class LocalProxyServer(
     private val updater: MobileUpdater? = null,
     private val onInstallApk: ((File) -> String)? = null,
 ) {
+    internal var casting: MobileCasting? = null
     private val gson = Gson()
     private val running = AtomicBoolean(false)
     private var serverSocket: ServerSocket? = null
@@ -70,6 +78,19 @@ class LocalProxyServer(
         .writeTimeout(15, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
+        .build()
+    private val publicClient = httpClient.newBuilder()
+        .proxy(Proxy.NO_PROXY)
+        .dns(object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> {
+                return Dns.SYSTEM.lookup(hostname).also { addresses ->
+                    if (addresses.isEmpty() || addresses.any { !isPublicAddress(it) }) {
+                        throw UnknownHostException("Non-public upstream address")
+                    }
+                }
+            }
+        })
+        .followRedirects(false)
         .build()
 
     @Volatile
@@ -118,6 +139,7 @@ class LocalProxyServer(
     }
 
     fun stop() {
+        casting?.close()
         running.set(false)
         try {
             serverSocket?.close()
@@ -200,6 +222,13 @@ class LocalProxyServer(
                     }
                     handleNativeAction(req, output)
                 }
+                req.path.startsWith("/__panda/cast/") && req.method == "POST" -> {
+                    if (!isAuthorizedHeader(req)) {
+                        writeResponse(output, 401, emptyMap(), ByteArray(0))
+                        return
+                    }
+                    handleCasting(req, output)
+                }
                 req.path == "/__panda/update/download" && req.method == "POST" -> {
                     if (!isAuthorizedHeader(req)) {
                         writeResponse(output, 401, mapOf("Content-Type" to "text/plain"), "Unauthorized".toByteArray())
@@ -227,7 +256,7 @@ class LocalProxyServer(
         }
     }
 
-    private fun readHttpRequest(input: BufferedInputStream): HttpReq? {
+    private fun readHttpRequest(input: BufferedInputStream, mediaOnly: Boolean = false): HttpReq? {
         val headerBuf = ByteArrayOutputStream()
         var matched = 0
         while (headerBuf.size() < 65_536) {
@@ -263,6 +292,7 @@ class LocalProxyServer(
         }
 
         val contentLength = headers["content-length"]?.toIntOrNull()?.coerceIn(0, 8 * 1024 * 1024) ?: 0
+        if (mediaOnly && (contentLength != 0 || (method != "GET" && method != "HEAD"))) return null
         val body = ByteArray(contentLength)
         var readTotal = 0
         while (readTotal < contentLength) {
@@ -325,15 +355,21 @@ class LocalProxyServer(
         val method = (json.get("method")?.asString ?: "GET").uppercase(Locale.US)
         val timeoutMs = json.get("timeoutMs")?.asLong?.coerceIn(1000L, 45_000L) ?: 8500L
         val followRedirects = if (json.has("followRedirects")) json.get("followRedirects").asBoolean else true
+        val publicOnly = json.get("publicOnly")?.asBoolean == true
         val decompress = json.get("decompress")?.asString ?: "auto"
         val bodyStr = if (json.has("body") && !json.get("body").isJsonNull) json.get("body").asString else null
 
         val reqBuilder = Request.Builder().url(url)
+        if (publicOnly && method != "GET") {
+            writeResponse(output, 400, emptyMap(), ByteArray(0))
+            return
+        }
         val customHeaders = json.getAsJsonObject("headers")
         var contentType: String? = null
         if (customHeaders != null) {
             for (entry in customHeaders.entrySet()) {
                 val k = entry.key
+                if (publicOnly && k.lowercase(Locale.US) !in PUBLIC_HEADERS) continue
                 val v = entry.value.asString
                 if (k.equals("content-type", ignoreCase = true)) contentType = v
                 reqBuilder.header(k, v)
@@ -354,7 +390,9 @@ class LocalProxyServer(
             .build()
 
         try {
-            client.newCall(reqBuilder.build()).execute().use { resp ->
+            val request = reqBuilder.build()
+            val response = if (publicOnly) openPublic(request, timeoutMs, followRedirects) else client.newCall(request).execute()
+            response.use { resp ->
                 val lowerHeaders = LinkedHashMap<String, String>()
                 val setCookies = resp.headers("Set-Cookie")
                 for (name in resp.headers.names()) {
@@ -366,8 +404,13 @@ class LocalProxyServer(
                     lowerHeaders["set-cookie"] = setCookies.joinToString("; ")
                 }
 
-                var bytes = resp.body?.bytes() ?: ByteArray(0)
-                if (decompress == "br" && bytes.isNotEmpty()) {
+                var bytes = if (publicOnly) {
+                    resp.body?.source()?.let { source ->
+                        if (source.request(MAX_ROUTE_BYTES + 1L)) throw IOException("Upstream response too large")
+                        source.readByteArray()
+                    } ?: ByteArray(0)
+                } else resp.body?.bytes() ?: ByteArray(0)
+                if (!publicOnly && decompress == "br" && bytes.isNotEmpty()) {
                     val decoded = decompressBrotli(bytes)
                     if (decoded != null && decoded.isNotEmpty()) {
                         bytes = decoded
@@ -471,8 +514,81 @@ class LocalProxyServer(
         writeResponse(output, 200, headers, text.toByteArray(StandardCharsets.UTF_8))
     }
 
-    private fun handleSegmentProxy(req: HttpReq, output: OutputStream) {
+    private fun handleCasting(req: HttpReq, output: OutputStream) {
+        val controller = casting
+        if (controller == null || req.body.size > 16_384) {
+            writeResponse(output, 400, emptyMap(), ByteArray(0))
+            return
+        }
+        try {
+            val action = req.path.removePrefix("/__panda/cast/")
+            val payload = JsonParser.parseString(req.body.toString(Charsets.UTF_8)).asJsonObject
+            writeJson(output, 200, controller.handle(action, payload))
+        } catch (_: Exception) {
+            writeResponse(output, 502, emptyMap(), ByteArray(0))
+        }
+    }
+
+    internal fun prepareCast(device: DlnaDevice, url: String, format: String): PreparedCast {
+        val source = url.toHttpUrlOrNull()?.takeIf { isOwnMediaAddress(it) } ?: throw IOException("Invalid cast media")
+        val media = synchronized(playlistLock) {
+            when (format) {
+                "hls" -> CastMedia(source, "application/vnd.apple.mpegurl",
+                    castPlaylist(source) ?: throw IOException("Playlist expired"), ::castPlaylist, ::castSegment)
+                "mp4" -> {
+                    if (castSegment(source.toString()) == null) throw IOException("Unsupported cast media")
+                    CastMedia(source, "video/mp4", null, ::castPlaylist, ::castSegment)
+                }
+                else -> throw IOException("Unsupported cast media")
+            }
+        }
+        if (media.videoPaths.isEmpty()) throw IOException("Empty cast media")
+        val fetched = CountDownLatch(1)
+        val relay = CastRelay(device.link.address, device.peer) { socket -> serveCastMedia(socket, media, fetched) }
+        return PreparedCast(relay.origin + media.path, media.mime, fetched, relay)
+    }
+
+    private fun isOwnMediaAddress(url: HttpUrl): Boolean = url.scheme == "http" && url.host == "127.0.0.1" && url.port == port &&
+        url.username.isEmpty() && url.password.isEmpty() && url.fragment == null
+
+    private fun castPlaylist(url: HttpUrl): String? {
+        val prefix = "/__panda/playlist/$sessionKey/"
+        if (!isOwnMediaAddress(url) || url.query != null || !url.encodedPath.startsWith(prefix) || !url.encodedPath.endsWith(".m3u8")) return null
+        val id = url.encodedPath.removePrefix(prefix).removeSuffix(".m3u8")
+        return playlists[id]
+    }
+
+    private fun castSegment(reference: String): HttpUrl? = reference.toHttpUrlOrNull()?.takeIf { url ->
+        isOwnMediaAddress(url) && url.encodedPath == "/__panda/seg/$sessionKey" &&
+            url.queryParameter("u")?.let(::decodeBase64Url)?.let(::isHttpUrl) == true
+    }
+
+    private fun serveCastMedia(socket: Socket, media: CastMedia, fetched: CountDownLatch) {
+        socket.soTimeout = 4_000
+        val req = readHttpRequest(BufferedInputStream(socket.getInputStream()), mediaOnly = true) ?: return
+        val output = socket.getOutputStream()
+        val playlist = media.playlists[req.path]
+        val resource = media.resources[req.path]
+        when {
+            req.query.isNotEmpty() -> writeResponse(output, 404, emptyMap(), ByteArray(0))
+            playlist != null -> {
+                val headers = mapOf("Content-Type" to media.mime, "Cache-Control" to "no-store")
+                if (req.method == "HEAD") writeResponseHeaders(output, 200, headers, playlist.size.toLong())
+                else writeResponse(output, 200, headers, playlist)
+            }
+            resource != null -> {
+                val query = resource.queryParameterNames.associateWith { resource.queryParameter(it).orEmpty() }
+                handleSegmentProxy(req.copy(query = query), output, onMedia = {
+                    if (req.path in media.videoPaths) fetched.countDown()
+                }, castMime = if (media.playlists.isEmpty()) media.mime else null)
+            }
+            else -> writeResponse(output, 404, emptyMap(), ByteArray(0))
+        }
+    }
+
+    private fun handleSegmentProxy(req: HttpReq, output: OutputStream, onMedia: (() -> Unit)? = null, castMime: String? = null) {
         val rawUrl = req.query["u"]?.let { decodeBase64Url(it) } ?: ""
+        val publicOnly = req.query["public"] == "1"
         if (!isHttpUrl(rawUrl)) {
             writeResponse(output, 400, mapOf("Content-Type" to "text/plain"), "Invalid segment URL".toByteArray())
             return
@@ -486,21 +602,36 @@ class LocalProxyServer(
         req.query["r"]?.let { decodeBase64Url(it) }?.takeIf { it.isNotEmpty() }?.let { ref ->
             reqBuilder.header("Referer", ref)
         }
+        if (publicOnly) {
+            req.query["a"]?.let { decodeBase64Url(it) }?.takeIf { it.length in 1..1024 && it.all { char -> char in ' '..'~' } }
+                ?.let { reqBuilder.header("User-Agent", it) }
+            req.query["accept"]?.let { decodeBase64Url(it) }?.takeIf { it.length in 1..1024 && it.all { char -> char in ' '..'~' } }
+                ?.let { reqBuilder.header("Accept", it) }
+        }
         req.headers["range"]?.let { range ->
             reqBuilder.header("Range", range)
         }
+        if (req.method == "HEAD") reqBuilder.head()
 
         try {
-            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+            val request = reqBuilder.build()
+            val response = if (publicOnly) openPublic(request) else httpClient.newCall(request).execute()
+            response.use { resp ->
+                if (publicOnly && (resp.code in 300..399 || resp.header("Content-Type").orEmpty().contains("mpegurl", ignoreCase = true))) {
+                    throw IOException("Invalid media response")
+                }
                 val body = resp.body
                 val contentLength = body?.contentLength() ?: -1L
                 val headers = LinkedHashMap<String, String>(corsHeaders()).apply {
-                    put("Content-Type", resp.header("Content-Type") ?: "video/mp2t")
+                    put("Content-Type", castMime ?: resp.header("Content-Type") ?: "video/mp2t")
                     put("Accept-Ranges", "bytes")
                     resp.header("Content-Range")?.let { put("Content-Range", it) }
                     put("Cache-Control", "no-store")
                 }
-                if (body != null && contentLength >= 0L) {
+                if (req.method == "HEAD") {
+                    writeResponseHeaders(output, resp.code, headers, resp.header("Content-Length")?.toLongOrNull() ?: -1)
+                } else if (body != null && (contentLength >= 0L || publicOnly || onMedia != null)) {
+                    if (resp.isSuccessful) onMedia?.invoke()
                     writeStreamingResponse(output, resp.code, headers, contentLength, body.byteStream())
                 } else {
                     writeResponse(output, resp.code, headers, body?.bytes() ?: ByteArray(0))
@@ -509,6 +640,26 @@ class LocalProxyServer(
         } catch (_: Exception) {
             writeResponse(output, 502, corsHeaders(), "Upstream segment error".toByteArray())
         }
+    }
+
+    private fun openPublic(initial: Request, timeoutMs: Long? = null, followRedirects: Boolean = true): Response {
+        val deadline = timeoutMs?.let { System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(it) }
+        var request = initial
+        repeat(6) {
+            if (!isPublicRouteUrl(request.url)) throw IOException("Non-public upstream URL")
+            val client = if (deadline == null) publicClient else {
+                val remaining = deadline - System.nanoTime()
+                if (remaining <= 0) throw IOException("Upstream request timed out")
+                publicClient.newBuilder().callTimeout(maxOf(1L, TimeUnit.NANOSECONDS.toMillis(remaining)), TimeUnit.MILLISECONDS).build()
+            }
+            val response = client.newCall(request).execute()
+            val location = response.header("Location")
+            if (!followRedirects || response.code !in REDIRECTS || location == null) return response
+            response.close()
+            val next = request.url.resolve(location) ?: throw IOException("Invalid upstream redirect")
+            request = request.newBuilder().url(next).build()
+        }
+        throw IOException("Too many upstream redirects")
     }
 
     private fun handleStorage(req: HttpReq, output: OutputStream) {
@@ -670,19 +821,23 @@ class LocalProxyServer(
 
     private fun writeResponse(output: OutputStream, status: Int, headers: Map<String, String>, body: ByteArray) {
         try {
-            val sb = StringBuilder()
-            sb.append("HTTP/1.1 ").append(status).append(' ').append(reasonPhrase(status)).append("\r\n")
-            for ((k, v) in headers) {
-                sb.append(k).append(": ").append(v.replace("\r", "").replace("\n", "")).append("\r\n")
-            }
-            sb.append("Content-Length: ").append(body.size).append("\r\n")
-            sb.append("Connection: close\r\n\r\n")
-            output.write(sb.toString().toByteArray(StandardCharsets.UTF_8))
+            writeResponseHeaders(output, status, headers, body.size.toLong())
             if (body.isNotEmpty()) output.write(body)
             output.flush()
         } catch (_: Exception) {
             // The requesting page navigated, sought, or switched sources and closed its socket.
         }
+    }
+
+    private fun writeResponseHeaders(output: OutputStream, status: Int, headers: Map<String, String>, length: Long) {
+        val sb = StringBuilder()
+        sb.append("HTTP/1.1 ").append(status).append(' ').append(reasonPhrase(status)).append("\r\n")
+        for ((k, v) in headers) {
+            sb.append(k).append(": ").append(v.replace("\r", "").replace("\n", "")).append("\r\n")
+        }
+        if (length >= 0) sb.append("Content-Length: ").append(length).append("\r\n")
+        sb.append("Connection: close\r\n\r\n")
+        output.write(sb.toString().toByteArray(StandardCharsets.UTF_8))
     }
 
     private fun writeStreamingResponse(
@@ -693,14 +848,7 @@ class LocalProxyServer(
         stream: java.io.InputStream,
     ) {
         try {
-            val sb = StringBuilder()
-            sb.append("HTTP/1.1 ").append(status).append(' ').append(reasonPhrase(status)).append("\r\n")
-            for ((k, v) in headers) {
-                sb.append(k).append(": ").append(v.replace("\r", "").replace("\n", "")).append("\r\n")
-            }
-            sb.append("Content-Length: ").append(contentLength).append("\r\n")
-            sb.append("Connection: close\r\n\r\n")
-            output.write(sb.toString().toByteArray(StandardCharsets.UTF_8))
+            writeResponseHeaders(output, status, headers, contentLength)
             val buffer = ByteArray(16_384)
             while (true) {
                 val n = stream.read(buffer)
@@ -715,6 +863,35 @@ class LocalProxyServer(
 
     companion object {
         private val KEY_REGEX = Regex("^[A-Za-z0-9._-]{1,64}$")
+        private val LOCAL_SUFFIX = Regex("(?:^|\\.)(localhost|local|internal|home|lan|test|invalid|onion)$")
+        private val PUBLIC_HEADERS = setOf("accept", "referer", "user-agent")
+        private val REDIRECTS = setOf(301, 302, 303, 307, 308)
+        private const val MAX_ROUTE_BYTES = 2 * 1024 * 1024
+
+        private fun isPublicRouteUrl(url: HttpUrl): Boolean {
+            val host = url.host.trimEnd('.')
+            if (url.username.isNotEmpty() || url.password.isNotEmpty() || url.toString().length > 4096 ||
+                LOCAL_SUFFIX.containsMatchIn(host) || ('.' !in host && ':' !in host)) return false
+            if (':' in host || host.all { it.isDigit() || it == '.' }) {
+                return isPublicAddress(InetAddress.getByName(host))
+            }
+            return true
+        }
+
+        private fun isPublicAddress(address: InetAddress): Boolean {
+            val bytes = address.address
+            val a = bytes[0].toInt() and 0xff
+            val b = bytes[1].toInt() and 0xff
+            val c = bytes[2].toInt() and 0xff
+            val d = bytes[3].toInt() and 0xff
+            if (bytes.size == 4) {
+                return a in 1..223 && a != 10 && a != 127 && !(a == 100 && b in 64..127) &&
+                    !(a == 169 && b == 254) && !(a == 172 && b in 16..31) &&
+                    !(a == 192 && b == 168) && !(a == 198 && b in 18..19)
+            }
+            return a in 0x20..0x3f && !(a == 0x20 && b == 2) &&
+                !(a == 0x20 && b == 1 && ((c == 0x0d && d == 0xb8) || (c == 0 && d == 0)))
+        }
 
         fun generateSecret(): String {
             val bytes = ByteArray(24)

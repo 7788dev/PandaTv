@@ -17,9 +17,12 @@ import { compareHealthRank } from '../health/rank'
 import { hlsChapters } from '../../shared/playback-chapters'
 import { mp4Chapters } from './chapters'
 import type { SourceHealthStore } from '../health/store'
+import { customLines, needsCustomDetail, readCustomCatalogue, readCustomDetail, resolveCustomEpisode } from '../../shared/custom-catalogue'
+import { checkRoutePool, customMediaScope, enabledSources, isCustomSource, routeUrl, type CustomRoutes, type RoutePool } from '../../shared/custom-routes'
+import { readRoute } from './custom-routes'
 
 interface RawVod { vod_id?: string | number; vod_name?: string; vod_year?: string | number; type_name?: string; vod_area?: string; vod_play_from?: string; vod_play_url?: string }
-export interface Episode { title: string; url: string; format: 'hls' | 'mp4'; number?: number }
+export interface Episode { title: string; url: string; format: 'hls' | 'mp4'; number?: number; routePlay?: { flag: string; entry: string } }
 export interface Line { name: string; episodes: Episode[] }
 interface Candidate {
   source: PlaySource; vodId: string; lines: Line[]; dubbed: boolean
@@ -92,12 +95,14 @@ interface ServiceOptions {
   rules?: SourceRules
   requeryDelayMs?: number
   searchGraceMs?: number
+  searchTimeoutMs?: number
   firstSegmentGraceMs?: number
   betterPictureMs?: number
   turnMs?: number
   onSourceFailure?: (source: string, reason: string, ms: number) => void
   onCatalogueUpdate?: (id: string) => void
   health?: SourceHealthStore
+  routes?: CustomRoutes
 }
 
 const LANGUAGE = /(?:国语版?|普通话版?|粤语版?|英语版?|日语版?|韩语版?|泰语版?|中字|双语|高清|完整版|未删减版)$/
@@ -425,7 +430,23 @@ export class PlaybackService {
   private readonly winners = new Map<string, string>()
   /** Work + source → until when it is asked after the others: it failed or was slow for this work. */
   private readonly behind = new Map<string, number>()
+  private sourcePool?: RoutePool
   constructor(private readonly options: ServiceOptions) { this.rules = options.rules ?? loadSourceRules() }
+
+  builtInSources(): string[] {
+    return enabledSources(this.rules.sources).map(source => source.name)
+  }
+
+  private async updateSourcePool() {
+    if (!this.options.routes) return undefined
+    const pool = await this.options.routes.pool()
+    checkRoutePool(pool)
+    if (pool.signal === this.sourcePool?.signal) return this.sourcePool
+    this.sourcePool = pool
+    for (const cache of [this.cache, this.inflight, this.resolved, this.selected, this.winners, this.preferred, this.proposals,
+      this.selectionIntents, this.preferenceRevisions, this.manualIntents, this.failures, this.behind]) cache.clear()
+    return pool
+  }
 
   private primary(candidates: Candidate[]): Line | undefined { return referenceLine(candidates.flatMap(c => c.lines)) }
 
@@ -470,12 +491,16 @@ export class PlaybackService {
   }
 
   async availability(item: MediaItem, hints: WorkHints = {}, preferredEpisode?: number, episodeKey?: string): Promise<Availability> {
+    const pool = await this.updateSourcePool()
     const single = hints.single ?? item.type === 'movie'
-    const catalogue = await this.candidates(item, hints)
+    const catalogue = await this.candidates(item, hints, pool)
+    checkRoutePool(pool)
     const early = this.catalogueAvailability(catalogue.items, single)
     if (catalogue.complete && (episodeKey ? !early.episodeKeys?.includes(episodeKey)
       : preferredEpisode !== undefined && episodeToPlay(early, preferredEpisode) !== preferredEpisode)) {
-      return this.catalogueAvailability(await catalogue.complete, single)
+      const complete = await catalogue.complete
+      checkRoutePool(pool)
+      return this.catalogueAvailability(complete, single)
     }
     return early
   }
@@ -501,6 +526,8 @@ export class PlaybackService {
    * anew, and so does `from`, which names the one source the viewer asked for.
    */
   async resolve(item: MediaItem, episode: number, quality?: Quality, retry = false, hints: WorkHints = {}, from?: string, retryFailure?: 'probe' | 'stall', propose = false, options: ResolveOptions = {}): Promise<Playback> {
+    const pool = await this.updateSourcePool()
+    checkRoutePool(pool)
     if (!Number.isInteger(episode) || episode < 1 || episode > 10000) throw new Error('集数无效')
     const revision = this.revision(item.id)
     const intent = from ? ++this.revisionClock : undefined
@@ -516,16 +543,21 @@ export class PlaybackService {
     const known = this.resolved.get(key)
     if ((single || options.episodeKey || fresh) && !propose && !retry && !from && known && known.expires > Date.now() && this.selectionIntents.get(selectionKey)?.key === key) {
       const selected = this.selected.get(selectionKey)
-      if (!selected || !this.options.health?.rankFor(selected, item.id).cooled) return known.value
+      if (!selected || !this.options.health?.rankFor(selected, item.id).cooled) {
+        const result = await known.value
+        checkRoutePool(pool)
+        return result
+      }
     }
     const selectionIntent = ++this.revisionClock
     this.proposals.delete(selectionKey)
     this.selectionIntents.delete(selectionKey)
     this.selectionIntents.set(selectionKey, { intent: selectionIntent, key })
     while (this.selectionIntents.size > 512) this.selectionIntents.delete(this.selectionIntents.keys().next().value!)
-    const isCurrent = () => this.selectionIntents.get(selectionKey)?.intent === selectionIntent &&
+    const isCurrent = () => !pool?.signal.aborted && this.selectionIntents.get(selectionKey)?.intent === selectionIntent &&
       (from ? this.manualIntents.get(item.id) === intent : this.preferenceRevisions.get(item.id) === revision)
-    const task = this.choose(item, episode, quality, retry, hints, from, retryFailure, isCurrent, options)
+    const task = this.choose(item, episode, quality, retry, hints, from, retryFailure, isCurrent, options, pool)
+      .then(result => { checkRoutePool(pool); return result }, error => { checkRoutePool(pool); throw error })
     if (propose) {
       const candidate = await task
       if (isCurrent()) {
@@ -580,10 +612,12 @@ export class PlaybackService {
 
   /** The sources that carry an episode, best first, and the one it is playing from. */
   async sources(item: MediaItem, episode: number, hints: WorkHints = {}, episodeKey?: string): Promise<PlaySources> {
+    const pool = await this.updateSourcePool()
     const single = hints.single ?? item.type === 'movie'
-    const catalogue = await this.candidates(item, hints)
+    const catalogue = await this.candidates(item, hints, pool)
     let attempts = this.episodeAttempts(catalogue.items, episode, single, episodeKey)
     if (!attempts.length && catalogue.complete) attempts = this.episodeAttempts(await catalogue.complete, episode, single, episodeKey)
+    checkRoutePool(pool)
     if (!attempts.length) throw new Error(extra.noEpisode)
     const list = [...new Map(attempts.map(attempt => [attempt.source.key, { key: attempt.source.key, name: attempt.source.name }])).values()]
     const key = episodeKey ?? this.keyAt(catalogue.items, episode, single)
@@ -617,12 +651,13 @@ export class PlaybackService {
       if (!target) return []
       // A stable identity for one line address: mirrors of the same source list the same
       // episode under different addresses, and each has to be tried on its own.
-      const candidateId = createHash('sha256').update(c.source.key + '\n' + target.url).digest('hex')
+      const candidateId = createHash('sha256').update(c.source.key + '\n' + target.url +
+        (target.routePlay ? '\n' + target.routePlay.flag : '')).digest('hex')
       return [{ ...c, line, target, candidateId }]
     }))
   }
 
-  private async choose(item: MediaItem, episode: number, quality: Quality | undefined, retry: boolean, hints: WorkHints, from: string | undefined, retryFailure: 'probe' | 'stall' | undefined, isCurrent: () => boolean, options: ResolveOptions): Promise<Playback> {
+  private async choose(item: MediaItem, episode: number, quality: Quality | undefined, retry: boolean, hints: WorkHints, from: string | undefined, retryFailure: 'probe' | 'stall' | undefined, isCurrent: () => boolean, options: ResolveOptions, pool?: RoutePool): Promise<Playback> {
     const selectionKey = item.id + ':' + (options.episodeKey ?? episode)
     const previous = this.selected.get(selectionKey)
     // The player asks again when what it was given did not play.
@@ -633,11 +668,12 @@ export class PlaybackService {
     const back = (key: string) => Number((this.behind.get(this.behindKey(item.id, key)) ?? 0) > Date.now())
     const winner = this.winners.get(item.id)
     const single = hints.single ?? item.type === 'movie'
-    const catalogue = await this.candidates(item, hints)
+    const catalogue = await this.candidates(item, hints, pool)
     const complete = catalogue.complete
     const episodeKey = options.episodeKey ?? this.keyAt(catalogue.items, episode, single)
     let candidates = this.episodeAttempts(catalogue.items, episode, single, episodeKey)
     if (!candidates.length && complete) candidates = this.episodeAttempts(await complete, episode, single, episodeKey)
+    checkRoutePool(pool)
     if (!candidates.length) throw new Error(extra.noEpisode)
     const healthRanks = new Map(candidates.map(attempt => [
       attempt,
@@ -690,11 +726,12 @@ export class PlaybackService {
       }
       const stop = (keep?: typeof list[number]) => {
         over = true
+        pool?.signal.removeEventListener('abort', cancel)
         for (const timer of timers) clearTimeout(timer)
         for (const [attempt, entry] of live) {
           if (attempt === keep) continue
           // A full turn without a whole segment: slow from here, whatever it is elsewhere.
-          if (Date.now() - entry.started >= turn) {
+          if (!pool?.signal.aborted && Date.now() - entry.started >= turn) {
             this.setBack(item.id, attempt.source.key)
             this.options.health?.recordFailure(
               attempt.source.key,
@@ -707,6 +744,9 @@ export class PlaybackService {
           if (attempt !== keep) entry.controller.abort()
         }
       }
+      const cancel = () => { stop(); reject(new Error(extra.customRouteChanged)) }
+      if (pool?.signal.aborted) return cancel()
+      pool?.signal.addEventListener('abort', cancel, { once: true })
       // A source wins by delivering its whole first segment with the picture asked for. One
       // with a smaller picture gives up its place to the next source and wins when nothing
       // better has come in a moment later.
@@ -810,6 +850,7 @@ export class PlaybackService {
     // An early catalogue can list a broken address while a usable one is still answering.
     const tried = new Set([...failed.keys()].map(attempt => attempt.candidateId))
     const all = complete ? this.episodeAttempts(await complete, episode, single, episodeKey) : candidates
+    checkRoutePool(pool)
     const remaining = all.filter(attempt => (!from || attempt.source.key === from) && !excluded.has(attempt.candidateId) && !tried.has(attempt.candidateId))
     const late = remaining.filter(eligible)
     if (late.length) { try { return await contest(late) } catch { /* Try explicitly requested recovery below. */ } }
@@ -846,7 +887,7 @@ export class PlaybackService {
    * playlists, the key and that segment — is handed to the proxy, so the player's first
    * requests are answered from memory instead of being sent to the source a second time.
    */
-  private async probe(episode: Episode, source: PlaySource, quality: Quality | undefined, cancel: AbortSignal): Promise<Reached> {
+  private async probe(episode: Episode, configuredSource: PlaySource, quality: Quality | undefined, cancel: AbortSignal): Promise<Reached> {
     const own = new AbortController()
     const reach = AbortSignal.any([cancel, own.signal, AbortSignal.timeout(REACH_MS)])
     const body = AbortSignal.any([cancel, own.signal, AbortSignal.timeout(FIRST_SEGMENT_MS)])
@@ -857,8 +898,14 @@ export class PlaybackService {
       work.then(resolve, reject).finally(() => reach.removeEventListener('abort', late))
     })
     try {
+      const custom = isCustomSource(configuredSource) ? configuredSource : undefined
+      const resolved = custom ? await resolveCustomEpisode(custom, episode, readRoute, reach) : undefined
+      if (resolved) episode = resolved
+      const headers = resolved?.headers
+      const source = custom && headers ? { ...custom, custom: { ...custom.custom, headers } } : configuredSource
+      const scope = customMediaScope(source)
       if (episode.format === 'mp4') {
-        const { response } = await openPublic(episode.url, { headers: { Range: 'bytes=0-16383' }, signal: reach })
+        const { response } = await openPublic(episode.url, { headers: { ...headers, Range: 'bytes=0-16383' }, signal: reach })
         let head = Buffer.alloc(0)
         try {
           if (![200, 206].includes(response.statusCode ?? 0) || /text\/html|application\/(?:json|xml)|\+(?:json|xml)(?:[;\s]|$)/i.test(String(response.headers['content-type']))) throw new Error('媒体不可用')
@@ -883,12 +930,12 @@ export class PlaybackService {
       }
       let current = episode.url; let selected: Quality | undefined; let qualities: Quality[] | undefined; let preserveTimeline = false
       for (let depth = 0; depth < 4; depth++) {
-        const { text, url } = await getText(current, { signal: reach }, 4 * 1024 * 1024)
+        const { text, url } = await getText(scope ? routeUrl(current) : current, { signal: reach, headers }, 4 * 1024 * 1024)
         if (!text.trimStart().startsWith('#EXTM3U')) throw new Error('播放清单无效')
         if (/#EXT-X-MEDIA:.*TYPE=(?:AUDIO|SUBTITLES)/.test(text)) preserveTimeline = true
         const variants = manifestVariants(text, url)
         // A playlist that is complete will read the same when the player asks for it; a live one will not.
-        if (variants.length || /#EXT-X-ENDLIST/.test(text)) this.options.proxy.warm(current, url, Buffer.from(text), 'application/vnd.apple.mpegurl')
+        if (variants.length || /#EXT-X-ENDLIST/.test(text)) this.options.proxy.warm(current, url, Buffer.from(text), 'application/vnd.apple.mpegurl', scope)
         if (variants.length) {
           qualities = [...new Set(variants.flatMap(v => v.quality ? [v.quality] : []))].sort((a, b) => qualityRank[b] - qualityRank[a])
           const desired = qualityRank[quality ?? '1080P']
@@ -902,17 +949,17 @@ export class PlaybackService {
         if (!first) throw new Error('播放清单没有媒体分片')
         const segment = first.url
         // Nothing plays without the key, so a source that cannot hand it over has not been reached.
-        const secret = first.cipher ? within(this.key(first.cipher.key, reach)) : undefined
+        const secret = first.cipher ? within(this.key(first.cipher.key, reach, headers, scope)) : undefined
         secret?.catch(() => {})
         const segmentStarted = Date.now()
-        const { response } = await within(openPublic(segment, { signal: body }))
+        const { response } = await within(openPublic(scope ? routeUrl(segment.href) : segment, { signal: body, headers }))
         if (response.statusCode !== 200 || /text\/html/.test(String(response.headers['content-type']))) { response.destroy(); throw new Error(`媒体分片不可用（${response.statusCode}）`) }
         // Need at least actual bytes, not merely a successful HTTP response.
         const chunks = response[Symbol.asyncIterator]() as AsyncIterator<Buffer>
         const opening = await within(chunks.next())
         if (opening.done || !opening.value.length) { response.destroy(); throw new Error('媒体分片为空') }
         const declared = response.headers['content-encoding'] ? NaN : Number(response.headers['content-length'])
-        const shared = this.options.proxy.share(segment, String(response.headers['content-type'] ?? ''), declared > 0 ? declared : undefined)
+        const shared = this.options.proxy.share(segment, String(response.headers['content-type'] ?? ''), declared > 0 ? declared : undefined, scope)
         shared.write(opening.value)
         let size = opening.value.length, ended = false, complete = false, measuredUntil: number | undefined
         let shown: Quality | undefined
@@ -962,31 +1009,34 @@ export class PlaybackService {
   }
 
   /** The key of an AES-128 playlist, kept for the player's own request for it. */
-  private async key(address: URL, signal: AbortSignal): Promise<Buffer> {
-    const { response, url } = await openPublic(address, { signal })
+  private async key(address: URL, signal: AbortSignal, headers?: Record<string, string>, scope?: string): Promise<Buffer> {
+    const { response, url } = await openPublic(scope ? routeUrl(address.href) : address, { signal, headers })
     if (response.statusCode !== 200) { response.destroy(); throw new Error(`播放密钥不可用（${response.statusCode}）`) }
     const key = await readLimited(response, 4096)
     if (key.length !== 16) throw new Error('播放密钥无效')
-    this.options.proxy.warm(address.href, url, key, String(response.headers['content-type'] ?? 'application/octet-stream'))
+    this.options.proxy.warm(address.href, url, key, String(response.headers['content-type'] ?? 'application/octet-stream'), scope)
     return key
   }
 
-  private async candidates(item: MediaItem, hints: WorkHints): Promise<Catalogue> {
+  private async candidates(item: MediaItem, hints: WorkHints, pool?: RoutePool): Promise<Catalogue> {
+    checkRoutePool(pool)
     const key = this.workKey(item, hints)
     const cached = this.cache.get(key)
     if (cached && cached.expires > Date.now()) return cached.value
     const active = this.inflight.get(key); if (active) return active
-    const task = this.searchCandidates(item, hints).then(catalogue => {
+    const task = this.searchCandidates(item, hints, pool).then(catalogue => {
+      checkRoutePool(pool)
+      if (this.inflight.get(key) !== task) return catalogue
       if (this.cache.size >= 128 && !this.cache.has(key)) this.cache.delete(this.cache.keys().next().value!)
       this.cache.set(key, { value: catalogue, expires: Date.now() + (catalogue.items.length ? 5 * 60000 : 20000) })
       void catalogue.complete?.then(full => {
         catalogue.complete = undefined
-        if (catalogue.items === full || this.cache.get(key)?.value !== catalogue) return
+        if (pool?.signal.aborted || catalogue.items === full || this.cache.get(key)?.value !== catalogue) return
         catalogue.items = full
         this.options.onCatalogueUpdate?.(item.id)
       })
       return catalogue
-    }).finally(() => this.inflight.delete(key))
+    }).finally(() => { if (this.inflight.get(key) === task) this.inflight.delete(key) })
     this.inflight.set(key, task); return task
   }
 
@@ -996,13 +1046,14 @@ export class PlaybackService {
    * 2026-11-17 14:17: one of nine did so for a third of the titles). Once the work has been
    * found, the first result is available after the grace period; remaining replies complete the same catalogue.
    */
-  private async searchCandidates(item: MediaItem, hints: WorkHints): Promise<Catalogue> {
+  private async searchCandidates(item: MediaItem, hints: WorkHints, pool?: RoutePool): Promise<Catalogue> {
     let successes = 0
-    const enabled = this.rules.sources.filter(s => s.enabled).sort((a, b) => b.priority - a.priority)
-    const ask = (source: (typeof enabled)[number]) => this.limiter.run(async () => {
+    const enabled = enabledSources(this.rules.sources, pool).sort((a, b) => b.priority - a.priority)
+    if (!enabled.length) throw new Error(extra.customRouteNoneEnabled)
+    const ask = (source: (typeof enabled)[number], signal: AbortSignal) => this.limiter.run(async () => {
+      checkRoutePool(pool)
       const circuit = this.failures.get(source.key)
       if (circuit && circuit.until > Date.now()) throw new Error('片源冷却中')
-      const signal = AbortSignal.timeout(9000)
       const asked = Date.now()
       try {
         const found: Candidate[] = []
@@ -1010,16 +1061,22 @@ export class PlaybackService {
         search: for (const term of workTerms(item.title, hints.aliases)) {
           for (let page = 1; page <= 2; page++) {
             const url = new URL(source.api); url.searchParams.set('ac', 'videolist'); url.searchParams.set('wd', term); url.searchParams.set('pg', String(page))
-            const payload = JSON.parse((await getText(url, { signal })).text) as { list?: RawVod[]; pagecount?: number }
+            const payload = isCustomSource(source) ? await readCustomCatalogue(source, readRoute, { wd: term, pg: String(page) }, signal)
+              : JSON.parse((await getText(url, { signal })).text) as { list?: RawVod[]; pagecount?: number }
             if (!Array.isArray(payload.list)) throw new Error('片源数据格式无效')
             successes++
-            const matches = payload.list.filter(row => !source.excludedRecordIds?.includes(String(row.vod_id)) && matchRecord(item, row, hints))
+            const matches = payload.list.filter(row => !source.excludedRecordIds?.includes(String(row.vod_id)) &&
+              (matchRecord(item, row, hints) || (isCustomSource(source) && needsCustomDetail(item, row, hints.aliases))))
             for (const raw of matches.slice(0, 4)) {
               if (raw.vod_id == null || seen.has(String(raw.vod_id))) continue
               const id = String(raw.vod_id); seen.add(id)
               // List rows of some sources omit play URLs; the record itself is authoritative.
               let exact: RawVod | undefined = raw.vod_play_url ? raw : undefined
-              if (!exact) {
+              if (isCustomSource(source)) {
+                if (!exact || needsCustomDetail(item, raw, hints.aliases)) {
+                  exact = await readCustomDetail(source, readRoute, raw, signal).catch(() => undefined)
+                }
+              } else if (!exact) {
                 const detailUrl = new URL(source.api); detailUrl.searchParams.set('ac', 'videolist'); detailUrl.searchParams.set('ids', id)
                 const detail = JSON.parse((await getText(detailUrl, { signal })).text) as { list?: RawVod[] }
                 exact = detail.list?.find(row => String(row.vod_id) === id)
@@ -1027,16 +1084,19 @@ export class PlaybackService {
               const match = exact && matchRecord(item, exact, hints)
               if (!exact || !match) continue
               const { range } = match
-              const lines = parseLines(String(exact.vod_play_from ?? ''), String(exact.vod_play_url ?? '')).flatMap(line => range ? runOf(line, range) ?? [] : line)
+              const parsed = isCustomSource(source) ? customLines(source, exact) : parseLines(String(exact.vod_play_from ?? ''), String(exact.vod_play_url ?? ''))
+              const lines = parsed.flatMap(line => range ? runOf(line, range) ?? [] : line)
               if (lines.length) found.push({ source, vodId: id, lines, dubbed: titleKey(String(exact.vod_name)).dubbed, weak: Boolean(match.weak), ...(range ? { run: range.last - range.first + 1 } : {}) })
             }
             if (found.length) break search
             if (page >= Number(payload.pagecount ?? 1)) break
           }
         }
+        checkRoutePool(pool)
         this.failures.delete(source.key)
         return found
       } catch (error) {
+        checkRoutePool(pool)
         const before = this.failures.get(source.key)
         const count = (before?.count ?? 0) + 1
         // A source this network cannot reach has been gone all along: it is not waited for.
@@ -1044,9 +1104,15 @@ export class PlaybackService {
         this.options.onSourceFailure?.(source.key, 'search: ' + reason(error), Date.now() - asked)
         throw error
       }
-    })
-    const query = (sources: typeof enabled) => Promise.allSettled(sources.map(ask))
-    const asks = enabled.map(ask)
+    }, signal)
+    const query = (sources: typeof enabled) => {
+      // The deadline includes waiting for a slot. A large imported pool must not leave
+      // minutes of old searches ahead of the next film's fast catalogues.
+      const timeout = AbortSignal.timeout(this.options.searchTimeoutMs ?? 9000)
+      const signal = pool ? AbortSignal.any([timeout, pool.signal]) : timeout
+      return sources.map(source => ask(source, signal))
+    }
+    const asks = query(enabled)
     const everyone = Promise.allSettled(asks)
     const flat = (results: PromiseSettledResult<Candidate[]>[]) => results.flatMap(result => result.status === 'fulfilled' ? result.value : [])
     const head = await new Promise<Candidate[] | undefined>(resolve => {
@@ -1073,6 +1139,7 @@ export class PlaybackService {
       return { items, complete }
     }
     const results = await everyone
+    checkRoutePool(pool)
     let found = flat(results)
     // A work only one catalogue carries is lost when that catalogue stumbles once. Before
     // reporting that nothing carries it, ask again the ones that failed just now; a source
@@ -1082,7 +1149,7 @@ export class PlaybackService {
     let silent = enabled.filter((_, i) => results[i]!.status === 'rejected')
     if (!found.length && stumbled.length) {
       await new Promise(resolve => setTimeout(resolve, this.options.requeryDelayMs ?? 1000))
-      const again = await query(stumbled)
+      const again = await Promise.allSettled(query(stumbled))
       found = flat(again)
       silent = silent.filter(source => { const at = stumbled.indexOf(source); return at < 0 || again[at]!.status === 'rejected' })
     }
@@ -1090,7 +1157,7 @@ export class PlaybackService {
     // "Not carried" is only true of the sources that answered. One that stopped answering a
     // moment ago may carry the work; one that has been failing for minutes is counted as gone.
     // Thrown rather than returned, so the next request asks again instead of reading a cache.
-    const unanswered = silent.some(source => { const failure = this.failures.get(source.key); return failure && Date.now() - failure.since < SOURCE_GONE_AFTER })
+    const unanswered = silent.some(source => { const failure = this.failures.get(source.key); return !failure || Date.now() - failure.since < SOURCE_GONE_AFTER })
     if (!found.length && unanswered) throw new Error(extra.unavailable)
     return { items: rank(found) }
   }

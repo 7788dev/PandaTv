@@ -15,12 +15,14 @@ import type { DanmuPlatform } from './danmu/types'
 import { align } from './playback/alignment-engine'
 import type { ResolvedAlignmentConfig, ResolvedBudgetConfig, ResolvedBufferConfig } from '../shared/rules/config'
 import type { AlignEndpoint, DurationSource, ScoredSample } from '../shared/rules/types'
+import { MAX_ROUTE_BYTES, MAX_ROUTE_NAME, type CustomRoutesApi } from '../shared/custom-routes'
 
 const types = ['tv', 'movie', 'variety', 'anime', 'doc']
 const danmuPlatforms: DanmuPlatform[] = ['tencent', 'iqiyi', 'youku', 'mango', 'bilibili']
 export interface Services {
   data: DoubanDataSource
   playback: PlaybackService
+  routes?: Omit<CustomRoutesApi, 'builtInSources'>
   danmu?: DanmuService
   health?: SourceHealthStore
   offsets?: OffsetCache
@@ -120,6 +122,18 @@ function hints(data: DoubanDataSource, itemId: string): WorkHints {
 export async function invokeData(method: string, args: unknown[], services: Services): Promise<unknown> {
   const { data, playback } = services
   switch (method) {
+    case 'routes.get': return services.routes?.get() ?? invalid()
+    case 'routes.config': return services.routes?.config(string(args[0], 24)) ?? invalid()
+    case 'routes.builtInSources': return playback.builtInSources()
+    case 'routes.add': return services.routes?.add(string(args[0], MAX_ROUTE_NAME), string(args[1], MAX_ROUTE_BYTES)) ?? invalid()
+    case 'routes.edit': return services.routes?.edit(string(args[0], 24), string(args[1], MAX_ROUTE_NAME), string(args[2], MAX_ROUTE_BYTES)) ?? invalid()
+    case 'routes.setEnabled': {
+      const [routeId, enabled] = args
+      if (typeof enabled !== 'boolean') return invalid()
+      return services.routes?.setEnabled(routeId === null ? null : string(routeId, 24), enabled) ?? invalid()
+    }
+    case 'routes.selectChild': return services.routes?.selectChild(string(args[0], 24), string(args[1], 4096)) ?? invalid()
+    case 'routes.remove': return services.routes?.remove(string(args[0], 24)) ?? invalid()
     case 'data.home': return data.home()
     case 'data.filters': return data.filters(type(args[0]))
     case 'data.channel': return data.channel(type(args[0]), query(args[1]), args[2] === undefined ? undefined : string(args[2], 2000))

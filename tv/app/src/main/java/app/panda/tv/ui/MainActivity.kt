@@ -162,7 +162,7 @@ class MainActivity : Activity(), Navigator {
                 i == 0 && key == "home" -> replaceRoot(key) { HomeScreen(this, this, route) }
                 i == 0 && key == "me" -> replaceRoot(key) { MeScreen(this, this, route.getString("tab")) }
                 i == 0 && key == "live" -> {
-                    if (app.tvBox.liveStore.get().sources.none { it.channelCount > 0 }) return false
+                    if (app.tvBox.liveStore.get().sources.none { it.enabled && it.channelCount > 0 }) return false
                     replaceRoot("live") { LiveScreen(this, this, route) }
                 }
                 i == 0 -> return false
@@ -177,7 +177,7 @@ class MainActivity : Activity(), Navigator {
                     break
                 }
                 key == "liveplayer" -> {
-                    if (app.tvBox.liveStore.get().sources.none { it.channelCount > 0 }) break
+                    if (app.tvBox.liveStore.get().sources.none { it.enabled && it.channelCount > 0 }) break
                     pushScreen(LivePlayerScreen(this, this, route.getString("channelId"), route))
                     break
                 }
@@ -445,7 +445,7 @@ class MainActivity : Activity(), Navigator {
     }
 
     override fun openLive() {
-        if (app.tvBox.liveStore.get().sources.none { it.channelCount > 0 }) {
+        if (app.tvBox.liveStore.get().sources.none { it.enabled && it.channelCount > 0 }) {
             toast("请先导入直播源")
             return
         }
@@ -453,7 +453,7 @@ class MainActivity : Activity(), Navigator {
     }
 
     override fun openLivePlayer(channelId: String?) {
-        if (app.tvBox.liveStore.get().sources.none { it.channelCount > 0 }) {
+        if (app.tvBox.liveStore.get().sources.none { it.enabled && it.channelCount > 0 }) {
             toast("请先导入直播源")
             return
         }
@@ -462,7 +462,7 @@ class MainActivity : Activity(), Navigator {
 
     /** The live tab only exists while the user has at least one imported live source. */
     private fun refreshLiveTab() {
-        val hasLive = app.tvBox.liveStore.get().sources.any { it.channelCount > 0 }
+        val hasLive = app.tvBox.liveStore.get().sources.any { it.enabled && it.channelCount > 0 }
         val existing = livePill
         if (hasLive && existing == null) {
             val pill = Theme.navPill(this, Copy.Nav.LIVE).apply {
@@ -470,6 +470,10 @@ class MainActivity : Activity(), Navigator {
                     rightMargin = Theme.dp(this@MainActivity, 2)
                 }
                 setOnClickListener { openLive() }
+                setOnKeyListener { _, code, event ->
+                    event.action == KeyEvent.ACTION_DOWN && code == KeyEvent.KEYCODE_DPAD_DOWN &&
+                        stack.size == 1 && (stack.lastOrNull() as? LiveScreen)?.restoreContentFocus() == true
+                }
             }
             val meIndex = navDock.indexOfChild(navPills["me"])
             navDock.addView(pill, if (meIndex >= 0) meIndex else navDock.childCount)

@@ -304,20 +304,21 @@ object PlaybackMatchers {
         return n in 1..10000 && (n <= entries * 3 + 10 || explicitEpisode.matches(episode.title))
     }
 
-    fun parseLines(from: String, value: String): List<Line> {
+    fun parseLines(from: String, value: String, base: URI? = null): List<Line> {
         val names = from.split("$$$")
         val blobs = value.split("$$$")
         val out = ArrayList<Line>()
         for (idx in blobs.indices) {
             val name = names.getOrNull(idx) ?: "线路 ${idx + 1}"
-            if (name.contains("yun", ignoreCase = true)) continue
+            if (base == null && name.contains("yun", ignoreCase = true)) continue
             val episodes = ArrayList<Episode>()
             for (entry in blobs[idx].split('#')) {
                 val sep = entry.indexOf('$')
                 val title = if (sep >= 0) entry.substring(0, sep).trim() else ""
                 val raw = (if (sep >= 0) entry.substring(sep + 1) else entry).trim().replace("&amp;", "&")
-                val full = if (raw.startsWith("//")) "https:$raw" else raw
-                val uri = try { URI(full) } catch (_: Exception) { continue }
+                if (raw.isBlank()) continue
+                val full = if (raw.startsWith("//") && base == null) "https:$raw" else raw
+                val uri = try { base?.resolve(full) ?: URI(full) } catch (_: Exception) { continue }
                 val scheme = uri.scheme?.lowercase(Locale.US)
                 if (scheme != "https" && scheme != "http") continue
                 val path = uri.rawPath ?: ""
@@ -1335,11 +1336,14 @@ class PlaybackService(
                 )
             }
         }
+        val scope = source.mediaHeaders?.let { PublicMediaScope(source.key, it) }
+        val headers = scope?.headers.orEmpty()
         if (episode.format == "mp4") {
-            val resp = mediaFetcher?.open(episode.url, mapOf("Range" to "bytes=0-16383")) ?: withContext(Dispatchers.IO) {
+            val rangeHeaders = headers + ("Range" to "bytes=0-16383")
+            val resp = mediaFetcher?.open(episode.url, rangeHeaders) ?: withContext(Dispatchers.IO) {
                 PublicNetwork.openPublic(
                     episode.url,
-                    headers = mapOf("Range" to "bytes=0-16383"),
+                    headers = rangeHeaders,
                     connectTimeoutMs = 8000,
                     readTimeoutMs = 9000,
                     onConnection = cancellation::trackConnection,
@@ -1364,7 +1368,7 @@ class PlaybackService(
                     prefix.toByteArray()
                 }.also { if (!MediaHead.isMp4Head(it)) throw IllegalStateException("媒体不可用") }
             } finally { resp.close() }
-            warmCache.registerSource(episode.url, source, false)
+            warmCache.registerSource(episode.url, source, false, scope)
             val duration = DurationReader.mp4(head)
             val chapters = ChapterReader.mp4 { offset, count ->
                 if (offset >= head.size) ByteArray(0)
@@ -1372,7 +1376,8 @@ class PlaybackService(
             }
             return@withTimeout Reached(
                 Playback(url = episode.url, format = "mp4", sourceKey = source.key, duration = duration.seconds,
-                    durationSource = duration.source, intro = chapters.intro, outro = chapters.outro),
+                    durationSource = duration.source, intro = chapters.intro, outro = chapters.outro,
+                    headers = headers, publicMedia = scope != null),
                 CompletableDeferred(Unit),
                 shown = null,
                 received = { head.size.toLong() },
@@ -1386,14 +1391,14 @@ class PlaybackService(
 
         for (depth in 0 until 4) {
             if (cancellation.cancelled) throw CancellationException("请求已取消")
-            val (text, finalUrl) = mediaFetcher?.text(current) ?: withContext(Dispatchers.IO) {
-                PublicNetwork.getText(current, connectTimeoutMs = 8000, readTimeoutMs = 9000, onConnection = cancellation::trackConnection)
+            val (text, finalUrl) = mediaFetcher?.text(current, headers) ?: withContext(Dispatchers.IO) {
+                PublicNetwork.getText(current, headers, connectTimeoutMs = 8000, readTimeoutMs = 9000, onConnection = cancellation::trackConnection)
             }
             if (!text.trimStart().startsWith("#EXTM3U")) throw IllegalStateException("播放清单无效")
             if (Regex("#EXT-X-MEDIA:.*TYPE=(?:AUDIO|SUBTITLES)").containsMatchIn(text)) preserveTimeline = true
             val variants = PlaybackMatchers.manifestVariants(text, finalUrl)
             if (variants.isNotEmpty() || text.contains("#EXT-X-ENDLIST")) {
-                warmCache.warm(current, finalUrl, text.toByteArray(Charsets.UTF_8), "application/vnd.apple.mpegurl")
+                warmCache.warm(current, finalUrl, text.toByteArray(Charsets.UTF_8), "application/vnd.apple.mpegurl", scope)
             }
             if (variants.isNotEmpty()) {
                 qualities = variants.mapNotNull { it.quality }.distinct().sortedByDescending { it.rank }
@@ -1416,12 +1421,13 @@ class PlaybackService(
             if (first == null) throw IllegalStateException("播放清单没有媒体分片")
 
             val keyDeferred = first.keyUrl?.let { kUrl ->
-                probeScope.async { fetchKey(kUrl, cancellation) }
+                probeScope.async { fetchKey(kUrl, cancellation, scope) }
             }
 
             val segmentStarted = System.currentTimeMillis()
-            val resp = mediaFetcher?.open(first.url) ?: withContext(Dispatchers.IO) {
-                PublicNetwork.openPublic(first.url, connectTimeoutMs = 8000, readTimeoutMs = 15000, onConnection = cancellation::trackConnection)
+            val resp = mediaFetcher?.open(first.url, headers) ?: withContext(Dispatchers.IO) {
+                PublicNetwork.openPublic(first.url, headers = headers, connectTimeoutMs = 8000, readTimeoutMs = 15000,
+                    onConnection = cancellation::trackConnection)
             }
             cancellation.trackResponse(resp)
             if (resp.statusCode != 200 || resp.contentType.contains("text/html", ignoreCase = true)) {
@@ -1437,7 +1443,7 @@ class PlaybackService(
                 throw IllegalStateException("媒体分片为空")
             }
             val opening = buf.copyOf(firstCount)
-            val shared = warmCache.share(first.url, resp.finalUrl, resp.contentType, resp.contentLength)
+            val shared = warmCache.share(first.url, resp.finalUrl, resp.contentType, resp.contentLength, scope)
             shared.write(opening)
             val size = AtomicLong(opening.size.toLong())
             var ended = false
@@ -1481,7 +1487,7 @@ class PlaybackService(
                 shown = picture?.let { Quality.forPicture(it.width, it.height) }
             } catch (t: Throwable) {
                 resp.close()
-                warmCache.finishFlow(first.url, shared, false)
+                warmCache.finishFlow(first.url, shared, false, scope)
                 throw t
             }
 
@@ -1498,7 +1504,7 @@ class PlaybackService(
                         size.addAndGet(n.toLong())
                         if (!shared.write(buf, n)) {
                             measuredUntil.set(System.currentTimeMillis())
-                            warmCache.finishFlow(first.url, shared, false)
+                            warmCache.finishFlow(first.url, shared, false, scope)
                             whole.complete(Unit)
                             return@launch
                         }
@@ -1508,10 +1514,10 @@ class PlaybackService(
                     }
                     complete.set(true)
                     measuredUntil.set(System.currentTimeMillis())
-                    warmCache.finishFlow(first.url, shared, true)
+                    warmCache.finishFlow(first.url, shared, true, scope)
                     whole.complete(Unit)
                 } catch (t: Throwable) {
-                    warmCache.finishFlow(first.url, shared, false)
+                    warmCache.finishFlow(first.url, shared, false, scope)
                     whole.completeExceptionally(t)
                 } finally {
                     resp.close()
@@ -1519,7 +1525,7 @@ class PlaybackService(
             }
 
             val targetUrl = if (preserveTimeline) episode.url else current
-            warmCache.registerSource(targetUrl, source, preserveTimeline)
+            warmCache.registerSource(targetUrl, source, preserveTimeline, scope)
             val several = !qualities.isNullOrEmpty() && qualities.size > 1
             val label = if (several) selectedQuality else (shown ?: selectedQuality)
             val playback = Playback(
@@ -1532,6 +1538,8 @@ class PlaybackService(
                 durationSource = duration.source,
                 intro = chapters.intro,
                 outro = chapters.outro,
+                headers = headers,
+                publicMedia = scope != null,
             )
             return@withTimeout Reached(playback, whole, shown ?: selectedQuality, margin = {
                 DeliverySpeed.playbackMargin(first.seconds, resp.contentLength.takeIf { it > 0L }, size.get(),
@@ -1541,13 +1549,15 @@ class PlaybackService(
         throw IllegalStateException("播放清单嵌套过深")
     }
 
-    private suspend fun fetchKey(url: String, cancellation: MediaRequestCancellation): ByteArray = withContext(Dispatchers.IO) {
-        val resp = PublicNetwork.openPublic(url, connectTimeoutMs = 8000, readTimeoutMs = 9000, onConnection = cancellation::trackConnection)
+    private suspend fun fetchKey(url: String, cancellation: MediaRequestCancellation, scope: PublicMediaScope?): ByteArray = withContext(Dispatchers.IO) {
+        val headers = scope?.headers.orEmpty()
+        val resp = mediaFetcher?.open(url, headers) ?: PublicNetwork.openPublic(url, headers = headers, connectTimeoutMs = 8000,
+            readTimeoutMs = 9000, onConnection = cancellation::trackConnection)
         try {
             if (resp.statusCode != 200) throw IllegalStateException("播放密钥不可用（${resp.statusCode}）")
             val key = PublicNetwork.readLimited(resp.stream, resp.contentLength, 4096)
             if (key.size != 16) throw IllegalStateException("播放密钥无效")
-            warmCache.warm(url, resp.finalUrl, key, resp.contentType.ifEmpty { "application/octet-stream" })
+            warmCache.warm(url, resp.finalUrl, key, resp.contentType.ifEmpty { "application/octet-stream" }, scope)
             key
         } finally {
             resp.close()
@@ -1666,10 +1676,27 @@ class PlaybackService(
         early: (List<Candidate>) -> Unit,
     ): List<Candidate> {
         val resolver = customRoutes
-        if (resolver != null && resolver.hasActiveRoute()) {
-            return searchCustomRouteCandidates(resolver, item, hints, early)
+        if (resolver == null) return searchBuiltInCandidates(item, hints, early)
+        if (!resolver.hasActiveRoute()) {
+            return if (resolver.usesBuiltInRoutes()) searchBuiltInCandidates(item, hints, early) else emptyList()
         }
-        return searchBuiltInCandidates(item, hints, early)
+        if (!resolver.usesBuiltInRoutes()) return searchCustomRouteCandidates(resolver, item, hints, early)
+        return coroutineScope {
+            val snapshots = Array(2) { emptyList<Candidate>() }
+            val resultLock = Any()
+            fun publish(index: Int, candidates: List<Candidate>) {
+                synchronized(resultLock) {
+                    snapshots[index] = candidates
+                    early(PlaybackMatchers.rank(snapshots.flatMap { it }))
+                }
+            }
+            val builtIn = async { runCatching { searchBuiltInCandidates(item, hints) { publish(0, it) } } }
+            val custom = async { runCatching { searchCustomRouteCandidates(resolver, item, hints) { publish(1, it) } } }
+            val results = listOf(builtIn.await(), custom.await())
+            currentCoroutineContext().ensureActive()
+            if (results.all { it.isFailure }) throw results.first().exceptionOrNull()!!
+            PlaybackMatchers.rank(results.flatMap { it.getOrDefault(emptyList()) })
+        }
     }
 
     private fun isUtilityTvBoxSite(site: TvBoxSite): Boolean {
@@ -1778,6 +1805,10 @@ class PlaybackService(
         )
 
         suspend fun querySite(site: TvBoxSite, priority: Int): List<Candidate> {
+            val mediaHeaders = if (site.type == 0 || site.type == 1) {
+                site.headers.mapKeys { it.key.lowercase(Locale.US) }
+                    .filterKeys { it == "referer" || it == "user-agent" || it == "accept" }
+            } else null
             val asked = catalogueClock()
             val sourceKey = "tvbox:${site.key}"
             return try {
@@ -1797,7 +1828,9 @@ class PlaybackService(
                             val raw = toRawVod(fullVod)
                             val match = PlaybackMatchers.matchTvBoxTitleLoose(item, raw, hints) ?: continue
                             val range = match.range
-                            val parsedLines = if (site.type == 0 || site.type == 1) {
+                            val parsedLines = if (site.vodOnly && (site.type == 0 || site.type == 1)) {
+                                PlaybackMatchers.parseLines(fullVod.playFrom, fullVod.playUrl, URI(site.api))
+                            } else if (site.type == 0 || site.type == 1) {
                                 PlaybackMatchers.parseLines(fullVod.playFrom, fullVod.playUrl)
                                     .ifEmpty { PlaybackMatchers.parseTvBoxLines(site.key, fullVod.playFrom, fullVod.playUrl, loggedInDrives) }
                             } else {
@@ -1814,6 +1847,7 @@ class PlaybackService(
                                     priority = bestLineScore * 1000 + priority,
                                     adPaths = emptyList(),
                                     fingerprints = emptyList(),
+                                    mediaHeaders = mediaHeaders,
                                 )
                                 found.add(
                                     Candidate(

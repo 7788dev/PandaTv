@@ -14,6 +14,7 @@ data class PlaySource(
     val adPaths: List<String>,
     val fingerprints: List<List<Double>>,
     val excludedRecordIds: Set<String> = emptySet(),
+    val mediaHeaders: Map<String, String>? = null,
 )
 
 data class SourceRules(

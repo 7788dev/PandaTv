@@ -156,20 +156,27 @@ class SharedSegmentFlow(
     }
 }
 
+data class PublicMediaScope(val sourceKey: String, val headers: Map<String, String>)
+
 class WarmMediaCache(
     private val rules: SourceRules,
     private val onDiagnostic: (String, FilterResult) -> Unit = { _, _ -> },
 ) {
-    private val lock = Any()
-    private val warmed = LinkedHashMap<String, WarmedEntry>(16, 0.75f, true)
-    private var warmedBytes = 0L
-    private val flows = HashMap<String, SharedSegmentFlow>()
-    private val sourceMap = LinkedHashMap<String, Pair<PlaySource, Boolean>>(256, 0.75f, true)
+    private data class RequestKey(val url: String, val scope: PublicMediaScope?)
 
-    fun registerSource(url: String, source: PlaySource, preserveTimeline: Boolean) {
-        val canonical = try { PublicNetwork.validatePublicUrl(url).toString() } catch (_: Exception) { url }
+    private val lock = Any()
+    private val warmed = LinkedHashMap<RequestKey, WarmedEntry>(16, 0.75f, true)
+    private var warmedBytes = 0L
+    private val flows = HashMap<RequestKey, SharedSegmentFlow>()
+    private val sourceMap = LinkedHashMap<RequestKey, Pair<PlaySource, Boolean>>(256, 0.75f, true)
+
+    private fun requestKey(url: String, scope: PublicMediaScope?) =
+        RequestKey(runCatching { PublicNetwork.validatePublicUrl(url).toString() }.getOrDefault(url), scope)
+
+    fun registerSource(url: String, source: PlaySource, preserveTimeline: Boolean, scope: PublicMediaScope? = null) {
+        val key = requestKey(url, scope)
         synchronized(lock) {
-            sourceMap[canonical] = source to preserveTimeline
+            sourceMap[key] = source to preserveTimeline
             while (sourceMap.size > 40000) {
                 val oldest = sourceMap.keys.firstOrNull() ?: break
                 sourceMap.remove(oldest)
@@ -177,18 +184,19 @@ class WarmMediaCache(
         }
     }
 
-    fun sourceFor(url: String): Pair<PlaySource, Boolean>? {
-        val canonical = try { PublicNetwork.validatePublicUrl(url).toString() } catch (_: Exception) { url }
-        return synchronized(lock) { sourceMap[canonical] ?: sourceMap[url] }
+    fun sourceFor(url: String, scope: PublicMediaScope? = null): Pair<PlaySource, Boolean>? {
+        val key = requestKey(url, scope)
+        return synchronized(lock) { sourceMap[key] }
     }
 
     fun recordDiagnostic(sourceKey: String, result: FilterResult) {
         onDiagnostic(sourceKey, result)
     }
 
-    fun warm(requestedUrl: String, finalUrl: String, body: ByteArray, type: String) {
+    fun warm(requestedUrl: String, finalUrl: String, body: ByteArray, type: String, scope: PublicMediaScope? = null) {
         if (body.isEmpty() || body.size > SharedSegmentFlow.WARM_ITEM_BYTES) return
-        val key = try { PublicNetwork.validatePublicUrl(requestedUrl).toString() } catch (_: Exception) { return }
+        val url = try { PublicNetwork.validatePublicUrl(requestedUrl).toString() } catch (_: Exception) { return }
+        val key = RequestKey(url, scope)
         synchronized(lock) {
             forgetLocked(key)
             warmed[key] = WarmedEntry(body, type, finalUrl, System.currentTimeMillis() + WARM_MS)
@@ -204,8 +212,8 @@ class WarmMediaCache(
         }
     }
 
-    fun getWarmed(url: String, evictIfLargeSegment: Boolean = false): WarmedEntry? {
-        val key = try { PublicNetwork.validatePublicUrl(url).toString() } catch (_: Exception) { url }
+    fun getWarmed(url: String, evictIfLargeSegment: Boolean = false, scope: PublicMediaScope? = null): WarmedEntry? {
+        val key = requestKey(url, scope)
         synchronized(lock) {
             val entry = warmed[key] ?: return null
             if (entry.expires <= System.currentTimeMillis()) {
@@ -219,14 +227,14 @@ class WarmMediaCache(
         }
     }
 
-    fun share(requestedUrl: String, finalUrl: String, type: String, length: Long): SharedSegmentFlow {
-        val key = try { PublicNetwork.validatePublicUrl(requestedUrl).toString() } catch (_: Exception) { requestedUrl }
+    fun share(requestedUrl: String, finalUrl: String, type: String, length: Long, scope: PublicMediaScope? = null): SharedSegmentFlow {
+        val key = requestKey(requestedUrl, scope)
         lateinit var created: SharedSegmentFlow
         created = SharedSegmentFlow(type, length) { fullBytes ->
             synchronized(lock) {
                 if (flows[key] === created) flows.remove(key)
             }
-            warm(key, finalUrl, fullBytes, type)
+            warm(key.url, finalUrl, fullBytes, type, scope)
         }
         synchronized(lock) {
             flows.remove(key)?.fail()
@@ -235,16 +243,16 @@ class WarmMediaCache(
         return created
     }
 
-    fun finishFlow(requestedUrl: String, flow: SharedSegmentFlow, success: Boolean) {
-        val key = try { PublicNetwork.validatePublicUrl(requestedUrl).toString() } catch (_: Exception) { requestedUrl }
+    fun finishFlow(requestedUrl: String, flow: SharedSegmentFlow, success: Boolean, scope: PublicMediaScope? = null) {
+        val key = requestKey(requestedUrl, scope)
         synchronized(lock) {
             if (flows[key] === flow) flows.remove(key)
         }
         if (success) flow.end() else flow.fail()
     }
 
-    fun getShared(url: String): SharedSegmentFlow? {
-        val key = try { PublicNetwork.validatePublicUrl(url).toString() } catch (_: Exception) { url }
+    fun getShared(url: String, scope: PublicMediaScope? = null): SharedSegmentFlow? {
+        val key = requestKey(url, scope)
         return synchronized(lock) { flows[key] }
     }
 
@@ -297,7 +305,7 @@ class WarmMediaCache(
         return null
     }
 
-    private fun forgetLocked(key: String) {
+    private fun forgetLocked(key: RequestKey) {
         val removed = warmed.remove(key) ?: return
         warmedBytes -= removed.body.size
     }

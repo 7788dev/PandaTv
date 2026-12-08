@@ -146,6 +146,7 @@ data class Playback(
     val candidateId: String? = null,
     val headers: Map<String, String> = emptyMap(),
     val chapterSeriesKey: String? = null,
+    val publicMedia: Boolean = false,
 )
 
 data class HistoryEntry(

@@ -19,7 +19,7 @@ class TvRecoveryTest {
     }
 
     private fun media(open: suspend (String) -> PublicResponse) = object : MediaFetcher {
-        override suspend fun text(url: String): Pair<String, String> = error("Unexpected manifest")
+        override suspend fun text(url: String, headers: Map<String, String>): Pair<String, String> = error("Unexpected manifest")
         override suspend fun open(url: String, headers: Map<String, String>) = open(url)
     }
 

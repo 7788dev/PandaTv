@@ -23,6 +23,7 @@
   <array>
     <string>audio</string>
   </array>
+  <key>NSLocalNetworkUsageDescription</key><string>允许 Panda 将当前视频投放到同一网络中的 AirPlay 设备。</string>
   <key>NSAppTransportSecurity</key>
   <dict>
     <key>NSAllowsArbitraryLoads</key><true/>

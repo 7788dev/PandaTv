@@ -159,6 +159,24 @@ it('network concurrency remains bounded through a burst of queued requests', asy
   expect(order).toEqual(result)
   expect(active).toBe(0)
 })
+it('cancels queued network work without starting it or losing the occupied slot', async () => {
+  const limiter = new WorkLimiter(1)
+  let release!: () => void
+  const held = limiter.run(() => new Promise<void>(resolve => { release = resolve }))
+  const controller = new AbortController()
+  let cancelledRan = false, nextRan = false
+  const cancelled = limiter.run(async () => { cancelledRan = true }, controller.signal)
+  const rejected = expect(cancelled).rejects.toThrow('search expired')
+  const next = limiter.run(async () => { nextRan = true })
+  controller.abort(new Error('search expired'))
+  await rejected
+  expect(cancelledRan).toBe(false)
+  expect(nextRan).toBe(false)
+  release()
+  await Promise.all([held, next])
+  expect(nextRan).toBe(true)
+  expect(await limiter.run(async () => 'reused')).toBe('reused')
+})
 it('public media URL validation keeps local, credential-bearing and reserved destinations out of the source pool', () => {
   for (const url of ['http://127.0.0.1/movie.mp4', 'http://[::1]/movie.mp4', 'https://name:password@example.org/movie.mp4', 'https://example.org:22/movie.mp4']) expect(() => validatePublicUrl(url)).toThrow()
   expect(isPublicAddress('198.18.0.1')).toBe(false)

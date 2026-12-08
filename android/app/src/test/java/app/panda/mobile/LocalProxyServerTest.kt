@@ -70,6 +70,25 @@ class LocalProxyServerTest {
     }
 
     @Test
+    fun publicRoutesRejectLocalNetworkDestinations() {
+        val local = server.origin + "/index.html"
+        val fetch = URL(server.origin + "/__panda/fetch").openConnection() as HttpURLConnection
+        try {
+            fetch.requestMethod = "POST"
+            fetch.doOutput = true
+            fetch.setRequestProperty("X-Panda-Token", testKey)
+            fetch.outputStream.use { it.write("""{"url":"$local","publicOnly":true}""".toByteArray()) }
+            assertEquals(200, fetch.responseCode)
+            assertEquals("0", fetch.getHeaderField("X-Upstream-Status"))
+        } finally {
+            fetch.disconnect()
+        }
+
+        val encoded = Base64.getUrlEncoder().withoutPadding().encodeToString(local.toByteArray())
+        assertEquals(502, request("GET", "/__panda/seg/$testKey?u=$encoded&public=1").first)
+    }
+
+    @Test
     fun persistsStorageAtomicallyAndRejectsInvalidKeys() {
         val path = "/__panda/storage/user-state"
         assertEquals(404, request("GET", path, testKey).first)

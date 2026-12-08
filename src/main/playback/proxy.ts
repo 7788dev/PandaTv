@@ -6,6 +6,9 @@ import { filterPlaylist, hasSynchronizedTracks, rewritePlaylist, type FilterResu
 import { openPublic, readLimited, validatePublicUrl, WorkLimiter } from './network'
 import { loadSourceRules, type PlaySource, type SourceRules } from './sources'
 import { ImageCache } from './image-cache'
+import { customMediaScope, isCustomSource, routeUrl } from '../../shared/custom-routes'
+
+const mediaKey = (url: string, scope?: string) => scope ? `${scope}\n${url}` : url
 
 interface Capability { url: string; kind: 'image' | 'media'; source?: PlaySource; preserveTimeline: boolean; usedAt: number }
 export interface ProxyOptions {
@@ -125,9 +128,9 @@ export class MediaProxy {
    * own request for it is answered from memory instead of asking the source a second time.
    * `final` is the address that answered (after redirects); relative addresses resolve against it.
    */
-  warm(requested: string, final: URL, body: Buffer, type: string): void {
+  warm(requested: string, final: URL, body: Buffer, type: string, scope?: string): void {
     if (!body.length || body.length > WARM_ITEM_BYTES) return
-    const key = validatePublicUrl(requested).href
+    const key = mediaKey(validatePublicUrl(requested).href, scope)
     this.forget(key)
     this.warmed.set(key, { body, type, url: final, expires: Date.now() + WARM_MS })
     this.warmedBytes += body.length
@@ -141,8 +144,8 @@ export class MediaProxy {
    * that download where it is instead of starting it over, which on a slow source is most of
    * the wait for the first picture. Once complete it is kept like anything else that was read.
    */
-  share(requested: URL, type: string, length?: number): SharedSegment {
-    const key = validatePublicUrl(requested).href
+  share(requested: URL, type: string, length?: number, scope?: string): SharedSegment {
+    const key = mediaKey(validatePublicUrl(requested).href, scope)
     const flow: Flow = { type, length, parts: [], size: 0, listeners: new Set() }
     this.flows.get(key)?.listeners.forEach(tell => tell('fail'))
     this.flows.set(key, flow)
@@ -165,7 +168,7 @@ export class MediaProxy {
         return true
       },
       end: () => {
-        if (flow.size <= WARM_ITEM_BYTES) this.warm(key, requested, Buffer.concat(flow.parts), type)
+        if (flow.size <= WARM_ITEM_BYTES) this.warm(requested.href, requested, Buffer.concat(flow.parts), type, scope)
         close('end')
       },
       fail: () => close('fail'),
@@ -232,12 +235,13 @@ export class MediaProxy {
    * stack can keep a failed read of an address it has seen, so a retried file needs a new one.
    */
   registerMedia(raw: string, source: PlaySource, { preserveTimeline = false, fresh = false }: { preserveTimeline?: boolean; fresh?: boolean } = {}): string {
-    return this.register({ url: validatePublicUrl(raw).href, source, kind: 'media', preserveTimeline, usedAt: Date.now() }, fresh)
+    const url = validatePublicUrl(isCustomSource(source) ? routeUrl(raw) : raw)
+    return this.register({ url: url.href, source, kind: 'media', preserveTimeline, usedAt: Date.now() }, fresh)
   }
 
   private register(cap: Capability, fresh = false): string {
     if (!this.origin) throw new Error('媒体服务尚未就绪')
-    const identity = `${cap.kind}|${cap.source?.key ?? ''}|${cap.preserveTimeline}|${cap.url}`
+    const identity = `${cap.kind}|${cap.source ? customMediaScope(cap.source) ?? cap.source.key : ''}|${cap.preserveTimeline}|${cap.url}`
     let token = fresh ? undefined : this.byTarget.get(identity)
     if (token && this.capabilities.has(token)) { this.capabilities.get(token)!.usedAt = Date.now(); return `${this.origin}/asset/${token}` }
     // Bound opaque capabilities. A long movie needs thousands of segment entries.
@@ -265,14 +269,16 @@ export class MediaProxy {
     }
     const isPlaylist = (url: URL, type: string) => /\.m3u8(?:$|\?)/i.test(url.pathname) || /mpegurl/i.test(type)
     // What choosing the source already read answers the player's first requests.
-    const kept = head || range ? undefined : this.kept(cap.url)
+    const custom = cap.source && isCustomSource(cap.source) ? cap.source : undefined
+    const key = mediaKey(cap.url, custom && customMediaScope(custom))
+    const kept = head || range ? undefined : this.kept(key)
     if (kept) {
       if (isPlaylist(kept.url, kept.type)) return playlistBody(kept.body.toString('utf8'), kept.url)
       client.writeHead(200, { 'Content-Type': kept.type || 'application/octet-stream', 'Content-Length': kept.body.length }); client.end(kept.body); return
     }
-    const flow = head || range ? undefined : this.flows.get(cap.url)
+    const flow = head || range ? undefined : this.flows.get(key)
     if (flow) return this.join(flow, client, signal)
-    const headers: Record<string, string> = {}
+    const headers: Record<string, string> = { ...custom?.custom.headers }
     if (range) headers.Range = normalizeRange(range)!
     const { response, url } = await openPublic(cap.url, { method: head ? 'HEAD' : 'GET', headers, timeoutMs: 20000, signal })
     const status = response.statusCode ?? 502

@@ -80,6 +80,14 @@
     ]
   },
   {
+    "name": "@xmldom/xmldom",
+    "version": "0.9.12",
+    "license": "MIT",
+    "files": [
+      "licenses/_xmldom_xmldom/LICENSE"
+    ]
+  },
+  {
     "name": "csstype",
     "version": "3.2.3",
     "license": "MIT",

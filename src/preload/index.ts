@@ -11,6 +11,16 @@ function subscribe<T>(channel: string, callback: (value: T) => void): () => void
   return () => ipcRenderer.removeListener(channel, listener)
 }
 const bridge: PandaBridge = {
+  routes: {
+    get: () => call('routes.get'),
+    config: id => call('routes.config', id),
+    builtInSources: () => call('routes.builtInSources'),
+    add: (name, input) => call('routes.add', name, input),
+    edit: (id, name, input) => call('routes.edit', id, name, input),
+    setEnabled: (id, enabled) => call('routes.setEnabled', id, enabled),
+    selectChild: (id, childUrl) => call('routes.selectChild', id, childUrl),
+    remove: id => call('routes.remove', id),
+  },
   data: {
     home: () => call('data.home'), filters: type => call('data.filters', type),
     channel: (type, query, cursor) => call('data.channel', type, query, cursor),

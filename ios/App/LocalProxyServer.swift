@@ -1,7 +1,61 @@
 import Compression
+import Darwin
 import Foundation
 import Network
 import Security
+
+private struct AirPlayMedia {
+  let id: String
+  let path: String
+  let playlists: [String: Data]
+  let resources: [String: [String: String]]
+}
+
+private final class AirPlayRelay {
+  let media: AirPlayMedia
+  let listener: NWListener
+  private let lock = NSLock()
+  private var connections: [ObjectIdentifier: NWConnection] = [:]
+  private var closed = false
+
+  init(media: AirPlayMedia, listener: NWListener) {
+    self.media = media
+    self.listener = listener
+  }
+
+  func accept(_ connection: NWConnection) -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    guard !closed, connections.count < 16 else { return false }
+    let key = ObjectIdentifier(connection)
+    connections[key] = connection
+    connection.stateUpdateHandler = { [weak self] state in
+      switch state {
+      case .cancelled, .failed:
+        self?.release(key)
+      default:
+        break
+      }
+    }
+    return true
+  }
+
+  private func release(_ key: ObjectIdentifier) {
+    lock.lock()
+    connections[key] = nil
+    lock.unlock()
+  }
+
+  func stop() {
+    lock.lock()
+    closed = true
+    let remaining = Array(connections.values)
+    connections.removeAll()
+    lock.unlock()
+    listener.cancel()
+    remaining.forEach { $0.cancel() }
+  }
+}
 
 struct NativeActionEvent {
   let name: String
@@ -32,10 +86,23 @@ final class LocalProxyServer {
   private var listener: NWListener?
   private let queue = DispatchQueue(label: "app.panda.ios.proxy", qos: .userInitiated, attributes: .concurrent)
   private let stateLock = NSLock()
+  private let airPlayLock = NSLock()
+  private var airPlay: AirPlayRelay?
   private var playlists: [String: String] = [:]
   private var playlistOrder: [String] = []
   private let maxPlaylists = 32
   private let noRedirectDelegate = NoRedirectSessionDelegate()
+  private let publicRoutes: PublicRouteProxy
+  private var publicTextSession: URLSession?
+  private var publicMediaSession: URLSession?
+  private let airPlayMediaSession: URLSession = {
+    let config = URLSessionConfiguration.ephemeral
+    config.httpShouldSetCookies = false
+    config.timeoutIntervalForRequest = 30
+    config.timeoutIntervalForResource = 3600
+    config.httpAdditionalHeaders = ["Accept-Encoding": "identity"]
+    return URLSession(configuration: config)
+  }()
   private lazy var redirectSession: URLSession = {
     let config = URLSessionConfiguration.ephemeral
     config.httpShouldSetCookies = false
@@ -68,13 +135,15 @@ final class LocalProxyServer {
     storageRoot: URL,
     platformName: String,
     appVersion: String,
-    sessionSecret: String = LocalProxyServer.generateSecret()
+    sessionSecret: String = LocalProxyServer.generateSecret(),
+    publicRoutes: PublicRouteProxy = PublicRouteProxy()
   ) {
     self.webRoot = webRoot.standardizedFileURL
     self.storageRoot = storageRoot.standardizedFileURL
     self.platformName = platformName
     self.appVersion = appVersion
     self.sessionSecret = sessionSecret
+    self.publicRoutes = publicRoutes
     try? FileManager.default.createDirectory(at: self.storageRoot, withIntermediateDirectories: true)
   }
 
@@ -85,6 +154,9 @@ final class LocalProxyServer {
   @discardableResult
   func start() throws -> UInt16 {
     if port != 0, listener != nil { return port }
+    try publicRoutes.start()
+    publicTextSession = publicRoutes.makeSession(resourceTimeout: 15)
+    publicMediaSession = publicRoutes.makeSession(resourceTimeout: 3600)
     let params = NWParameters.tcp
     params.allowLocalEndpointReuse = true
     params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
@@ -117,14 +189,17 @@ final class LocalProxyServer {
 
     if readySem.wait(timeout: .now() + 5) == .timedOut {
       nwListener.cancel()
+      stop()
       throw NSError(domain: "LocalProxyServer", code: -1, userInfo: [NSLocalizedDescriptionKey: "Timed out starting loopback proxy"])
     }
     if let err = startError {
       nwListener.cancel()
+      stop()
       throw err
     }
     guard port != 0 else {
       nwListener.cancel()
+      stop()
       throw NSError(domain: "LocalProxyServer", code: -2, userInfo: [NSLocalizedDescriptionKey: "Failed to bind loopback port"])
     }
     return port
@@ -134,6 +209,12 @@ final class LocalProxyServer {
     listener?.cancel()
     listener = nil
     port = 0
+    publicTextSession?.invalidateAndCancel()
+    publicMediaSession?.invalidateAndCancel()
+    publicTextSession = nil
+    publicMediaSession = nil
+    publicRoutes.stop()
+    stopAirPlay()
   }
 
   // MARK: - Connection & HTTP Parsing
@@ -143,8 +224,8 @@ final class LocalProxyServer {
     readRequest(on: connection, buffer: Data(), expectedTotal: nil)
   }
 
-  private func readRequest(on connection: NWConnection, buffer: Data, expectedTotal: Int?) {
-    let maxRequestBytes = 8 * 1024 * 1024
+  private func readRequest(on connection: NWConnection, buffer: Data, expectedTotal: Int?, airPlay: AirPlayMedia? = nil) {
+    let maxRequestBytes = airPlay == nil ? 8 * 1024 * 1024 : 16 * 1024
     connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
       guard let self else {
         connection.cancel()
@@ -166,26 +247,30 @@ final class LocalProxyServer {
       var total = expectedTotal
       if total == nil, let sepRange = next.range(of: Data("\r\n\r\n".utf8)) {
         let headerData = next.subdata(in: 0..<sepRange.lowerBound)
-        let contentLength = self.parseContentLength(headerData)
-        total = sepRange.upperBound + max(0, contentLength)
+        let contentLength = max(0, self.parseContentLength(headerData))
+        guard contentLength <= maxRequestBytes - sepRange.upperBound else {
+          self.sendResponse(connection, status: 413, headers: [:], body: Data())
+          return
+        }
+        total = sepRange.upperBound + contentLength
       }
 
       if let required = total, next.count >= required {
         let fullData = next.prefix(required)
-        self.dispatchRawHTTP(Data(fullData), on: connection)
+        self.dispatchRawHTTP(Data(fullData), on: connection, airPlay: airPlay)
         return
       }
 
       if isComplete {
         if !next.isEmpty {
-          self.dispatchRawHTTP(next, on: connection)
+          self.dispatchRawHTTP(next, on: connection, airPlay: airPlay)
         } else {
           connection.cancel()
         }
         return
       }
 
-      self.readRequest(on: connection, buffer: next, expectedTotal: total)
+      self.readRequest(on: connection, buffer: next, expectedTotal: total, airPlay: airPlay)
     }
   }
 
@@ -211,9 +296,13 @@ final class LocalProxyServer {
     let body: Data
   }
 
-  private func dispatchRawHTTP(_ raw: Data, on connection: NWConnection) {
+  private func dispatchRawHTTP(_ raw: Data, on connection: NWConnection, airPlay: AirPlayMedia?) {
     guard let req = parseHTTPRequest(raw) else {
       sendResponse(connection, status: 400, headers: ["Content-Type": "text/plain"], body: Data("Bad Request".utf8))
+      return
+    }
+    if let airPlay {
+      serveAirPlay(req, media: airPlay, on: connection)
       return
     }
 
@@ -278,6 +367,14 @@ final class LocalProxyServer {
         return
       }
       handleNativeAction(req, on: connection)
+      return
+    }
+    if req.path.hasPrefix("/__panda/cast/") && req.method == "POST" {
+      guard isAuthorizedHeader(req) else {
+        sendResponse(connection, status: 401, headers: [:], body: Data())
+        return
+      }
+      handleAirPlay(req, on: connection)
       return
     }
 
@@ -357,11 +454,21 @@ final class LocalProxyServer {
     let timeoutMs = (json["timeoutMs"] as? Double) ?? Double(json["timeoutMs"] as? Int ?? 8500)
     let followRedirects = (json["followRedirects"] as? Bool) ?? true
     let decompress = (json["decompress"] as? String) ?? "auto"
+    let publicOnly = json["publicOnly"] as? Bool == true
 
     var upstreamReq = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: max(1.0, timeoutMs / 1000.0))
     upstreamReq.httpMethod = method
     for (k, v) in customHeaders {
+      if publicOnly && !["accept", "referer", "user-agent"].contains(k.lowercased()) { continue }
       upstreamReq.setValue(v, forHTTPHeaderField: k)
+    }
+    if publicOnly {
+      guard method == "GET" else {
+        sendResponse(connection, status: 400, headers: [:], body: Data())
+        return
+      }
+      handlePublicFetch(upstreamReq, followRedirects: followRedirects, on: connection)
+      return
     }
     if let bodyString, !bodyString.isEmpty {
       upstreamReq.httpBody = Data(bodyString.utf8)
@@ -414,6 +521,38 @@ final class LocalProxyServer {
       ], body: payload)
     }
     task.resume()
+  }
+
+  private func handlePublicFetch(_ request: URLRequest, followRedirects: Bool, on connection: NWConnection) {
+    Task {
+      do {
+        let (bytes, response) = try await publicResponse(request, session: publicTextSession, followRedirects: followRedirects)
+        defer { bytes.task.cancel() }
+        let limit = 2 * 1024 * 1024
+        guard response.expectedContentLength <= Int64(limit) else { throw URLError(.dataLengthExceedsMaximum) }
+        var body = Data()
+        for try await byte in bytes {
+          guard body.count < limit else { throw URLError(.dataLengthExceedsMaximum) }
+          body.append(byte)
+        }
+        sendResponse(connection, status: 200, headers: [
+          "Content-Type": "application/octet-stream",
+          "X-Upstream-Status": String(response.statusCode),
+          "X-Upstream-Url": response.url?.absoluteString ?? request.url?.absoluteString ?? "",
+          "Cache-Control": "no-store",
+        ], body: body)
+      } catch {
+        sendResponse(connection, status: 200, headers: ["X-Upstream-Status": "0", "Cache-Control": "no-store"],
+          body: Data("Upstream request failed".utf8))
+      }
+    }
+  }
+
+  private func publicResponse(
+    _ request: URLRequest, session: URLSession?, followRedirects: Bool
+  ) async throws -> (URLSession.AsyncBytes, HTTPURLResponse) {
+    guard let session else { throw URLError(.networkConnectionLost) }
+    return try await publicRoutes.response(request, session: session, followRedirects: followRedirects)
   }
 
   private func handleImageProxy(_ req: ParsedHTTPRequest, on connection: NWConnection) {
@@ -498,7 +637,213 @@ final class LocalProxyServer {
     sendResponse(connection, status: 200, headers: headers, body: Data(m3u8.utf8))
   }
 
-  private func handleSegmentProxy(_ req: ParsedHTTPRequest, on connection: NWConnection) {
+  private func handleAirPlay(_ req: ParsedHTTPRequest, on connection: NWConnection) {
+    guard req.body.count <= 16384,
+          let payload = (try? JSONSerialization.jsonObject(with: req.body)) as? [String: Any] else {
+      sendResponse(connection, status: 400, headers: [:], body: Data())
+      return
+    }
+    if req.path == "/__panda/cast/stop", let id = payload["id"] as? String {
+      stopAirPlay(id: id)
+      sendResponse(connection, status: 200, headers: ["Content-Type": "application/json"], body: Data("{}".utf8))
+      return
+    }
+    guard req.path == "/__panda/cast/prepare", let url = payload["url"] as? String,
+          let format = payload["format"] as? String else {
+      sendResponse(connection, status: 400, headers: [:], body: Data())
+      return
+    }
+    do {
+      let address = try prepareAirPlay(url: url, format: format)
+      let data = try JSONSerialization.data(withJSONObject: ["id": address.id, "url": address.url])
+      sendResponse(connection, status: 200, headers: ["Content-Type": "application/json"], body: data)
+    } catch {
+      sendResponse(connection, status: 502, headers: [:], body: Data())
+    }
+  }
+
+  func prepareAirPlay(url: String, format: String, localAddress: IPv4Address? = nil) throws -> (id: String, url: String) {
+    let media = try airPlayMedia(url: url, format: format)
+    guard let address = localAddress ?? Self.lanAddress() else { throw URLError(.notConnectedToInternet) }
+    let params = NWParameters.tcp
+    params.requiredLocalEndpoint = .hostPort(host: .ipv4(address), port: .any)
+    let listener = try NWListener(using: params)
+    let relay = AirPlayRelay(media: media, listener: listener)
+    let ready = DispatchSemaphore(value: 0)
+    listener.stateUpdateHandler = { state in
+      switch state {
+      case .ready, .failed, .cancelled: ready.signal()
+      default: break
+      }
+    }
+    listener.newConnectionHandler = { [weak self, weak relay] connection in
+      guard let self, let relay, relay.accept(connection) else { connection.cancel(); return }
+      connection.start(queue: self.queue)
+      self.readRequest(on: connection, buffer: Data(), expectedTotal: nil, airPlay: relay.media)
+    }
+
+    airPlayLock.lock()
+    defer { airPlayLock.unlock() }
+    guard port != 0 else { throw URLError(.cancelled) }
+    listener.start(queue: queue)
+    guard ready.wait(timeout: .now() + 4) == .success, let port = listener.port else {
+      relay.stop()
+      throw URLError(.cannotConnectToHost)
+    }
+    airPlay?.stop()
+    airPlay = relay
+    return (media.id, "http://\(address):\(port.rawValue)\(media.path)")
+  }
+
+  private func stopAirPlay(id: String? = nil) {
+    airPlayLock.lock()
+    defer { airPlayLock.unlock() }
+    if id == nil || airPlay?.media.id == id {
+      airPlay?.stop()
+      airPlay = nil
+    }
+  }
+
+  private static func lanAddress() -> IPv4Address? {
+    var interfaces: UnsafeMutablePointer<ifaddrs>?
+    guard getifaddrs(&interfaces) == 0 else { return nil }
+    defer { freeifaddrs(interfaces) }
+    var current = interfaces
+    var fallback: IPv4Address?
+    while let info = current {
+      current = info.pointee.ifa_next
+      let item = info.pointee
+      let name = String(cString: item.ifa_name)
+      guard name.hasPrefix("en"), (item.ifa_flags & UInt32(IFF_UP)) != 0,
+            let socket = item.ifa_addr, Int32(socket.pointee.sa_family) == AF_INET else { continue }
+      let bytes = socket.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { pointer in
+        withUnsafeBytes(of: pointer.pointee.sin_addr) { Data($0) }
+      }
+      guard let address = IPv4Address(bytes) else { continue }
+      if name == "en0" { return address }
+      fallback = fallback ?? address
+    }
+    return fallback
+  }
+
+  private func airPlayMedia(url: String, format: String) throws -> AirPlayMedia {
+    let id = UUID().uuidString.lowercased()
+    let prefix = "/play/\(id)"
+    if format == "mp4", let query = airPlaySegment(url) {
+      let path = prefix + "/video.mp4"
+      return AirPlayMedia(id: id, path: path, playlists: [:], resources: [path: query])
+    }
+    guard format == "hls", let source = ownMediaURL(url) else {
+      throw URLError(.badURL)
+    }
+    stateLock.lock()
+    let registered = playlists
+    stateLock.unlock()
+
+    func registeredPlaylist(_ url: URLComponents) -> String? {
+      let localPrefix = "/__panda/playlist/\(sessionSecret)/"
+      guard url.query == nil, url.path.hasPrefix(localPrefix), url.path.hasSuffix(".m3u8") else { return nil }
+      return registered[String(url.path.dropFirst(localPrefix.count).dropLast(5))]
+    }
+    guard let text = registeredPlaylist(source) else { throw URLError(.badServerResponse) }
+
+    var resources: [String: [String: String]] = [:]
+    var paths: [String: String] = [:]
+    var manifests: [String: Data] = [:]
+    var nextPath = 0
+    let uri = try NSRegularExpression(pattern: #"([:,]\s*)URI="([^"]+)""#)
+    func rewrite(_ manifest: String, depth: Int) throws -> Data {
+      guard depth < 4, manifest.hasPrefix("#EXTM3U") else { throw URLError(.badServerResponse) }
+      func map(_ reference: String, fallback: String, allowPlaylist: Bool = false) throws -> String {
+        if let path = paths[reference] { return path }
+        let index = nextPath
+        nextPath += 1
+        if allowPlaylist, let child = ownMediaURL(reference), let body = registeredPlaylist(child) {
+          let path = "\(prefix)/\(index).m3u8"
+          let rewritten = try rewrite(body, depth: depth + 1)
+          manifests[path] = rewritten
+          paths[reference] = path
+          return path
+        }
+        guard let query = airPlaySegment(reference) else { throw URLError(.badURL) }
+        let extensions = ["ts", "mp4", "m4s", "m4a", "aac", "ac3", "ec3", "vtt", "webvtt", "key", "bin", "jpg", "png"]
+        let original = query["u"].flatMap(Self.decodeBase64Url).flatMap(URL.init(string:))
+        let ext = original?.pathExtension.lowercased() ?? ""
+        let path = "\(prefix)/\(index).\(extensions.contains(ext) ? ext : fallback)"
+        paths[reference] = path
+        resources[path] = query
+        return path
+      }
+      let lines = try manifest.components(separatedBy: "\n").map { raw in
+        let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if line.isEmpty { return line }
+        if !line.hasPrefix("#") { return try map(line, fallback: "ts", allowPlaylist: true) }
+        let matches = uri.matches(in: line, range: NSRange(line.startIndex..., in: line))
+        let value = NSMutableString(string: line)
+        for match in matches.reversed() {
+          guard let range = Range(match.range(at: 2), in: line) else { continue }
+          let rendition = line.hasPrefix("#EXT-X-MEDIA:")
+          let fallback = line.hasPrefix("#EXT-X-KEY:") || line.hasPrefix("#EXT-X-SESSION-KEY:") ? "key" : "mp4"
+          value.replaceCharacters(in: match.range(at: 2),
+            with: try map(String(line[range]), fallback: rendition ? "m3u8" : fallback, allowPlaylist: rendition))
+        }
+        return value as String
+      }
+      return Data(lines.joined(separator: "\n").utf8)
+    }
+    let path = prefix + "/video.m3u8"
+    let body = try rewrite(text, depth: 0)
+    manifests[path] = body
+    return AirPlayMedia(id: id, path: path, playlists: manifests, resources: resources)
+  }
+
+  private func ownMediaURL(_ reference: String) -> URLComponents? {
+    guard let url = URLComponents(string: reference), url.scheme == "http", url.host == "127.0.0.1", url.port == Int(port),
+          url.user == nil, url.password == nil, url.fragment == nil else { return nil }
+    return url
+  }
+
+  private func airPlaySegment(_ reference: String) -> [String: String]? {
+    guard let url = ownMediaURL(reference), url.path == "/__panda/seg/\(sessionSecret)" else { return nil }
+    var query: [String: String] = [:]
+    for item in url.queryItems ?? [] { query[item.name] = item.value }
+    guard let encoded = query["u"], let value = Self.decodeBase64Url(encoded), let upstream = URL(string: value),
+          upstream.scheme == "http" || upstream.scheme == "https" else { return nil }
+    return query
+  }
+
+  private func serveAirPlay(_ req: ParsedHTTPRequest, media: AirPlayMedia, on connection: NWConnection) {
+    let resource = media.resources[req.path]
+    let playlist = media.playlists[req.path]
+    guard (playlist != nil || resource != nil), req.queryItems.isEmpty, req.body.isEmpty else {
+      sendResponse(connection, status: 404, headers: [:], body: Data())
+      return
+    }
+    if req.method == "OPTIONS" {
+      var headers = corsHeaders()
+      headers["Access-Control-Allow-Methods"] = "GET, HEAD, OPTIONS"
+      sendResponse(connection, status: 204, headers: headers, body: Data())
+      return
+    }
+    guard req.method == "GET" || req.method == "HEAD" else {
+      sendResponse(connection, status: 405, headers: [:], body: Data())
+      return
+    }
+    if let playlist {
+      var headers = corsHeaders()
+      headers["Content-Type"] = "application/vnd.apple.mpegurl"
+      headers["Cache-Control"] = "no-store"
+      sendResponse(connection, status: 200, headers: headers, body: playlist, headOnly: req.method == "HEAD")
+    } else if let query = resource {
+      let segment = ParsedHTTPRequest(method: req.method, target: req.target, path: req.path,
+        queryItems: query, headers: req.headers, body: Data())
+      handleSegmentProxy(segment, on: connection, streaming: true, mediaType: media.playlists.isEmpty ? "video/mp4" : nil)
+    } else {
+      sendResponse(connection, status: 404, headers: [:], body: Data())
+    }
+  }
+
+  private func handleSegmentProxy(_ req: ParsedHTTPRequest, on connection: NWConnection, streaming: Bool = false, mediaType: String? = nil) {
     guard let encoded = req.queryItems["u"],
           let rawUrl = Self.decodeBase64Url(encoded),
           let url = URL(string: rawUrl),
@@ -520,6 +865,23 @@ final class LocalProxyServer {
     if let rangeHeader = req.headers["range"] {
       upstream.setValue(rangeHeader, forHTTPHeaderField: "Range")
     }
+    upstream.httpMethod = req.method
+    if req.queryItems["public"] == "1" {
+      if let encoded = req.queryItems["a"], let agent = Self.decodeBase64Url(encoded),
+         (1...1024).contains(agent.utf8.count), agent.utf8.allSatisfy({ (32...126).contains($0) }) {
+        upstream.setValue(agent, forHTTPHeaderField: "User-Agent")
+      }
+      if let encoded = req.queryItems["accept"], let accept = Self.decodeBase64Url(encoded),
+         (1...1024).contains(accept.utf8.count), accept.utf8.allSatisfy({ (32...126).contains($0) }) {
+        upstream.setValue(accept, forHTTPHeaderField: "Accept")
+      }
+      streamSegment(upstream, publicOnly: true, mediaType: mediaType, on: connection)
+      return
+    }
+    if streaming {
+      streamSegment(upstream, publicOnly: false, mediaType: mediaType, on: connection)
+      return
+    }
 
     redirectSession.dataTask(with: upstream) { [weak self] data, response, error in
       guard let self else {
@@ -539,6 +901,74 @@ final class LocalProxyServer {
       headers["Cache-Control"] = "no-store"
       self.sendResponse(connection, status: httpResp.statusCode, headers: headers, body: data)
     }.resume()
+  }
+
+  private func streamSegment(_ request: URLRequest, publicOnly: Bool, mediaType: String?, on connection: NWConnection) {
+    Task {
+      var started = false
+      do {
+        let bytes: URLSession.AsyncBytes
+        let response: HTTPURLResponse
+        if publicOnly {
+          (bytes, response) = try await publicResponse(request, session: publicMediaSession, followRedirects: true)
+        } else {
+          let (stream, rawResponse) = try await airPlayMediaSession.bytes(for: request)
+          guard let http = rawResponse as? HTTPURLResponse else {
+            stream.task.cancel()
+            throw URLError(.badServerResponse)
+          }
+          (bytes, response) = (stream, http)
+        }
+        defer { bytes.task.cancel() }
+        let type = response.value(forHTTPHeaderField: "Content-Type") ?? "application/octet-stream"
+        guard !publicOnly || (!type.lowercased().contains("mpegurl") && !(300...399).contains(response.statusCode)) else {
+          throw URLError(.badServerResponse)
+        }
+        var headers = corsHeaders()
+        headers["Content-Type"] = mediaType ?? type
+        headers["Content-Range"] = response.value(forHTTPHeaderField: "Content-Range")
+        headers["Accept-Ranges"] = response.value(forHTTPHeaderField: "Accept-Ranges")
+        headers["Cache-Control"] = "no-store"
+        let length = request.httpMethod == "HEAD"
+          ? response.value(forHTTPHeaderField: "Content-Length").flatMap(Int64.init) ?? -1
+          : response.expectedContentLength
+        if length >= 0 && response.value(forHTTPHeaderField: "Content-Encoding") == nil {
+          headers["Content-Length"] = String(length)
+        }
+        started = true
+        try await sendChunk(Self.responseHeader(status: response.statusCode, headers: headers), on: connection)
+        if request.httpMethod == "HEAD" {
+          connection.cancel()
+          return
+        }
+        var chunk = Data()
+        chunk.reserveCapacity(65536)
+        for try await byte in bytes {
+          chunk.append(byte)
+          if chunk.count >= 65536 {
+            try await sendChunk(chunk, on: connection)
+            chunk.removeAll(keepingCapacity: true)
+          }
+        }
+        if !chunk.isEmpty { try await sendChunk(chunk, on: connection) }
+        connection.cancel()
+      } catch {
+        if started { connection.cancel() }
+        else { sendResponse(connection, status: 502, headers: corsHeaders(), body: Data("Upstream segment error".utf8)) }
+      }
+    }
+  }
+
+  private func sendChunk(_ data: Data, on connection: NWConnection) async throws {
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+      connection.send(content: data, completion: .contentProcessed { error in
+        if let error {
+          continuation.resume(throwing: error)
+        } else {
+          continuation.resume()
+        }
+      })
+    }
   }
 
   private func handleStorage(_ req: ParsedHTTPRequest, on connection: NWConnection) {
@@ -626,20 +1056,20 @@ final class LocalProxyServer {
     ]
   }
 
-  private func sendResponse(_ connection: NWConnection, status: Int, headers: [String: String], body: Data) {
+  private static func responseHeader(status: Int, headers: [String: String]) -> Data {
     var response = "HTTP/1.1 \(status) \(Self.reasonPhrase(for: status))\r\n"
-    var merged = headers
-    if status != 204 {
-      merged["Content-Length"] = String(body.count)
-    }
-    merged["Connection"] = "close"
-    for (k, v) in merged {
+    for (k, v) in headers {
       let safeValue = v.replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\n", with: "")
       response += "\(k): \(safeValue)\r\n"
     }
-    response += "\r\n"
-    var packet = Data(response.utf8)
-    if status != 204 {
+    return Data((response + "Connection: close\r\n\r\n").utf8)
+  }
+
+  private func sendResponse(_ connection: NWConnection, status: Int, headers: [String: String], body: Data, headOnly: Bool = false) {
+    var headers = headers
+    if status != 204 { headers["Content-Length"] = String(body.count) }
+    var packet = Self.responseHeader(status: status, headers: headers)
+    if status != 204 && !headOnly {
       packet.append(body)
     }
 
@@ -649,6 +1079,11 @@ final class LocalProxyServer {
   }
 
   // MARK: - Utilities
+
+  static func isPublicRouteURL(_ url: URL) -> Bool {
+    guard PublicRouteProxy.isAllowedURL(url), let host = url.host else { return false }
+    return (try? PublicRouteProxy.resolveHost(host)) != nil
+  }
 
   static func generateSecret() -> String {
     var bytes = [UInt8](repeating: 0, count: 24)

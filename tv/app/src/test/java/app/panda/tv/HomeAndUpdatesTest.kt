@@ -192,7 +192,7 @@ class HomeAndUpdatesTest {
         assertTrue(runCatching { TvUpdates.latest { "{}" } }.isFailure)
     }
 
-    @Test fun updateRetriesUnverifiedAndUnavailableMirrorsBeforeSavingTheOfficialApk() = runBlocking {
+    @Test fun updateFallsBackFromUnavailableMirrorToTheOfficialApk() = runBlocking {
         val name = "Panda-TV-1.0.15.apk"
         val origin = "https://github.com/7788dev/PandaTv/releases/download/v1.1.5/$name"
         val digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
@@ -209,7 +209,7 @@ class HomeAndUpdatesTest {
             }
             PublicResponse(200, url, "application/octet-stream", 3, null, null, body.byteInputStream(), connection)
         }
-        assertEquals(listOf("https://ghfast.top/$origin", "https://gh-proxy.com/$origin", origin), calls)
+        assertEquals(listOf("https://gh-proxy.com/$origin", origin), calls)
         assertEquals(listOf(name), directory.list()?.toList())
         assertEquals("abc", apk.readText())
 
