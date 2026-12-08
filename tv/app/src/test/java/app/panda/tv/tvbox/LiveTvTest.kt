@@ -144,9 +144,15 @@ class LiveTvTest {
         assertNotNull(cached)
         assertEquals("CCTV1", cached!!.channels.single().name)
 
+        val edited = store.upsertSource(name = "客厅线路", url = owned.url, sourceId = owned.id, activate = false)
+        assertEquals("route-1", edited.ownerRouteId)
         val reloaded = LiveSourceStore(index, File(tempFolder.root, "live-cache"))
         assertEquals(2, reloaded.get().sources.size)
-        assertEquals(owned.id, reloaded.findOwnedByRoute("route-1")?.id)
+        assertEquals("客厅线路", reloaded.findOwnedByRoute("route-1")?.name)
+        val synced = reloaded.upsertSource(name = owned.name, url = owned.url, kind = "route",
+            ownerRouteId = "route-1", activate = false)
+        assertEquals(owned.id, synced.id)
+        assertEquals(2, reloaded.get().sources.size)
 
         reloaded.deleteAllRouteOwned()
         assertEquals(1, reloaded.get().sources.size)
@@ -176,27 +182,28 @@ class LiveTvTest {
             },
             onActivateLive = { id -> liveStore.setActive(id) },
             onDeleteLive = { id -> liveStore.deleteSource(id) },
+            lanAddress = { "127.0.0.1" },
         )
-        val port = server.start(0)
+        val phone = TvBoxPhoneFixture(server.startPairing().url)
         try {
-            val html = httpGet("http://127.0.0.1:$port/")
+            val html = phone.get("/")
             assertTrue(html.contains("直播源"))
 
-            val pushed = httpPost("http://127.0.0.1:$port/api/live/push", """{"name":"我的直播","url":"http://live.example.com/list.txt"}""")
+            val pushed = phone.post("/api/live/push", """{"name":"我的直播","url":"http://live.example.com/list.txt"}""")
             assertTrue(pushed.contains("\"kind\":\"live\""))
             assertEquals(1, liveStore.get().sources.size)
             val sourceId = liveStore.get().sources.single().id
 
-            val status = httpGet("http://127.0.0.1:$port/api/status")
+            val status = phone.get("/api/status")
             assertTrue(status.contains("我的直播"))
             assertTrue(status.contains("\"channelCount\":1"))
             assertTrue(status.contains(sourceId))
 
-            val activated = httpPost("http://127.0.0.1:$port/api/live/activate", """{"id":"$sourceId"}""")
+            val activated = phone.post("/api/live/activate", """{"id":"$sourceId"}""")
             assertTrue(activated.contains("\"ok\":true"))
             assertEquals(sourceId, liveStore.get().activeSourceId)
 
-            val deleted = httpPost("http://127.0.0.1:$port/api/live/delete", """{"id":"$sourceId"}""")
+            val deleted = phone.post("/api/live/delete", """{"id":"$sourceId"}""")
             assertTrue(deleted.contains("\"ok\":true"))
             assertTrue(liveStore.get().sources.isEmpty())
         } finally {
@@ -250,22 +257,25 @@ class LiveTvTest {
         assertTrue(lines.all { line -> line.headers.keys.none { it.equals("User-Agent", ignoreCase = true) } })
     }
 
-    private fun httpGet(url: String): String {
-        val conn = URL(url).openConnection() as HttpURLConnection
-        conn.connectTimeout = 5000
-        conn.readTimeout = 5000
-        return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-    }
 
-    private fun httpPost(url: String, jsonBody: String): String {
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            doOutput = true
-            connectTimeout = 5000
-            readTimeout = 5000
-            setRequestProperty("Content-Type", "application/json; charset=utf-8")
-        }
-        conn.outputStream.use { it.write(jsonBody.toByteArray(Charsets.UTF_8)) }
-        return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+    @Test
+    fun `disabled live sources leave the picker and survive edits and restarts`() {
+        val file = File(tempFolder.root, "live-switches.json")
+        val store = LiveSourceStore(file)
+        val a = store.upsertSource("A", "https://live.example.org/a")
+        val b = store.upsertSource("B", "https://live.example.org/b")
+        store.setEnabled(b.id, false)
+        assertEquals(a.id, store.get().activeSource()?.id)
+        assertEquals(listOf(a.id), store.get().enabledSources().map { it.id })
+        store.upsertSource("B 新", "https://live.example.org/new", sourceId = b.id)
+        assertEquals(2, store.get().sources.size)
+        val restored = LiveSourceStore(file)
+        assertEquals(a.id, restored.get().activeSource()?.id)
+        assertTrue(restored.get().sources.first { it.id == b.id }.enabled == false)
+        restored.setEnabled(a.id, false)
+        assertNull(restored.get().activeSource())
+        assertTrue(LiveSourceStore(file).get().enabledSources().isEmpty())
+        restored.setEnabled(b.id, true)
+        assertEquals(b.id, restored.get().activeSource()?.id)
     }
 }

@@ -60,10 +60,10 @@ permissions:
 
 jobs:
   check:
-    if: inputs.run-desktop
-    name: Desktop Typecheck & Unit Tests
+    if: inputs.run-desktop || inputs.run-android || inputs.run-ios
+    name: TypeScript and Web Tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     env:
       PANDA_RELEASE_TAG: ${{ inputs.release-tag }}
     steps:
@@ -84,6 +84,11 @@ jobs:
       - run: npm run typecheck
       - run: npm run check:rules
       - run: npm run build:mobile
+      - name: Test the production mobile bundle
+        if: inputs.run-android || inputs.run-ios
+        run: |
+          npx playwright install --with-deps chromium webkit
+          npm run test:e2e:mobile
       - run: npm test
       - run: npm run test:release
 

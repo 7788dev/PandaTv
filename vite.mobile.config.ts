@@ -1,5 +1,6 @@
 import { copyFileSync, mkdirSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
+import cascadeLayers from '@csstools/postcss-cascade-layers'
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 
@@ -19,7 +20,9 @@ function copyMobileResources(): Plugin {
     name: 'panda-copy-mobile-resources',
     closeBundle() {
       const target = resolve(outDir, 'resources')
-      mkdirSync(target, { recursive: true })
+      const license = resolve(target, 'licenses/xmldom.txt')
+      mkdirSync(dirname(license), { recursive: true })
+      copyFileSync(resolve(rootDir, 'resources/licenses/_xmldom_xmldom/LICENSE'), license)
       for (const file of BUNDLED_RESOURCES) {
         copyFileSync(resolve(rootDir, 'resources', file), resolve(target, file))
       }
@@ -31,6 +34,7 @@ export default defineConfig({
   root: mobileRoot,
   base: './',
   plugins: [react(), copyMobileResources()],
+  css: { postcss: { plugins: [cascadeLayers()] } },
   resolve: {
     alias: [
       {

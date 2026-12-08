@@ -41,7 +41,7 @@ class PlaybackPreferencesTest {
             ))))
         }
         val media = object : MediaFetcher {
-            override suspend fun text(url: String): Pair<String, String> = error("MP4 admission does not read a manifest")
+            override suspend fun text(url: String, headers: Map<String, String>): Pair<String, String> = error("MP4 admission does not read a manifest")
             override suspend fun open(url: String, headers: Map<String, String>): PublicResponse {
                 val uri = URI(url)
                 val name = uri.host.substringBefore("-media")

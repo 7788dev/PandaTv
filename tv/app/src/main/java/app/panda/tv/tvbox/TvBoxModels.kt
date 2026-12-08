@@ -15,6 +15,9 @@ data class TvBoxRouteEntry(
     val activeSubRouteUrl: String? = null,
     val siteCount: Int = 0,
     val updatedAt: Long = System.currentTimeMillis(),
+    val vodOnly: Boolean = false,
+    val vodChildJson: String? = null,
+    val enabled: Boolean = false,
 ) {
     fun effectiveUrl(): String = if (isMultiRepo && !activeSubRouteUrl.isNullOrBlank()) activeSubRouteUrl else url
 }
@@ -31,6 +34,7 @@ data class TvBoxSite(
     val jar: String = "",
     val playerType: Int = 0,
     val headers: Map<String, String> = emptyMap(),
+    val vodOnly: Boolean = false,
 )
 
 data class TvBoxParse(
@@ -56,6 +60,8 @@ data class TvBoxConfig(
     val parses: List<TvBoxParse> = emptyList(),
     val hostHeaders: List<TvBoxHostHeader> = emptyList(),
     val lives: List<TvBoxLiveSpec> = emptyList(),
+    val pluginScope: String = sourceUrl,
+    val vodOnly: Boolean = false,
 )
 
 sealed class ParsedTvBoxPayload {

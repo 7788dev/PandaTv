@@ -10,6 +10,7 @@ import { PlaybackService } from '../src/main/playback/service'
 import { loadSourceRules, type SourceRules } from '../src/main/playback/sources'
 import { SourceHealthStore } from '../src/main/health/store'
 import { parseRuleCalibration } from '../src/main/health/config'
+import { CustomRoutes } from '../src/shared/custom-routes'
 
 const transport = vi.hoisted(() => ({ getText: vi.fn(), openPublic: vi.fn() }))
 vi.mock(import('../src/main/playback/network'), async original => ({ ...await original(), ...transport }))
@@ -72,6 +73,97 @@ afterEach(async () => {
 })
 
 describe('source admission and selection ownership', () => {
+  it('bounds a large custom search including its queue so the next film can reach a fast built-in', async () => {
+    const routes = new CustomRoutes({ read: () => null, write: () => {} }, async url => ({ url, text: '{"list":[]}' }))
+    const added = await routes.add('large route', JSON.stringify({ sites: Array.from({ length: 32 }, (_, i) => ({
+      type: 4, api: `https://custom${i}.catalog.example.org/api`, key: `custom${i}`, name: `custom${i}`,
+    })) }))
+    await routes.setEnabled(added.routes[0]!.id, true)
+    const config = rules(['a'])
+    config.sources[0]!.priority = 100
+    const started: string[] = [], customStarts: string[] = []
+    transport.getText.mockImplementation((raw: URL | string, options: { signal: AbortSignal }) => {
+      const url = new URL(raw), term = url.searchParams.get('wd')!
+      if (url.hostname.startsWith('a.')) {
+        started.push(term)
+        return Promise.resolve({ url, text: JSON.stringify({ list: [{ vod_id: 1, vod_name: term, vod_year: movie.year,
+          type_name: '电影', vod_play_from: 'mp4', vod_play_url: '正片$https://media.example.org/video.mp4' }] }) })
+      }
+      customStarts.push(term)
+      return new Promise((_resolve, reject) => options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true }))
+    })
+    const client = await service(['a'], { routes, rules: config, searchTimeoutMs: 150 })
+    await client.availability(movie)
+    const secondTitle = movie.title + '续篇'
+    const next = client.availability({ ...movie, id: movie.id + '-next', title: secondTitle })
+    await next
+    expect(started).toEqual([movie.title, secondTitle])
+    expect(customStarts.filter(term => term === movie.title)).toHaveLength(12)
+    await delay(160)
+  })
+
+  it.each(['mp4', 'm3u8'])('keeps dynamic HTTP Spider headers in %s probes and isolated proxy media', async format => {
+    const headersFor = (entry: string) => ({ accept: 'video/*', referer: `https://player.example.org/${entry}`,
+      'user-agent': `Player/${entry}` })
+    const routes = new CustomRoutes({ read: () => null, write: () => {} }, async () => { throw new Error('Unexpected import request') })
+    const added = (await routes.add('HTTP', JSON.stringify({ sites: [{ type: 4, api: 'https://custom.catalog.example.org/api',
+      headers: { Referer: 'https://catalogue.example.org/', Accept: 'application/json' } }] }))).routes[0]!
+    await routes.setEnabled(added.id, true)
+    await routes.setEnabled(null, false)
+    const source = (await routes.pool()).sources[0]!
+    const original = structuredClone(source)
+    transport.getText.mockImplementation(async (raw: string | URL, options: { headers: Record<string, string> }) => {
+      const url = new URL(raw)
+      if (url.hostname === 'custom.catalog.example.org') {
+        expect(options.headers).toEqual(original.custom.headers)
+        const entry = url.searchParams.get('play')
+        return { url, text: JSON.stringify(entry ? { url: `https://media.example.org/shared.${format}`, headers: headersFor(entry) }
+          : { list: [{ vod_id: 1, vod_name: serial.title, vod_year: '2023', type_name: '电视剧',
+            vod_play_from: 'remote', vod_play_url: '第1集$ep1#第2集$ep2' }] }) }
+      }
+      expect(options.headers).toMatchObject({ accept: 'video/*', 'user-agent': expect.stringMatching(/^Player\/ep[12]$/) })
+      const entry = options.headers['user-agent'].split('/')[1]
+      expect(options.headers.referer).toBe(`https://player.example.org/${entry}`)
+      return { url, text: `#EXTM3U\n#EXT-X-TARGETDURATION:7\n#EXT-X-KEY:METHOD=AES-128,URI="key"\n#EXTINF:${entry === 'ep1' ? 6 : 7},\nfirst.ts\n#EXTINF:6,\nsecond.ts\n#EXT-X-ENDLIST\n` }
+    })
+    transport.openPublic.mockImplementation(async (raw: string | URL, options: { headers: Record<string, string> }) => {
+      const url = new URL(raw)
+      const entry = options.headers['user-agent']?.split('/')[1]
+      expect(options.headers).toMatchObject(headersFor(entry))
+      const key = url.pathname === '/key'
+      // A valid key is probed even though the small fixture segment has no picture metadata.
+      const bytes = key ? Buffer.alloc(16) : mp4
+      return response(url.href, bytes, key ? 'application/octet-stream' : format === 'mp4' ? 'video/mp4' : 'video/mp2t')
+    })
+    const client = await service([], { routes })
+    const first = await client.resolve(serial, 1)
+    const second = await client.resolve(serial, 2)
+    expect(first.sourceKey).toBe(source.key)
+    expect(second.sourceKey).toBe(source.key)
+    expect(first.url).not.toBe(second.url)
+    expect((await routes.pool()).sources[0]).toEqual(original)
+    for (const [index, playback] of [first, second].entries()) {
+      const entry = 'ep' + (index + 1)
+      if (format === 'mp4') {
+        const fetched = await fetch(playback.url, { headers: { Range: 'bytes=0-16383' } })
+        expect(fetched.status).toBe(200)
+        expect(Buffer.from(await fetched.arrayBuffer())).toEqual(mp4)
+      } else {
+        const manifest = await (await fetch(playback.url)).text()
+        expect(manifest).toContain(`#EXTINF:${entry === 'ep1' ? 6 : 7},\n`)
+        const key = /URI="([^"]+)"/.exec(manifest)![1]
+        const segments = manifest.split('\n').filter(line => line.startsWith('http'))
+        for (const address of [key, ...segments]) {
+          const fetched = await fetch(address, { headers: { Range: 'bytes=0-' } })
+          expect(fetched.status).toBe(200)
+          await fetched.arrayBuffer()
+          expect(transport.openPublic.mock.lastCall![1].headers).toMatchObject(headersFor(entry))
+        }
+      }
+      expect(transport.openPublic.mock.lastCall![1].headers).toMatchObject(headersFor(entry))
+    }
+  })
+
   it('waits for a late working catalogue after the early address fails, probing each address once', async () => {
     let release!: () => void, probed!: () => void
     const gate = new Promise<void>(resolve => { release = resolve })

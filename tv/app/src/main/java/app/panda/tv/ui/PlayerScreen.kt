@@ -42,6 +42,7 @@ import app.panda.tv.model.Quality
 import app.panda.tv.model.Rules
 import app.panda.tv.model.StateAction
 import app.panda.tv.playback.PandaMediaDataSource
+import app.panda.tv.playback.PublicMediaScope
 import app.panda.tv.playback.ChapterHistory
 import app.panda.tv.playback.ChapterMarks
 import app.panda.tv.playback.BufferRules
@@ -1000,7 +1001,7 @@ class PlayerScreen(
 
         val mediaId = "$itemId:$targetEpisode:$generation"
         val m3Item = Media3Item.Builder().setUri(pb.url).setMediaId(mediaId).build()
-        val source = if (pb.headers.isNotEmpty() || pb.sourceKey?.startsWith("tvbox:") == true) {
+        val source = if (!pb.publicMedia && (pb.headers.isNotEmpty() || pb.sourceKey?.startsWith("tvbox:") == true)) {
             val ua = pb.headers.entries.firstOrNull { it.key.equals("user-agent", ignoreCase = true) }?.value
                 ?: "Mozilla/5.0 (Linux; Android 11) PandaTV/1.0"
             val extraHeaders = pb.headers.filterKeys { !it.equals("user-agent", ignoreCase = true) }
@@ -1012,7 +1013,8 @@ class PlayerScreen(
                 .setDefaultRequestProperties(extraHeaders)
             DefaultMediaSourceFactory(httpFactory).createMediaSource(m3Item)
         } else {
-            val dsFactory = PandaMediaDataSource.Factory(nav.app.warmCache, nav.app.sourceRules)
+            val scope = pb.sourceKey?.takeIf { pb.publicMedia }?.let { PublicMediaScope(it, pb.headers) }
+            val dsFactory = PandaMediaDataSource.Factory(nav.app.warmCache, nav.app.sourceRules, scope)
             if (pb.format == "hls") {
                 HlsMediaSource.Factory(dsFactory).createMediaSource(m3Item)
             } else {

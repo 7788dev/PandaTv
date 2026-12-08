@@ -1,3 +1,4 @@
+import './console-pipes'
 import { app, BrowserWindow, dialog, ipcMain, Menu, screen, session, shell, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -10,6 +11,7 @@ import { createTransport } from './data/transport'
 import { DanmuService } from './danmu/service'
 import { MediaProxy } from './playback/proxy'
 import { PlaybackService } from './playback/service'
+import { desktopCustomRoutes } from './playback/custom-routes'
 import { resolveSourceRules, SOURCE_RULES_FILE } from './playback/sources'
 import { loadRuleCalibration } from './health/config'
 import { SourceHealthStore } from './health/store'
@@ -42,6 +44,7 @@ let installingUpdate = false
 // Automated UI replay must not take focus away from the person using the machine.
 // This only changes how the test window is shown; normal launches still focus it.
 const showInactive = process.env.PANDA_E2E_SHOW_INACTIVE === '1'
+const keepWindowHidden = process.env.PANDA_E2E_HIDE_WINDOW === '1'
 
 function trustedUrl(raw: string): boolean {
   try {
@@ -169,10 +172,12 @@ async function createWindow() {
   let user: UserStore | undefined
   const userPath = join(app.getPath('userData'), 'user-v1.json')
   const getUser = () => user ??= new UserStore(userPath)
+  const routes = desktopCustomRoutes(join(app.getPath('userData'), 'custom-routes-v1.json'))
   danmu = new DanmuService()
   const services: Services = {
     data,
-    playback: new PlaybackService({ proxy, rules, health,
+    routes,
+    playback: new PlaybackService({ proxy, rules, health, routes,
       onSourceFailure: (source, reason, ms) => console.info('[source]', source, reason, ms + 'ms'),
       onCatalogueUpdate: id => mainWindow?.webContents.send('panda:catalogue', id),
     }),
@@ -199,7 +204,7 @@ async function createWindow() {
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true, sandbox: true, nodeIntegration: false,
-      webSecurity: true, spellcheck: false
+      webSecurity: true, spellcheck: false, backgroundThrottling: !keepWindowHidden,
     }
   })
   if (restoredWindow.maximized) mainWindow.maximize()
@@ -300,7 +305,7 @@ async function createWindow() {
   mainWindow.on('unmaximize', scheduleSaveBounds)
   mainWindow.on('enter-full-screen', emitWindowState)
   mainWindow.on('leave-full-screen', emitWindowState)
-  mainWindow.once('ready-to-show', () => showInactive ? mainWindow?.showInactive() : mainWindow?.show())
+  if (!keepWindowHidden) mainWindow.once('ready-to-show', () => showInactive ? mainWindow?.showInactive() : mainWindow?.show())
   mainWindow.on('close', event => {
     if (canClose) return
     event.preventDefault()
@@ -322,11 +327,13 @@ async function createWindow() {
 if (!app.requestSingleInstanceLock()) app.quit()
 else {
   app.on('second-instance', () => {
+    if (keepWindowHidden) return
     if (mainWindow?.isMinimized()) mainWindow.restore()
     if (showInactive) { mainWindow?.showInactive(); return }
     mainWindow?.show(); mainWindow?.focus()
   })
   app.on('activate', () => {
+    if (keepWindowHidden) return
     if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore()
       mainWindow.show()
@@ -338,7 +345,7 @@ else {
     const failure = { at: new Date().toISOString(), version: app.getVersion(), code: error?.code, errno: error?.errno, message: error instanceof Error ? error.message.slice(0, 1000) : 'Unknown startup error' }
     console.error('[startup]', JSON.stringify(failure))
     try { mkdirSync(app.getPath('userData'), { recursive: true }); writeFileSync(join(app.getPath('userData'), 'startup-error.json'), JSON.stringify(failure, null, 2)) } catch { /* Keep the visible startup failure when diagnostic storage is unavailable. */ }
-    dialog.showErrorBox(t.app.name, extra.startFailed)
+    if (!keepWindowHidden) dialog.showErrorBox(t.app.name, extra.startFailed)
     await proxy?.close()
     app.exit(1)
   })

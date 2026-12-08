@@ -1,8 +1,7 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import '@fontsource-variable/inter'
-import '../renderer/styles/index.css'
-import '../renderer/app.css'
+import './styles.css'
 import { App } from '../renderer/App'
 import { installMobileBridge } from './bridge'
 

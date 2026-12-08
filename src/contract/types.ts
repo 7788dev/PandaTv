@@ -226,7 +226,7 @@ export interface Settings {
   danmuArea?: number
   /** 弹幕速度倍率（0.75 / 1 / 1.25 / 1.5） */
   danmuSpeed?: number
-  /** 弹幕色彩模式（colorful 多彩 / original 原色 / white 纯白） */
+  /** 弹幕色彩模式（colorful 全彩 / original 原色 / white 纯白） */
   danmuColorMode?: DanmuColorMode
   /** 弹幕屏蔽词列表 */
   danmuBlockWords?: string[]

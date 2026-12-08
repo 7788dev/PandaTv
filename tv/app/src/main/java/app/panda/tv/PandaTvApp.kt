@@ -86,7 +86,7 @@ class PandaTvApp : Application() {
                 onWriteFailure = { message -> Log.w("PandaTV", "[health] $message") },
             )
         }
-        tvBox = TvBoxManager(this, filesDir)
+        tvBox = TvBoxManager(this, filesDir) { sourceRules.sources.filter { it.enabled }.map { it.name } }
         playback = PlaybackService(
             sourceRules,
             warmCache,

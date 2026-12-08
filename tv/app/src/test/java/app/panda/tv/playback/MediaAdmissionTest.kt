@@ -46,7 +46,7 @@ class MediaAdmissionTest {
         BudgetConfig(3, 30.0, 300.0),
     )
     private fun media(respond: suspend (String) -> PublicResponse) = object : MediaFetcher {
-        override suspend fun text(url: String): Pair<String, String> = error("Unexpected manifest")
+        override suspend fun text(url: String, headers: Map<String, String>): Pair<String, String> = error("Unexpected manifest")
         override suspend fun open(url: String, headers: Map<String, String>) = respond(url)
     }
 
@@ -170,7 +170,7 @@ class MediaAdmissionTest {
         try {
             val store = health(java.io.File(dir, "health.json"))
             val media = object : MediaFetcher {
-                override suspend fun text(url: String) =
+                override suspend fun text(url: String, headers: Map<String, String>) =
                     "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nfirst.ts\n#EXT-X-ENDLIST\n" to url
 
                 override suspend fun open(url: String, headers: Map<String, String>): PublicResponse {
@@ -282,7 +282,7 @@ class MediaAdmissionTest {
             val firstBatch = CompletableDeferred<Unit>()
             val starts = AtomicInteger()
             val fetch = object : MediaFetcher {
-                override suspend fun text(url: String) = (if (url.endsWith(".m3u8") && url.contains("episode-"))
+                override suspend fun text(url: String, headers: Map<String, String>) = (if (url.endsWith(".m3u8") && url.contains("episode-"))
                     "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1920x1080\nmain.m3u8\n"
                     else "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nfirst.ts\n#EXT-X-ENDLIST\n") to url
                 override suspend fun open(url: String, headers: Map<String, String>): PublicResponse {
@@ -310,7 +310,7 @@ class MediaAdmissionTest {
                 "vod_play_url" to "正片${'$'}https://$key.media.example.org/episode-1.m3u8"))))
         }
         val media = object : MediaFetcher {
-            override suspend fun text(url: String): Pair<String, String> = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nfirst.ts\n#EXT-X-ENDLIST\n" to url
+            override suspend fun text(url: String, headers: Map<String, String>): Pair<String, String> = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nfirst.ts\n#EXT-X-ENDLIST\n" to url
             override suspend fun open(url: String, headers: Map<String, String>): PublicResponse {
                 val high = url.contains("b.media")
                 requests.add(if (high) "b" else "a")

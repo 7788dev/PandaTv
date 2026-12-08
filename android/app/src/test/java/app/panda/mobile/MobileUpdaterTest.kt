@@ -49,7 +49,7 @@ class MobileUpdaterTest {
     }
 
     @Test
-    fun fallsBackAcrossMirrorsVerifiesSha256AndCleansStaleCache() {
+    fun fallsBackFromMirrorVerifiesSha256AndCleansStaleCache() {
         val payload = ByteArray(128 * 1024) { (it % 251).toByte() }
         val sha = MobileUpdater.sha256Hex(payload)
         val asset = UpdateAsset(
@@ -64,17 +64,10 @@ class MobileUpdaterTest {
         val attemptedUrls = mutableListOf<String>()
         val updater = MobileUpdater(
             updatesDir = updatesDir,
-            downloadPrefixes = listOf("https://ghfast.top/", "https://gh-proxy.com/", ""),
+            downloadPrefixes = listOf("https://gh-proxy.com/", ""),
             streamOpener = { url ->
                 attemptedUrls.add(url)
                 when {
-                    url.startsWith("https://ghfast.top/") -> UpdateStreamResponse(
-                        statusCode = 502,
-                        finalUrl = url,
-                        contentLength = 0L,
-                        stream = ByteArrayInputStream(ByteArray(0)),
-                        closer = {},
-                    )
                     url.startsWith("https://gh-proxy.com/") -> {
                         val tampered = payload.copyOf().also { it[0] = (it[0].toInt() xor 0xFF).toByte() }
                         UpdateStreamResponse(
@@ -100,7 +93,7 @@ class MobileUpdaterTest {
             val finalState = awaitTerminal(updater)
             assertEquals(MobileUpdater.STATUS_READY, finalState.status)
             assertEquals(payload.size.toLong(), finalState.transferred)
-            assertEquals(3, attemptedUrls.size)
+            assertEquals(2, attemptedUrls.size)
             assertFalse(staleApk.exists())
             assertFalse(stalePart.exists())
 

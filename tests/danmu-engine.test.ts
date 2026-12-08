@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { initialUserState, reduceUser } from '../src/main/state'
 import {
   colorIntToHex,
@@ -7,7 +7,6 @@ import {
   isDanmuBlocked,
   lowerBoundComment,
   normalizeBlockWords,
-  resolveDanmuColor,
 } from '../src/renderer/danmu-engine'
 import type { DanmuTuple } from '../src/shared/api'
 
@@ -103,37 +102,27 @@ describe('DanmuEngine canvas layout, color modes, and block words', () => {
     expect(engine.step(1.1, 320, 140, { ...options, topPadding: 28 })).toHaveLength(0)
   })
 
-  it('supports colorful, original, and white color modes and recolors active items live', () => {
-    expect(resolveDanmuColor(0xffffff)).toBe('#f6f5f3')
-    expect(resolveDanmuColor(0x050505)).toBe('#f6f5f3')
-
-    const tintedPurple = Number.parseInt(resolveDanmuColor(0x7f4069).slice(1), 16)
-    const r = tintedPurple >> 16
-    const g = (tintedPurple >> 8) & 0xff
-    const b = tintedPurple & 0xff
-    expect(g).toBeGreaterThanOrEqual(170)
-    expect(r).toBeGreaterThan(b)
-    expect(b).toBeGreaterThan(g)
-    expect(r - g).toBeLessThanOrEqual(84)
-
-    // Original keeps exact raw color; white forces #ffffff.
-    expect(resolveDanmuColor(0xffffff, 'original')).toBe('#ffffff')
-    expect(resolveDanmuColor(0x7f4069, 'original')).toBe('#7f4069')
-    expect(resolveDanmuColor(0x79d4a1, 'white')).toBe('#ffffff')
-
-    // Switching colorMode on active items updates colorHex immediately.
+  it('recolors all comments in full color and keeps each assigned color while it is active', () => {
+    const roll = vi.spyOn(Math, 'random').mockReturnValueOnce(0).mockReturnValueOnce(0.99).mockReturnValue(0.5)
     const engine = new DanmuEngine()
     engine.setComments(sampleComments, 0)
-    const activeColorful = engine.step(1.35, 1280, 720, { opacity: 0.85, fontSize: 22, area: 0.5, speed: 1, colorMode: 'colorful' })
-    expect(activeColorful.find(i => i.text === '第一条弹幕')!.colorHex).toBe('#f6f5f3')
-    expect(activeColorful.find(i => i.text === '第二条弹幕')!.colorHex).toBe(resolveDanmuColor(0x79d4a1))
+    const options = { opacity: 0.85, fontSize: 22, area: 0.5, speed: 1 }
+    try {
+      const original = engine.step(1.35, 1280, 720, options).map(item => item.colorHex)
+      expect(original).toEqual(['#ffffff', '#79d4a1', '#ff0000', '#00ff00'])
 
-    const activeWhite = engine.step(1.4, 1280, 720, { opacity: 0.85, fontSize: 22, area: 0.5, speed: 1, colorMode: 'white' })
-    expect(activeWhite.every(i => i.colorHex === '#ffffff')).toBe(true)
+      const colorful = engine.step(1.4, 1280, 720, { ...options, colorMode: 'colorful' }).map(item => item.colorHex)
+      expect(colorful.slice(0, 2)).toEqual(['#ff919e', '#f0a6e8'])
+      expect(colorful.every((color, i) => color !== original[i] && color !== '#ffffff')).toBe(true)
+      expect(engine.step(1.45, 1280, 720, { ...options, colorMode: 'colorful' }).map(item => item.colorHex)).toEqual(colorful)
 
-    const activeOriginal = engine.step(1.45, 1280, 720, { opacity: 0.85, fontSize: 22, area: 0.5, speed: 1, colorMode: 'original' })
-    expect(activeOriginal.find(i => i.text === '第一条弹幕')!.colorHex).toBe('#ffffff')
-    expect(activeOriginal.find(i => i.text === '第二条弹幕')!.colorHex).toBe('#79d4a1')
+      expect(engine.step(1.5, 1280, 720, { ...options, colorMode: 'white' }).map(item => item.colorHex)).toEqual(Array(4).fill('#ffffff'))
+      expect(engine.step(1.55, 1280, 720, { ...options, colorMode: 'original' }).map(item => item.colorHex)).toEqual(original)
+      expect(engine.step(1.6, 1280, 720, { ...options, colorMode: 'colorful' }).map(item => item.colorHex)).toEqual(colorful)
+      expect(roll).toHaveBeenCalledTimes(4)
+    } finally {
+      roll.mockRestore()
+    }
   })
 
   it('filters comments by custom block words at spawn time and prunes active items immediately', () => {

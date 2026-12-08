@@ -1,6 +1,9 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import type { OffsetLookup, OffsetRecord } from '../../shared/rules/switch-alignment'
+
+export type { OffsetLookup, OffsetRecord } from '../../shared/rules/switch-alignment'
 
 export interface OffsetEntry {
   key: string
@@ -25,22 +28,6 @@ export interface OffsetArchive {
   writtenAt: number
   atomicMarker: string
   entries: OffsetEntry[]
-}
-
-export interface OffsetLookup {
-  workId: string
-  episode: number
-  fromSource: string
-  toSource: string
-  fingerprint: string
-  deviation: number
-}
-
-export interface OffsetRecord extends OffsetLookup {
-  offsetSeconds: number
-  confirmedBy: OffsetEntry['confirmedBy']
-  fromDuration: number
-  toDuration: number
 }
 
 const LIMIT = 2000

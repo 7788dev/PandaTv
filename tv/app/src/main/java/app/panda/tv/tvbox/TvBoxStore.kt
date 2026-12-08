@@ -9,8 +9,10 @@ data class TvBoxStoreState(
     val routes: List<TvBoxRouteEntry> = emptyList(),
     val activeRouteId: String? = null,
     val activeSiteKey: String? = null,
+    val builtInEnabled: Boolean = true,
 ) {
     fun activeRoute(): TvBoxRouteEntry? = activeRouteId?.let { id -> routes.firstOrNull { it.id == id } }
+    fun enabledRoutes(): List<TvBoxRouteEntry> = routes.filter { it.enabled }
 }
 
 /**
@@ -38,6 +40,9 @@ class TvBoxStore(private val file: File) {
         activeSubRouteUrl: String? = null,
         siteCount: Int = 0,
         activate: Boolean = true,
+        vodOnly: Boolean = false,
+        vodChildJson: String? = null,
+        routeId: String? = null,
     ): TvBoxRouteEntry {
         val cleanUrl = url.trim()
         val cleanName = name.trim().ifEmpty { TvBoxConfigParser.guessNameFromUrl(cleanUrl) }
@@ -46,28 +51,35 @@ class TvBoxStore(private val file: File) {
         val targets: List<(TvBoxStoreState) -> Unit>
         synchronized(lock) {
             val existing = state.routes.firstOrNull {
-                cleanUrl.isNotEmpty() && it.url.equals(cleanUrl, ignoreCase = true)
+                if (routeId != null) it.id == routeId
+                else cleanUrl.isNotEmpty() && it.url.equals(cleanUrl, ignoreCase = !vodOnly)
             }
+            require(routeId == null || existing != null) { "线路已删除" }
+            require(state.routes.none { it.id != existing?.id && cleanUrl.isNotEmpty() && it.url == cleanUrl }) { "该线路已添加" }
             val now = System.currentTimeMillis()
             savedEntry = TvBoxRouteEntry(
                 id = existing?.id ?: UUID.randomUUID().toString(),
                 name = cleanName,
                 url = cleanUrl,
-                rawJson = rawJson ?: existing?.rawJson,
+                rawJson = rawJson,
                 isMultiRepo = isMultiRepo,
                 subRoutes = subRoutes,
-                activeSubRouteUrl = activeSubRouteUrl ?: subRoutes.firstOrNull()?.url ?: existing?.activeSubRouteUrl,
+                activeSubRouteUrl = activeSubRouteUrl ?: if (vodOnly) null else subRoutes.firstOrNull()?.url ?: existing?.activeSubRouteUrl,
                 siteCount = siteCount,
                 updatedAt = now,
+                vodOnly = vodOnly,
+                vodChildJson = vodChildJson,
+                enabled = existing?.enabled == true || activate,
             )
             val updatedList = (listOf(savedEntry) + state.routes.filter { it.id != savedEntry.id }).take(MAX_ROUTES)
             val nextActiveId = if (activate) savedEntry.id else state.activeRouteId
-            state = state.copy(
+            val next = state.copy(
                 routes = updatedList,
                 activeRouteId = nextActiveId,
                 activeSiteKey = if (activate) null else state.activeSiteKey,
             )
-            persistLocked(state)
+            persistLocked(next)
+            state = next
             snapshot = state
             targets = listeners.toList()
         }
@@ -75,18 +87,34 @@ class TvBoxStore(private val file: File) {
         return savedEntry
     }
 
-    fun selectRoute(routeId: String, subRouteUrl: String? = null): TvBoxStoreState {
+    fun selectRoute(
+        routeId: String,
+        subRouteUrl: String? = null,
+        vodChildJson: String? = null,
+        siteCount: Int? = null,
+        expected: TvBoxRouteEntry? = null,
+        activate: Boolean = true,
+    ): TvBoxStoreState {
         val snapshot: TvBoxStoreState
         val targets: List<(TvBoxStoreState) -> Unit>
         synchronized(lock) {
+            val current = state.routes.firstOrNull { it.id == routeId } ?: return state
+            require(expected == null || current == expected) { "线路设置已更新，请重试" }
+            require(subRouteUrl == null || current.subRoutes.any { it.url == subRouteUrl }) { "该子仓已不存在" }
             val updatedRoutes = state.routes.map { entry ->
                 if (entry.id == routeId && subRouteUrl != null) {
-                    entry.copy(activeSubRouteUrl = subRouteUrl, updatedAt = System.currentTimeMillis())
-                } else entry
+                    entry.copy(
+                        activeSubRouteUrl = subRouteUrl,
+                        updatedAt = System.currentTimeMillis(),
+                        vodChildJson = vodChildJson ?: entry.vodChildJson,
+                        siteCount = siteCount ?: entry.siteCount,
+                        enabled = entry.enabled || activate,
+                    )
+                } else if (entry.id == routeId && activate) entry.copy(enabled = true) else entry
             }
-            if (updatedRoutes.none { it.id == routeId }) return state
-            state = state.copy(routes = updatedRoutes, activeRouteId = routeId, activeSiteKey = null)
-            persistLocked(state)
+            val next = state.copy(routes = updatedRoutes, activeRouteId = if (activate) routeId else state.activeRouteId, activeSiteKey = null)
+            persistLocked(next)
+            state = next
             snapshot = state
             targets = listeners.toList()
         }
@@ -98,8 +126,10 @@ class TvBoxStore(private val file: File) {
         val snapshot: TvBoxStoreState
         val targets: List<(TvBoxStoreState) -> Unit>
         synchronized(lock) {
-            state = state.copy(activeRouteId = null, activeSiteKey = null)
-            persistLocked(state)
+            val next = state.copy(activeRouteId = null, activeSiteKey = null, builtInEnabled = true,
+                routes = state.routes.map { it.copy(enabled = false) })
+            persistLocked(next)
+            state = next
             snapshot = state
             targets = listeners.toList()
         }
@@ -107,12 +137,32 @@ class TvBoxStore(private val file: File) {
         return snapshot
     }
 
+    fun setEnabled(routeId: String?, enabled: Boolean): TvBoxStoreState {
+        val snapshot: TvBoxStoreState
+        val targets: List<(TvBoxStoreState) -> Unit>
+        synchronized(lock) {
+            require(routeId == null || state.routes.any { it.id == routeId }) { "线路已删除" }
+            val routes = state.routes.map { if (it.id == routeId) it.copy(enabled = enabled) else it }
+            val active = if (routeId != null && enabled) routeId
+                else state.activeRouteId?.takeIf { id -> routes.any { it.id == id && it.enabled } } ?: routes.firstOrNull { it.enabled }?.id
+            val next = state.copy(routes = routes, builtInEnabled = if (routeId == null) enabled else state.builtInEnabled,
+                activeRouteId = active, activeSiteKey = null)
+            persistLocked(next)
+            state = next
+            snapshot = next
+            targets = listeners.toList()
+        }
+        for (listener in targets) listener(snapshot)
+        return snapshot
+    }
+
     fun selectSite(siteKey: String?): TvBoxStoreState {
         val snapshot: TvBoxStoreState
         val targets: List<(TvBoxStoreState) -> Unit>
         synchronized(lock) {
-            state = state.copy(activeSiteKey = siteKey)
-            persistLocked(state)
+            val next = state.copy(activeSiteKey = siteKey)
+            persistLocked(next)
+            state = next
             snapshot = state
             targets = listeners.toList()
         }
@@ -125,13 +175,14 @@ class TvBoxStore(private val file: File) {
         val targets: List<(TvBoxStoreState) -> Unit>
         synchronized(lock) {
             val remaining = state.routes.filter { it.id != routeId }
-            val nextActive = if (state.activeRouteId == routeId) remaining.firstOrNull()?.id else state.activeRouteId
-            state = state.copy(
+            val nextActive = if (state.activeRouteId == routeId) remaining.firstOrNull { it.enabled }?.id else state.activeRouteId
+            val next = state.copy(
                 routes = remaining,
                 activeRouteId = nextActive,
                 activeSiteKey = if (state.activeRouteId == routeId) null else state.activeSiteKey,
             )
-            persistLocked(state)
+            persistLocked(next)
+            state = next
             snapshot = state
             targets = listeners.toList()
         }
@@ -143,16 +194,17 @@ class TvBoxStore(private val file: File) {
         if (!file.exists()) return TvBoxStoreState()
         return try {
             val root = Json.parseObject(file.readText(Charsets.UTF_8))
-            val routes = Json.list(root["routes"]).mapNotNull { parseRoute(it) }
+            val legacyActive = Json.text(root["activeRouteId"])
+            val routes = Json.list(root["routes"]).mapNotNull { parseRoute(it, legacyActive) }
             val activeRouteId = Json.text(root["activeRouteId"])?.takeIf { id -> routes.any { it.id == id } }
             val activeSiteKey = Json.text(root["activeSiteKey"])
-            TvBoxStoreState(routes, activeRouteId, activeSiteKey)
+            TvBoxStoreState(routes, activeRouteId, activeSiteKey, root["builtInEnabled"] as? Boolean ?: (activeRouteId == null))
         } catch (_: Exception) {
             TvBoxStoreState()
         }
     }
 
-    private fun parseRoute(raw: Any?): TvBoxRouteEntry? {
+    private fun parseRoute(raw: Any?, legacyActive: String?): TvBoxRouteEntry? {
         val row = Json.row(raw)
         val id = Json.text(row["id"])?.takeIf { it.isNotBlank() } ?: return null
         val name = Json.text(row["name"])?.takeIf { it.isNotBlank() } ?: "自定义线路"
@@ -174,6 +226,9 @@ class TvBoxStore(private val file: File) {
             activeSubRouteUrl = Json.text(row["activeSubRouteUrl"]),
             siteCount = (row["siteCount"] as? Number)?.toInt() ?: 0,
             updatedAt = (row["updatedAt"] as? Number)?.toLong() ?: 0L,
+            vodOnly = row["vodOnly"] == true,
+            vodChildJson = Json.text(row["vodChildJson"]),
+            enabled = row["enabled"] as? Boolean ?: (id == legacyActive),
         )
     }
 
@@ -181,6 +236,7 @@ class TvBoxStore(private val file: File) {
         val payload = linkedMapOf<String, Any?>(
             "activeRouteId" to next.activeRouteId,
             "activeSiteKey" to next.activeSiteKey,
+            "builtInEnabled" to next.builtInEnabled,
             "routes" to next.routes.map { r ->
                 linkedMapOf<String, Any?>(
                     "id" to r.id,
@@ -190,9 +246,12 @@ class TvBoxStore(private val file: File) {
                     "activeSubRouteUrl" to r.activeSubRouteUrl,
                     "siteCount" to r.siteCount,
                     "updatedAt" to r.updatedAt,
+                    "enabled" to r.enabled,
                     "subRoutes" to r.subRoutes.map { sr -> linkedMapOf("name" to sr.name, "url" to sr.url) },
                 ).apply {
                     if (r.rawJson != null) put("rawJson", r.rawJson)
+                    if (r.vodOnly) put("vodOnly", true)
+                    if (r.vodChildJson != null) put("vodChildJson", r.vodChildJson)
                 }
             },
         )

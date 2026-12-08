@@ -3,6 +3,8 @@ import type { MediaItem } from '../contract/types'
 import type { LibraryFailure, LibraryPage } from '../shared/api'
 import { pageMemory } from './page-memory'
 
+let nextRequest = 0
+
 /** Read cached rows first, then enrich small groups; only requested pages issue network reads. */
 export function usePagedLibrary(ids: string[], cacheKey: string) {
   const identity = ids.join(',')
@@ -21,7 +23,7 @@ export function usePagedLibrary(ids: string[], cacheKey: string) {
 
   useEffect(() => {
     let active = true, busy = false, cursor = saved?.cursor, more = saved?.more ?? false, settled = saved?.settled ?? false
-    const request = crypto.randomUUID()
+    const request = `library-${++nextRequest}`
     const records = new Map<string, MediaItem>(saved?.items.map(item => [item.id, item]))
     const failed = new Map<string, LibraryFailure>(saved?.failures.map(failure => [failure.id, failure]))
     const publish = () => {

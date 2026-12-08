@@ -35,6 +35,7 @@ class LiveSourceStore(
         ownerRouteId: String? = null,
         activate: Boolean = true,
         cacheJson: String? = null,
+        sourceId: String? = null,
     ): LiveSourceEntry {
         val cleanUrl = url.trim()
         val cleanName = name.trim().ifEmpty { TvBoxConfigParser.guessNameFromUrl(cleanUrl).ifBlank { "直播源" } }
@@ -43,27 +44,34 @@ class LiveSourceStore(
         lateinit var saved: LiveSourceEntry
         synchronized(lock) {
             val existing = state.sources.firstOrNull {
-                (ownerRouteId != null && it.ownerRouteId == ownerRouteId) ||
+                if (sourceId != null) it.id == sourceId else (ownerRouteId != null && it.ownerRouteId == ownerRouteId) ||
                     (ownerRouteId == null && cleanUrl.isNotEmpty() && it.url.equals(cleanUrl, ignoreCase = true)) ||
                     (ownerRouteId == null && cleanUrl.isEmpty() && it.name.equals(cleanName, ignoreCase = true))
             }
+            require(sourceId == null || existing != null) { "直播源已删除" }
+            val owner = ownerRouteId ?: existing?.ownerRouteId
+            require(owner != null || state.sources.none {
+                it.ownerRouteId == null && it.id != existing?.id && cleanUrl.isNotEmpty() && it.url == cleanUrl
+            }) { "该直播源已添加" }
             saved = LiveSourceEntry(
                 id = existing?.id ?: UUID.randomUUID().toString(),
                 name = cleanName,
                 url = cleanUrl,
                 kind = kind,
-                rawText = rawText ?: existing?.rawText,
+                rawText = rawText,
                 channelCount = channelCount,
                 groupCount = groupCount,
-                ownerRouteId = ownerRouteId ?: existing?.ownerRouteId,
+                ownerRouteId = owner,
                 updatedAt = System.currentTimeMillis(),
+                enabled = existing?.enabled ?: true,
             )
             val updated = (listOf(saved) + state.sources.filter { it.id != saved.id }).take(MAX_SOURCES)
-            state = state.copy(
+            val next = state.copy(
                 sources = updated,
-                activeSourceId = if (activate) saved.id else state.activeSourceId,
+                activeSourceId = if (activate && saved.enabled) saved.id else state.activeSourceId,
             )
-            persistLocked(state)
+            persistLocked(next)
+            state = next
             snapshot = state
             targets = listeners.toList()
         }
@@ -85,8 +93,9 @@ class LiveSourceStore(
                 updatedAt = System.currentTimeMillis(),
             )
             val list = state.sources.toMutableList().also { it[index] = updated!! }
-            state = state.copy(sources = list)
-            persistLocked(state)
+            val next = state.copy(sources = list)
+            persistLocked(next)
+            state = next
             snapshot = state
             targets = listeners.toList()
         }
@@ -95,7 +104,18 @@ class LiveSourceStore(
         return updated
     }
 
-    fun setActive(id: String): LiveSourceState = mutate { it.copy(activeSourceId = id) }
+    fun setActive(id: String): LiveSourceState = mutate { current ->
+        require(current.sources.any { it.id == id }) { "直播源已删除" }
+        current.copy(sources = current.sources.map { if (it.id == id) it.copy(enabled = true) else it }, activeSourceId = id)
+    }
+
+    fun setEnabled(id: String, enabled: Boolean): LiveSourceState = mutate { current ->
+        require(current.sources.any { it.id == id }) { "直播源已删除" }
+        val sources = current.sources.map { if (it.id == id) it.copy(enabled = enabled) else it }
+        val active = current.activeSourceId?.takeIf { key -> sources.any { it.id == key && it.enabled } }
+            ?: sources.firstOrNull { it.enabled }?.id
+        current.copy(sources = sources, activeSourceId = active)
+    }
 
     fun rememberChannel(channelId: String?) {
         val current = get()
@@ -106,7 +126,7 @@ class LiveSourceStore(
     fun deleteSource(id: String): LiveSourceState {
         val snapshot = mutate { state ->
             val remaining = state.sources.filter { it.id != id }
-            val nextActive = if (state.activeSourceId == id) remaining.firstOrNull()?.id else state.activeSourceId
+            val nextActive = if (state.activeSourceId == id) remaining.firstOrNull { it.enabled }?.id else state.activeSourceId
             state.copy(sources = remaining, activeSourceId = nextActive)
         }
         cacheFile(id).delete()
@@ -151,8 +171,9 @@ class LiveSourceStore(
         val snapshot: LiveSourceState
         val targets: List<(LiveSourceState) -> Unit>
         synchronized(lock) {
-            state = change(state)
-            persistLocked(state)
+            val next = change(state)
+            persistLocked(next)
+            state = next
             snapshot = state
             targets = listeners.toList()
         }
@@ -178,12 +199,13 @@ class LiveSourceStore(
                     groupCount = (row["groupCount"] as? Number)?.toInt() ?: 0,
                     ownerRouteId = Json.text(row["ownerRouteId"]),
                     updatedAt = (row["updatedAt"] as? Number)?.toLong() ?: 0L,
+                    enabled = row["enabled"] as? Boolean ?: true,
                 )
             }
-            val activeId = Json.text(root["activeSourceId"])?.takeIf { id -> sources.any { it.id == id } }
+            val activeId = Json.text(root["activeSourceId"])?.takeIf { id -> sources.any { it.id == id && it.enabled } }
             LiveSourceState(
                 sources = sources,
-                activeSourceId = activeId ?: sources.firstOrNull()?.id,
+                activeSourceId = activeId ?: sources.firstOrNull { it.enabled }?.id,
                 lastChannelId = Json.text(root["lastChannelId"]),
             )
         } catch (_: Exception) {
@@ -206,6 +228,7 @@ class LiveSourceStore(
                     "groupCount" to source.groupCount,
                     "ownerRouteId" to source.ownerRouteId,
                     "updatedAt" to source.updatedAt,
+                    "enabled" to source.enabled,
                 )
             },
         )

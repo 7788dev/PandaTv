@@ -272,6 +272,32 @@
     color: var(--c-text-2);
   }
 
+  .player__cast {
+    flex: none;
+    margin-inline-start: auto;
+  }
+
+  .player__cast[data-active] {
+    color: var(--c-accent);
+  }
+
+  .player__cast-status {
+    display: flex;
+    gap: var(--sp-2);
+    align-items: center;
+    max-width: calc(100% - 48px);
+    padding: var(--sp-2) var(--sp-3);
+    color: var(--c-text);
+    background: var(--c-glass-strong);
+    border-radius: var(--r-md);
+    font-size: var(--fs-13);
+  }
+
+  .player__cast-status .icon {
+    flex: none;
+    color: var(--c-accent);
+  }
+
   /* ── 中央：大播放键 / 缓冲 / 出错 ── */
   .player__center {
     position: absolute;
@@ -390,6 +416,10 @@
     transition:
       opacity var(--dur-3) var(--ease-out),
       translate var(--dur-3) var(--ease-out);
+  }
+
+  .player__bottom[hidden] {
+    display: none;
   }
 
   .player__bar {

@@ -132,13 +132,13 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             }) { syncValues() }
         })
 
-        col.addView(sectionLabel("自定义线路与网盘"))
+        col.addView(sectionLabel("线路与账号"))
         tvBoxValueTv = Theme.label(ctx, "未配置", sp = 14f, color = Theme.BAMBOO_400, bold = true, maxLines = 1)
-        col.addView(rowShell("TVBox 自定义线路 / 同 WiFi 扫码推送", trailing = tvBoxValueTv) {
+        col.addView(rowShell("线路与直播", trailing = tvBoxValueTv) {
             nav.openTvBoxConfig()
         })
         cloudValueTv = Theme.label(ctx, "未登录", sp = 14f, color = Theme.PAPER_70, bold = true, maxLines = 1)
-        col.addView(rowShell("网盘登录管理（夸克 / UC / 阿里云盘 / 115）", trailing = cloudValueTv) {
+        col.addView(rowShell("网盘账号", trailing = cloudValueTv) {
             nav.openCloudDrives()
         })
 
@@ -235,8 +235,7 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         skipIntroSwitch.setChecked(s.skipIntro)
         qualityValueTv.text = s.quality.label
         speedValueTv.text = Rules.speedLabel(s.speed)
-        val activeRoute = nav.app.tvBox.routeStore.get().activeRoute()
-        tvBoxValueTv.text = activeRoute?.name ?: "扫码 / 手动添加"
+        tvBoxValueTv.text = "管理"
         val cloudCount = nav.app.tvBox.cloudStore.all().size
         cloudValueTv.text = if (cloudCount > 0) "已登录 $cloudCount 个网盘" else "未登录"
     }

@@ -19,6 +19,9 @@ object TvBoxConfigParser {
 
     fun parse(rawBytes: ByteArray, baseUrl: String): ParsedTvBoxPayload {
         val jsonText = decodePayloadText(rawBytes)
+        if (baseUrl.isNotBlank()) TvBoxVodImport.cmsSite(jsonText, baseUrl)?.let { site ->
+            return ParsedTvBoxPayload.SingleConfig(TvBoxConfig(sourceUrl = baseUrl, sites = listOf(site), vodOnly = true))
+        }
         return parseJsonText(jsonText, baseUrl)
     }
 
@@ -27,8 +30,8 @@ object TvBoxConfigParser {
         val root = Json.parseObject(cleaned)
 
         // Multi-repo format: {"urls": [{"url": "...", "name": "..."}]} or {"storeHouse": [...]}
-        val rawUrls = (root["urls"] as? List<*>) ?: (root["storeHouse"] as? List<*>)
-        if (rawUrls != null && root["sites"] == null) {
+        val rawUrls = Json.list(root["urls"]) + Json.list(root["storeHouse"])
+        if (rawUrls.isNotEmpty() && Json.list(root["sites"]).isEmpty()) {
             val routes = ArrayList<TvBoxSubRoute>(rawUrls.size)
             for (entry in rawUrls) {
                 val row = Json.row(entry)
@@ -37,7 +40,7 @@ object TvBoxConfigParser {
                 if (resolved.isBlank()) continue
                 val name = ((row["name"] ?: row["sourceName"]) as? String)?.trim().takeUnless { it.isNullOrEmpty() }
                     ?: guessNameFromUrl(resolved)
-                routes.add(TvBoxSubRoute(name = name, url = resolved))
+                if (routes.none { it.url == resolved }) routes.add(TvBoxSubRoute(name = name, url = resolved))
             }
             if (routes.isNotEmpty()) return ParsedTvBoxPayload.MultiRepo(routes)
         }
@@ -51,12 +54,12 @@ object TvBoxConfigParser {
         val sites = ArrayList<TvBoxSite>()
         for (entry in Json.list(root["sites"])) {
             val row = Json.row(entry)
-            val key = Json.text(row["key"])?.trim().orEmpty()
-            val name = Json.text(row["name"])?.trim().orEmpty()
             val api = Json.text(row["api"])?.trim().orEmpty()
-            if (key.isEmpty() || api.isEmpty()) continue
-            val type = (row["type"] as? Number)?.toInt() ?: 3
-            val searchable = (row["searchable"] as? Number)?.toInt()?.let { it != 0 } ?: true
+            if (api.isEmpty()) continue
+            val type = row["type"]?.toString()?.toIntOrNull() ?: 3
+            val key = Json.text(row["key"]) ?: if (type == 0 || type == 1 || type == 4) api else continue
+            val name = Json.text(row["name"]).orEmpty()
+            val searchable = row["searchable"] !in listOf(0, 0L, 0.0, "0", false)
             val quickSearch = (row["quickSearch"] as? Number)?.toInt()?.let { it != 0 } ?: searchable
             val filterable = (row["filterable"] as? Number)?.toInt()?.let { it != 0 } ?: false
             val playerType = (row["playerType"] as? Number)?.toInt() ?: 0

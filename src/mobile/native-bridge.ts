@@ -1,4 +1,5 @@
 import type { MobilePlatform } from '../shared/api'
+import { MAX_ROUTE_BYTES } from '../shared/custom-routes'
 import { toBase64Url } from '../shared/hash'
 
 export interface NativeHostConfig {
@@ -105,6 +106,7 @@ export interface ProxyFetchOptions {
   followRedirects?: boolean
   binary?: boolean
   decompress?: 'auto' | 'br' | 'none'
+  publicOnly?: boolean
   signal?: AbortSignal
 }
 
@@ -126,6 +128,7 @@ export async function proxyFetch(url: string, options: ProxyFetchOptions = {}): 
       method: options.method ?? 'GET',
       body: options.body,
       signal: options.signal,
+      ...(options.publicOnly ? { redirect: 'error' as const } : {}),
     })
     const buf = new Uint8Array(await res.arrayBuffer())
     const headers: Record<string, string> = {}
@@ -153,6 +156,7 @@ export async function proxyFetch(url: string, options: ProxyFetchOptions = {}): 
       timeoutMs: options.timeoutMs ?? 8500,
       followRedirects: options.followRedirects !== false,
       decompress: options.decompress ?? 'auto',
+      ...(options.publicOnly ? { publicOnly: true } : {}),
     }),
     signal: options.signal,
   })
@@ -173,6 +177,7 @@ export async function proxyFetch(url: string, options: ProxyFetchOptions = {}): 
     }
   }
   const bytes = new Uint8Array(await res.arrayBuffer())
+  if (options.publicOnly && bytes.byteLength > MAX_ROUTE_BYTES) throw new Error('Upstream response too large')
   if (upstreamStatus === 0) {
     const errText = utf8Decoder.decode(bytes).trim() || 'Network request failed'
     throw new Error(errText)
@@ -191,11 +196,15 @@ export function proxyImageUrl(rawUrl: string | null | undefined): string | null 
   return `${cfg.origin}/__panda/img/${cfg.token}?u=${encodeURIComponent(toBase64Url(rawUrl))}`
 }
 
-export function proxyMediaUrl(rawUrl: string, referer?: string): string {
+export function proxyMediaUrl(rawUrl: string, referer?: string, customHeaders?: Record<string, string>): string {
   const cfg = getNativeConfigSync()
   if (!cfg.token) return rawUrl
   const r = referer ? `&r=${encodeURIComponent(toBase64Url(referer))}` : ''
-  return `${cfg.origin}/__panda/seg/${cfg.token}?u=${encodeURIComponent(toBase64Url(rawUrl))}${r}`
+  const scoped = customHeaders ? '&public=1' : ''
+  const agent = customHeaders?.['user-agent']
+  const userAgent = agent ? `&a=${encodeURIComponent(toBase64Url(agent))}` : ''
+  const accept = customHeaders?.accept ? `&accept=${encodeURIComponent(toBase64Url(customHeaders.accept))}` : ''
+  return `${cfg.origin}/__panda/seg/${cfg.token}?u=${encodeURIComponent(toBase64Url(rawUrl))}${r}${scoped}${userAgent}${accept}`
 }
 
 export async function registerPlaylist(m3u8Text: string): Promise<string> {
@@ -219,29 +228,23 @@ export async function registerPlaylist(m3u8Text: string): Promise<string> {
 
 export async function storageRead(key: string): Promise<string | null> {
   const cfg = getNativeConfigSync()
-  if (!cfg.token) {
-    try { return window.localStorage.getItem(`panda:${key}`) } catch { return null }
-  }
-  try {
-    const res = await fetch(`${cfg.origin}/__panda/storage/${encodeURIComponent(key)}`, {
-      headers: { 'X-Panda-Token': cfg.token },
-      cache: 'no-store',
-    })
-    if (res.status === 404) return null
-    if (!res.ok) return null
-    return await res.text()
-  } catch {
-    return null
-  }
+  if (!cfg.token) return window.localStorage.getItem(`panda:${key}`)
+  const res = await fetch(`${cfg.origin}/__panda/storage/${encodeURIComponent(key)}`, {
+    headers: { 'X-Panda-Token': cfg.token },
+    cache: 'no-store',
+  })
+  if (res.status === 404) return null
+  if (!res.ok) throw new Error(`Storage read failed (${res.status})`)
+  return res.text()
 }
 
 export async function storageWrite(key: string, value: string): Promise<void> {
   const cfg = getNativeConfigSync()
   if (!cfg.token) {
-    try { window.localStorage.setItem(`panda:${key}`, value) } catch { /* ignore */ }
+    window.localStorage.setItem(`panda:${key}`, value)
     return
   }
-  await fetch(`${cfg.origin}/__panda/storage/${encodeURIComponent(key)}`, {
+  const res = await fetch(`${cfg.origin}/__panda/storage/${encodeURIComponent(key)}`, {
     method: 'PUT',
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
@@ -249,6 +252,7 @@ export async function storageWrite(key: string, value: string): Promise<void> {
     },
     body: value,
   })
+  if (!res.ok) throw new Error(`Storage write failed (${res.status})`)
 }
 
 export async function nativeAction(name: 'fullscreen' | 'orientation' | 'open-url', payload: Record<string, unknown>): Promise<void> {

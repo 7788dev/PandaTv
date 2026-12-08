@@ -1,7 +1,8 @@
-import Hls from 'hls.js'
+import type Hls from 'hls.js'
 import type { Playback } from '../contract/types'
 import { similarity } from '../shared/rules/alignment'
 import type { FrameSample, ScoredSample } from '../shared/rules/types'
+import { abortReason, checkAbort } from './abort'
 
 function luminance(pixels: Uint8ClampedArray, i: number): number {
   return pixels[i]! * 0.299 + pixels[i + 1]! * 0.587 + pixels[i + 2]! * 0.114
@@ -50,9 +51,9 @@ export function videoFrameSample(video: HTMLVideoElement): FrameSample {
 
 function waitForMedia(video: HTMLVideoElement, name: 'loadedmetadata' | 'seeked', signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
-    signal.throwIfAborted()
+    checkAbort(signal)
     const done = () => { cleanup(); resolve() }
-    const stop = () => { cleanup(); reject(signal.reason) }
+    const stop = () => { cleanup(); reject(abortReason(signal)) }
     const cleanup = () => {
       video.removeEventListener(name, done)
       signal.removeEventListener('abort', stop)
@@ -69,35 +70,46 @@ export function waitForSeek(video: HTMLVideoElement, signal: AbortSignal): Promi
 /** The same abort signal covers attachment, metadata, play(), seeking and decoded frames. */
 export async function scorePlaybackOffsets(
   playback: Playback, position: number, offsets: readonly number[], reference: FrameSample,
-  budgetMs: number, parent?: AbortSignal,
+  budgetMs: number, parent?: AbortSignal, preferNativeHls = false,
 ): Promise<ScoredSample[]> {
   if (!reference.valid || !offsets.length || budgetMs <= 0) return []
-  parent?.throwIfAborted()
+  if (parent) checkAbort(parent)
   const controller = new AbortController()
   const signal = controller.signal
-  const timeout = setTimeout(() => controller.abort(new Error('alignment-budget-exceeded')), budgetMs)
-  const cancel = () => controller.abort(parent?.reason)
+  let failure: unknown
+  const abort = (reason: unknown) => {
+    if (signal.aborted) return
+    failure = reason
+    controller.abort()
+  }
+  const timeout = setTimeout(() => abort(new Error('alignment-budget-exceeded')), budgetMs)
+  const cancel = () => abort(parent && abortReason(parent))
   parent?.addEventListener('abort', cancel, { once: true })
   const video = document.createElement('video')
   video.crossOrigin = 'anonymous'
   video.muted = true
   video.playsInline = true
   video.preload = 'auto'
-  const mediaError = () => controller.abort(new Error('alignment-media-unavailable'))
+  const mediaError = () => abort(new Error('alignment-media-unavailable'))
   video.addEventListener('error', mediaError)
   let hls: Hls | undefined
   const sample = async () => {
-    if (playback.format === 'hls' && Hls.isSupported()) {
-      hls = new Hls({ enableWorker: false, startPosition: position, maxBufferLength: 4, maxMaxBufferLength: 4 })
-      hls.on(Hls.Events.ERROR, (_event, data) => { if (data.fatal) mediaError() })
-      hls.loadSource(playback.url)
-      hls.attachMedia(video)
-    } else {
+    if (playback.format === 'hls' && !preferNativeHls) {
+      const { default: Hls } = await import('hls.js')
+      checkAbort(signal)
+      if (Hls.isSupported()) {
+        hls = new Hls({ enableWorker: false, startPosition: position, maxBufferLength: 4, maxMaxBufferLength: 4 })
+        hls.on(Hls.Events.ERROR, (_event, data) => { if (data.fatal) mediaError() })
+        hls.loadSource(playback.url)
+        hls.attachMedia(video)
+      }
+    }
+    if (!hls) {
       video.src = playback.url
     }
     if (video.readyState < HTMLMediaElement.HAVE_METADATA) await waitForMedia(video, 'loadedmetadata', signal)
     await video.play()
-    signal.throwIfAborted()
+    checkAbort(signal)
     // Freeze the sampling clock: seeked supplies the requested frame, whereas
     // waiting for the next presentation callback compares a later frame.
     video.pause()
@@ -110,14 +122,14 @@ export async function scorePlaybackOffsets(
         video.currentTime = target
         await waitForMedia(video, 'seeked', signal)
       }
-      signal.throwIfAborted()
+      checkAbort(signal)
       const frame = videoFrameSample(video)
       scored.push({ offsetSeconds, similarity: similarity(reference, frame), valid: frame.valid })
     }
     return scored
   }
   try {
-    const aborted = new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+    const aborted = new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(failure ?? abortReason(signal)), { once: true }))
     return await Promise.race([aborted, sample()])
   } finally {
     clearTimeout(timeout)

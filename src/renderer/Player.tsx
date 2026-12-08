@@ -2,20 +2,21 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEve
 import { createPortal } from 'react-dom'
 import { Dialog } from '@base-ui/react/dialog'
 import { Slider } from '@base-ui/react/slider'
-import Hls from 'hls.js'
+import type Hls from 'hls.js'
 import type { DanmuColorMode, MediaItem, Playback, Quality, Speed } from '../contract/types'
 import type { IconName } from './icons/names'
 import { DANMU_AREAS, DANMU_COLOR_MODES, DANMU_MAX_BLOCK_WORD_LENGTH, DANMU_MAX_BLOCK_WORDS, DANMU_SPEEDS, DEFAULT_DANMU, HISTORY_SAVE_SECONDS, OSD_MS, PLAYER_IDLE_MS, QUALITIES, SEEK_STEP_SECONDS, SPEEDS, UNMUTE_VOLUME, VOLUME_STEP } from '../contract/constants'
 import { clock, endPosition, episodeHeading, episodeToPlay, nextEpisode, rangeOf, resumePosition, showSkipIntro, speedButtonLabel, speedLabel, startPosition, upNextSeconds, volumeIcon } from '../contract/rules'
 import { fmt, t } from '../contract/copy'
 import { extra } from '../copy.extra'
-import type { Availability, DanmuFetchResult, PlaySources } from '../shared/api'
+import type { Availability, CastSession, DanmuFetchResult, PlaySources } from '../shared/api'
 import type { PlaybackRuntimeRules } from '../shared/api'
 import { evaluateSwitch } from '../shared/rules/switch-budget'
 import { shouldTakeOver } from '../shared/rules/buffer'
 import type { BufferSample, BufferScene, FrameSample, SwitchEvent } from '../shared/rules/types'
 import { dataAttr, EpisodeCells, EpisodeRangeBar, Icon, IconButton, pagedEpisodeRanges, SelectMenu } from './components'
 import { DanmuOverlay } from './DanmuOverlay'
+import { AirPlayCasting, DlnaCasting } from './PlayerCasting'
 import { countBlockedDanmu } from './danmu-engine'
 import { errorText, useCatalogueRevision, useNotify, useRemote, useUser } from './state'
 import { back, episodePath, go, registerBackHandler } from './router'
@@ -25,6 +26,7 @@ import { playbackPreferences as sessionPreferences } from './playback-preference
 import { StartupWatchdog } from './startup-watchdog'
 import { scorePlaybackOffsets, videoFrameSample, waitForSeek } from './playback-alignment'
 import { isAppleMobile, isMobilePlatform } from './device'
+import { checkAbort } from './abort'
 
 /** A source that has shown nothing this long after it was chosen is replaced. */
 const START_MS = 15_000
@@ -35,7 +37,7 @@ const STALL_MS = 20_000
 // cannot change (no source carries the work or the episode) are shown at once.
 const RESOLVE_TRIES = 2
 const RESOLVE_AGAIN_MS = 800
-const FINAL_ANSWERS: string[] = [extra.sourceUnavailable, extra.noEpisode, extra.notFound, extra.invalidInput, extra.unsupportedPlayback, extra.linesExhausted]
+const FINAL_ANSWERS: string[] = [extra.sourceUnavailable, extra.noEpisode, extra.notFound, extra.invalidInput, extra.unsupportedPlayback, extra.linesExhausted, extra.customRouteNoneEnabled]
 const finalAnswer = (error: unknown) => error instanceof Error && FINAL_ANSWERS.includes(error.message)
 /** The next episode is prepared when this little of the current one is left. */
 const PREPARE_NEXT_SECONDS = 90
@@ -167,6 +169,13 @@ function PlayerMedia({
   /** Replaces the attached source's playback after it fails; set while a source is installed. */
   const failCurrent = useRef<(() => void) | undefined>(undefined)
   const [currentMedia, setCurrentMedia] = useState<Playback>()
+  const cast = window.panda.cast
+  const dlnaActive = useRef(false)
+  const dlnaConnecting = useRef(false)
+  const dlnaPosition = useRef<number | undefined>(undefined)
+  const [television, setTelevision] = useState<CastSession>()
+  const changeAirPlayAddress = useRef<(source: string, url?: string) => void>(undefined)
+  const [airPlayReadyUrl, setAirPlayReadyUrl] = useState<string | null>()
   const seekRevision = useRef(0)
   const pendingSwitch = useRef<AbortController | undefined>(undefined)
   const bufferScene = useRef<BufferScene>('playing')
@@ -276,7 +285,7 @@ function PlayerMedia({
   const episodeTitle = item.episodeTitles?.[episode - 1]
   const position = dragPosition ?? time.position
   const end = endPosition(currentMedia ?? {}, time.duration, state.settings)
-  const upNext = time.duration > 0 ? upNextSeconds(time.position, end, { hasNext, autoNext: state.settings.autoNext, cancelled }) : null
+  const upNext = !television && time.duration > 0 ? upNextSeconds(time.position, end, { hasNext, autoNext: state.settings.autoNext, cancelled }) : null
   const choices = levels.length > 1 ? QUALITIES.filter(q => levels.some(level => level.quality === q)) : currentMedia?.qualities ?? []
   const level = muted ? 0 : volume
 
@@ -301,7 +310,7 @@ function PlayerMedia({
   const save = async (v = video.current) => {
     if (!v || !started.current) return
     const current = latest.current
-    const entry = playbackHistory(item.id, current.episode, v.currentTime, v.duration, nextEpisode(current.item, current.episode), Date.now(), current.item.episodeKeys)
+    const entry = playbackHistory(item.id, current.episode, dlnaPosition.current ?? v.currentTime, v.duration, nextEpisode(current.item, current.episode), Date.now(), current.item.episodeKeys)
     if (!entry) return
     if (episodeKey && entry.episode === current.episode) entry.episodeKey = episodeKey
     savingAt.current = Date.now()
@@ -338,6 +347,7 @@ function PlayerMedia({
     if (frame.valid) lastFrame.current = { source, position: v.currentTime, frame }
   }
   const seekTo = (seconds: number) => {
+    if (dlnaActive.current || dlnaConnecting.current) return
     const v = video.current
     if (!v || !Number.isFinite(v.duration) || v.duration <= 0) return
     captureFrame(v)
@@ -352,6 +362,7 @@ function PlayerMedia({
     wake()
   }
   const play = () => {
+    if (dlnaActive.current || dlnaConnecting.current) return
     const v = video.current
     if (!v || error) return
     if (!ready) {
@@ -369,7 +380,25 @@ function PlayerMedia({
     else v.pause()
     wake()
   }
+  const startCast = (session: CastSession) => {
+    dlnaActive.current = true
+    dlnaPosition.current = session.position
+    setTelevision(session)
+    playRequested.current = false
+    video.current?.pause()
+    wake()
+  }
+  const endCast = (position: number) => {
+    dlnaActive.current = false
+    dlnaConnecting.current = false
+    dlnaPosition.current = undefined
+    if (!mounted.current) return
+    setTelevision(undefined)
+    seekTo(position)
+    void save()
+  }
   const next = () => {
+    if (dlnaActive.current || dlnaConnecting.current) return
     const current = latest.current
     const target = nextEpisode(current.item, current.episode)
     if (target === undefined || autoAdvanced.current) return
@@ -527,7 +556,7 @@ function PlayerMedia({
       if (xy !== lastXY) { lastXY = xy; controls.current.wake() }
     }
     const keyboard = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || latest.current.panelOpen || document.querySelector('.menu[data-open]')) return
+      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || latest.current.panelOpen || document.querySelector('.menu[data-open], .cast-dialog')) return
       const target = event.target as HTMLElement
       const onSlider = Boolean(target.closest('.slider'))
       if (!onSlider && target.matches('input,textarea,[contenteditable=true]')) return
@@ -645,6 +674,7 @@ function PlayerMedia({
     pendingSwitch.current = controller
     const { signal } = controller
     const initialize = async () => {
+      const nativeHls = appleMobile && Boolean(v.canPlayType('application/vnd.apple.mpegurl'))
       const origin = activeSource.current
       const fromKey = origin?.sourceKey
       const originAttached = origin === installed.current?.source
@@ -656,7 +686,7 @@ function PlayerMedia({
         // A seek during frame verification invalidates the old anchor. The old media
         // stays attached and retains its clock, event handlers and playback intent.
         for (;;) {
-          signal.throwIfAborted()
+          checkAbort(signal)
           if (v.seeking && sourceHealthy.current) await waitForSeek(v, signal)
           // Only a source that is still healthy can be sampled now; a failed one supplies
           // the frame it decoded last, together with the position that frame belongs to.
@@ -672,7 +702,7 @@ function PlayerMedia({
             elapsedMs: 0,
           }
           let verdict = await window.panda.data.align(input)
-          signal.throwIfAborted()
+          checkAbort(signal)
           if (revision !== seekRevision.current) continue
           if (verdict.candidateOffsets?.length) {
             const frame = anchor?.frame ?? (originAttached ? videoFrameSample(v) : undefined)
@@ -680,21 +710,22 @@ function PlayerMedia({
             const samplePosition = anchor?.position ?? v.currentTime
             const remaining = rules.alignment.frameBudgetMs - (performance.now() - startedAt)
             if (remaining <= 0) throw new Error('over-budget')
-            const samples = await scorePlaybackOffsets(source, samplePosition, verdict.candidateOffsets.slice(0, rules.alignment.sampleLimit), frame, remaining, signal)
-            signal.throwIfAborted()
+            const samples = await scorePlaybackOffsets(source, samplePosition, verdict.candidateOffsets.slice(0, rules.alignment.sampleLimit), frame, remaining, signal, nativeHls)
+            checkAbort(signal)
             if (revision !== seekRevision.current) continue
             verdict = await window.panda.data.align({ ...input, position: samplePosition, samples, elapsedMs: performance.now() - startedAt })
           }
-          signal.throwIfAborted()
+          checkAbort(signal)
           if (revision !== seekRevision.current) continue
           if (verdict.offsetSeconds === undefined || (verdict.layer !== 'offset-cache' && !verdict.verified)) throw new Error(verdict.reason ?? 'no-match')
           offset = verdict.offsetSeconds
           break
         }
       }
-      signal.throwIfAborted()
+      const Hls = source.format === 'hls' && !nativeHls ? (await import('hls.js')).default : undefined
+      checkAbort(signal)
       if (source.selectionId !== undefined && !await window.panda.data.acceptSwitch(item.id, requested, source.selectionId, episodeKey)) throw new Error(extra.lineSwitchFailed)
-      signal.throwIfAborted()
+      checkAbort(signal)
       if (request.retainCurrent && sourceHealthy.current && origin?.candidateId && origin.candidateId === source.candidateId) {
         handoffPending.current = false
         bridgeActive.current = false
@@ -730,6 +761,23 @@ function PlayerMedia({
       const alive = () => { progressAt = Date.now() }
       const listeners: Array<[string, EventListener]> = []
       const on = (name: string, listener: () => void) => { v.addEventListener(name, listener); listeners.push([name, listener]) }
+      let address = source.url
+      let airPlayPosition: number | undefined
+      let airPlayTimeout: ReturnType<typeof setTimeout> | undefined
+      const restoreAddress = () => {
+        changeAddress(source.url)
+        setAirPlayReadyUrl(null)
+      }
+      const changeAddress = (mediaUrl: string, url = mediaUrl) => {
+        if (source.url !== mediaUrl || address === url) return
+        airPlayPosition ??= v.currentTime
+        address = url
+        clearTimeout(airPlayTimeout)
+        setAirPlayReadyUrl(undefined)
+        v.src = url
+        if (url !== source.url) airPlayTimeout = setTimeout(restoreAddress, START_MS)
+      }
+      if (appleMobile && !Hls) changeAirPlayAddress.current = changeAddress
       const refresh = () => {
         if (!active) return
         const duration = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0
@@ -738,6 +786,11 @@ function PlayerMedia({
       }
       const fail = () => {
         if (!active || failed) return
+        if (dlnaActive.current || dlnaConnecting.current) return
+        if (address !== source.url) {
+          restoreAddress()
+          return
+        }
         failed = true
         captureFrame(v)
         keepPosition()
@@ -749,6 +802,7 @@ function PlayerMedia({
       const startup = new StartupWatchdog(START_MS, () => { if (active && !sourceStarted && playRequested.current) fail() })
       startupWatch.current = startup
       const advance = () => {
+        if (dlnaActive.current || dlnaConnecting.current) return
         const current = latest.current
         if (current.settings.autoNext && !current.cancelled) next()
         else v.pause()
@@ -759,10 +813,18 @@ function PlayerMedia({
         v.defaultPlaybackRate = activeSpeed.current; v.playbackRate = activeSpeed.current
         setSpeed(activeSpeed.current)
         setReady(true)
-        if (!positioned) {
+        if (airPlayPosition !== undefined) {
+          const position = airPlayPosition
+          airPlayPosition = undefined
+          if (position > 0) v.currentTime = clamp(position, 0, Math.max(0, v.duration - 0.1))
+        } else if (!positioned) {
           positioned = true
           // hls.js has already started there; a file is moved to it here.
           if (startAt > 0 && Math.abs(v.currentTime - startAt) > 1) v.currentTime = clamp(startAt, 0, Math.max(0, v.duration - 0.1))
+        }
+        if (address !== source.url) {
+          clearTimeout(airPlayTimeout)
+          setAirPlayReadyUrl(address)
         }
         refresh()
         if (playRequested.current) void v.play().catch(error => { if (error.name === 'NotAllowedError') { sourceStarted = true; setPaused(true); setWaiting(false) } else if (error.name !== 'AbortError') fail() })
@@ -828,8 +890,7 @@ function PlayerMedia({
       })
       on('ended', advance)
       on('error', () => { if (!hls.current) fail() })
-      const preferNativeHls = appleMobile && Boolean(v.canPlayType('application/vnd.apple.mpegurl'))
-      if (source.format === 'hls' && !preferNativeHls && Hls.isSupported()) {
+      if (Hls?.isSupported()) {
         // Keep a larger forward buffer for the rotating public CDNs, while bounding the reverse
         // buffer so long viewing sessions do not retain hundreds of megabytes in the renderer.
         // Failed fragments retry briefly, then the player watchdog can move to another source.
@@ -958,6 +1019,8 @@ function PlayerMedia({
       }, 2000)
       detachMedia.current = () => {
         active = false; startup.finish(); clearInterval(watchdog); clearInterval(frameMonitor)
+        clearTimeout(airPlayTimeout)
+        if (changeAirPlayAddress.current === changeAddress) changeAirPlayAddress.current = undefined
         if (failCurrent.current === fail) failCurrent.current = undefined
         if (source.sourceKey && (healthPlaySeconds > 0 || healthStallSeconds > 0)) {
           void window.panda.sources.observe(source.sourceKey, healthPlaySeconds, healthStallSeconds).catch(() => {})
@@ -1121,17 +1184,26 @@ function PlayerMedia({
     <video className="player__video" ref={video} playsInline preload="auto" crossOrigin="anonymous" poster={embedded ? undefined : (item.backdrop ?? undefined)} onClick={onVideoTap} onDoubleClick={mobile ? undefined : toggleFullscreen} />
     <img className="player__handoff" ref={handoff} alt="" aria-hidden="true" />
     {mobile && shade}
-    <DanmuOverlay videoRef={video} comments={danmuData?.comments} enabled={danmuEnabled && !error} options={danmuOptions} mobile={mobile} mini={mini} />
+    <DanmuOverlay videoRef={video} comments={danmuData?.comments} enabled={danmuEnabled && !error && !television} options={danmuOptions} mobile={mobile} mini={mini} />
     {!mobile && shade}
     <header className="player__top" inert={idle && !error && !busy} onPointerDown={mobile ? wake : undefined}>
       <IconButton name="arrow-left" className="icon-btn--lg" label={fullscreen && embedded ? t.player.exitFullscreen : t.action.back} shortcut="Esc" onClick={leave} />
       <div className="player__heading"><span className="player__title" role="heading" aria-level={1} title={item.title}>{item.title}</span>{episodeHeading(item, episode) && <span className="player__ep">{episodeHeading(item, episode)}</span>}</div>
+      {cast?.kind === 'dlna' && currentMedia && <DlnaCasting key={`${episode}:${currentMedia.url}`} bridge={cast} media={currentMedia} video={video} enabled={ready && !error} title={[item.title, episodeHeading(item, episode)].filter(Boolean).join(' · ')} notify={notify}
+        onConnecting={value => { dlnaConnecting.current = value }} onStart={startCast} onPosition={value => {
+          dlnaPosition.current = value
+          if (Date.now() - savingAt.current >= HISTORY_SAVE_SECONDS * 1000) void save()
+        }} onEnd={endCast} />}
+      {cast?.kind === 'airplay' && currentMedia && <AirPlayCasting key={`${episode}:${currentMedia.url}`} bridge={cast} media={currentMedia} video={video} enabled={ready && !error && Boolean(changeAirPlayAddress.current)} readyUrl={airPlayReadyUrl}
+        onUrl={(source, url) => changeAirPlayAddress.current?.(source, url)} />}
     </header>
-    <div className="player__center"><button className="player__bigplay" aria-label={t.player.play} tabIndex={-1} onClick={play} disabled={!ready}><Icon name="play" /></button>{busy && !error && <span className="spinner" role="status" aria-label={extra.loading} />}<div className="player__error empty" role="alert"><Icon name="alert" size="xl" /><p className="empty__text">{error ? errorText(error) : t.player.error}</p><button className="btn" onClick={() => retry()}>{t.action.retry}</button></div></div>
+    <div className="player__center">{television ? <div className="player__cast-status" role="status"><Icon name="cast" /><span>{fmt(extra.castPlayingOn, { name: television.name })}</span></div>
+      : <><button className="player__bigplay" aria-label={t.player.play} tabIndex={-1} onClick={play} disabled={!ready}><Icon name="play" /></button>{busy && !error && <span className="spinner" role="status" aria-label={extra.loading} />}<div className="player__error empty" role="alert"><Icon name="alert" size="xl" /><p className="empty__text">{error ? errorText(error) : t.player.error}</p><button className="btn" onClick={() => retry()}>{t.action.retry}</button></div></>}
+    </div>
     <div className="osd" role="status" data-open={dataAttr(osd)}>{osd && <><Icon name={osd.name} /><span>{osd.text}</span></>}</div>
-    <button className="btn btn--glass player__skip" data-open={dataAttr(showSkipIntro(time.position, currentMedia ?? {}, state.settings) && upNext === null && !panelOpen)} onClick={() => { if (currentMedia?.intro) seekTo(currentMedia.intro.end) }}>{t.player.skipIntro}</button>
+    <button className="btn btn--glass player__skip" data-open={dataAttr(!television && showSkipIntro(time.position, currentMedia ?? {}, state.settings) && upNext === null && !panelOpen)} onClick={() => { if (currentMedia?.intro) seekTo(currentMedia.intro.end) }}>{t.player.skipIntro}</button>
     <div className="upnext" data-open={dataAttr(upNext !== null && !panelOpen)}><div className="upnext__label">{upNext !== null && fmt(t.player.upNext, { n: upNext })}</div><div className="upnext__title">{upcoming !== undefined && episodeHeading(item, upcoming)}</div><div className="upnext__actions"><button className="btn btn--primary btn--sm" onClick={next}>{t.player.playNow}</button><button className="btn btn--ghost btn--sm" onClick={() => setCancelled(true)}>{t.action.cancel}</button></div></div>
-    <div className="player__bottom" inert={idle && !error && !busy} onPointerDown={mobile ? wake : undefined}>
+    <div className="player__bottom" hidden={Boolean(television)} inert={Boolean(television) || (idle && !error && !busy)} onPointerDown={mobile ? wake : undefined}>
       <div className="seek" role="slider" tabIndex={ready ? 0 : -1} aria-label={t.player.seek} aria-disabled={!ready} aria-valuemin={0} aria-valuemax={time.duration} aria-valuenow={Math.floor(position)} aria-valuetext={clock(position)} data-dragging={dataAttr(dragPosition !== null)}
         style={{ '--p': (time.duration ? 100 * position / time.duration : 0) + '%', '--h': hover * 100 + '%' } as CSSProperties}
         onPointerDown={event => { if (!ready) return; event.currentTarget.setPointerCapture(event.pointerId); setDragPosition(ratio(event) * time.duration) }}

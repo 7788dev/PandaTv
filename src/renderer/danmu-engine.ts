@@ -1,3 +1,4 @@
+import { DEFAULT_DANMU } from '../contract/constants'
 import type { DanmuColorMode } from '../contract/types'
 import type { DanmuTuple } from '../shared/api'
 
@@ -15,6 +16,7 @@ export interface DanmuRenderOptions {
 export interface ActiveDanmu {
   text: string
   rawColor: number
+  paletteColor: string
   colorHex: string
   mode: 1 | 4 | 5
   lane: number
@@ -40,6 +42,10 @@ const FIXED_DURATION_SEC = 4.0
 const SCROLL_BASE_DURATION_SEC = 8.5
 const MIN_LANE_GAP_PX = 28
 const MAX_MEASURE_CACHE = 512
+const DANMU_PALETTE = [
+  '#ff919e', '#ffbd80', '#f5e77a', '#b4e885', '#7be5ae', '#79e3df',
+  '#83d0ff', '#a6bbff', '#c9a8ff', '#f0a6e8',
+]
 
 function laneLimit(mode: ActiveDanmu['mode'], layout: DanmuLayout): number {
   return mode === 1 ? layout.upperLanes : Math.min(layout.upperLanes, 6)
@@ -60,22 +66,9 @@ export function colorIntToHex(color: number): string {
   return '#' + safe.toString(16).padStart(6, '0')
 }
 
-export function resolveDanmuColor(rawColor: number, mode: DanmuColorMode = 'colorful'): string {
+function resolveDanmuColor(rawColor: number, paletteColor: string, mode: DanmuColorMode): string {
   if (mode === 'white') return '#ffffff'
-  const safe = Number.isFinite(rawColor) ? Math.max(0, Math.min(0xffffff, Math.floor(rawColor))) : 0xffffff
-  if (mode === 'original') return colorIntToHex(safe)
-  const r = (safe >> 16) & 0xff
-  const g = (safe >> 8) & 0xff
-  const b = safe & 0xff
-  const chroma = Math.max(r, g, b) - Math.min(r, g, b)
-  if (chroma < 12) return '#f6f5f3'
-
-  // Preserve the source hue while lifting dark colors and softening saturated ones.
-  const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
-  const brightness = Math.max(196, luma * 0.75 + 255 * 0.25)
-  const scale = Math.min(0.75, 84 / chroma)
-  const channel = (value: number) => Math.min(255, Math.round(brightness + (value - luma) * scale))
-  return colorIntToHex((channel(r) << 16) | (channel(g) << 8) | channel(b))
+  return mode === 'original' ? colorIntToHex(rawColor) : paletteColor
 }
 
 export function normalizeBlockWords(words?: readonly string[]): string[] {
@@ -135,7 +128,7 @@ export class DanmuEngine {
   private active: ActiveDanmu[] = []
   private lanes: Array<ActiveDanmu | undefined> = []
   private layout?: DanmuLayout
-  private colorMode: DanmuColorMode = 'colorful'
+  private colorMode: DanmuColorMode = DEFAULT_DANMU.colorMode
   private widthCache = new Map<string, number>()
   private cachedFontSize = 0
   private lastClearedEmpty = true
@@ -216,7 +209,7 @@ export class DanmuEngine {
     this.layout = layout
 
     const blocks = this.syncBlockWords(options.blockWords)
-    const colorMode = options.colorMode ?? 'colorful'
+    const colorMode = options.colorMode ?? DEFAULT_DANMU.colorMode
     const recolor = colorMode !== this.colorMode
     this.colorMode = colorMode
     this.lanes.length = 0
@@ -241,7 +234,7 @@ export class DanmuEngine {
         const occupant = this.lanes[row]
         if (occupant && (item.mode !== 1 || !canFollow(occupant, item.x, item.vx))) continue
       }
-      if (recolor) item.colorHex = resolveDanmuColor(item.rawColor, colorMode)
+      if (recolor) item.colorHex = resolveDanmuColor(item.rawColor, item.paletteColor, colorMode)
       this.lanes[row] = item
       this.active[kept++] = item
     }
@@ -273,7 +266,7 @@ export class DanmuEngine {
       return this.active
     }
 
-    const colorMode = options.colorMode ?? 'colorful'
+    const colorMode = options.colorMode ?? DEFAULT_DANMU.colorMode
     const blocks = this.syncBlockWords(options.blockWords)
 
     const jumped = this.lastVideoTime < 0 || videoTime < this.lastVideoTime - 0.15 || videoTime - this.lastVideoTime > 1.5
@@ -307,10 +300,12 @@ export class DanmuEngine {
       const lane = this.allocateLane(mode, layout, x, vx)
       if (lane < 0) continue
       const row = laneRow(mode, lane, layout)
+      const paletteColor = DANMU_PALETTE[Math.floor(Math.random() * DANMU_PALETTE.length)]!
       const item: ActiveDanmu = {
         text,
         rawColor: color,
-        colorHex: resolveDanmuColor(color, colorMode),
+        paletteColor,
+        colorHex: resolveDanmuColor(color, paletteColor, colorMode),
         mode,
         lane,
         width: itemWidth,

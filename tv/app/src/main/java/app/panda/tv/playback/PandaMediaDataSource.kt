@@ -19,13 +19,15 @@ import java.util.Locale
 class PandaMediaDataSource(
     private val cache: WarmMediaCache,
     private val rules: SourceRules,
+    private val scope: PublicMediaScope? = null,
 ) : BaseDataSource(true) {
 
     class Factory(
         private val cache: WarmMediaCache,
         private val rules: SourceRules,
+        private val scope: PublicMediaScope? = null,
     ) : DataSource.Factory {
-        override fun createDataSource(): DataSource = PandaMediaDataSource(cache, rules)
+        override fun createDataSource(): DataSource = PandaMediaDataSource(cache, rules, scope)
     }
 
     private var activeUri: Uri? = null
@@ -47,10 +49,10 @@ class PandaMediaDataSource(
 
         transferInitializing(dataSpec)
         val fullRequest = dataSpec.position == 0L && dataSpec.length == C.LENGTH_UNSET.toLong()
-        val ctx = cache.sourceFor(url)
+        val ctx = cache.sourceFor(url, scope)
 
         if (fullRequest) {
-            val warmed = cache.getWarmed(url, evictIfLargeSegment = true)
+            val warmed = cache.getWarmed(url, evictIfLargeSegment = true, scope = scope)
             if (warmed != null) {
                 activeUri = Uri.parse(warmed.finalUrl)
                 val outBytes = if (isPlaylist(warmed.finalUrl, warmed.type)) {
@@ -64,7 +66,7 @@ class PandaMediaDataSource(
                 return outBytes.size.toLong()
             }
 
-            val flow = cache.getShared(url)
+            val flow = cache.getShared(url, scope)
             if (flow != null) {
                 activeUri = Uri.parse(url)
                 sharedReader = flow.openReader()
@@ -74,7 +76,7 @@ class PandaMediaDataSource(
             }
         }
 
-        val reqHeaders = HashMap<String, String>()
+        val reqHeaders = HashMap(scope?.headers.orEmpty())
         if (dataSpec.position > 0L || dataSpec.length != C.LENGTH_UNSET.toLong()) {
             val end = if (dataSpec.length != C.LENGTH_UNSET.toLong()) (dataSpec.position + dataSpec.length - 1L).toString() else ""
             reqHeaders["Range"] = "bytes=${dataSpec.position}-$end"
@@ -117,7 +119,8 @@ class PandaMediaDataSource(
             skipFully(resp.stream, dataSpec.position)
         }
         val path = try { URI(resp.finalUrl).rawPath ?: "" } catch (_: Exception) { "" }
-        maxSegmentCap = if (path.endsWith(".mp4", ignoreCase = true)) Long.MAX_VALUE else SharedSegmentFlow.SEGMENT_BYTES
+        val requestedMp4 = dataSpec.uri.path?.endsWith(".mp4", ignoreCase = true) == true
+        maxSegmentCap = if (requestedMp4 || path.endsWith(".mp4", ignoreCase = true)) Long.MAX_VALUE else SharedSegmentFlow.SEGMENT_BYTES
         streamBytesLeft = if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
             dataSpec.length
         } else if (resp.contentLength > 0L) {
@@ -190,7 +193,7 @@ class PandaMediaDataSource(
             clean
         }
         val rewritten = PlaylistFilter.absolutizePlaylist(filteredText, finalUrl) { childUrl ->
-            if (source != null) cache.registerSource(childUrl, source, preserve)
+            if (source != null) cache.registerSource(childUrl, source, preserve, scope)
         }
         return rewritten.toByteArray(Charsets.UTF_8)
     }

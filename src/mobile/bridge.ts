@@ -1,30 +1,21 @@
-import type { UserState } from '../contract/types'
-import { DanmuService } from '../main/danmu/service'
-import type { AppNotice, PandaBridge, StateAction, UpdateDownloadProgress, WindowState } from '../shared/api'
-import { initialUserState, parseUserState, reduceUser } from '../shared/user-state'
+import type { AppNotice, PandaBridge, UpdateDownloadProgress, WindowState } from '../shared/api'
+import { mobileCast } from './casting'
+import { mobileCustomRoutes } from './custom-routes'
 import { MobileDoubanService } from './douban'
-import { loadNativeConfig, nativeAction, storageRead, storageWrite } from './native-bridge'
+import { loadNativeConfig, nativeAction } from './native-bridge'
 import { MobilePlaybackService } from './playback'
 import { createMobileUpdater } from './updates'
+import { mobileUserStore } from './user-store'
 
 export async function installMobileBridge(): Promise<PandaBridge> {
   const cfg = await loadNativeConfig()
   const douban = new MobileDoubanService()
-  const playback = new MobilePlaybackService(douban)
-  const danmu = new DanmuService()
+  const routes = mobileCustomRoutes()
+  const playback = new MobilePlaybackService(douban, routes)
+  let danmu: Promise<InstanceType<typeof import('../main/danmu/service').DanmuService>> | undefined
+  const danmuStarts = new Map<string, symbol>()
   const updater = createMobileUpdater()
 
-  let userState: UserState = initialUserState()
-  const savedUser = await storageRead('user-state')
-  if (savedUser) {
-    try {
-      userState = parseUserState(savedUser)
-    } catch {
-      userState = initialUserState()
-    }
-  }
-
-  const userListeners = new Set<(state: UserState) => void>()
   const windowListeners = new Set<(state: WindowState) => void>()
   const noticeListeners = new Set<(notice: AppNotice) => void>()
   const progressListeners = new Set<(progress: UpdateDownloadProgress) => void>()
@@ -62,6 +53,17 @@ export async function installMobileBridge(): Promise<PandaBridge> {
   }
 
   const bridge: PandaBridge = {
+    cast: mobileCast(cfg),
+    routes: {
+      get: () => routes.get(),
+      config: id => routes.config(id),
+      builtInSources: () => playback.builtInSources(),
+      add: (name, input) => routes.add(name, input),
+      edit: (id, name, input) => routes.edit(id, name, input),
+      setEnabled: (id, enabled) => routes.setEnabled(id, enabled),
+      selectChild: (id, childUrl) => routes.selectChild(id, childUrl),
+      remove: id => routes.remove(id),
+    },
     data: {
       home: () => douban.home(),
       filters: type => douban.filters(type),
@@ -84,7 +86,7 @@ export async function installMobileBridge(): Promise<PandaBridge> {
       sources: (id, episode, episodeKey) => playback.sources(id, episode, episodeKey),
       playbackRules: () => playback.playbackRules(),
       prepareSwitch: (id, episode, options) => playback.prepareSwitch(id, episode, options),
-      acceptSwitch: (id, episode, selectionId) => playback.acceptSwitch(id, episode, selectionId),
+      acceptSwitch: (id, episode, selectionId, episodeKey) => playback.acceptSwitch(id, episode, selectionId, episodeKey),
       align: input => playback.align(input),
       playbackFrom: (id, episode, source, quality) => playback.playbackFrom(id, episode, source, quality),
       onHome: listener => douban.onHome(listener),
@@ -96,45 +98,48 @@ export async function installMobileBridge(): Promise<PandaBridge> {
     },
     danmu: {
       fetch: async input => {
-        const subject = await douban.subject(input.id)
-        const meta = douban.getMetadata(input.id)
-        return danmu.fetch({
-          workId: input.id,
-          title: subject.title,
-          originalTitle: subject.originalTitle,
-          aliases: meta?.aliases,
-          year: subject.year,
-          type: subject.type,
-          episode: input.episode,
-          episodeTitle: input.episodeTitle,
-          keyword: input.keyword,
-          platform: input.platform,
-          candidateId: input.candidateId,
-          requestKey: input.requestKey ?? 'player',
+        const requestKey = input.requestKey ?? 'player'
+        const start = Symbol()
+        danmuStarts.set(requestKey, start)
+        danmu ??= import('../main/danmu/service').then(({ DanmuService }) => new DanmuService()).catch(error => {
+          danmu = undefined
+          throw error
         })
+        const checkCurrent = () => {
+          if (danmuStarts.get(requestKey) !== start) throw new DOMException('Danmu request cancelled', 'AbortError')
+        }
+        try {
+          const service = await danmu
+          checkCurrent()
+          service.cancel(requestKey)
+          const subject = await douban.subject(input.id)
+          checkCurrent()
+          const meta = douban.getMetadata(input.id)
+          return service.fetch({
+            workId: input.id,
+            title: subject.title,
+            originalTitle: subject.originalTitle,
+            aliases: meta?.aliases,
+            year: subject.year,
+            type: subject.type,
+            episode: input.episode,
+            episodeTitle: input.episodeTitle,
+            keyword: input.keyword,
+            platform: input.platform,
+            candidateId: input.candidateId,
+            requestKey,
+          })
+        } finally {
+          if (danmuStarts.get(requestKey) === start) danmuStarts.delete(requestKey)
+        }
       },
-      cancel: async requestKey => {
-        danmu.cancel(requestKey ?? 'player')
+      cancel: async (requestKey = 'player') => {
+        danmuStarts.delete(requestKey)
+        const service = await danmu?.catch(() => undefined)
+        service?.cancel(requestKey)
       },
     },
-    user: {
-      get: async () => structuredClone(userState),
-      dispatch: async (action: StateAction) => {
-        const next = reduceUser(userState, action)
-        userState = next
-        await storageWrite('user-state', JSON.stringify(next))
-        const snapshot = structuredClone(userState)
-        for (const listener of userListeners) listener(snapshot)
-        return snapshot
-      },
-      subscribe: listener => {
-        userListeners.add(listener)
-        return () => { userListeners.delete(listener) }
-      },
-      recovery: async () => ({ needed: false, canRestore: false }),
-      recover: async () => structuredClone(userState),
-      exportRecovery: async () => ({ status: 'cancelled' }),
-    },
+    user: mobileUserStore(),
     window: {
       minimize: async () => {},
       maximize: async () => {},

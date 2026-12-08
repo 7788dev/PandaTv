@@ -7,7 +7,7 @@ import { initialUserState, parseUserState as parseState, reduceUser, validateHis
 
 export { initialUserState, reduceUser, validateHistory, validId }
 
-function atomicWrite(path: string, bytes: string | Buffer) {
+export function atomicWrite(path: string, bytes: string | Buffer) {
   mkdirSync(dirname(path), { recursive: true })
   const temporary = `${path}.${randomUUID()}.tmp`
   try {

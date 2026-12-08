@@ -49,6 +49,7 @@ jobs:
           filter: blob:none
           sparse-checkout: |
             scripts/ci-release.mjs
+            scripts/changed-targets.mjs
             scripts/versions.mjs
             versions.json
             package.json
@@ -95,32 +96,32 @@ jobs:
           echo "Latest published release: ${PREV_TAG:-<none>} (SHA256SUMS.txt=${HAS_SUMS}, ${TV_NAME}=${HAS_TV}, ${ANDROID_NAME}=${HAS_ANDROID}, ${IPA_NAME}=${HAS_IPA})"
 
           CAN_DIFF=false
-          if [[ -n "$PREV_TAG" && "$PREV_TAG" != "$GITHUB_REF_NAME" && "$HAS_SUMS" == "true" ]] && git rev-parse --verify "refs/tags/$PREV_TAG" >/dev/null 2>&1; then
+          TARGETS=''
+          if [[ -n "$PREV_TAG" && "$PREV_TAG" != "$GITHUB_REF_NAME" && "$HAS_SUMS" == "true" ]] &&
+             CHANGED=$(git diff --name-only "refs/tags/$PREV_TAG..HEAD"); then
             CAN_DIFF=true
-            CHANGED=$(git diff --name-only "refs/tags/$PREV_TAG..HEAD" || true)
             echo "Files changed since $PREV_TAG:"
             echo "$CHANGED"
+            TARGETS=$(printf '%s\n' "$CHANGED" | node scripts/changed-targets.mjs --allow-empty)
           fi
 
           run_tv=true
           if [[ "$FORCE_REBUILD_TV" != "true" && "$CAN_DIFF" == "true" && -n "$TV_VERSION" && "$HAS_TV" == "true" ]]; then
-            if ! echo "$CHANGED" | grep -qE '^(tv/|src/contract/|src/shared/rules/|resources/(play-sources\.json|rule-calibration\.json|search-)|versions\.json|scripts/export-tv-vectors)'; then
+            if grep -qx 'tv=false' <<< "$TARGETS"; then
               run_tv=false
             fi
           fi
 
-          MOBILE_WEB_REGEX='^(src/(mobile|renderer|shared|main/(data|playback|danmu))/|src/copy[^/]*\.ts|resources/(play-sources\.json|rule-calibration\.json|search-)|vite\.mobile\.config\.ts|versions\.json|package(-lock)?\.json|tsconfig\.json)'
-
           run_android=true
           if [[ "$FORCE_REBUILD_ANDROID" != "true" && "$CAN_DIFF" == "true" && -n "$ANDROID_VERSION" && "$HAS_ANDROID" == "true" ]]; then
-            if ! echo "$CHANGED" | grep -qE "^(android/|\.github/workflows/build\.yml)|${MOBILE_WEB_REGEX#^}"; then
+            if grep -qx 'android=false' <<< "$TARGETS"; then
               run_android=false
             fi
           fi
 
           run_ios=true
           if [[ "$FORCE_REBUILD_IOS" != "true" && "$CAN_DIFF" == "true" && -n "$IOS_VERSION" && "$HAS_IPA" == "true" ]]; then
-            if ! echo "$CHANGED" | grep -qE "^(ios/|\.github/workflows/build\.yml)|${MOBILE_WEB_REGEX#^}"; then
+            if grep -qx 'ios=false' <<< "$TARGETS"; then
               run_ios=false
             fi
           fi

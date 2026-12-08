@@ -23,7 +23,7 @@ class SourceIdentityTest {
                     "vod_play_url" to dates.joinToString("#") { it + "\$https://a.media.example.org/$it.mp4" }))))
             }
             val media = object : MediaFetcher {
-                override suspend fun text(url: String): Pair<String, String> = error("Unexpected manifest")
+                override suspend fun text(url: String, headers: Map<String, String>): Pair<String, String> = error("Unexpected manifest")
                 override suspend fun open(url: String, headers: Map<String, String>) = admissionResponse(url).first
             }
             return PlaybackService(rules, WarmMediaCache(rules), fetch, mediaFetcher = media)
@@ -85,7 +85,7 @@ class SourceIdentityTest {
         val rules = admissionRules(listOf("a"))
         val requests = Collections.synchronizedList(ArrayList<String>())
         val media = object : MediaFetcher {
-            override suspend fun text(url: String): Pair<String, String> = error("Unexpected manifest")
+            override suspend fun text(url: String, headers: Map<String, String>): Pair<String, String> = error("Unexpected manifest")
             override suspend fun open(url: String, headers: Map<String, String>): PublicResponse {
                 requests.add(url)
                 return admissionResponse(url, if (url.contains("primary-1.")) "{\"error\":\"offline\"}".toByteArray() else mp4Opening).first
@@ -103,7 +103,7 @@ class SourceIdentityTest {
         val calls = AtomicInteger()
         val requests = Collections.synchronizedList(ArrayList<String>())
         val media = object : MediaFetcher {
-            override suspend fun text(url: String): Pair<String, String> = error("Unexpected manifest")
+            override suspend fun text(url: String, headers: Map<String, String>): Pair<String, String> = error("Unexpected manifest")
             override suspend fun open(url: String, headers: Map<String, String>): PublicResponse {
                 requests.add(url); return admissionResponse(url).first
             }

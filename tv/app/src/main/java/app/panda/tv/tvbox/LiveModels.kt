@@ -49,6 +49,7 @@ data class LiveSourceEntry(
     /** Set when the source was auto-extracted from a TVBox route (`lives`); cleared for manual imports. */
     val ownerRouteId: String? = null,
     val updatedAt: Long = System.currentTimeMillis(),
+    val enabled: Boolean = true,
 )
 
 data class LiveSourceState(
@@ -56,7 +57,9 @@ data class LiveSourceState(
     val activeSourceId: String? = null,
     val lastChannelId: String? = null,
 ) {
-    fun activeSource(): LiveSourceEntry? = activeSourceId?.let { id -> sources.firstOrNull { it.id == id } }
+    fun enabledSources(): List<LiveSourceEntry> = sources.filter { it.enabled }
+    fun activeSource(): LiveSourceEntry? = sources.firstOrNull { it.id == activeSourceId && it.enabled }
+        ?: sources.firstOrNull { it.enabled }
 }
 
 /** A `lives` entry from a TVBox JSON config. */

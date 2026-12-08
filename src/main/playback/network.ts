@@ -171,9 +171,14 @@ export async function readLimited(response: IncomingMessage, limit: number): Pro
   return Buffer.concat(chunks)
 }
 
+export class NetworkHttpError extends Error {
+  constructor(readonly status: number) { super(`上游服务暂不可用（${status}）`) }
+}
+
 export async function getText(raw: string | URL, options: NetworkOptions = {}, limit = 4 * 1024 * 1024): Promise<{ text: string; url: URL }> {
   const result = await openPublic(raw, options)
-  if ((result.response.statusCode ?? 500) < 200 || (result.response.statusCode ?? 500) >= 300) { result.response.destroy(); throw new Error(`上游服务暂不可用（${result.response.statusCode}）`) }
+  const status = result.response.statusCode ?? 500
+  if (status < 200 || status >= 300) { result.response.destroy(); throw new NetworkHttpError(status) }
   const body = await readLimited(result.response, limit)
   return { text: body.toString('utf8').replace(/^\uFEFF/, ''), url: result.url }
 }
@@ -182,10 +187,21 @@ export class WorkLimiter {
   private active = 0
   private readonly waiting: Array<() => void> = []
   constructor(private readonly capacity: number) {}
-  async run<T>(task: () => Promise<T>): Promise<T> {
-    if (this.active >= this.capacity) await new Promise<void>(resolve => this.waiting.push(resolve))
+  async run<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    signal?.throwIfAborted()
+    if (this.active >= this.capacity) await new Promise<void>((resolve, reject) => {
+      const ready = () => { signal?.removeEventListener('abort', cancel); resolve() }
+      const cancel = () => {
+        const index = this.waiting.indexOf(ready)
+        if (index >= 0) this.waiting.splice(index, 1)
+        signal?.removeEventListener('abort', cancel)
+        reject(signal?.reason)
+      }
+      this.waiting.push(ready)
+      signal?.addEventListener('abort', cancel, { once: true })
+    })
     else this.active++
-    try { return await task() } finally {
+    try { signal?.throwIfAborted(); return await task() } finally {
       // Transfer the occupied slot directly. Decrementing before the waiting
       // continuation resumes lets a new request claim that same slot as well.
       const next = this.waiting.shift()

@@ -37,6 +37,7 @@ export interface Episode {
   url: string
   format: 'hls' | 'mp4'
   number?: number
+  routePlay?: { flag: string; entry: string }
 }
 
 export interface Line {
@@ -214,28 +215,31 @@ function hasEpisodeNumber(episode: Episode, entries: number) {
   )
 }
 
-export function parseLines(from: string, value: string): Line[] {
+export type PlayEntry = Pick<Episode, 'url' | 'format' | 'routePlay'>
+
+function directEntry(raw: string): PlayEntry | undefined {
+  let url: URL
+  try { url = new URL(raw.startsWith('//') ? 'https:' + raw : raw) } catch { return undefined }
+  if (!['https:', 'http:'].includes(url.protocol)) return undefined
+  const format = /\.m3u8$/i.test(url.pathname) ? 'hls' : /\.mp4$/i.test(url.pathname) ? 'mp4' : undefined
+  return format ? { url: url.href, format } : undefined
+}
+
+export function parseLines(from: string, value: string, customEntry?: (raw: string, flag: string) => PlayEntry | undefined): Line[] {
   const names = from.split('$$$')
   return value.split('$$$').flatMap((blob, index) => {
     const name = names[index] ?? `线路 ${index + 1}`
-    if (/yun/i.test(name)) return []
+    if (!customEntry && /yun/i.test(name)) return []
     const episodes: Episode[] = []
     for (const entry of blob.split('#')) {
       const separator = entry.indexOf('$')
       const title = separator >= 0 ? entry.slice(0, separator).trim() : ''
       const raw = (separator >= 0 ? entry.slice(separator + 1) : entry).trim().replaceAll('&amp;', '&')
-      let url: URL
-      try {
-        url = new URL(raw.startsWith('//') ? `https:${raw}` : raw)
-      } catch {
-        continue
-      }
-      if (!['https:', 'http:'].includes(url.protocol)) continue
-      const format = /\.m3u8$/i.test(url.pathname) ? 'hls' : /\.mp4$/i.test(url.pathname) ? 'mp4' : undefined
-      if (!format) continue
+      const target = customEntry ? customEntry(raw, name) : directEntry(raw)
+      if (!target) continue
       if (title && /预告|花絮|特辑|解说|彩蛋|幕后|速看|精彩片段/.test(title)) continue
       const numberMatch = /^(?:第)?0*(\d+)(?:集|期|话|回)?(?:已?完结|大结局|完)?$/.exec(title) ?? /^(?:EP|E)0*(\d+)$/i.exec(title)
-      episodes.push({ title, url: url.href, format, ...(numberMatch ? { number: Number(numberMatch[1]) } : {}) })
+      episodes.push({ title, ...target, ...(numberMatch ? { number: Number(numberMatch[1]) } : {}) })
     }
     if (!episodes.length) return []
     const numbered = episodes.every(episode => hasEpisodeNumber(episode, episodes.length))

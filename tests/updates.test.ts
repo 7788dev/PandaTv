@@ -55,24 +55,22 @@ it('only offers accelerated download for an asset whose URL and digest come from
   vi.spyOn(network, 'getText')
     .mockResolvedValueOnce(reply([{ ...record, assets: [clean] }]))
     .mockResolvedValueOnce(reply([{ ...record, assets: [{ ...clean, browser_download_url: 'https://example.org/file.exe' }] }]))
-    .mockResolvedValueOnce({ ...reply([{ ...record, assets: [clean] }]), url: new URL('https://ghfast.top') })
+    .mockResolvedValueOnce({ ...reply([{ ...record, assets: [clean] }]), url: new URL('https://mirror.example.org') })
   await expect(checkUpdate('1.1.5', '', 'win32')).resolves.toMatchObject({ status: 'available', canDownload: true, asset: verified })
   await expect(checkUpdate('1.1.5', '', 'win32')).resolves.toEqual({ status: 'available', version: '1.2.0', canOpenReleases: true })
   await expect(checkUpdate('1.1.5', '', 'win32')).rejects.toThrow(extra.updateFailed)
 })
 
-it('falls back through both mirrors to the official file after a bad hash and a network failure', async () => {
-  const primary = `https://ghfast.top/${origin}`
-  const fallback = `https://gh-proxy.com/${origin}`
+it('falls back from the mirror to the official file after a bad hash', async () => {
+  const mirror = `https://gh-proxy.com/${origin}`
   const open = vi.spyOn(network, 'openPublic')
-    .mockResolvedValueOnce(stream(primary, Buffer.alloc(content.length)))
-    .mockRejectedValueOnce(new Error('unavailable'))
+    .mockResolvedValueOnce(stream(mirror, Buffer.alloc(content.length)))
     .mockResolvedValueOnce(stream(origin, content))
   const directory = mkdtempSync(join(tmpdir(), 'panda-update-'))
   try {
     const destination = join(directory, name)
     await downloadUpdate(verified, destination)
-    expect(open.mock.calls.map(([url]) => url)).toEqual([primary, fallback, origin])
+    expect(open.mock.calls.map(([url]) => url)).toEqual([mirror, origin])
     expect(readFileSync(destination)).toEqual(content)
     expect(readdirSync(directory)).toEqual([name])
   } finally { rmSync(directory, { recursive: true, force: true }) }
