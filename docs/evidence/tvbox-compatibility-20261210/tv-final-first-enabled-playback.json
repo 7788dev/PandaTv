@@ -1,0 +1,28 @@
+{
+  "at": "2026-12-09T20:13:35.082Z",
+  "platform": "MuMu Android 15 ARM translation QA",
+  "runtimeCommit": "b23f3401cecaa03cefa3f2a8ea4b87963449d5db",
+  "enabledOrder": [
+    "饭太硬",
+    "肥猫"
+  ],
+  "builtInEnabled": false,
+  "configuration": "饭太硬",
+  "source": "奶酪秒播",
+  "observedPlaybackRate": 0.9768203861845222,
+  "samples": [
+    {
+      "at": 1796847092.226101,
+      "clock": "29:06 / 42:44",
+      "line": "线路: ..奶酪┃秒播",
+      "playing": true
+    },
+    {
+      "at": 1796847128.056639,
+      "clock": "29:41 / 42:44",
+      "line": "线路: ..奶酪┃秒播",
+      "playing": true
+    }
+  ],
+  "passed": true
+}

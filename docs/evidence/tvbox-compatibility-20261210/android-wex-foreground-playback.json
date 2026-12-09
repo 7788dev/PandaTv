@@ -1,0 +1,37 @@
+{
+  "platform": "MuMu Android 15 ARM translation QA",
+  "configuration": "王二小",
+  "media": "三体 (2023), 第1集",
+  "samples": [
+    {
+      "at": "2026-12-09T19:57:01.722Z",
+      "time": 1167.110731,
+      "duration": 2582.166,
+      "width": 1922,
+      "height": 818,
+      "paused": false,
+      "readyState": 4,
+      "totalFrames": 1732,
+      "droppedFrames": 0,
+      "enabled": [
+        "王二小"
+      ],
+      "builtInEnabled": false
+    },
+    {
+      "at": "2026-12-09T19:57:36.362Z",
+      "time": 1201.750995,
+      "duration": 2582.166,
+      "width": 1922,
+      "height": 818,
+      "paused": false,
+      "readyState": 4,
+      "totalFrames": 2598,
+      "droppedFrames": 0,
+      "enabled": [
+        "王二小"
+      ],
+      "builtInEnabled": false
+    }
+  ]
+}

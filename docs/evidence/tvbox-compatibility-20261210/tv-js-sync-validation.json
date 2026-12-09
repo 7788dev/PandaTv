@@ -1,7 +1,8 @@
 {
-  "at": "2026-12-09T19:49:13.293Z",
+  "at": "2026-12-09T20:01:45.628Z",
   "platform": "MuMu Android 15 ARM translation QA",
   "engine": "QuickJS release-sync 0.32.0",
+  "runtimeCommit": "b23f3401cecaa03cefa3f2a8ea4b87963449d5db",
   "fixtureCommit": "c317939f2efdbba6d8b542bd0ad1367644728604",
   "requestBoundary": "Original public fixture URLs through production native Java network bridge; no substituted responses",
   "results": [

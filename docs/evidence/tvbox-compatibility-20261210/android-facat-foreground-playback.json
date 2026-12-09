@@ -1,0 +1,37 @@
+{
+  "platform": "MuMu Android 15 ARM translation QA",
+  "configuration": "肥猫",
+  "media": "三体 (2023), 第1集",
+  "samples": [
+    {
+      "at": "2026-12-09T19:59:11.957Z",
+      "time": 1280.894737,
+      "duration": 2564.863991,
+      "width": 1280,
+      "height": 546,
+      "paused": false,
+      "readyState": 4,
+      "totalFrames": 1928,
+      "droppedFrames": 0,
+      "enabled": [
+        "肥猫"
+      ],
+      "builtInEnabled": false
+    },
+    {
+      "at": "2026-12-09T20:00:16.291Z",
+      "time": 1345.223669,
+      "duration": 2564.863991,
+      "width": 1280,
+      "height": 546,
+      "paused": false,
+      "readyState": 4,
+      "totalFrames": 3535,
+      "droppedFrames": 0,
+      "enabled": [
+        "肥猫"
+      ],
+      "builtInEnabled": false
+    }
+  ]
+}

@@ -1,8 +1,8 @@
 {
-  "at": "2026-12-09T19:17:19.445Z",
+  "at": "2026-12-09T20:02:48.070Z",
   "platform": "MuMu Android 15 ARM translation QA",
   "input": "JAR fetched from the pushed repository at the network boundary; production native host and plugin process",
-  "fixtureCommit": "c317939f2efdbba6d8b542bd0ad1367644728604",
+  "fixtureCommit": "b23f3401cecaa03cefa3f2a8ea4b87963449d5db",
   "fixtureSha256": "4643b81a07b3a8c90972f893823e7a7da1594239ead20f7bcc7ee05cd4330572",
   "results": [
     {

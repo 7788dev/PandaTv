@@ -7,15 +7,17 @@
 - [native-parser-validation.json](native-parser-validation.json)：原创 DEX 夹具通过生产 Json/Mix 原生反射解析。
 - [tv-js-sync-validation.json](tv-js-sync-validation.json)：同步 VM 的六个冷上下文及详情、播放地址解析；夹具媒体上游 HTTP 403，未计入实播。
 - [tv-first-enabled-playback.json](tv-first-enabled-playback.json)：多路线启用时，第一条启用路线的正常倍速持续播放。
+- [tv-final-first-enabled-playback.json](tv-final-first-enabled-playback.json)：最终 TV 运行代码复验，饭太硬优先、默认线路关闭，奶酪秒播 29:06 → 29:41。
+- [android-facat-foreground-playback.json](android-facat-foreground-playback.json) 与 [android-wex-foreground-playback.json](android-wex-foreground-playback.json)：补充的手机前台持续播放，分别64秒和35秒，解码帧增长且丢帧为0。
 - [tv-local-manager-order.json](tv-local-manager-order.json)：TV 遥控器启停和启用顺序。
 - [tv-manager-after-exit.json](tv-manager-after-exit.json)：离开 TV 线路页面后，原管理网页继续切换与编辑。
 
 截图从本轮实际生产实现的 QA 运行取得；TV 配对二维码和地址已遮盖。视频截图与 JSON 采样分别保存，不据单张画面证明持续播放。
 
-| 配置 | TV | 桌面 |
-| --- | --- | --- |
-| 饭太硬 | [实际画面](tv-fantaiying.webp) | [实际画面](desktop-fantaiying.webp) |
-| 肥猫 | [实际画面](tv-facat.webp) | [实际画面](desktop-facat.webp) |
-| 王二小 | [实际画面](tv-wex.webp) | [实际画面](desktop-wex.webp) |
+| 配置 | TV | 桌面 | Android 手机 |
+| --- | --- | --- | --- |
+| 饭太硬 | [实际画面](tv-fantaiying.webp) | [实际画面](desktop-fantaiying.webp) | [实际画面](android-fantaiying.webp) |
+| 肥猫 | [实际画面](tv-facat.webp) | [实际画面](desktop-facat.webp) | [前台实际画面](android-facat.webp) |
+| 王二小 | [实际画面](tv-wex.webp) | [实际画面](desktop-wex.webp) | [前台实际画面](android-wex.webp) |
 
 [TV 本地管理](tv-local-manager.webp) · [原网页离页后管理](tv-manager-after-exit.webp) · [Android 饭太硬画面](android-fantaiying.webp)
