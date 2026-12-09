@@ -18,7 +18,7 @@ export function changedTargets(paths, { allowEmpty = false } = {}) {
     tv: globalChange || localSourceRules || paths.some(path => tvRules.test(path) || playbackAssets.test(path) ||
       /^(?:tv\/|src\/tvbox-runtime\/|src\/shared\/(?:js-spiders|tvbox-js-assets|tvbox-dom)\.ts$|vite\.tvbox\.config\.ts$|scripts\/export-tv-vectors\b|docs\/evidence\/manifest-)/.test(path)),
     android: mobile || paths.some(path => path.startsWith('android/')),
-    ios: mobile || paths.some(path => path.startsWith('ios/')),
+    ios: mobile || paths.some(path => path.startsWith('ios/') || path === 'scripts/install-xcodegen.sh'),
   }
 }
 

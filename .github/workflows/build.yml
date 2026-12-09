@@ -315,11 +315,12 @@ jobs:
           npm run build:mobile
           rm -rf ios/App/WebBundle
           cp -R dist-mobile ios/App/WebBundle
+      - name: '[iOS] Install verified XcodeGen binary'
+        if: inputs.run-ios
+        run: bash scripts/install-xcodegen.sh
       - name: '[iOS] Generate Xcode project'
         if: inputs.run-ios
-        run: |
-          command -v xcodegen || brew install xcodegen
-          xcodegen generate --spec ios/project.yml
+        run: xcodegen generate --spec ios/project.yml
       - name: '[iOS] Run native proxy unit tests (PandaCoreTests)'
         if: inputs.run-ios && format('{0}', inputs.ios-test-mode) == 'unit'
         run: |

@@ -23,6 +23,7 @@ test('CI and release classification rebuild consumers of shared files', () => {
   assert.deepEqual(changedTargets(['resources/third-party-sources.txt']), all);
   assert.deepEqual(changedTargets(['e2e/mobile.production.spec.ts']), { ...all, tv: false });
   assert.deepEqual(changedTargets(['android/app/build.gradle.kts']), { ...none, android: true });
+  assert.deepEqual(changedTargets(['scripts/install-xcodegen.sh']), { ...none, ios: true });
   assert.deepEqual(changedTargets(['README.md']), none);
   assert.deepEqual(changedTargets([]), all);
   assert.deepEqual(changedTargets([], { allowEmpty: true }), none);
