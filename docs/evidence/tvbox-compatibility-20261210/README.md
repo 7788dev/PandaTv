@@ -4,6 +4,9 @@
 
 - [playback.json](playback.json)：三组公开配置在 TV、桌面、Android 手机上的九组持续播放采样。
 - [checks.json](checks.json)：本地最终单测、UI 回归、构建与原生渲染统计。
+- [ci-validation.json](ci-validation.json)：v1.2.8 标签对应提交的最终 CI；各项任务通过，iOS Simulator 9 项原生测试及 macOS Electron 2 项回归通过。
+- [release-verification.json](release-verification.json)：正式 Release 全绿，实际下载的 8 个安装包通过 SHA-256，TV/Android 证书、TV WASM 与 iOS 通用未签名包检查通过。
+- [issue-verification.json](issue-verification.json)：#18、#17、#16 已按主问题修复关闭；#16 的附带输入法建议及 Huawei M6 实机验证范围单独保留。
 - [native-parser-validation.json](native-parser-validation.json)：原创 DEX 夹具通过生产 Json/Mix 原生反射解析。
 - [tv-js-sync-validation.json](tv-js-sync-validation.json)：同步 VM 的六个冷上下文及详情、播放地址解析；夹具媒体上游 HTTP 403，未计入实播。
 - [tv-first-enabled-playback.json](tv-first-enabled-playback.json)：多路线启用时，第一条启用路线的正常倍速持续播放。

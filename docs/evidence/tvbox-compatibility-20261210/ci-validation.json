@@ -1,0 +1,82 @@
+{
+  "run": 48395447857,
+  "url": "https://github.com/7788dev/PandaTv/actions/runs/48395447857",
+  "sourceCommit": "21f2b773eda56ee3413bcf90c6a9eb312a94fd63",
+  "conclusion": "success",
+  "jobs": [
+    {
+      "name": "Detect changed targets",
+      "conclusion": "success"
+    },
+    {
+      "name": "build / TypeScript and Web Tests",
+      "conclusion": "success"
+    },
+    {
+      "name": "build / Linux x64",
+      "conclusion": "success"
+    },
+    {
+      "name": "build / Apple (macOS & iOS)",
+      "conclusion": "success"
+    },
+    {
+      "name": "build / Android TV (API 22+)",
+      "conclusion": "success"
+    },
+    {
+      "name": "build / Windows x64",
+      "conclusion": "success"
+    },
+    {
+      "name": "build / Android Phone & Tablet (API 24+)",
+      "conclusion": "success"
+    }
+  ],
+  "iosSimulator": {
+    "runner": "macos-26-intel",
+    "passedCount": 9,
+    "tests": [
+      {
+        "name": "-[PandaTests.PandaFullscreenTests testFullscreenUsesLandscapeAndRestoresBrowsingOrientations]",
+        "seconds": 0.008
+      },
+      {
+        "name": "-[PandaTests.PandaShellTests testAirPlayRelayServesOnlyPreparedMediaAndRevokesItOnStop]",
+        "seconds": 8.047
+      },
+      {
+        "name": "-[PandaTests.PandaShellTests testConfigAndStaticServing]",
+        "seconds": 0.348
+      },
+      {
+        "name": "-[PandaTests.PandaShellTests testNativeBrotliDecompressionRoundTrip]",
+        "seconds": 0.017
+      },
+      {
+        "name": "-[PandaTests.PandaShellTests testPlaylistRegistrationAndRetrieval]",
+        "seconds": 0.631
+      },
+      {
+        "name": "-[PandaTests.PandaShellTests testPublicRoutesRejectLocalNetworkDestinations]",
+        "seconds": 3.245
+      },
+      {
+        "name": "-[PandaTests.PandaShellTests testStorageReadAndWriteErrors]",
+        "seconds": 0.305
+      },
+      {
+        "name": "-[PandaTests.PandaShellTests testStorageRoundTripAndInvalidKeyRejection]",
+        "seconds": 1.708
+      },
+      {
+        "name": "-[PandaTests.PandaShellTests testUnauthorizedRequestsAreRejected]",
+        "seconds": 0.04
+      }
+    ]
+  },
+  "macosNativeElectron": {
+    "passedCount": 2
+  },
+  "passed": true
+}

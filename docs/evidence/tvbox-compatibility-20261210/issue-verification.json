@@ -1,0 +1,32 @@
+{
+  "releaseTag": "v1.2.8",
+  "issues": [
+    {
+      "closed_at": "2026-12-09T20:56:17Z",
+      "html_url": "https://github.com/7788dev/PandaTv/issues/18",
+      "number": 18,
+      "state": "closed",
+      "state_reason": "completed"
+    },
+    {
+      "closed_at": "2026-12-09T20:56:23Z",
+      "html_url": "https://github.com/7788dev/PandaTv/issues/17",
+      "number": 17,
+      "state": "closed",
+      "state_reason": "completed"
+    },
+    {
+      "closed_at": "2026-12-09T20:56:29Z",
+      "html_url": "https://github.com/7788dev/PandaTv/issues/16",
+      "number": 16,
+      "state": "closed",
+      "state_reason": "completed"
+    }
+  ],
+  "issue16Scope": {
+    "mainFullscreenIssueFixed": true,
+    "huaweiM6PhysicalDeviceValidated": false,
+    "tvSystemOrVoiceInputSuggestionImplemented": false
+  },
+  "passed": true
+}

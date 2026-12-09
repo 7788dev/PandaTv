@@ -4,7 +4,7 @@
 
 ## 版本与运行环境
 
-- 桌面 1.2.8；Android 手机/平板 1.2.7（code 7）；TV 1.2.4（code 25）；iOS 1.2.7（build 11）。
+- 桌面 1.2.8；Android 手机/平板 1.2.7（code 7）；TV 1.2.4（code 25）；iOS 1.2.7（正式 IPA build 14）。
 - 桌面使用生产 Electron 构建、实际 React 播放器及同一局域网内 Panda TV 插件网关；Android JAR 没有在 Windows 本机执行。
 - Android 手机和 TV 使用 MuMu Android 15 的 ARM 转译环境、生产 WebView/原生 Media3 实现和隔离 QA 包。该证据不是实体 ARM 手机、Huawei M6、Android 5.1 TV 或 iPhone/iPad 真机验收。
 - 公共配置与媒体请求使用真实网络；离线 UI 用例只在网络/IPC 边界提供夹具，不替换生产播放器。
@@ -54,6 +54,8 @@
 - #17：在 TV「线路与直播」页打开生产管理网页，按返回退出 TV 页面后，原网页继续禁用/启用肥猫并编辑王二小名称；保存成功后恢复原名。浏览器配对保存在本机，固定端口9979，页面退出不终止服务。
 - #16：Android 全屏保存原方向、请求横屏并在退出时恢复；iOS/iPadOS 全屏方向和原生 video 退出路径一起修复。自动化覆盖小屏、手机、平板与 WebKit；未做 Huawei M6/Android10 实机测试。附带系统输入法建议尚未实现。
 
+v1.2.8 发布并完成安装包校验后，#18、#17、#16 已按主问题修复关闭，并在各 issue 留下实测范围和限制，见 [反馈关闭记录](evidence/tvbox-compatibility-20261210/issue-verification.json)。#16 的 TV 系统/语音输入法建议没有在本轮实现。
+
 ## 自动化与安装包检查
 
 | 检查 | 本轮本地最终结果 |
@@ -68,6 +70,10 @@
 | 构建 | desktop、mobile、tvbox-js、Windows NSIS 通过 |
 | Windows asar | 280 个条目，排除目录命中0；随包默认源与许可校验通过 |
 
-iOS 编译、原生单测及其他桌面发行包由 GitHub 工作流验收；本轮 CI 与 Release 使用 simulator 模式执行原生全屏方向用例。首次 Apple job 因 GitHub 托管 ARM runner 容量不足而在取得 runner 前被取消，后续改用 Intel runner，仍构建两种 macOS DMG 与 arm64 通用 iOS IPA。未将 Windows 本地 WebKit 浏览器验收等同于 iOS 原生真机结果。
+[最终主分支 CI](https://github.com/7788dev/PandaTv/actions/runs/48395447857) 的各项任务全部通过，验证提交为 `21f2b773eda56ee3413bcf90c6a9eb312a94fd63`，也是 v1.2.8 标签对应的提交。iOS Simulator 实际执行 9 项原生用例，包含全屏方向与代理逻辑，全部通过；macOS 实际 Electron 的播放、弹幕与更新回归 2 项通过，见 [CI 验收记录](evidence/tvbox-compatibility-20261210/ci-validation.json)。
+
+本轮 CI 与 Release 使用 simulator 模式执行原生全屏方向用例。首次 Apple job 因 GitHub 托管 ARM runner 容量不足而在取得 runner 前被取消，后续改用 Intel runner，正式 Release 构建两种 macOS DMG 与 arm64 通用 iOS IPA。XcodeGen 固定使用官方 2.49.0 通用预编译包并校验 SHA-256，避免 Intel Homebrew 源码编译。未将 Windows 本地 WebKit 浏览器验收等同于 iOS 原生真机结果。
+
+[正式 Release 工作流](https://github.com/7788dev/PandaTv/actions/runs/48399295658) 也全部通过，发布 [v1.2.8](https://github.com/7788dev/PandaTv/releases/tag/v1.2.8)。从 Release 实际下载的 8 个安装包均与 `SHA256SUMS.txt` 一致。TV APK 的 v1/v2 签名通过 API 22 校验，TV 与 Android 的发行证书均与上一版一致；TV 内含本轮验证的同步 QuickJS WASM。iOS IPA 确认 arm64、iPhone/iPad 通用、最低 iOS 15.0、build 14、未签名，见 [正式包校验记录](evidence/tvbox-compatibility-20261210/release-verification.json)。
 
 脱敏采样与截图统一保存在 [evidence/tvbox-compatibility-20261210](evidence/tvbox-compatibility-20261210/)。记录不包含配对令牌、Cookie、Authorization、签名媒体地址或可扫码配对的二维码。

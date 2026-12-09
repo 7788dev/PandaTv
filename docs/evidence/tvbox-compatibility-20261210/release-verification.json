@@ -1,0 +1,121 @@
+{
+  "checkedAt": "2026-12-09T20:54:13.591Z",
+  "tag": "v1.2.8",
+  "releaseUrl": "https://github.com/7788dev/PandaTv/releases/tag/v1.2.8",
+  "sourceCommit": "21f2b773eda56ee3413bcf90c6a9eb312a94fd63",
+  "releaseRun": "48399295658",
+  "artifactCount": 8,
+  "artifacts": [
+    {
+      "file": "Panda-1.2.8-Setup.exe",
+      "size": 117000591,
+      "sha256": "6f5e9dd7ed3852528bea3e85f8d9c13c03dbb6330872fbec30a71decac32b556",
+      "matched": true
+    },
+    {
+      "file": "Panda-1.2.8-linux-x86_64.AppImage",
+      "size": 132431969,
+      "sha256": "8bedda53b2038e10c3a75d803cbe341f05e1c66c53c5f54201cc68a87f04c925",
+      "matched": true
+    },
+    {
+      "file": "Panda-1.2.8-linux-amd64.deb",
+      "size": 107969840,
+      "sha256": "61a68602b9490a558da40c5f4ca828d15a0b3b48af10284832caeedfe2bd7aec",
+      "matched": true
+    },
+    {
+      "file": "Panda-1.2.8-mac-arm64.dmg",
+      "size": 124378718,
+      "sha256": "f4539dff24e9939a3ca9e4b799bd161475f7a129c598b9162fc8bee273575037",
+      "matched": true
+    },
+    {
+      "file": "Panda-1.2.8-mac-x64.dmg",
+      "size": 131444102,
+      "sha256": "3b17d0d778d21c915bc1827c78d120fcc6aad285a11127271a30a032fc44a805",
+      "matched": true
+    },
+    {
+      "file": "Panda-TV-1.2.4.apk",
+      "size": 14223585,
+      "sha256": "44e0fcaf8f20f6ef4b07907f76bb7a1610e8683c0bf672c7de6f35df95c4424c",
+      "matched": true
+    },
+    {
+      "file": "Panda-Android-1.2.7.apk",
+      "size": 2621697,
+      "sha256": "87ae61565fe1602c30423111698b02839ebee5e316bf032c48a4bfa34af03443",
+      "matched": true
+    },
+    {
+      "file": "Panda-iOS-1.2.7-unsigned.ipa",
+      "size": 2538843,
+      "sha256": "b902f2e82e3cf2699b2f76a24b7837d380cc2c0fbf2b5f19cb518d5b571196f8",
+      "matched": true
+    }
+  ],
+  "tvSignature": {
+    "verified": true,
+    "minSdk": 22,
+    "v1": true,
+    "v2": true,
+    "certificateSha256": "d49e8eaee47712b2dac54444ef627d53fd2bf302ddc67ecdcbd3d8d695073fcd",
+    "matchesPreviousRelease": true
+  },
+  "androidSignature": {
+    "verified": true,
+    "minSdk": 24,
+    "v2": true,
+    "certificateSha256": "d49e8eaee47712b2dac54444ef627d53fd2bf302ddc67ecdcbd3d8d695073fcd",
+    "matchesPreviousRelease": true
+  },
+  "passed": true,
+  "packageInspection": {
+    "apkMetadata": [
+      {
+        "file": "Panda-TV-1.2.4.apk",
+        "package": "app.panda.tv",
+        "version": "1.2.4",
+        "versionCode": 25,
+        "minSdk": 22
+      },
+      {
+        "file": "Panda-Android-1.2.7.apk",
+        "package": "app.panda.mobile",
+        "version": "1.2.7",
+        "versionCode": 7,
+        "minSdk": 24
+      }
+    ],
+    "tvRuntime": {
+      "bundledWebViewRuntime": true,
+      "wasmAssets": {
+        "assets/tvbox-js/assets/emscripten-module-B1g2L2eS.wasm": "b790f3842eef48d154984cea48d35303b5c3c3696fedab4dc79f314bde005dba",
+        "assets/tvbox-js/assets/emscripten-module-uFzwHH0Y.wasm": "105c3bed22d457e43e3d1c3c1c6959fda62a8fe06f0fc8a985303c3a2be72232"
+      },
+      "syncEngineSha256": "105c3bed22d457e43e3d1c3c1c6959fda62a8fe06f0fc8a985303c3a2be72232",
+      "bundledSourcesMatch": true
+    },
+    "ios": {
+      "version": "1.2.7",
+      "releaseBuildNumber": "14",
+      "minimumOSVersion": "15.0",
+      "deviceFamily": [
+        1,
+        2
+      ],
+      "unsigned": true,
+      "bundleVerified": true,
+      "architecture": "arm64"
+    },
+    "passed": true
+  },
+  "workflow": {
+    "run": 48399295658,
+    "url": "https://github.com/7788dev/PandaTv/actions/runs/48399295658",
+    "conclusion": "success",
+    "iosNativePassedCount": 9,
+    "macosNativeElectronPassedCount": 2
+  }
+}
