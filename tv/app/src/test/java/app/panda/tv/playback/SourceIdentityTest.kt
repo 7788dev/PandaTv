@@ -26,7 +26,7 @@ class SourceIdentityTest {
                 override suspend fun text(url: String, headers: Map<String, String>): Pair<String, String> = error("Unexpected manifest")
                 override suspend fun open(url: String, headers: Map<String, String>) = admissionResponse(url).first
             }
-            return PlaybackService(rules, WarmMediaCache(rules), fetch, mediaFetcher = media)
+            return PlaybackService({ rules }, WarmMediaCache(), fetch, mediaFetcher = media)
         }
         val old = provider(listOf("20261126", "20261125")).prepareItem(item, 1)
         val saved = Rules.historyRecord(item.id, 1, 45.0, 180.0, 2, old.episodeKeys)
@@ -91,7 +91,7 @@ class SourceIdentityTest {
                 return admissionResponse(url, if (url.contains("primary-1.")) "{\"error\":\"offline\"}".toByteArray() else mp4Opening).first
             }
         }
-        val service = PlaybackService(rules, WarmMediaCache(rules), CatalogueFetcher { _, _ -> catalogue() }, searchGraceMs = 10, betterPictureMs = 20, mediaFetcher = media)
+        val service = PlaybackService({ rules }, WarmMediaCache(), CatalogueFetcher { _, _ -> catalogue() }, searchGraceMs = 10, betterPictureMs = 20, mediaFetcher = media)
         assertEquals(30, service.availability(item).episodes)
         withTimeout(3000) { service.resolve(item, 1) }
         assertEquals(listOf("https://a.media.example.org/mirror-1.mp4", "https://a.media.example.org/primary-1.mp4"), requests.sorted())
@@ -108,7 +108,7 @@ class SourceIdentityTest {
                 requests.add(url); return admissionResponse(url).first
             }
         }
-        val service = PlaybackService(rules, WarmMediaCache(rules), CatalogueFetcher { _, _ -> calls.incrementAndGet(); catalogue() }, searchGraceMs = 10, betterPictureMs = 20, mediaFetcher = media)
+        val service = PlaybackService({ rules }, WarmMediaCache(), CatalogueFetcher { _, _ -> calls.incrementAndGet(); catalogue() }, searchGraceMs = 10, betterPictureMs = 20, mediaFetcher = media)
         assertEquals(30, service.availability(item).episodes)
         val chinese = withTimeout(3000) { service.resolve(item, 1) }
         assertEquals(8, service.availability(item.copy(region = "美国")).episodes)

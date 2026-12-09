@@ -8,7 +8,8 @@ import type { MediaItem } from '../src/contract/types'
 import { filterPlaylist } from '../src/main/playback/filter'
 import { getText } from '../src/main/playback/network'
 import { manifestVariants, matchesItem, parseLines, searchTerms } from '../src/main/playback/service'
-import { loadSourceRules, type PlaySource } from '../src/main/playback/sources'
+import { loadSourceRules } from './local-source-rules'
+import type { PlaySource } from '../src/shared/playback-rules'
 import { describeEgress } from '../src/main/egress'
 
 const SAMPLES: Array<Pick<MediaItem, 'title' | 'year' | 'type' | 'region'>> = [

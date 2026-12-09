@@ -1,0 +1,238 @@
+{
+  "date": "2026-12-10",
+  "environments": {
+    "desktop": "Windows production Electron and paired Panda TV native plugin host",
+    "android": "MuMu Android 15 ARM translation, production WebView QA package",
+    "tv": "MuMu Android 15 ARM translation, production native Media3 QA package"
+  },
+  "recordings": [
+    {
+      "platform": "desktop",
+      "configuration": "肥猫",
+      "media": "三体 (2023), 第1集",
+      "samples": [
+        {
+          "time": 36.869173,
+          "duration": 2564.7780000000002,
+          "width": 1920,
+          "height": 818,
+          "paused": false,
+          "readyState": 4,
+          "frames": 924
+        },
+        {
+          "time": 58.39468,
+          "duration": 2564.7780000000002,
+          "width": 1920,
+          "height": 818,
+          "paused": false,
+          "readyState": 4,
+          "frames": 1462
+        }
+      ]
+    },
+    {
+      "platform": "desktop",
+      "configuration": "饭太硬",
+      "media": "三体 (2023), 第1集",
+      "samples": [
+        {
+          "time": 115.310201,
+          "duration": 2622.1600000000026,
+          "width": 1280,
+          "height": 546,
+          "paused": false,
+          "readyState": 4,
+          "frames": 1480
+        },
+        {
+          "time": 174.487042,
+          "duration": 2622.1600000000026,
+          "width": 1280,
+          "height": 546,
+          "paused": false,
+          "readyState": 4,
+          "frames": 2959
+        }
+      ]
+    },
+    {
+      "platform": "desktop",
+      "configuration": "王二小",
+      "media": "三体 (2023), 第1集",
+      "samples": [
+        {
+          "at": 1796834907685,
+          "time": 215.1666,
+          "duration": 2582.166,
+          "width": 1922,
+          "height": 818,
+          "paused": false,
+          "readyState": 4,
+          "frames": 5386
+        },
+        {
+          "at": 1796834976544,
+          "time": 284.024072,
+          "duration": 2582.166,
+          "width": 1922,
+          "height": 818,
+          "paused": false,
+          "readyState": 4,
+          "frames": 7107
+        }
+      ]
+    },
+    {
+      "platform": "android",
+      "configuration": "肥猫",
+      "media": "三体 (2023), 第1集",
+      "samples": [
+        {
+          "at": "2026-12-09T18:22:21.864Z",
+          "time": 605.731101,
+          "duration": 2564.863991,
+          "width": 1280,
+          "height": 546,
+          "paused": false,
+          "readyState": 4,
+          "frames": 448,
+          "dropped": 0
+        },
+        {
+          "at": "2026-12-09T18:27:09.906Z",
+          "time": 893.764216,
+          "duration": 2564.863991,
+          "width": 1280,
+          "height": 546,
+          "paused": false,
+          "readyState": 4,
+          "frames": 7649,
+          "dropped": 2
+        }
+      ]
+    },
+    {
+      "platform": "android",
+      "configuration": "饭太硬",
+      "media": "三体 (2023), 第1集",
+      "samples": [
+        {
+          "at": "2026-12-09T18:20:54.171Z",
+          "time": 536.450333,
+          "duration": 2564.863991,
+          "width": 1280,
+          "height": 546,
+          "paused": false,
+          "readyState": 4,
+          "frames": 91,
+          "dropped": 0
+        },
+        {
+          "at": "2026-12-09T18:21:49.175Z",
+          "time": 591.454631,
+          "duration": 2564.863991,
+          "width": 1280,
+          "height": 546,
+          "paused": false,
+          "readyState": 4,
+          "frames": 1466,
+          "dropped": 1
+        }
+      ],
+      "recoveredFirstStart": true
+    },
+    {
+      "platform": "android",
+      "configuration": "王二小",
+      "media": "三体 (2023), 第1集",
+      "samples": [
+        {
+          "at": "2026-12-09T18:29:21.328Z",
+          "time": 990.320329,
+          "duration": 2582.166,
+          "width": 1922,
+          "height": 818,
+          "paused": false,
+          "readyState": 4,
+          "frames": 1863,
+          "dropped": 0
+        },
+        {
+          "at": "2026-12-09T18:30:29.475Z",
+          "time": 1058.467507,
+          "duration": 2582.166,
+          "width": 1922,
+          "height": 818,
+          "paused": false,
+          "readyState": 4,
+          "frames": 3567,
+          "dropped": 0
+        }
+      ]
+    },
+    {
+      "platform": "tv",
+      "configuration": "肥猫",
+      "media": "三体 (2023), 第1集",
+      "samples": [
+        {
+          "at": 1796841261.6896124,
+          "clock": "00:44 / 43:36",
+          "line": "线路: ..┃行动┃APP",
+          "speed": 1,
+          "playing": true
+        },
+        {
+          "at": 1796841297.346098,
+          "clock": "01:19 / 43:36",
+          "line": "线路: ..┃行动┃APP",
+          "speed": 1,
+          "playing": true
+        }
+      ]
+    },
+    {
+      "platform": "tv",
+      "configuration": "饭太硬",
+      "media": "三体 (2023), 第1集",
+      "samples": [
+        {
+          "at": 1796841405.5075881,
+          "clock": "02:31 / 42:44",
+          "line": "线路: ..奶酪┃秒播",
+          "speed": 1,
+          "playing": true
+        },
+        {
+          "at": 1796841441.1670206,
+          "clock": "03:07 / 42:44",
+          "line": "线路: ..奶酪┃秒播",
+          "speed": 1,
+          "playing": true
+        }
+      ]
+    },
+    {
+      "platform": "tv",
+      "configuration": "王二小",
+      "media": "三体 (2023), 第1集",
+      "samples": [
+        {
+          "at": 1796842860.9470575,
+          "clock": "09:56 / 43:02",
+          "line": "线路: ..独播┃秒播..",
+          "speed": 2,
+          "playing": true
+        },
+        {
+          "at": 1796842896.6020067,
+          "clock": "11:07 / 43:02",
+          "line": "线路: ..独播┃秒播..",
+          "speed": 2,
+          "playing": true
+        }
+      ]
+    }
+  ]
+}

@@ -22,7 +22,7 @@ import { filterPlaylist, hasSynchronizedTracks } from '../src/main/playback/filt
 import { clearHead, pictureOf } from '../src/main/playback/picture';
 import { isMp4Head } from '../src/main/playback/media-head';
 import { adultShelf } from '../src/main/adult';
-import { loadSourceRules } from '../src/main/playback/sources';
+import { loadSourceRules } from './local-source-rules';
 import { compareDelivery, compareSourceOrder, playbackMargin } from '../src/main/playback/delivery';
 import { TitleSearchIndex, initialQuery, titleSearchScore, suggestedSubjectIds, type InitialsDictionary } from '../src/shared/title-search';
 import type { ResolvedAlignmentConfig, ResolvedBudgetConfig, ResolvedBufferConfig, ResolvedHealthConfig } from '../src/shared/rules/config';
@@ -36,7 +36,7 @@ const root = resolve(process.cwd());
 const initialsDictionary = JSON.parse(readFileSync(resolve(root, 'resources/search-initials.json'), 'utf8')) as InitialsDictionary;
 const titleVocabulary = readFileSync(resolve(root, 'resources/search-titles.tsv'), 'utf8');
 const titleIndex = new TitleSearchIndex(initialsDictionary, titleVocabulary);
-for (const name of ['search-initials.json', 'search-titles.tsv', 'LICENSE-pinyin-pro.txt', 'rule-calibration.json', 'play-sources.json']) {
+for (const name of ['search-initials.json', 'search-titles.tsv', 'LICENSE-pinyin-pro.txt', 'rule-calibration.json']) {
   writeFileSync(resolve(root, 'tv/app/src/main/assets', name), readFileSync(resolve(root, 'resources', name)));
 }
 const rulesConfig = loadSourceRules(resolve(root, 'resources/play-sources.json'));
@@ -481,7 +481,7 @@ const vectors = {
     workTerms: workTerms('凡人修仙传 年番4', run4Hints.aliases),
     parseLines: parseLines('dyttm3u8$$$yun123$$$dytt', '第01集$https://a.com/1.m3u8#第30集已完结$https://a.com/30.m3u8#第240集上$https://a.com/240a.m3u8#预告$https://a.com/t.m3u8$$$x$https://y.com/1.m3u8$$$HD$//b.com/v.mp4'),
     mirrorLines: (() => {
-      const input = '彩蛋$https://e/bonus.mp4#第01集$https://e/a1.mp4#第01集$https://e/a1.mp4#第01集$https://e/b1.mp4#第02集$https://e/a2.mp4';
+      const input = '彩蛋$https://e/bonus.mp4#三体·速读$https://e/read.mp4#76分钟看完《三体》全集$https://e/recap.mp4#玫瑰叔品《三体》01$https://e/review.mp4#第01集$https://e/a1.mp4#第01集$https://e/a1.mp4#第01集$https://e/b1.mp4#第02集$https://e/a2.mp4';
       return { input, output: parseLines('mp4', input) };
     })(),
     numbering: [

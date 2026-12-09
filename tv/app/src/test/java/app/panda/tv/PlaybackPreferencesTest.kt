@@ -7,7 +7,7 @@ import app.panda.tv.net.PublicResponse
 import app.panda.tv.playback.CatalogueFetcher
 import app.panda.tv.playback.MediaFetcher
 import app.panda.tv.playback.PlaybackService
-import app.panda.tv.playback.SourceRulesLoader
+import app.panda.tv.playback.repositorySourceRules
 import app.panda.tv.playback.WarmMediaCache
 import app.panda.tv.playback.mp4Opening
 import kotlinx.coroutines.CompletableDeferred
@@ -17,16 +17,13 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import java.io.ByteArrayInputStream
-import java.io.File
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 
 class PlaybackPreferencesTest {
     private val item = MediaItem("db-1", "Test work", MediaType.TV, emptyList(), year = 2023)
-    private val rules = SourceRulesLoader.validate(listOf(
-        File("src/main/assets/play-sources.json"), File("app/src/main/assets/play-sources.json"),
-    ).first { it.exists() }.readText()).let { original ->
+    private val rules = repositorySourceRules().let { original ->
         original.copy(sources = original.sources.filter { it.enabled }.take(3).mapIndexed { index, source ->
             val name = listOf("one", "two", "three")[index]
             source.copy(key = name, name = name, api = "https://$name.example.com/api", priority = 3 - index)
@@ -56,7 +53,7 @@ class PlaybackPreferencesTest {
                 return PublicResponse(206, url, "video/mp4", mp4Opening.size.toLong(), null, "bytes", ByteArrayInputStream(mp4Opening), connection)
             }
         }
-        return PlaybackService(rules, WarmMediaCache(rules), metadata, searchGraceMs = 10L,
+        return PlaybackService({ rules }, WarmMediaCache(), metadata, searchGraceMs = 10L,
             requeryDelayMs = 0L, firstSegmentGraceMs = 500L, betterPictureMs = 10L, turnMs = 1000L, mediaFetcher = media)
     }
 

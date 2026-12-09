@@ -56,7 +56,7 @@ class CastingTest {
         }
         receiver.createContext("/upstream") { exchange ->
             upstream.add("${exchange.requestURI.path}:${exchange.requestMethod}:${exchange.requestHeaders.getFirst("Referer")}")
-            val range = exchange.requestHeaders.getFirst("Range")
+            val range = exchange.requestHeaders.getFirst("Range")?.takeUnless { exchange.requestURI.path.endsWith(".m4s") }
             exchange.responseHeaders.set("Content-Type", if (exchange.requestURI.path.endsWith(".mp4")) "video/mp4" else "video/mp2t")
             if (range != null) exchange.responseHeaders.set("Content-Range", "bytes 0-1/4")
             exchange.reply(if (range == null) "data" else "da", if (range == null) 200 else 206)
@@ -148,6 +148,11 @@ class CastingTest {
             assertEquals("data", request(URL(URL(videoUrl), audioSegment).toString()).body)
             val hls = request(URL(URL(videoUrl), variantPath).toString())
             assertTrue(hls.body.contains(".m4s"))
+            val segmentPath = hls.body.lineSequence().first { it.startsWith("/play/") && it.endsWith(".m4s") }
+            val slice = request(URL(URL(videoUrl), segmentPath).toString(), range = "bytes=1-2")
+            assertEquals(206, slice.status)
+            assertEquals("bytes 1-2/4", slice.contentRange)
+            assertEquals("at", slice.body)
             assertTrue(hls.body.contains(".mp4\""))
             assertTrue(hls.body.contains(".bin\""))
             assertFalse(hls.body.contains(token))

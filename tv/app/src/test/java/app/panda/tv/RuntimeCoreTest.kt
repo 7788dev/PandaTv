@@ -8,7 +8,7 @@ import app.panda.tv.net.PublicNetwork
 import app.panda.tv.net.TlsCompat
 import app.panda.tv.playback.SharedSegmentFlow
 import app.panda.tv.playback.RemoteSeekTarget
-import app.panda.tv.playback.SourceRulesLoader
+import app.panda.tv.playback.repositorySourceRules
 import app.panda.tv.playback.WarmMediaCache
 import app.panda.tv.state.UserStore
 import org.junit.Assert.assertEquals
@@ -27,6 +27,14 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class RuntimeCoreTest {
+    @Test
+    fun `redirect headers preserve same origin credentials and strip them for another origin`() {
+        val headers = mapOf("Cookie" to "private", "authorization" to "secret", "Referer" to "https://site.example.org/")
+        assertEquals(headers, PublicNetwork.headersForRedirect("https://SITE.example.org/video", "https://site.example.org:443/cdn", headers))
+        assertEquals(mapOf("Referer" to "https://site.example.org/"),
+            PublicNetwork.headersForRedirect("https://site.example.org/video", "https://cdn.example.org/video", headers))
+    }
+
     private fun assetFile(name: String): File = listOf(
         File("src/main/assets/$name"),
         File("app/src/main/assets/$name"),
@@ -130,13 +138,7 @@ class RuntimeCoreTest {
             }
         }
 
-        val tvSources = assetFile("play-sources.json")
-        val desktopSources = listOf(
-            File("../resources/play-sources.json"),
-            File("../../resources/play-sources.json"),
-        ).first { it.exists() }
-        assertEquals(desktopSources.readText(Charsets.UTF_8), tvSources.readText(Charsets.UTF_8))
-        val parsed = SourceRulesLoader.validate(tvSources.readText(Charsets.UTF_8))
+        val parsed = repositorySourceRules()
         assertTrue(parsed.sources.count { it.enabled } >= 8)
     }
 
@@ -172,8 +174,7 @@ class RuntimeCoreTest {
 
     @Test
     fun `warm media cache keeps playlists and keys while evicting one-shot media segments`() {
-        val rules = SourceRulesLoader.validate(assetFile("play-sources.json").readText(Charsets.UTF_8))
-        val cache = WarmMediaCache(rules)
+        val cache = WarmMediaCache()
         val playlistUrl = "https://cdn.example.com/vod/index.m3u8"
         val segmentUrl = "https://cdn.example.com/vod/seg0001.ts"
         cache.warm(playlistUrl, playlistUrl, "#EXTM3U\n#EXT-X-ENDLIST\n".toByteArray(), "application/vnd.apple.mpegurl")

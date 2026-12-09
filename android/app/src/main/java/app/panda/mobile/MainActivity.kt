@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.pm.ApplicationInfo
 import android.graphics.Color
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -44,6 +45,8 @@ class MainActivity : Activity() {
     private var pendingInstallApk: File? = null
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+    private var webFullscreen = false
+    private var orientationBeforeFullscreen: Int? = null
     private var lastInsetsCss: String = ""
     private var backInvokedCallback: Any? = null
     private var backInFlight: Boolean = false
@@ -52,6 +55,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WebView.setWebContentsDebuggingEnabled(applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0)
         configureEdgeToEdge()
         if (isPhone()) {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
@@ -76,6 +80,7 @@ class MainActivity : Activity() {
             onNativeAction = { action -> runOnUiThread { handleNativeAction(action) } },
             updater = updater,
             onInstallApk = { apk -> requestInstallApkSync(apk) },
+            context = applicationContext,
         )
         val dlna = Dlna()
         server.casting = MobileCasting({ discoverReceivers(dlna) }, dlna, server::prepareCast)
@@ -182,7 +187,7 @@ class MainActivity : Activity() {
         if (isFinishing || isDestroyed) return
         if (customView != null) {
             lastBackExitPromptMs = 0L
-            customViewCallback?.onCustomViewHidden()
+            hideCustomView()
             return
         }
         if (!::webView.isInitialized) {
@@ -314,33 +319,28 @@ class MainActivity : Activity() {
                         FrameLayout.LayoutParams.MATCH_PARENT,
                     ),
                 )
-                setFullscreenMode(true)
+                updateFullscreenMode()
             }
 
-            override fun onHideCustomView() {
-                customView?.let { rootLayout.removeView(it) }
-                customView = null
-                customViewCallback?.onCustomViewHidden()
-                customViewCallback = null
-                setFullscreenMode(false)
-            }
+            override fun onHideCustomView() = hideCustomView()
         }
+    }
+
+    private fun hideCustomView() {
+        val view = customView ?: return
+        val callback = customViewCallback
+        customView = null
+        customViewCallback = null
+        rootLayout.removeView(view)
+        updateFullscreenMode()
+        callback?.onCustomViewHidden()
     }
 
     private fun handleNativeAction(action: NativeAction) {
         when (action.name) {
             "fullscreen" -> {
-                val enabled = action.payload.get("enabled")?.asBoolean ?: false
-                setFullscreenMode(enabled)
-            }
-            "orientation" -> {
-                if (!isPhone()) return
-                val mode = action.payload.get("mode")?.asString ?: "portrait"
-                requestedOrientation = when (mode) {
-                    "landscape" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                    "portrait" -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                    else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-                }
+                webFullscreen = action.payload.get("enabled")?.asBoolean ?: false
+                updateFullscreenMode()
             }
             "open-url" -> {
                 val url = action.payload.get("url")?.asString ?: return
@@ -351,13 +351,21 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun setFullscreenMode(enabled: Boolean) {
+    private fun updateFullscreenMode() {
+        val enabled = webFullscreen || customView != null
+        val previousOrientation = orientationBeforeFullscreen
+        if (enabled == (previousOrientation != null)) return
+
         val controller = WindowInsetsControllerCompat(window, window.decorView)
         if (enabled) {
+            orientationBeforeFullscreen = requestedOrientation
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE
             controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             controller.hide(WindowInsetsCompat.Type.systemBars())
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        } else {
+        } else if (previousOrientation != null) {
+            orientationBeforeFullscreen = null
+            requestedOrientation = previousOrientation
             controller.show(WindowInsetsCompat.Type.systemBars())
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }

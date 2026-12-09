@@ -491,6 +491,8 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund --prefer-offline
           node scripts/export-tv-vectors.mjs
           git diff --exit-code -- tv/app/src/test/resources/golden-vectors.json tv/app/src/main/assets
+      - name: Build the TVBox JavaScript runtime
+        run: npm run build:tvbox
       - name: Restore existing release key
         if: inputs.signed-tv
         run: node scripts/ci-release.mjs prepare-signing
@@ -501,6 +503,12 @@ jobs:
           TV_KEY_PASSWORD: ${{ secrets.TV_KEY_PASSWORD }}
       - name: Unit tests, API compatibility lint and release APK
         run: gradle -p tv --no-daemon --parallel --build-cache testDebugUnitTest lintRelease assembleRelease
+      - name: Verify TV APK assets
+        run: |
+          apk="tv/app/build/outputs/apk/release/$([ "$PANDA_SIGNED_TV" = "true" ] && echo app-release.apk || echo app-release-unsigned.apk)"
+          entries="$(unzip -Z1 "$apk")"
+          grep -Fx 'assets/play-sources.json' <<< "$entries"
+          unzip -p "$apk" assets/play-sources.json | cmp - resources/play-sources.json
       - name: Verify release signature (including Android 5.1 v1 signing)
         if: inputs.signed-tv
         shell: bash
@@ -596,8 +604,10 @@ jobs:
         run: |
           apk="android/app/build/outputs/apk/release/$([ "$PANDA_SIGNED_ANDROID" = "true" ] && echo app-release.apk || echo app-release-unsigned.apk)"
           test -f "$apk"
-          unzip -l "$apk" | grep -F 'assets/web/index.html'
-          unzip -l "$apk" | grep -F 'assets/web/resources/play-sources.json'
+          entries="$(unzip -Z1 "$apk")"
+          grep -Fx 'assets/web/index.html' <<< "$entries"
+          grep -Fx 'assets/web/resources/play-sources.json' <<< "$entries"
+          unzip -p "$apk" assets/web/resources/play-sources.json | cmp - resources/play-sources.json
       - name: Verify release signature
         if: inputs.signed-android
         shell: bash

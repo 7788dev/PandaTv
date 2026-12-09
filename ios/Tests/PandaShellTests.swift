@@ -194,6 +194,13 @@ final class PandaShellTests: XCTestCase {
     XCTAssertEqual(mediaResponse.statusCode, 200)
     XCTAssertEqual(String(data: video, encoding: .utf8), "<!doctype html><title>Panda</title>")
 
+    var rangeRequest = URLRequest(url: resource)
+    rangeRequest.setValue("bytes=2-8", forHTTPHeaderField: "Range")
+    let (slice, sliceResponse) = try syncRequest(rangeRequest)
+    XCTAssertEqual(sliceResponse.statusCode, 206)
+    XCTAssertEqual(sliceResponse.value(forHTTPHeaderField: "Content-Range"), "bytes 2-8/\(video.count)")
+    XCTAssertEqual(String(data: slice, encoding: .utf8), "doctype")
+
     var head = URLRequest(url: address)
     head.httpMethod = "HEAD"
     let (headBody, headResponse) = try syncRequest(head)

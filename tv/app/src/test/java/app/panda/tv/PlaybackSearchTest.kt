@@ -6,9 +6,14 @@ import app.panda.tv.model.MediaItem
 import app.panda.tv.model.MediaType
 import app.panda.tv.model.Rules
 import app.panda.tv.playback.CatalogueFetcher
+import app.panda.tv.playback.DefaultSourcesUnavailable
 import app.panda.tv.playback.PlaybackService
-import app.panda.tv.playback.SourceRulesLoader
+import app.panda.tv.playback.repositorySourceRules
 import app.panda.tv.playback.WarmMediaCache
+import app.panda.tv.tvbox.CustomRouteResolver
+import app.panda.tv.tvbox.TvBoxConfig
+import app.panda.tv.tvbox.TvBoxSite
+import app.panda.tv.tvbox.TvBoxVod
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -19,15 +24,13 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
 import java.net.URI
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 class PlaybackSearchTest {
     private val item = MediaItem("test-missing", "Test work", MediaType.TV, emptyList(), year = 2023)
-    private val rules = SourceRulesLoader.validate(listOf(
-        File("src/main/assets/play-sources.json"), File("app/src/main/assets/play-sources.json"),
-    ).first { it.exists() }.readText()).let { it.copy(sources = it.sources.filter { s -> s.enabled }.take(2)) }
+    private val rules = repositorySourceRules().let { it.copy(sources = it.sources.filter { s -> s.enabled }.take(2)) }
 
     private fun found(id: String, episodes: String = "第1集\$https://cdn.example.com/1.m3u8") = Json.stringify(mapOf(
         "list" to listOf(mapOf(
@@ -37,7 +40,7 @@ class PlaybackSearchTest {
     ))
 
     private fun service(fetch: CatalogueFetcher) = PlaybackService(
-        rules, WarmMediaCache(rules), fetch, searchGraceMs = 40L, requeryDelayMs = 10L,
+        { rules }, WarmMediaCache(), fetch, searchGraceMs = 40L, requeryDelayMs = 10L,
     )
 
     private suspend fun errorOf(block: suspend () -> Unit): Throwable = try {
@@ -45,6 +48,54 @@ class PlaybackSearchTest {
         throw AssertionError("Expected a source verdict")
     } catch (error: IllegalStateException) {
         error
+    }
+
+    @Test
+    fun `TVBox searches a playable station after the first sixteen entries`() = runBlocking {
+        val sites = (1..24).map { number -> TvBoxSite("station-$number", "Station $number", 3, "csp_Station$number") }
+        val asked = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val routes = object : CustomRouteResolver {
+            override fun hasActiveRoute() = true
+            override fun usesBuiltInRoutes() = false
+            override suspend fun loadActiveConfig() = TvBoxConfig(sourceUrl = "https://config.example.org/tv", sites = sites)
+            override fun search(site: TvBoxSite, keyword: String, quick: Boolean): List<TvBoxVod> {
+                asked.add(site.key)
+                return if (site == sites.last()) listOf(TvBoxVod("1", item.title, year = "2023", typeName = "电视剧",
+                    playFrom = "播放", playUrl = "1\$https://media.example.org/1.m3u8", siteKey = site.key)) else emptyList()
+            }
+            override fun detail(site: TvBoxSite, vodId: String): TvBoxVod? = null
+            override fun play(site: TvBoxSite, flag: String, id: String) = error("Only catalogue lookup is needed")
+        }
+        val playback = PlaybackService({ rules }, WarmMediaCache(), searchGraceMs = 10L, customRoutes = routes)
+        assertEquals(item.id, withTimeout(2_000L) { playback.prepareItem(item, 1) }.id)
+        assertEquals("tvbox:station-24", playback.sources(item, 1).list.single().key)
+        assertEquals(sites.map { it.key }.toSet(), asked)
+    }
+
+    @Test
+    fun `verified TVBox series catalogue takes precedence over weak cloud file titles`() = runBlocking {
+        val cloud = TvBoxSite("cloud", "Cloud", 3, "csp_Cloud")
+        val verified = TvBoxSite("verified", "Verified", 3, "csp_Verified")
+        val routes = object : CustomRouteResolver {
+            override fun hasActiveRoute() = true
+            override fun usesBuiltInRoutes() = false
+            override suspend fun loadActiveConfig() = TvBoxConfig(sourceUrl = "https://config.example.org/tv", sites = listOf(cloud, verified))
+            override fun search(site: TvBoxSite, keyword: String, quick: Boolean): List<TvBoxVod> {
+                if (site == verified) Thread.sleep(100L)
+                return listOf(
+                if (site == cloud) TvBoxVod("cloud", item.title, playFrom = "云盘", siteKey = site.key,
+                    playUrl = (1..69).joinToString("#") { "云盘文件 $it\$https://media.example.org/cloud/$it.mp4" })
+                else TvBoxVod("series", item.title, year = "2023", typeName = "电视剧", playFrom = "播放", siteKey = site.key,
+                    playUrl = (1..30).joinToString("#") { "第${it}集\$https://media.example.org/series/$it.m3u8" }),
+                )
+            }
+            override fun detail(site: TvBoxSite, vodId: String): TvBoxVod? = null
+            override fun play(site: TvBoxSite, flag: String, id: String) = error("Only catalogue lookup is needed")
+        }
+        val playback = PlaybackService({ rules }, WarmMediaCache(), searchGraceMs = 10L, customRoutes = routes)
+        val catalogue = withTimeout(2_000L) { playback.availability(item) }
+        assertEquals(30, catalogue.episodes)
+        assertEquals(null, catalogue.episodeTitles)
     }
 
     @Test
@@ -59,6 +110,56 @@ class PlaybackSearchTest {
         val playback = service { _, _ -> found("1") }
         assertEquals(item.id, playback.prepareItem(item, 1).id)
         assertEquals(Copy.Extra.NO_EPISODE, errorOf { playback.prepareItem(item, 2) }.message)
+    }
+
+    @Test
+    fun `partial imported catalogue retains the download failure and can retry the missing episode`() = runBlocking {
+        val finishDownload = CompletableDeferred<Unit>()
+        val rulesError = DefaultSourcesUnavailable()
+        val loads = AtomicInteger()
+        val now = AtomicLong(System.currentTimeMillis())
+        val site = TvBoxSite(key = "cms", name = "CMS", type = 1, api = "https://cms.example.org/vod", vodOnly = true)
+        val routes = object : CustomRouteResolver {
+            override fun hasActiveRoute() = true
+            override fun usesBuiltInRoutes() = true
+            override suspend fun loadActiveConfig() = TvBoxConfig(sourceUrl = site.api, sites = listOf(site), vodOnly = true)
+            override fun search(site: TvBoxSite, keyword: String, quick: Boolean) = listOf(
+                TvBoxVod(id = "1", name = item.title, year = "2023", typeName = "电视剧", playFrom = "hls",
+                    playUrl = "第1集\$https://media.example.org/1.m3u8", siteKey = site.key),
+            )
+            override fun detail(site: TvBoxSite, vodId: String): TvBoxVod? = null
+            override fun play(site: TvBoxSite, flag: String, id: String) = error("CMS uses direct media")
+        }
+        val playback = PlaybackService(
+            loadDefaultRules = {
+                if (loads.incrementAndGet() == 1) {
+                    finishDownload.await()
+                    throw rulesError
+                }
+                rules
+            },
+            warmCache = WarmMediaCache(),
+            catalogueFetcher = CatalogueFetcher { _, _ -> found("2", "第1集\$https://cdn.example.com/1.m3u8#第2集\$https://cdn.example.com/2.m3u8") },
+            searchGraceMs = 20L,
+            catalogueClock = now::get,
+            customRoutes = routes,
+        )
+        try {
+            withTimeout(1500L) { assertEquals("tvbox:cms", playback.sources(item, 1).list.single().key) }
+        } finally {
+            finishDownload.complete(Unit)
+        }
+        assertTrue(runCatching { playback.prepareItem(item, 2, resume = true) }.exceptionOrNull() is DefaultSourcesUnavailable)
+        assertTrue(runCatching { playback.sources(item, 2) }.exceptionOrNull() is DefaultSourcesUnavailable)
+        assertTrue(runCatching { playback.resolve(item, 2) }.exceptionOrNull() is DefaultSourcesUnavailable)
+        assertEquals(item.id, playback.prepareItem(item, 1).id)
+        assertEquals(1, loads.get())
+
+        now.addAndGet(5_001L)
+        val prepared = playback.prepareItem(item, 2, resume = true)
+        assertEquals(2, Rules.episodeToPlay(prepared, 2))
+        assertTrue(playback.sources(item, 2).list.isNotEmpty())
+        assertEquals(2, loads.get())
     }
 
     @Test
@@ -140,16 +241,14 @@ class PlaybackSearchTest {
 
     @Test
     fun `last bundled fallback starts while first eight catalogues are waiting`() = runBlocking {
-        val allRules = SourceRulesLoader.validate(
-            listOf(File("src/main/assets/play-sources.json"), File("app/src/main/assets/play-sources.json")).first { it.exists() }.readText()
-        ).let { it.copy(sources = it.sources.filter { source -> source.enabled }) }
+        val allRules = repositorySourceRules().let { it.copy(sources = it.sources.filter { source -> source.enabled }) }
         assertEquals(9, allRules.sources.size)
         val waiting = List(8) { CompletableDeferred<Unit>() }
         val release = CompletableDeferred<Unit>()
         val fallbackStarted = CompletableDeferred<Unit>()
         val lastHost = URI(allRules.sources.last().api).host
         val answer = found("last-fallback")
-        val playback = PlaybackService(allRules, WarmMediaCache(allRules), CatalogueFetcher { url, _ ->
+        val playback = PlaybackService({ allRules }, WarmMediaCache(), CatalogueFetcher { url, _ ->
             if (URI(url).host == lastHost) {
                 fallbackStarted.complete(Unit)
                 answer

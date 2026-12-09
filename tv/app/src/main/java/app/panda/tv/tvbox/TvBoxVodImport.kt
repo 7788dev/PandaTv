@@ -2,6 +2,7 @@ package app.panda.tv.tvbox
 
 import app.panda.tv.model.Json
 import app.panda.tv.net.PublicNetwork
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.net.URI
 import java.net.URLEncoder
 import java.security.MessageDigest
@@ -37,7 +38,11 @@ internal object TvBoxVodImport {
         return lines.map { line ->
             require(line.length <= 4096 && line.none { it.isWhitespace() || it == '\\' }) { "请每行输入一个有效地址" }
             val raw = if (http.containsMatchIn(line)) line else "https://$line"
-            val uri = URI(raw)
+            val parsed = URI(raw)
+            val authority = parsed.rawAuthority.orEmpty()
+            val uri = if (parsed.host == null && '@' !in authority && authority.any { it.code > 127 }) {
+                raw.toHttpUrlOrNull()?.toUri() ?: parsed
+            } else parsed
             val host = uri.host
             require(uri.userInfo == null && host != null && (http.containsMatchIn(line) || host.contains('.') || host.contains(':'))) {
                 "请输入有效的 HTTP 或 HTTPS 地址"
@@ -260,8 +265,9 @@ internal object TvBoxVodImport {
         val parsed = addresses.map { read(it, fetch) }
         require(parsed.all { it.sites.isNotEmpty() || it.children.isNotEmpty() }) { "线路中没有可用的点播站点" }
         val baseSites = merge(parsed.map { it.sites })
-        val children = parsed.flatMap { it.children }.distinctBy { it.url }.take(50).toMutableList()
-        for (child in children.sortedByDescending { it.url == preferredChild }) {
+        val children = parsed.flatMap { it.children }.distinctBy { canonicalTvBoxUrl(it.url) }.take(50).toMutableList()
+        val preferredUrl = preferredChild?.let(::canonicalTvBoxUrl)
+        for (child in children.sortedByDescending { canonicalTvBoxUrl(it.url) == preferredUrl }) {
             val result = runCatching { read(child.url, fetch) }.getOrNull() ?: continue
             if (result.sites.isNotEmpty()) return Prepared(baseSites, children, child, result.sites)
             children.remove(child)

@@ -2,13 +2,17 @@ import { extra } from '../copy.extra'
 import { catalogueRequest, parseCustomCatalogue } from './custom-catalogue'
 import { apiHeaders, cmsEndpoint, cmsFallbacks, configRow, inputRouteAddress, isNonVodCms, looksLikeRouteAddress, publishedCmsEndpoints, publishedCmsHelp, routeUrl } from './custom-route-address'
 import { sha256Hex } from './hash'
+import type { LocalSpiders, SpiderJarSpec, SpiderReview, TvBoxPlugin } from './local-spiders'
+import { parseTvBoxService } from './tvbox-service'
 import type { PlaySource } from './playback-rules'
 
 export { routeUrl } from './custom-route-address'
 
 export interface CustomSource extends PlaySource {
-  custom: { type: 0 | 1 | 4; headers: Record<string, string> }
+  custom: { type: 0 | 1 | 3 | 4; headers: Record<string, string>; parses?: CustomParse[]; plugin?: TvBoxPlugin; flags?: string[]; parserJar?: { scope: string; spec: SpiderJarSpec } }
 }
+
+export type CustomParse = { type: 0 | 1 | 2 | 3; url: string; headers: Record<string, string>; name?: string; ext?: Record<string, unknown> }
 
 export type RouteChild = { name: string; url: string }
 export interface CustomRoute {
@@ -26,6 +30,7 @@ type RouteSummary = Pick<CustomRoute, 'id' | 'name' | 'enabled' | 'children' | '
 export interface CustomRoutesSnapshot {
   builtInEnabled: boolean
   routes: RouteSummary[]
+  pluginService?: string
 }
 export interface CustomRoutesApi {
   get(): Promise<CustomRoutesSnapshot>
@@ -36,14 +41,17 @@ export interface CustomRoutesApi {
   setEnabled(id: string | null, enabled: boolean): Promise<CustomRoutesSnapshot>
   selectChild(id: string, childUrl: string): Promise<CustomRoutesSnapshot>
   remove(id: string): Promise<CustomRoutesSnapshot>
+  setPluginService?(address: string): Promise<CustomRoutesSnapshot>
+  plugins?(id: string): Promise<SpiderReview[]>
+  approvePlugin?(id: string, review: SpiderReview): Promise<void>
 }
 
 export const MAX_ROUTE_BYTES = 2 * 1024 * 1024
 export const MAX_ROUTE_NAME = 80
-const MAX_SAVED_BYTES = 4 * 1024 * 1024
+const MAX_SAVED_BYTES = 16 * 1024 * 1024
 const MAX_ROUTES = 20
 const MAX_CHILDREN = 50
-const MAX_SITES = 32
+export const MAX_SITES = 256
 const MAX_ADDRESSES = 8
 const REQUEST_CONCURRENCY = 6
 const REQUEST_TIMEOUT = 4500
@@ -51,16 +59,37 @@ const IMPORT_TIMEOUT = 18000
 
 const entries = (value: unknown): unknown[] => Array.isArray(value) ? value : []
 const text = (value: unknown): string => typeof value === 'string' ? value.trim() : ''
+const jsonStart = /^[\s\uFEFF]*(?:\{|\/[/*])/
+
+async function decodeTvBoxHex(input: string): Promise<string> {
+  const value = input.trim().replace(/^\uFEFF/, '')
+  if (!value.startsWith('2423')) return input
+  const hex = value.replace(/\s+/g, '')
+  const separator = hex.indexOf('2324', 4)
+  const cipher = hex.slice(separator + 4, -26)
+  if (separator <= 4 || !/^[\da-f]+$/i.test(hex) || hex.length % 2 || !cipher.length || cipher.length % 32) return input
+  const bytes = (part: string) => Uint8Array.from(part.match(/../g) ?? [], byte => Number.parseInt(byte, 16))
+  const decoder = new TextDecoder()
+  const encoder = new TextEncoder()
+  const padded = (part: string) => encoder.encode(decoder.decode(bytes(part)).padEnd(16, '0').slice(0, 16))
+  try {
+    const crypto = globalThis.crypto.subtle
+    const key = await crypto.importKey('raw', padded(hex.slice(4, separator)), 'AES-CBC', false, ['decrypt'])
+    return decoder.decode(await crypto.decrypt({ name: 'AES-CBC', iv: padded(hex.slice(-26)) }, key, bytes(cipher)))
+  } catch { throw new Error(extra.customRouteFormat) }
+}
 
 function configJson(input: string): Record<string, unknown> {
   let json = input.replace(/^\uFEFF/, '').trim()
-  if (!/^(?:\{|\/[/*])/.test(json)) {
-    const marker = json.indexOf('**')
-    if (marker >= 0) {
+  if (!jsonStart.test(json)) {
+    const marker = json.lastIndexOf('**')
+    const base64 = (marker >= 0 ? json.slice(marker + 2) : json).replace(/\s/g, '')
+    if (/^[A-Za-z\d+/_-]+={0,2}$/.test(base64)) {
       try {
-        const bytes = Uint8Array.from(atob(json.slice(marker + 2).replace(/\s/g, '')), char => char.charCodeAt(0))
-        json = new TextDecoder().decode(bytes)
-      } catch { throw new Error(extra.customRouteFormat) }
+        const bytes = Uint8Array.from(atob(base64.replace(/-/g, '+').replace(/_/g, '/')), char => char.charCodeAt(0))
+        const decoded = new TextDecoder().decode(bytes).trim()
+        if (jsonStart.test(decoded)) json = decoded
+      } catch { /* Regular pages and malformed configuration are handled by JSON validation. */ }
     }
   }
   try {
@@ -69,14 +98,55 @@ function configJson(input: string): Record<string, unknown> {
   } catch { throw new Error(extra.customRouteFormat) }
 }
 
-function siteSource(site: Record<string, unknown>, scope: string, base: string | undefined, priority: number): CustomSource {
-  const type = site.type === '0' || site.type === '1' || site.type === '4' ? Number(site.type) : site.type
-  if (type !== 0 && type !== 1 && type !== 4) throw new Error(extra.customRouteUnsupported)
-  const api = routeUrl(text(site.api), base).href
+function configuredParses(value: unknown, base?: string): CustomParse[] {
+  const parses: CustomParse[] = []
+  for (const entry of entries(value)) {
+    const row = configRow(entry)
+    const type = Number(row.type ?? 0)
+    if (![0, 1, 2, 3].includes(type)) continue
+    try {
+      const url = type === 2 || type === 3 ? text(row.url) : routeUrl(text(row.url), base).href
+      if (!url) continue
+      const extension = configRow(row.ext)
+      parses.push({ type: type as CustomParse['type'], url, headers: apiHeaders(extension.header ?? row.header ?? row.headers),
+        ...(text(row.name) ? { name: text(row.name).slice(0, 120) } : {}), ...(Object.keys(extension).length ? { ext: extension } : {}) })
+    } catch { /* Continue to the next usable JSON parser. */ }
+    if (parses.length >= 32) break
+  }
+  return parses
+}
+
+function jarSpec(value: unknown, base?: string): SpiderJarSpec | undefined {
+  const [url, md5 = ''] = text(value).split(/;md5;/i)
+  if (!url) return undefined
+  return { url: routeUrl(url, base).href, md5: md5.trim().toLowerCase() }
+}
+
+function siteSource(site: Record<string, unknown>, scope: string, base: string | undefined, priority: number, parses: CustomParse[] = [], root: Record<string, unknown> = {}): CustomSource {
+  const type = Number(site.type ?? 3)
+  if (type !== 0 && type !== 1 && type !== 3 && type !== 4) throw new Error(extra.customRouteUnsupported)
+  const rawApi = text(site.api)
+  const js = type === 3 && !/^csp_/i.test(rawApi) && /\.m?js(?:$|[?#])/i.test(rawApi)
+  const api = type === 3 && !js ? rawApi : routeUrl(rawApi, base).href
+  if (!api) throw new Error(extra.customRouteUnsupported)
+  if (type === 3 && !js && !/^(?:csp_)?[\w$]+(?:\.[\w$]+)*$/.test(api)) throw new Error(extra.customRouteUnsupported)
   const headers = apiHeaders(site.header ?? site.headers)
-  const key = 'custom-' + sha256Hex(JSON.stringify([scope, type, api, headers])).slice(0, 24)
-  return { key, api, name: (text(site.name) || text(site.key) || new URL(api).hostname).slice(0, 48),
-    enabled: true, priority, adPaths: [], fingerprints: [], custom: { type, headers } }
+  const flags = entries(root.flags).filter((value): value is string => typeof value === 'string').slice(0, 128)
+  const custom: CustomSource['custom'] = { type, headers, ...(parses.length ? { parses } : {}), ...(flags.length ? { flags } : {}) }
+  if (parses.some(parser => parser.type === 2 || parser.type === 3)) {
+    const spec = jarSpec(root.spider, base)
+    if (spec) custom.parserJar = { scope, spec }
+  }
+  if (type === 3) {
+    const extension = typeof site.ext === 'string' ? site.ext.trim() : site.ext == null ? '' : JSON.stringify(site.ext)
+    const ext = /^(?:\.\.?\/|\/\/)/.test(extension) ? routeUrl(extension, base).href : extension
+    custom.plugin = { kind: js ? 'js' : 'jar', scope, siteKey: text(site.key) || api, ext,
+      ...(!js ? { spec: jarSpec(site.jar || root.spider, base) } : {}) }
+    if (!js && !custom.plugin.spec) throw new Error(extra.customRouteUnsupported)
+  }
+  const key = 'custom-' + sha256Hex(JSON.stringify([scope, type, api, headers, custom.plugin, custom.parses, custom.flags, custom.parserJar])).slice(0, 24)
+  return { key, api, name: (text(site.name) || text(site.key) || (type === 3 ? api : new URL(api).hostname)).slice(0, 80),
+    enabled: true, priority, adPaths: [], fingerprints: [], custom }
 }
 
 interface ParsedRoute { name: string; children: RouteChild[]; sources: CustomSource[] }
@@ -84,6 +154,7 @@ interface ParsedRoute { name: string; children: RouteChild[]; sources: CustomSou
 export function parseRoute(input: string, scope: string, base?: string): ParsedRoute {
   const root = configJson(input)
   const sites = entries(root.sites)
+  const parses = configuredParses(root.parses, base)
   const children: RouteChild[] = []
   for (const value of [...entries(root.urls), ...entries(root.storeHouse)]) {
     const child = configRow(value)
@@ -100,8 +171,8 @@ export function parseRoute(input: string, scope: string, base?: string): ParsedR
     const row = configRow(value)
     if (row.searchable === 0 || row.searchable === '0' || row.searchable === false || !text(row.api)) continue
     try {
-      const source = siteSource(row, scope, base, MAX_SITES - sources.length)
-      if (isNonVodCms(new URL(source.api))) continue
+      const source = siteSource(row, scope, base, MAX_SITES - sources.length, parses, root)
+      if (source.custom.type !== 3 && isNonVodCms(new URL(source.api))) continue
       if (!sources.some(item => item.key === source.key)) sources.push(source)
     } catch { /* Ignore unsupported sites in a mixed configuration. */ }
   }
@@ -112,7 +183,7 @@ export function parseRoute(input: string, scope: string, base?: string): ParsedR
   return { name: text(root.name).slice(0, 80), children, sources }
 }
 
-export type RouteRead = (url: URL, options?: { signal?: AbortSignal; headers?: Record<string, string> }) => Promise<{ text: string; url: URL }>
+export type RouteRead = (url: URL, options?: { signal?: AbortSignal; headers?: Record<string, string>; method?: 'GET' | 'POST'; body?: string }) => Promise<{ text: string; url: URL; status?: number; headers?: Record<string, string> }>
 export class RouteHttpError extends Error {
   constructor(readonly status: number) { super(extra.customRouteNetwork) }
 }
@@ -120,7 +191,7 @@ interface RouteStorage {
   read(): Promise<string | null> | string | null
   write(text: string): Promise<void> | void
 }
-type SavedRoutes = { builtInEnabled: boolean; routes: CustomRoute[] }
+type SavedRoutes = { builtInEnabled: boolean; routes: CustomRoute[]; pluginService?: string }
 export interface RoutePool { builtInEnabled: boolean; sources: readonly CustomSource[]; signal: AbortSignal }
 
 export function enabledSources(builtIn: readonly PlaySource[], pool?: RoutePool): PlaySource[] {
@@ -133,6 +204,11 @@ export function isCustomSource(source: PlaySource): source is CustomSource {
 
 export function customMediaScope(source: PlaySource): string | undefined {
   return isCustomSource(source) ? source.key + ':' + sha256Hex(JSON.stringify(source.custom.headers)) : undefined
+}
+
+function sourceIdentity(source: CustomSource): string {
+  const api = source.custom.type === 3 || source.custom.type === 4 ? source.api : cmsEndpoint(new URL(source.api)).href
+  return JSON.stringify([api, source.custom.type, source.custom.headers, source.custom.parses ?? [], source.custom.plugin, source.custom.flags, source.custom.parserJar])
 }
 
 export function checkRoutePool(pool?: RoutePool): void {
@@ -156,7 +232,7 @@ function mergeSources(groups: CustomSource[][]): CustomSource[] {
     for (const group of groups) {
       const source = group[index]
       if (!source) continue
-      const identity = JSON.stringify([source.api, source.custom.type, source.custom.headers])
+      const identity = sourceIdentity(source)
       if (!sources.has(identity)) sources.set(identity, source)
       if (sources.size >= MAX_SITES) return [...sources.values()]
     }
@@ -226,7 +302,7 @@ async function readConfig(address: URL, scope: string, read: RouteRead): Promise
   if (first) {
     problem = extra.customRouteFormat
     let repository: ParsedRoute | undefined
-    try { repository = parseRoute(first.text, scope, first.url.href) }
+    try { repository = parseRoute(await decodeTvBoxHex(first.text), scope, first.url.href) }
     catch (error) {
       if (error instanceof Error && error.message === extra.customRouteUnsupported) throw error
     }
@@ -282,6 +358,7 @@ async function readInput({ address, tryHttp }: ImportAddress, scope: string, rea
 }
 
 async function checkSite(source: CustomSource, read: RouteRead, title = '电影'): Promise<'supported' | 'unsupported' | 'unavailable'> {
+  if (source.custom.type === 3) return 'supported'
   const probe = catalogueRequest(source.api, source.custom.type, { wd: title.trim().slice(0, 64), pg: '1', pagesize: '1' })
   let response: Awaited<ReturnType<RouteRead>>
   try { response = await read(probe, { headers: source.custom.headers }) }
@@ -335,7 +412,14 @@ function restore(input: string | null): SavedRoutes {
       const custom = configRow(source.custom)
       const priority = raw.version === 3 && typeof source.priority === 'number' && Number.isInteger(source.priority) &&
         source.priority >= 1 && source.priority <= MAX_SITES ? source.priority : MAX_SITES - index
-      return siteSource({ ...source, type: custom.type, headers: custom.headers }, scope, undefined, priority)
+      const plugin = configRow(custom.plugin)
+      const spec = configRow(plugin.spec)
+      const parserSpec = configRow(configRow(custom.parserJar).spec)
+      const parserJar = typeof parserSpec.url === 'string' ? parserSpec : spec
+      return siteSource({ ...source, key: plugin.siteKey, type: custom.type, headers: custom.headers, ext: plugin.ext,
+        jar: typeof spec.url === 'string' ? spec.url + (spec.md5 ? ';md5;' + spec.md5 : '') : undefined },
+      scope, undefined, priority, configuredParses(custom.parses), { flags: custom.flags,
+        spider: typeof parserJar.url === 'string' ? parserJar.url + (parserJar.md5 ? ';md5;' + parserJar.md5 : '') : undefined })
     }
     const id = row.id
     const oldChild = raw.version !== 3 && childUrl !== undefined
@@ -349,7 +433,9 @@ function restore(input: string | null): SavedRoutes {
     const enabled = legacy ? row.id === raw.activeId && hasSources : row.enabled === true
     return { id, name: text(row.name).slice(0, MAX_ROUTE_NAME), url, configText, children, childUrl, sources, childSources, enabled }
   })
-  return { builtInEnabled: legacy ? !routes.some(route => route.enabled) : builtInEnabled === true, routes }
+  const pluginService = typeof raw.pluginService === 'string' && raw.pluginService ? raw.pluginService : undefined
+  if (pluginService) parseTvBoxService(pluginService)
+  return { builtInEnabled: legacy ? !routes.some(route => route.enabled) : builtInEnabled === true, routes, pluginService }
 }
 
 export class CustomRoutes implements Omit<CustomRoutesApi, 'builtInSources'> {
@@ -359,10 +445,50 @@ export class CustomRoutes implements Omit<CustomRoutesApi, 'builtInSources'> {
   private poolLifetime = new AbortController()
   private sources: CustomSource[] = []
 
-  constructor(private readonly storage: RouteStorage, private readonly readUrl: RouteRead) {}
+  constructor(private readonly storage: RouteStorage, private readonly readUrl: RouteRead, readonly spiders?: LocalSpiders) {}
+
+  async pluginService(): Promise<string | undefined> { return (await this.load()).pluginService }
+
+  setPluginService(address: string): Promise<CustomRoutesSnapshot> {
+    return this.change(async state => {
+      const pluginService = address.trim() || undefined
+      if (pluginService) parseTvBoxService(pluginService)
+      return state.pluginService === pluginService ? state : { ...state, pluginService }
+    })
+  }
+
+  async plugins(id: string): Promise<SpiderReview[]> {
+    await this.queue
+    const specs = this.pluginSpecs((await this.load()).routes.find(route => route.id === id))
+    if (!this.spiders?.review && specs.length) throw new Error('TVBox 插件服务不可用')
+    return Promise.all(specs.map(({ scope, spec }) => this.spiders!.review!(scope, spec)))
+  }
+
+  async approvePlugin(id: string, review: SpiderReview): Promise<void> {
+    await this.queue
+    const specs = this.pluginSpecs((await this.load()).routes.find(route => route.id === id))
+    if (!this.spiders?.approve || !specs.some(item => item.scope === review.scope && item.spec.url === review.spec.url && item.spec.md5 === review.spec.md5)) {
+      throw new Error('TVBox 插件已更新，请重新检查')
+    }
+    await this.spiders.approve(review)
+    this.install(await this.load())
+  }
+
+  private pluginSpecs(route?: CustomRoute): { scope: string; spec: SpiderJarSpec }[] {
+    if (!route) throw new Error(extra.customRouteMissing)
+    const specs = new Map<string, { scope: string; spec: SpiderJarSpec }>()
+    for (const source of [...route.sources, ...route.childSources]) {
+      const plugin = source.custom.plugin
+      if (plugin?.kind === 'jar' && plugin.spec) specs.set(JSON.stringify([plugin.scope, plugin.spec]), { scope: plugin.scope, spec: plugin.spec })
+      const parserJar = source.custom.parserJar
+      if (parserJar) specs.set(JSON.stringify([parserJar.scope, parserJar.spec]), parserJar)
+    }
+    return [...specs.values()]
+  }
 
   async pool(): Promise<RoutePool> {
     await this.load().catch(() => undefined)
+    await this.spiders?.configure?.(this.sources, this.poolLifetime.signal).catch(() => undefined)
     return { builtInEnabled: this.saved?.builtInEnabled ?? true, sources: this.sources, signal: this.poolLifetime.signal }
   }
 
@@ -423,7 +549,7 @@ export class CustomRoutes implements Omit<CustomRoutesApi, 'builtInSources'> {
       const read = importReader(this.readUrl)
       const parsed = await Promise.all(addresses.map(input => readInput(input, id, read)))
       if (!addresses.length) {
-        const pasted = parseRoute(value, id)
+        const pasted = parseRoute(await decodeTvBoxHex(value), id)
         parsed.push({ ...pasted, sources: await checkSites(pasted.sources, read) })
       }
       const children = [...new Map(parsed.flatMap(part => part.children).map(child => [child.url, child])).values()].slice(0, MAX_CHILDREN)
@@ -487,7 +613,13 @@ export class CustomRoutes implements Omit<CustomRoutesApi, 'builtInSources'> {
 
   private install(next: SavedRoutes): void {
     const enabled = next.routes.flatMap(route => route.enabled ? mergeSources([route.sources, route.childSources]) : [])
-    const sources = [...new Map(enabled.map(source => [source.key, source])).values()]
+    const seen = new Set<string>()
+    const sources = enabled.filter(source => {
+      const identity = sourceIdentity(source)
+      if (seen.has(identity)) return false
+      seen.add(identity)
+      return true
+    })
     const changed = (this.saved?.builtInEnabled ?? true) !== next.builtInEnabled ||
       sources.length !== this.sources.length || sources.some((source, index) => source !== this.sources[index])
     this.saved = next
@@ -540,7 +672,7 @@ export class CustomRoutes implements Omit<CustomRoutesApi, 'builtInSources'> {
   }
 
   private snapshot(state: SavedRoutes): CustomRoutesSnapshot {
-    return { builtInEnabled: state.builtInEnabled, routes: state.routes.map(({ id, name, enabled, childUrl, children }) => ({
+    return { builtInEnabled: state.builtInEnabled, pluginService: state.pluginService, routes: state.routes.map(({ id, name, enabled, childUrl, children }) => ({
       id, name, enabled, childUrl, children: children.map(child => ({ ...child })),
     })) }
   }

@@ -32,6 +32,8 @@ logs/
 **/*apikey*
 **/*private-config*
 **/*private_config*
+configs/customer_config.json
+configs/vm_config.json
 
 # Tauri
 src-tauri/target
@@ -46,6 +48,7 @@ src-tauri/gen
 # Production outputs
 out/
 dist-mobile/
+dist-tvbox/
 release/
 test-results/
 coverage/

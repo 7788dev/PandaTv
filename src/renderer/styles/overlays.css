@@ -213,6 +213,56 @@
     margin-top: 28px;
   }
 
+  .dialog.about-document {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-4);
+    width: min(680px, 100%);
+    max-height: min(80vh, 720px);
+  }
+
+  .about-document__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-4);
+  }
+
+  .about-document__body {
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    color: var(--c-text-2);
+    font-size: var(--fs-14);
+    line-height: 1.6;
+  }
+
+  .about-document__body p + p,
+  .about-document__body h3 {
+    margin-block-start: var(--sp-4);
+  }
+
+  .about-document__body pre {
+    font: inherit;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
+
+  .about-document__license {
+    padding-block: var(--sp-2);
+    border-bottom: 1px solid var(--c-line);
+  }
+
+  .about-document__license summary {
+    cursor: pointer;
+    font-weight: var(--fw-semibold);
+  }
+
+  .about-document__license pre {
+    margin-block-start: var(--sp-2);
+  }
+
   .cast-dialog {
     max-height: 80vh;
     overflow: auto;

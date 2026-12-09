@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { createServer, type ServerResponse } from 'node:http'
 import { readFileSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import bundledRules from '../resources/play-sources.json'
 
 type Source = 'a' | 'b' | 'c'
 type Behaviour = 'normal' | 'json' | 'empty' | 'offline'
@@ -45,6 +46,15 @@ export async function qualityNetwork() {
     const record: NetworkCall = { host, path: url.pathname, q: url.searchParams.get('q') ?? url.searchParams.get('wd') ?? undefined,
       start: url.searchParams.get('start') ?? undefined, range: req.headers.range, status: 200 }
     calls.push(record)
+    if (host === 'cdn.jsdelivr.net' && url.pathname === '/gh/7788dev/PandaTv@master/resources/play-sources.json') {
+      json(res, { version: bundledRules.version + 1, verifiedAt: '2026-11-24T00:00:00Z', maxDropRatio: .15, foreignBlockMaxSeconds: 45,
+        sources: ['a', 'b', 'c'].map((key, i) => ({
+          key, name: `线路${['甲', '乙', '丙'][i]}`, api: `https://${key}.catalog.qa.example.org/api`,
+          enabled: true, priority: 20 - i, adPaths: [], fingerprints: [],
+        })),
+      })
+      return
+    }
     if (host === 'api.github.com' && url.pathname === '/repos/7788dev/PandaTv/releases') {
       const digest = `sha256:${createHash('sha256').update(installer).digest('hex')}`
       json(res, [{ draft: false, prerelease: false, tag_name: `v${installerVersion}`, assets: [

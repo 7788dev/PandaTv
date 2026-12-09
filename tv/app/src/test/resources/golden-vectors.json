@@ -1728,7 +1728,7 @@
       }
     ],
     "mirrorLines": {
-      "input": "彩蛋$https://e/bonus.mp4#第01集$https://e/a1.mp4#第01集$https://e/a1.mp4#第01集$https://e/b1.mp4#第02集$https://e/a2.mp4",
+      "input": "彩蛋$https://e/bonus.mp4#三体·速读$https://e/read.mp4#76分钟看完《三体》全集$https://e/recap.mp4#玫瑰叔品《三体》01$https://e/review.mp4#第01集$https://e/a1.mp4#第01集$https://e/a1.mp4#第01集$https://e/b1.mp4#第02集$https://e/a2.mp4",
       "output": [
         {
           "name": "mp4",

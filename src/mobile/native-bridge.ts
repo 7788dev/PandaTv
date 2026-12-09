@@ -1,6 +1,8 @@
 import type { MobilePlatform } from '../shared/api'
 import { MAX_ROUTE_BYTES } from '../shared/custom-routes'
 import { toBase64Url } from '../shared/hash'
+import { apiHeaders } from '../shared/custom-route-address'
+import { nativeMediaUrl } from '../shared/tvbox-service'
 
 export interface NativeHostConfig {
   token: string
@@ -196,18 +198,21 @@ export function proxyImageUrl(rawUrl: string | null | undefined): string | null 
   return `${cfg.origin}/__panda/img/${cfg.token}?u=${encodeURIComponent(toBase64Url(rawUrl))}`
 }
 
-export function proxyMediaUrl(rawUrl: string, referer?: string, customHeaders?: Record<string, string>): string {
+export function proxyMediaUrl(rawUrl: string, referer?: string, customHeaders?: Record<string, string>, nativeBase?: string): string {
+  if (nativeBase) rawUrl = nativeMediaUrl(rawUrl, nativeBase).href
   const cfg = getNativeConfigSync()
   if (!cfg.token) return rawUrl
   const r = referer ? `&r=${encodeURIComponent(toBase64Url(referer))}` : ''
-  const scoped = customHeaders ? '&public=1' : ''
-  const agent = customHeaders?.['user-agent']
+  const headers = apiHeaders(customHeaders)
+  const scoped = customHeaders && !nativeBase ? '&public=1' : ''
+  const agent = headers['user-agent']
   const userAgent = agent ? `&a=${encodeURIComponent(toBase64Url(agent))}` : ''
-  const accept = customHeaders?.accept ? `&accept=${encodeURIComponent(toBase64Url(customHeaders.accept))}` : ''
-  return `${cfg.origin}/__panda/seg/${cfg.token}?u=${encodeURIComponent(toBase64Url(rawUrl))}${r}${scoped}${userAgent}${accept}`
+  const accept = headers.accept ? `&accept=${encodeURIComponent(toBase64Url(headers.accept))}` : ''
+  const h = Object.keys(headers).length ? `&h=${encodeURIComponent(toBase64Url(JSON.stringify(headers)))}` : ''
+  return `${cfg.origin}/__panda/seg/${cfg.token}?u=${encodeURIComponent(toBase64Url(rawUrl))}${r}${scoped}${userAgent}${accept}${h}`
 }
 
-export async function registerPlaylist(m3u8Text: string): Promise<string> {
+export async function registerPlaylist(m3u8Text: string, signal?: AbortSignal): Promise<string> {
   const cfg = getNativeConfigSync()
   if (!cfg.token) {
     const blob = new Blob([m3u8Text], { type: 'application/vnd.apple.mpegurl' })
@@ -220,6 +225,7 @@ export async function registerPlaylist(m3u8Text: string): Promise<string> {
       'X-Panda-Token': cfg.token,
     },
     body: m3u8Text,
+    signal,
   })
   if (!res.ok) throw new Error(`Playlist registration failed (${res.status})`)
   const data = (await res.json()) as { id: string }
@@ -255,22 +261,28 @@ export async function storageWrite(key: string, value: string): Promise<void> {
   if (!res.ok) throw new Error(`Storage write failed (${res.status})`)
 }
 
-export async function nativeAction(name: 'fullscreen' | 'orientation' | 'open-url', payload: Record<string, unknown>): Promise<void> {
+export async function nativeAction(name: 'fullscreen' | 'open-url', payload: Record<string, unknown>): Promise<void> {
   const cfg = getNativeConfigSync()
   if (!cfg.token) {
     if (name === 'open-url' && typeof payload.url === 'string') window.open(payload.url, '_blank', 'noopener,noreferrer')
     return
   }
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 5000)
   try {
-    await fetch(`${cfg.origin}/__panda/native/${name}`, {
+    const response = await fetch(`${cfg.origin}/__panda/native/${name}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'X-Panda-Token': cfg.token,
       },
       body: JSON.stringify(payload),
+      signal: controller.signal,
     })
-  } catch {
-    /* Native helper is best-effort. */
+    if (!response.ok && name === 'fullscreen') throw new Error('全屏切换未完成，请重试')
+  } catch (error) {
+    if (name === 'fullscreen') throw error
+  } finally {
+    clearTimeout(timer)
   }
 }

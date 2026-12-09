@@ -18,7 +18,7 @@
   <dict>
     <key>UIColorName</key><string>LaunchBackground</string>
   </dict>
-  <key>UIRequiresFullScreen</key><false/>
+  <key>UIRequiresFullScreen</key><true/>
   <key>UIBackgroundModes</key>
   <array>
     <string>audio</string>

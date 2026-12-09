@@ -3,14 +3,16 @@ import { randomBytes } from 'node:crypto'
 import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { filterPlaylist, hasSynchronizedTracks, rewritePlaylist, type FilterResult } from './filter'
-import { openPublic, readLimited, validatePublicUrl, WorkLimiter } from './network'
-import { loadSourceRules, type PlaySource, type SourceRules } from './sources'
+import { openPublic, readLimited, validateMediaUrl, validatePublicUrl, WorkLimiter } from './network'
+import { hlsFirstByteRange } from '../../shared/hls'
+import type { PlaySource, SourceRules } from '../../shared/playback-rules'
+import { EMPTY_SOURCE_RULES } from '../../shared/source-rules'
 import { ImageCache } from './image-cache'
-import { customMediaScope, isCustomSource, routeUrl } from '../../shared/custom-routes'
+import { customMediaScope, isCustomSource } from '../../shared/custom-routes'
 
 const mediaKey = (url: string, scope?: string) => scope ? `${scope}\n${url}` : url
 
-interface Capability { url: string; kind: 'image' | 'media'; source?: PlaySource; preserveTimeline: boolean; usedAt: number }
+interface Capability { url: string; kind: 'image' | 'media'; source?: PlaySource; rules?: SourceRules; preserveTimeline: boolean; usedAt: number }
 export interface ProxyOptions {
   rules?: SourceRules
   onDiagnostic?: (source: string, result: Omit<FilterResult, 'text'>) => void
@@ -37,6 +39,20 @@ export function normalizeRange(value: string | undefined): string | undefined {
   return value
 }
 
+/** Stream a bounded slice when the origin ignored Range. Stop reading as soon as the slice ends. */
+export async function* byteRangeChunks(source: AsyncIterable<Buffer>, skip: number, remaining: number) {
+  for await (const chunk of source) {
+    const start = Math.min(skip, chunk.length)
+    skip -= start
+    if (start === chunk.length) continue
+    const part = chunk.subarray(start, start + Math.min(remaining, chunk.length - start))
+    remaining -= part.length
+    yield part
+    if (!remaining) return
+  }
+  throw new Error('媒体分片不完整')
+}
+
 /** What a probe read is kept this long, and in all this many bytes, for the request the player makes next. */
 const WARM_MS = 3 * 60_000
 const WARM_BYTES = 48 * 1024 * 1024
@@ -51,7 +67,7 @@ export interface SharedSegment { /** False once nobody needs the rest: stop read
  * `cipher`: the segment is encrypted whole with AES-128; where its key is, and its IV.
  * `sealed`: it is encrypted in a way that is not read here (sample encryption, DRM).
  */
-export interface FirstSegment { url: URL; seconds?: number; cipher?: { key: URL; iv: Buffer }; sealed?: boolean }
+export interface FirstSegment { url: URL; seconds?: number; range?: ReturnType<typeof hlsFirstByteRange>; cipher?: { key: URL; iv: Buffer }; sealed?: boolean }
 
 /** Per attempt at a poster: ms to connect, ms without a byte, ms in all. */
 const IMAGE_ATTEMPTS = [[1500, 2500, 6000], [2500, 5000, 9000], [5000, 8000, 15000]] as const
@@ -61,6 +77,8 @@ export class MediaProxy {
   private origin = ''
   private readonly capabilities = new Map<string, Capability>()
   private readonly byTarget = new Map<string, string>()
+  private readonly ruleIds = new WeakMap<SourceRules, number>()
+  private nextRuleId = 1
   private readonly limiter = new WorkLimiter(10)
   private readonly rules: SourceRules
   private readonly images?: ImageCache
@@ -70,7 +88,7 @@ export class MediaProxy {
   private readonly flows = new Map<string, Flow>()
   readonly diagnostics = new Map<string, Omit<FilterResult, 'text'>>()
   constructor(private readonly options: ProxyOptions = {}) {
-    this.rules = options.rules ?? loadSourceRules()
+    this.rules = options.rules ?? EMPTY_SOURCE_RULES
     if (options.imageDir) this.images = new ImageCache(options.imageDir)
   }
 
@@ -130,7 +148,7 @@ export class MediaProxy {
    */
   warm(requested: string, final: URL, body: Buffer, type: string, scope?: string): void {
     if (!body.length || body.length > WARM_ITEM_BYTES) return
-    const key = mediaKey(validatePublicUrl(requested).href, scope)
+    const key = mediaKey(validateMediaUrl(requested).href, scope)
     this.forget(key)
     this.warmed.set(key, { body, type, url: final, expires: Date.now() + WARM_MS })
     this.warmedBytes += body.length
@@ -145,7 +163,7 @@ export class MediaProxy {
    * the wait for the first picture. Once complete it is kept like anything else that was read.
    */
   share(requested: URL, type: string, length?: number, scope?: string): SharedSegment {
-    const key = mediaKey(validatePublicUrl(requested).href, scope)
+    const key = mediaKey(validateMediaUrl(requested).href, scope)
     const flow: Flow = { type, length, parts: [], size: 0, listeners: new Set() }
     this.flows.get(key)?.listeners.forEach(tell => tell('fail'))
     this.flows.set(key, flow)
@@ -201,24 +219,26 @@ export class MediaProxy {
    * The first segment the player will ask for: the first one left after ad removal, and what
    * it takes to read it.
    */
-  firstSegment(text: string, url: URL, source: PlaySource, preserveTimeline: boolean): FirstSegment | undefined {
-    const filtered = filterPlaylist(text, url, source, this.rules, preserveTimeline || hasSynchronizedTracks(text)).text
+  firstSegment(text: string, url: URL, source: PlaySource, preserveTimeline: boolean, rules = this.rules): FirstSegment | undefined {
+    const filtered = filterPlaylist(text, url, source, rules, preserveTimeline || hasSynchronizedTracks(text)).text
     let key: string | undefined, sequence = 0, seconds: number | undefined
+    let range: FirstSegment['range']
     for (const raw of filtered.split(/\r?\n/)) {
       const line = raw.trim()
       if (line.startsWith('#EXT-X-MEDIA-SEQUENCE:')) sequence = Number(line.slice(22)) || 0
       else if (line.startsWith('#EXTINF:')) { const value = Number(line.slice(8).split(',')[0]); seconds = Number.isFinite(value) && value > 0 ? value : undefined }
       else if (line.startsWith('#EXT-X-KEY:')) key = line
+      else if (line.startsWith('#EXT-X-BYTERANGE:')) range = hlsFirstByteRange(line.slice('#EXT-X-BYTERANGE:'.length))
       else if (line && !line.startsWith('#')) {
         const segment = new URL(line, url)
-        if (!key || /METHOD=NONE/.test(key)) return { url: segment, seconds }
+        if (!key || /METHOD=NONE/.test(key)) return { url: segment, seconds, range }
         const uri = /URI="([^"]+)"/.exec(key)?.[1]
-        if (!/METHOD=AES-128(?:,|$)/.test(key) || !uri) return { url: segment, seconds, sealed: true }
+        if (!/METHOD=AES-128(?:,|$)/.test(key) || !uri) return { url: segment, seconds, range, sealed: true }
         // Without an IV of its own a segment is encrypted with its sequence number (RFC 8216, 5.2).
         const stated = /IV=0x([0-9a-f]{1,32})/i.exec(key)?.[1]
         const iv = Buffer.alloc(16)
         if (stated) Buffer.from(stated.padStart(32, '0'), 'hex').copy(iv); else iv.writeUInt32BE(sequence >>> 0, 12)
-        return { url: segment, seconds, cipher: { key: new URL(uri, url), iv } }
+        return { url: segment, seconds, range, cipher: { key: new URL(uri, url), iv } }
       }
     }
     return undefined
@@ -234,14 +254,20 @@ export class MediaProxy {
    * `fresh` mints a new address even for a URL that was registered before. The native media
    * stack can keep a failed read of an address it has seen, so a retried file needs a new one.
    */
-  registerMedia(raw: string, source: PlaySource, { preserveTimeline = false, fresh = false }: { preserveTimeline?: boolean; fresh?: boolean } = {}): string {
-    const url = validatePublicUrl(isCustomSource(source) ? routeUrl(raw) : raw)
-    return this.register({ url: url.href, source, kind: 'media', preserveTimeline, usedAt: Date.now() }, fresh)
+  registerMedia(raw: string, source: PlaySource, { preserveTimeline = false, fresh = false, rules = this.rules }:
+    { preserveTimeline?: boolean; fresh?: boolean; rules?: SourceRules } = {}): string {
+    const url = validateMediaUrl(raw)
+    return this.register({ url: url.href, source, rules, kind: 'media', preserveTimeline, usedAt: Date.now() }, fresh)
   }
 
   private register(cap: Capability, fresh = false): string {
     if (!this.origin) throw new Error('媒体服务尚未就绪')
-    const identity = `${cap.kind}|${cap.source ? customMediaScope(cap.source) ?? cap.source.key : ''}|${cap.preserveTimeline}|${cap.url}`
+    let ruleId = cap.rules && this.ruleIds.get(cap.rules)
+    if (cap.rules && ruleId === undefined) {
+      ruleId = this.nextRuleId++
+      this.ruleIds.set(cap.rules, ruleId)
+    }
+    const identity = `${cap.kind}|${cap.source ? customMediaScope(cap.source) ?? cap.source.key : ''}|${ruleId ?? ''}|${cap.preserveTimeline}|${cap.url}`
     let token = fresh ? undefined : this.byTarget.get(identity)
     if (token && this.capabilities.has(token)) { this.capabilities.get(token)!.usedAt = Date.now(); return `${this.origin}/asset/${token}` }
     // Bound opaque capabilities. A long movie needs thousands of segment entries.
@@ -261,10 +287,10 @@ export class MediaProxy {
     const playlistBody = (text: string, url: URL) => {
       if (!text.trimStart().startsWith('#EXTM3U')) throw new Error('播放清单格式无效')
       const preserve = cap.preserveTimeline || hasSynchronizedTracks(text)
-      const result = filterPlaylist(text, url, cap.source!, this.rules, preserve)
+      const result = filterPlaylist(text, url, cap.source!, cap.rules ?? this.rules, preserve)
       const { text: filtered, ...diagnostic } = result
       this.diagnostics.set(cap.source!.key, diagnostic); this.options.onDiagnostic?.(cap.source!.key, diagnostic)
-      const body = Buffer.from(rewritePlaylist(filtered, url, upstream => this.registerMedia(upstream.href, cap.source!, { preserveTimeline: preserve })))
+      const body = Buffer.from(rewritePlaylist(filtered, url, upstream => this.registerMedia(upstream.href, cap.source!, { preserveTimeline: preserve, rules: cap.rules })))
       client.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl', 'Content-Length': body.length }); client.end(body)
     }
     const isPlaylist = (url: URL, type: string) => /\.m3u8(?:$|\?)/i.test(url.pathname) || /mpegurl/i.test(type)
@@ -291,13 +317,26 @@ export class MediaProxy {
     if (/(?:text\/html|application\/json)/i.test(type)) { response.destroy(); throw new Error('上游未返回媒体') }
     const outHeaders: Record<string, string> = { 'Content-Type': type || 'application/octet-stream' }
     for (const name of ['content-length', 'content-range', 'accept-ranges']) if (typeof response.headers[name] === 'string') outHeaders[name] = response.headers[name]!
-    client.writeHead(status, outHeaders)
+    let body: AsyncIterable<Buffer> = response
+    let servedStatus = status
+    const bounds = status === 200 && !response.headers['content-encoding'] && /^bytes=(\d+)-(\d+)$/.exec(range ?? '')
+    if (bounds) {
+      const start = Number(bounds[1]), end = Number(bounds[2]), length = end - start + 1
+      const total = Number(response.headers['content-length'])
+      if (Number.isSafeInteger(length) && (!Number.isFinite(total) || end < total)) {
+        servedStatus = 206
+        outHeaders['content-range'] = `bytes ${start}-${end}/${Number.isFinite(total) ? total : '*'}`
+        outHeaders['content-length'] = String(length)
+        body = byteRangeChunks(response, start, length)
+      }
+    }
+    client.writeHead(servedStatus, outHeaders)
     if (head) { response.destroy(); client.end(); return }
     let bytes = 0
     // Files stream with backpressure; individual segment responses have bounded size.
-    const capBytes = /\.mp4$/i.test(url.pathname) ? Infinity : SEGMENT_BYTES
+    const capBytes = /\.mp4$/i.test(url.pathname) || /^video\/mp4\b/i.test(type) ? Infinity : SEGMENT_BYTES
     const budget = new Transform({ transform(chunk: Buffer, _encoding, callback) { bytes += chunk.length; callback(bytes > capBytes ? new Error('资源超过大小限制') : null, chunk) } })
-    await pipeline(response, budget, client, { signal })
+    await pipeline(body, budget, client, { signal })
   }
 
   /**

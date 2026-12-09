@@ -25,7 +25,12 @@ test "$(lipo -archs "$app/Panda")" = "arm64"
 xcrun vtool -show-build "$app/Panda" | tee "$stage/platform.txt"
 grep -Eq 'platform IOS$' "$stage/platform.txt"
 test -f "$app/WebBundle/index.html"
-test -f "$app/WebBundle/resources/play-sources.json"
+cmp "$app/WebBundle/resources/play-sources.json" ../resources/play-sources.json
+test -s "$app/WebBundle/resources/LICENSE"
+test -s "$app/WebBundle/resources/THIRD_PARTY_NOTICES.md"
+test -s "$app/WebBundle/resources/dependency-licenses.json"
+test -s "$app/WebBundle/resources/licenses/AGPL-3.0.txt"
+test -s "$app/WebBundle/resources/third-party-sources.txt"
 test ! -e "$app/embedded.mobileprovision"
 test ! -d "$app/_CodeSignature"
 if codesign -d "$app/Panda" 2>/dev/null; then
@@ -42,7 +47,7 @@ assert info["MinimumOSVersion"] == "15.0", f"Expected MinimumOSVersion 15.0, got
 assert info["CFBundleSupportedPlatforms"] == ["iPhoneOS"]
 assert len(set(info["UISupportedInterfaceOrientations"])) == 3
 assert len(set(info["UISupportedInterfaceOrientations~ipad"])) == 4
-assert not info.get("UIRequiresFullScreen")
+assert info.get("UIRequiresFullScreen") is True, "iPadOS needs full-screen compatibility to honor the player orientation"
 PY
 
 version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Info.plist")"

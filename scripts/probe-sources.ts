@@ -16,6 +16,7 @@ import { PlaybackService } from '../src/main/playback/service'
 import { MediaProxy } from '../src/main/playback/proxy'
 import { createTransport } from '../src/main/data/transport'
 import { describeEgress } from '../src/main/egress'
+import { loadSourceRules } from './local-source-rules'
 import type { MediaItem, MediaType } from '../src/contract/types'
 
 /** Long serials Douban files as one subject per run; play sources keep one cumulative record. */
@@ -32,7 +33,7 @@ async function main() {
   const perChannel = Number(process.argv[2] ?? 14)
   const data = new DoubanDataSource({ imageUrl: url => url, onWarning: () => {}, fetch: createTransport() })
   const proxy = new MediaProxy(); await proxy.start()
-  const playback = new PlaybackService({ proxy })
+  const playback = new PlaybackService({ proxy, rules: loadSourceRules() })
   const rows: Row[] = []
 
   const check = async (group: string, card: MediaItem) => {

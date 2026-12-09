@@ -14,6 +14,11 @@ for (const [location, info] of packages) {
   const folder = pkg.name.replace(/[^a-z0-9.-]/gi, '_')
   await mkdir(join(output, folder), { recursive: true })
   for (const file of files) await copyFile(join(directory, file), join(output, folder, file))
+  if (!files.length && pkg.name === 'boolbase' && pkg.version === '1.0.0') {
+    // The published archive omits its ISC license; retain the upstream text vendored here.
+    await readFile(join(output, folder, 'LICENSE'), 'utf8')
+    files.push('LICENSE')
+  }
   if (!files.length) throw new Error(`Missing license text: ${pkg.name}`)
   inventory.push({ name: pkg.name, version: pkg.version, license: pkg.license ?? info.license, files: files.map(file => `licenses/${folder}/${file}`) })
 }

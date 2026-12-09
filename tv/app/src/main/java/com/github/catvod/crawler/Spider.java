@@ -1,6 +1,8 @@
 package com.github.catvod.crawler;
 
 import android.content.Context;
+import android.net.Uri;
+import org.json.JSONObject;
 
 import java.util.HashMap;
 import java.util.List;
@@ -15,6 +17,9 @@ import okhttp3.OkHttpClient;
  * (such as wex.json and facat.json).
  */
 public abstract class Spider {
+    public static JSONObject empty = new JSONObject();
+    public String siteKey;
+    protected static Context mContext;
     private static volatile Dns sSafeDns = Dns.SYSTEM;
     private static volatile OkHttpClient sClient;
 
@@ -43,6 +48,7 @@ public abstract class Spider {
     }
 
     public void init(Context context) throws Exception {
+        mContext = context;
     }
 
     public void init(Context context, String extend) throws Exception {
@@ -91,6 +97,25 @@ public abstract class Spider {
 
     public Object[] proxyLocal(Map<String, String> params) throws Exception {
         return null;
+    }
+
+    public Object[] proxy(Map<String, String> params) throws Exception {
+        return proxyLocal(params);
+    }
+
+    public String proxyUrl() {
+        return proxyUrl(java.util.Collections.emptyMap());
+    }
+
+    public String proxyUrl(Map<String, String> params) {
+        Uri.Builder url = Uri.parse(com.github.catvod.Proxy.getUrl(true)).buildUpon();
+        url.appendQueryParameter("do", "jar");
+        url.appendQueryParameter("siteKey", siteKey);
+        for (Map.Entry<String, String> entry : params.entrySet()) url.appendQueryParameter(entry.getKey(), entry.getValue());
+        return url.build().toString();
+    }
+
+    public void cancelByTag() {
     }
 
     public String action(String action) throws Exception {

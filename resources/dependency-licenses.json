@@ -72,6 +72,22 @@
     ]
   },
   {
+    "name": "@jitl/quickjs-ffi-types",
+    "version": "0.32.0",
+    "license": "MIT",
+    "files": [
+      "licenses/_jitl_quickjs-ffi-types/LICENSE"
+    ]
+  },
+  {
+    "name": "@jitl/quickjs-wasmfile-release-asyncify",
+    "version": "0.32.0",
+    "license": "MIT",
+    "files": [
+      "licenses/_jitl_quickjs-wasmfile-release-asyncify/LICENSE"
+    ]
+  },
+  {
     "name": "@types/react",
     "version": "19.3.0",
     "license": "MIT",
@@ -88,6 +104,46 @@
     ]
   },
   {
+    "name": "boolbase",
+    "version": "1.0.0",
+    "license": "ISC",
+    "files": [
+      "licenses/boolbase/LICENSE"
+    ]
+  },
+  {
+    "name": "crypto-js",
+    "version": "4.2.0",
+    "license": "MIT",
+    "files": [
+      "licenses/crypto-js/LICENSE"
+    ]
+  },
+  {
+    "name": "css-select",
+    "version": "5.2.2",
+    "license": "BSD-2-Clause",
+    "files": [
+      "licenses/css-select/LICENSE"
+    ]
+  },
+  {
+    "name": "css-what",
+    "version": "6.2.2",
+    "license": "BSD-2-Clause",
+    "files": [
+      "licenses/css-what/LICENSE"
+    ]
+  },
+  {
+    "name": "cssom",
+    "version": "0.5.0",
+    "license": "MIT",
+    "files": [
+      "licenses/cssom/LICENSE.txt"
+    ]
+  },
+  {
     "name": "csstype",
     "version": "3.2.3",
     "license": "MIT",
@@ -96,11 +152,99 @@
     ]
   },
   {
+    "name": "dom-serializer",
+    "version": "2.0.0",
+    "license": "MIT",
+    "files": [
+      "licenses/dom-serializer/LICENSE"
+    ]
+  },
+  {
+    "name": "domelementtype",
+    "version": "2.3.0",
+    "license": "BSD-2-Clause",
+    "files": [
+      "licenses/domelementtype/LICENSE"
+    ]
+  },
+  {
+    "name": "domhandler",
+    "version": "5.0.3",
+    "license": "BSD-2-Clause",
+    "files": [
+      "licenses/domhandler/LICENSE"
+    ]
+  },
+  {
+    "name": "domutils",
+    "version": "3.2.2",
+    "license": "BSD-2-Clause",
+    "files": [
+      "licenses/domutils/LICENSE"
+    ]
+  },
+  {
+    "name": "entities",
+    "version": "4.5.0",
+    "license": "BSD-2-Clause",
+    "files": [
+      "licenses/entities/LICENSE"
+    ]
+  },
+  {
     "name": "hls.js",
     "version": "1.7.4",
     "license": "Apache-2.0",
     "files": [
       "licenses/hls.js/LICENSE"
+    ]
+  },
+  {
+    "name": "html-escaper",
+    "version": "3.0.3",
+    "license": "MIT",
+    "files": [
+      "licenses/html-escaper/LICENSE.txt"
+    ]
+  },
+  {
+    "name": "htmlparser2",
+    "version": "10.1.0",
+    "license": "MIT",
+    "files": [
+      "licenses/htmlparser2/LICENSE"
+    ]
+  },
+  {
+    "name": "entities",
+    "version": "7.0.1",
+    "license": "BSD-2-Clause",
+    "files": [
+      "licenses/entities/LICENSE"
+    ]
+  },
+  {
+    "name": "linkedom",
+    "version": "0.18.12",
+    "license": "ISC",
+    "files": [
+      "licenses/linkedom/LICENSE"
+    ]
+  },
+  {
+    "name": "nth-check",
+    "version": "2.1.1",
+    "license": "BSD-2-Clause",
+    "files": [
+      "licenses/nth-check/LICENSE"
+    ]
+  },
+  {
+    "name": "quickjs-emscripten-core",
+    "version": "0.32.0",
+    "license": "MIT",
+    "files": [
+      "licenses/quickjs-emscripten-core/LICENSE"
     ]
   },
   {
@@ -133,6 +277,14 @@
     "license": "MIT",
     "files": [
       "licenses/scheduler/LICENSE"
+    ]
+  },
+  {
+    "name": "uhyphen",
+    "version": "0.2.0",
+    "license": "ISC",
+    "files": [
+      "licenses/uhyphen/LICENSE"
     ]
   },
   {

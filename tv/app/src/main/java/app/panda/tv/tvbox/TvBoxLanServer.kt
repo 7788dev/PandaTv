@@ -1,8 +1,10 @@
 package app.panda.tv.tvbox
 
 import app.panda.tv.model.Json
+import app.panda.tv.storage.writeAtomic
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.Inet4Address
@@ -20,7 +22,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
- * Separate listeners for phone pairing and the CatVod player proxy. The proxy is bound to loopback.
+ * The phone console and temporary cloud pairing use LAN listeners. The player proxy uses loopback.
  */
 class TvBoxLanServer(
     private val tvBoxStore: TvBoxStore,
@@ -45,8 +47,8 @@ class TvBoxLanServer(
     },
     private val onBuiltInSources: () -> List<String> = { emptyList() },
     private val onRouteDetail: (String) -> Map<String, Any?> = { emptyMap() },
-    private val onRefreshRoute: (String) -> Unit = {},
-    private val onSelectChild: (String, String) -> Unit = { id, url -> onActivateRoute(id, url) },
+    private val onRefreshRoute: (String) -> String? = { null },
+    private val onSelectChild: (String, String) -> String? = { id, url -> onActivateRoute(id, url); null },
     private val onSaveLive: (String?, String, String, String?) -> LiveSourceEntry = { id, name, url, raw ->
         require(id == null) { "暂不支持编辑" }
         onPushLive(name, url, raw)
@@ -56,7 +58,13 @@ class TvBoxLanServer(
     private val onProxyRequest: (Map<String, String>) -> Array<Any>? = { null },
     private val lanAddress: () -> String? = { discoverLanIpv4() },
     private val elapsedNanos: () -> Long = System::nanoTime,
+    private val managementKeyFile: File? = null,
+    private val managementPort: Int = MANAGEMENT_PORT,
+    private val onSpiderRequest: (String, Map<String, Any?>) -> Map<String, Any?> = { _, _ -> error("TVBox 插件服务不可用") },
+    private val onSpiderMedia: (String, String?) -> Array<Any>? = { _, _ -> null },
 ) {
+    private enum class Service { PROXY, MANAGEMENT, PAIRING }
+
     private class Listener(val socket: ServerSocket, workers: Int) {
         val clients = ConcurrentHashMap<Socket, Unit>()
         val pool = Executors.newFixedThreadPool(workers) { runnable ->
@@ -72,39 +80,81 @@ class TvBoxLanServer(
 
     class Pairing internal constructor(val url: String, val lifetimeMs: Long)
 
-    private class PairingSession(
+    class ManagementAccess internal constructor(val address: String, val pairingUrl: String)
+
+    private data class PhoneSession(
         val listener: Listener,
-        val pairing: Pairing,
         val token: String,
-        val expiresAt: Long,
-    )
+        val pairing: Pairing? = null,
+        val expiresAt: Long? = null,
+    ) {
+        val host get() = "${listener.socket.inetAddress.hostAddress}:${listener.socket.localPort}"
+
+        val managementAccess by lazy { ManagementAccess("http://$host/", "http://$host/#pair=$token") }
+    }
 
     private val expiration = Executors.newSingleThreadScheduledExecutor { runnable ->
         Thread(runnable, "PandaTvPairingExpiry").apply { isDaemon = true }
     }
     private var expirationTask: java.util.concurrent.ScheduledFuture<*>? = null
     private var proxy: Listener? = null
-    @Volatile private var paired: PairingSession? = null
+    @Volatile private var management: PhoneSession? = null
+    @Volatile private var paired: PhoneSession? = null
 
     @Synchronized
     fun startProxy(preferredPort: Int = 9978): Int {
         proxy?.let { return it.socket.localPort }
         val created = Listener(bind(InetAddress.getByName("127.0.0.1"), preferredPort), 8)
         proxy = created
-        accept(created, proxyOnly = true)
+        accept(created, Service.PROXY)
         return created.socket.localPort
     }
 
     @Synchronized
+    fun startManagement(): ManagementAccess? {
+        val ip = lanAddress()
+        val current = management
+        if (current != null && current.listener.socket.inetAddress.hostAddress == ip) {
+            return current.managementAccess
+        }
+        management = null
+        current?.listener?.close()
+        if (ip == null) return null
+
+        val keyFile = requireNotNull(managementKeyFile)
+        val token = keyFile.takeIf { it.isFile }?.readText(Charsets.US_ASCII)?.trim()
+            ?.takeIf { it.length == 36 && runCatching { UUID.fromString(it).toString() == it }.getOrDefault(false) }
+            ?: newManagementKey()
+        val listener = Listener(listen(InetAddress.getByName(ip), managementPort), 6)
+        val session = PhoneSession(listener, token)
+        management = session
+        accept(listener, Service.MANAGEMENT)
+        return session.managementAccess
+    }
+
+    @Synchronized
+    fun resetManagementPairing(): ManagementAccess? {
+        val token = newManagementKey()
+        management = management?.copy(token = token)
+        return startManagement()
+    }
+
+    private fun newManagementKey(): String {
+        val token = UUID.randomUUID().toString()
+        writeAtomic(requireNotNull(managementKeyFile), token.toByteArray(Charsets.US_ASCII))
+        return token
+    }
+
+    @Synchronized
     fun startPairing(provider: CloudDriveProvider? = null): Pairing {
-        paired?.let { closePairing(it.pairing) }
+        paired?.pairing?.let(::closePairing)
         val ip = lanAddress() ?: throw IllegalStateException("电视尚未连接到局域网")
         val listener = Listener(bind(InetAddress.getByName(ip), 0), 6)
         val token = UUID.randomUUID().toString()
         val fragment = if (provider == null) "" else "&cloud=${provider.id}"
         val pairing = Pairing("http://$ip:${listener.socket.localPort}/#pair=$token$fragment", PAIRING_MS)
-        paired = PairingSession(listener, pairing, token, elapsedNanos() + TimeUnit.MILLISECONDS.toNanos(PAIRING_MS))
-        accept(listener, proxyOnly = false)
+        paired = PhoneSession(listener, token, pairing, elapsedNanos() + TimeUnit.MILLISECONDS.toNanos(PAIRING_MS))
+        accept(listener, Service.PAIRING)
         expirationTask = expiration.schedule({ closePairing(pairing) }, PAIRING_MS, TimeUnit.MILLISECONDS)
         return pairing
     }
@@ -120,31 +170,40 @@ class TvBoxLanServer(
     }
 
     @Synchronized
+    fun stopManagement() {
+        val current = management
+        management = null
+        current?.listener?.close()
+    }
+
+    @Synchronized
     fun stop() {
-        paired?.let { closePairing(it.pairing) }
+        paired?.pairing?.let(::closePairing)
+        stopManagement()
         proxy?.close()
         proxy = null
     }
 
-    private fun bind(address: InetAddress, preferredPort: Int): ServerSocket {
-        fun listen(port: Int): ServerSocket = ServerSocket().apply {
-            try {
-                reuseAddress = true
-                bind(InetSocketAddress(address, port))
-            } catch (error: Exception) {
-                close()
-                throw error
-            }
+    private fun listen(address: InetAddress, port: Int): ServerSocket = ServerSocket().apply {
+        try {
+            reuseAddress = true
+            bind(InetSocketAddress(address, port))
+        } catch (error: Exception) {
+            close()
+            throw error
         }
+    }
+
+    private fun bind(address: InetAddress, preferredPort: Int): ServerSocket {
         if (preferredPort > 0) {
-            try { return listen(preferredPort) } catch (_: java.net.BindException) {
+            try { return listen(address, preferredPort) } catch (_: java.net.BindException) {
                 // The player receives the actual proxy port when the standard port is occupied.
             }
         }
-        return listen(0)
+        return listen(address, 0)
     }
 
-    private fun accept(listener: Listener, proxyOnly: Boolean) {
+    private fun accept(listener: Listener, service: Service) {
         Thread({
             while (!listener.socket.isClosed) {
                 val client = try { listener.socket.accept() } catch (_: java.io.IOException) { break }
@@ -156,7 +215,7 @@ class TvBoxLanServer(
                 try {
                     listener.pool.execute {
                         try {
-                            if (!listener.socket.isClosed) handleClient(client, listener, proxyOnly)
+                            if (!listener.socket.isClosed) handleClient(client, listener, service)
                         } catch (_: Exception) {
                             // A phone or player may disconnect before completing a request.
                         } finally {
@@ -172,14 +231,14 @@ class TvBoxLanServer(
         }, "PandaTvHttpListener").apply { isDaemon = true; start() }
     }
 
-    private fun handleClient(socket: Socket, listener: Listener, proxyOnly: Boolean) {
+    private fun handleClient(socket: Socket, listener: Listener, service: Service) {
         socket.use { s ->
             s.soTimeout = 15_000
             val input = BufferedInputStream(s.getInputStream())
             val output = s.getOutputStream()
             val req = readRequest(input) ?: return
             try {
-                if (proxyOnly) {
+                if (service == Service.PROXY) {
                     val port = listener.socket.localPort
                     val localHost = req.headers["host"] in setOf("127.0.0.1:$port", "localhost:$port")
                     if (req.path != "/proxy" || !localHost || req.headers.containsKey("origin") ||
@@ -190,29 +249,44 @@ class TvBoxLanServer(
                     dispatchProxy(req, output)
                     return
                 }
-                val session = paired
-                val host = "${listener.socket.inetAddress.hostAddress}:${listener.socket.localPort}"
-                if (session?.listener !== listener || elapsedNanos() - session.expiresAt >= 0 ||
-                    req.headers["host"] != host || (req.headers["origin"]?.let { it != "http://$host" } == true)) {
+                val session = if (service == Service.MANAGEMENT) management else paired
+                if (session == null || session.listener !== listener ||
+                    session.expiresAt?.let { elapsedNanos() - it >= 0 } == true ||
+                    req.headers["host"] != session.host || (req.headers["origin"]?.let { it != "http://${session.host}" } == true)) {
                     writeJson(output, 403, mapOf("ok" to false, "error" to "配对已失效，请重新扫码"))
                     return
                 }
-                if (req.path.startsWith("/api/") && !MessageDigest.isEqual(
+                val mediaRequest = req.method == "GET" && Regex("/api/spider/media/[a-f0-9-]{36}").matches(req.path)
+                if (req.path.startsWith("/api/") && !mediaRequest && !MessageDigest.isEqual(
                         session.token.toByteArray(Charsets.US_ASCII),
                         req.headers["x-panda-pairing"].orEmpty().toByteArray(Charsets.US_ASCII),
                     )) {
                     writeJson(output, 401, mapOf("ok" to false, "error" to "请扫描电视上的配对二维码"))
                     return
                 }
-                dispatch(req, output)
+                dispatch(req, output, rememberPairing = service == Service.MANAGEMENT)
             } catch (e: Exception) {
                 writeJson(output, 400, linkedMapOf("ok" to false, "error" to (e.message ?: "请求处理失败")))
             }
         }
     }
 
-    private fun dispatch(req: HttpReq, out: OutputStream) {
+    private fun dispatch(req: HttpReq, out: OutputStream, rememberPairing: Boolean) {
         when {
+            req.path.startsWith("/api/spider/media/") && req.method == "GET" -> {
+                val reply = onSpiderMedia(req.path.removePrefix("/api/spider/media/"), req.headers["range"]) ?: error("TVBox 播放地址已过期")
+                val input = reply.getOrNull(2) as? InputStream ?: error("TVBox 媒体为空")
+                val headers = (reply.getOrNull(3) as? Map<*, *>)?.mapNotNull { (key, value) ->
+                    val name = key?.toString().orEmpty()
+                    val text = value?.toString().orEmpty()
+                    if (headerName.matches(name) && name.lowercase(Locale.ROOT) !in proxyHopHeaders && '\r' !in text && '\n' !in text) name to text else null
+                }?.toMap().orEmpty()
+                streamResponse(out, (reply[0] as? Number)?.toInt() ?: 200, reply[1].toString(), input, responseHeaders + headers)
+            }
+            req.path.startsWith("/api/spider/") && req.method == "POST" -> {
+                val result = onSpiderRequest(req.path.removePrefix("/api/spider/"), Json.parseObject(req.body.toString(Charsets.UTF_8)))
+                writeJson(out, 200, result + ("ok" to true))
+            }
             (req.path == "/" || req.path == "/index.html") && req.method == "GET" -> {
                 writeResponse(out, 200, "text/html; charset=utf-8", WEB_CONSOLE_HTML.toByteArray(Charsets.UTF_8), consoleHeaders)
             }
@@ -221,9 +295,10 @@ class TvBoxLanServer(
                 val clouds = cloudStore.all()
                 val body = linkedMapOf<String, Any?>(
                     "ok" to true,
+                    "rememberPairing" to rememberPairing,
                     "activeRouteId" to tvState.activeRouteId,
                     "builtInEnabled" to tvState.builtInEnabled,
-                    "builtInSources" to onBuiltInSources(),
+                    "enabledRouteOrder" to tvState.enabledRouteOrder,
                     "routes" to tvState.routes.map { r ->
                         linkedMapOf<String, Any?>(
                             "id" to r.id,
@@ -261,6 +336,9 @@ class TvBoxLanServer(
                 )
                 writeJson(out, 200, body)
             }
+            req.path == "/api/route/default-sources" && req.method == "GET" -> {
+                writeJson(out, 200, mapOf("ok" to true, "sources" to onBuiltInSources()))
+            }
             req.path == "/api/route/detail" && req.method == "GET" -> {
                 val id = req.query["id"].orEmpty()
                 val route = tvBoxStore.get().routes.firstOrNull { it.id == id } ?: error("线路已删除")
@@ -281,7 +359,7 @@ class TvBoxLanServer(
                 val body = Json.parseObject(req.body.toString(Charsets.UTF_8))
                 val result = onSaveRoute(Json.text(body["id"]), Json.text(body["name"]).orEmpty(),
                     Json.text(body["url"]).orEmpty(), Json.text(body["rawJson"])?.takeIf { it.isNotBlank() })
-                writeJson(out, 200, mapOf("ok" to true, "id" to result.route?.id, "liveId" to result.liveSource?.id))
+                writeJson(out, 200, mapOf("ok" to true, "id" to result.route?.id, "liveId" to result.liveSource?.id, "warning" to result.warning))
             }
             req.path == "/api/live/save" && req.method == "POST" -> {
                 val body = Json.parseObject(req.body.toString(Charsets.UTF_8))
@@ -291,8 +369,8 @@ class TvBoxLanServer(
             }
             req.path == "/api/route/refresh" && req.method == "POST" -> {
                 val body = Json.parseObject(req.body.toString(Charsets.UTF_8))
-                onRefreshRoute(Json.text(body["id"]).orEmpty())
-                writeJson(out, 200, mapOf("ok" to true))
+                val warning = onRefreshRoute(Json.text(body["id"]).orEmpty())
+                writeJson(out, 200, mapOf("ok" to true, "warning" to warning))
             }
             req.path == "/api/live/refresh" && req.method == "POST" -> {
                 val body = Json.parseObject(req.body.toString(Charsets.UTF_8))
@@ -307,8 +385,8 @@ class TvBoxLanServer(
             }
             req.path == "/api/route/child" && req.method == "POST" -> {
                 val body = Json.parseObject(req.body.toString(Charsets.UTF_8))
-                onSelectChild(Json.text(body["id"]).orEmpty(), Json.text(body["url"]).orEmpty())
-                writeJson(out, 200, mapOf("ok" to true))
+                val warning = onSelectChild(Json.text(body["id"]).orEmpty(), Json.text(body["url"]).orEmpty())
+                writeJson(out, 200, mapOf("ok" to true, "warning" to warning))
             }
             req.path == "/api/route/plugin" && req.method == "POST" -> {
                 val body = Json.parseObject(req.body.toString(Charsets.UTF_8))
@@ -379,6 +457,7 @@ class TvBoxLanServer(
                             else -> "route"
                         },
                         "message" to when {
+                            result.warning != null -> "点播线路已保存。" + result.warning
                             result.hasRoute && result.hasLive -> "线路与 ${result.channelCount} 个直播频道推送成功！"
                             result.hasLive -> "直播源推送成功！共 ${result.channelCount} 个频道 / ${result.groupCount} 个分组"
                             else -> "线路推送成功！"
@@ -410,7 +489,9 @@ class TvBoxLanServer(
                     writeJson(out, 400, linkedMapOf("ok" to false, "error" to "缺少启用状态"))
                     return
                 }
-                onSetRouteEnabled(Json.text(body["id"]), enabled)
+                val id = Json.text(body["id"])
+                require("id" in body && (body["id"] == null || id != null)) { "缺少有效的线路 ID" }
+                onSetRouteEnabled(id, enabled)
                 writeJson(out, 200, linkedMapOf("ok" to true))
             }
             req.path == "/api/route/activate" && req.method == "POST" -> {
@@ -487,7 +568,11 @@ class TvBoxLanServer(
         val rawHeaders = result.getOrNull(3) as? Map<*, *>
         if (rawHeaders != null) {
             for ((k, v) in rawHeaders) {
-                if (k != null && v != null) extraHeaders[k.toString()] = v.toString()
+                val name = k?.toString() ?: continue
+                val value = v?.toString() ?: continue
+                if (name.lowercase(Locale.ROOT) !in proxyHopHeaders && headerName.matches(name) && '\r' !in value && '\n' !in value) {
+                    extraHeaders[name] = value
+                }
             }
         }
         if (req.method == "HEAD") {
@@ -572,6 +657,8 @@ class TvBoxLanServer(
         "Cache-Control" to "no-store",
         "X-Content-Type-Options" to "nosniff",
     )
+    private val proxyHopHeaders = setOf("connection", "transfer-encoding", "keep-alive", "proxy-connection", "trailer", "upgrade")
+    private val headerName = Regex("[!#$%&'*+.^_`|~0-9A-Za-z-]+")
     private val consoleHeaders = responseHeaders + mapOf(
         "Content-Security-Policy" to "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
         "Referrer-Policy" to "no-referrer",
@@ -663,6 +750,7 @@ class TvBoxLanServer(
     }
 
     companion object {
+        private const val MANAGEMENT_PORT = 9979
         private const val PAIRING_MS = 5 * 60_000L
         private const val MAX_CLIENTS = 32
         fun discoverLanIpv4(): String? {

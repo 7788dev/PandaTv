@@ -36,7 +36,7 @@ import app.panda.tv.playback.PlaylistFilter
 import app.panda.tv.playback.RawVod
 import app.panda.tv.playback.ScoredSample
 import app.panda.tv.playback.SourceOrderScore
-import app.panda.tv.playback.SourceRulesLoader
+import app.panda.tv.playback.repositorySourceRules
 import app.panda.tv.playback.SwitchBudgetRules
 import app.panda.tv.playback.SwitchEvent
 import app.panda.tv.playback.WorkHints
@@ -57,13 +57,7 @@ class GoldenParityTest {
         Json.parseObject(stream.bufferedReader(Charsets.UTF_8).readText())
     }
 
-    private val sourceRules by lazy {
-        val assetsFile = listOf(
-            File("src/main/assets/play-sources.json"),
-            File("app/src/main/assets/play-sources.json"),
-        ).first { it.exists() }
-        SourceRulesLoader.validate(assetsFile.readText(Charsets.UTF_8))
-    }
+    private val sourceRules by lazy { repositorySourceRules() }
 
     private fun evidenceFile(name: String): File? {
         return listOf(

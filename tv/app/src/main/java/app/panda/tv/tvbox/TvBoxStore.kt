@@ -10,9 +10,23 @@ data class TvBoxStoreState(
     val activeRouteId: String? = null,
     val activeSiteKey: String? = null,
     val builtInEnabled: Boolean = true,
+    val enabledRouteOrder: List<String?> = buildList {
+        if (builtInEnabled) add(null)
+        addAll(routes.filter { it.enabled }.map { it.id })
+    },
 ) {
-    fun activeRoute(): TvBoxRouteEntry? = activeRouteId?.let { id -> routes.firstOrNull { it.id == id } }
-    fun enabledRoutes(): List<TvBoxRouteEntry> = routes.filter { it.enabled }
+    fun activeRoute(): TvBoxRouteEntry? = routes.firstOrNull { it.id == activeRouteId && it.enabled }
+
+    fun enabledRoutes(): List<TvBoxRouteEntry> {
+        val byId = routes.associateBy { it.id }
+        return enabledRouteOrder.filterNotNull().mapNotNull { byId[it]?.takeIf(TvBoxRouteEntry::enabled) }
+    }
+}
+
+private fun List<String?>.setRouteEnabled(id: String?, enabled: Boolean): List<String?> = when {
+    !enabled -> filterNot { it == id }
+    id in this -> this
+    else -> this + listOf(id)
 }
 
 /**
@@ -56,6 +70,7 @@ class TvBoxStore(private val file: File) {
             }
             require(routeId == null || existing != null) { "线路已删除" }
             require(state.routes.none { it.id != existing?.id && cleanUrl.isNotEmpty() && it.url == cleanUrl }) { "该线路已添加" }
+            require(existing != null || state.routes.size < MAX_ROUTES) { "点播线路已达上限（$MAX_ROUTES 条），请先移除一条" }
             val now = System.currentTimeMillis()
             savedEntry = TvBoxRouteEntry(
                 id = existing?.id ?: UUID.randomUUID().toString(),
@@ -71,12 +86,13 @@ class TvBoxStore(private val file: File) {
                 vodChildJson = vodChildJson,
                 enabled = existing?.enabled == true || activate,
             )
-            val updatedList = (listOf(savedEntry) + state.routes.filter { it.id != savedEntry.id }).take(MAX_ROUTES)
+            val updatedList = listOf(savedEntry) + state.routes.filter { it.id != savedEntry.id }
             val nextActiveId = if (activate) savedEntry.id else state.activeRouteId
             val next = state.copy(
                 routes = updatedList,
                 activeRouteId = nextActiveId,
                 activeSiteKey = if (activate) null else state.activeSiteKey,
+                enabledRouteOrder = state.enabledRouteOrder.setRouteEnabled(savedEntry.id, savedEntry.enabled),
             )
             persistLocked(next)
             state = next
@@ -112,7 +128,12 @@ class TvBoxStore(private val file: File) {
                     )
                 } else if (entry.id == routeId && activate) entry.copy(enabled = true) else entry
             }
-            val next = state.copy(routes = updatedRoutes, activeRouteId = if (activate) routeId else state.activeRouteId, activeSiteKey = null)
+            val next = state.copy(
+                routes = updatedRoutes,
+                activeRouteId = if (activate) routeId else state.activeRouteId,
+                activeSiteKey = null,
+                enabledRouteOrder = if (activate) state.enabledRouteOrder.setRouteEnabled(routeId, true) else state.enabledRouteOrder,
+            )
             persistLocked(next)
             state = next
             snapshot = state
@@ -127,7 +148,7 @@ class TvBoxStore(private val file: File) {
         val targets: List<(TvBoxStoreState) -> Unit>
         synchronized(lock) {
             val next = state.copy(activeRouteId = null, activeSiteKey = null, builtInEnabled = true,
-                routes = state.routes.map { it.copy(enabled = false) })
+                routes = state.routes.map { it.copy(enabled = false) }, enabledRouteOrder = listOf(null))
             persistLocked(next)
             state = next
             snapshot = state
@@ -142,11 +163,12 @@ class TvBoxStore(private val file: File) {
         val targets: List<(TvBoxStoreState) -> Unit>
         synchronized(lock) {
             require(routeId == null || state.routes.any { it.id == routeId }) { "线路已删除" }
+            if ((routeId in state.enabledRouteOrder) == enabled) return state
+            val order = state.enabledRouteOrder.setRouteEnabled(routeId, enabled)
             val routes = state.routes.map { if (it.id == routeId) it.copy(enabled = enabled) else it }
-            val active = if (routeId != null && enabled) routeId
-                else state.activeRouteId?.takeIf { id -> routes.any { it.id == id && it.enabled } } ?: routes.firstOrNull { it.enabled }?.id
+            val active = state.activeRouteId?.takeIf { it in order } ?: order.firstOrNull { it != null }
             val next = state.copy(routes = routes, builtInEnabled = if (routeId == null) enabled else state.builtInEnabled,
-                activeRouteId = active, activeSiteKey = null)
+                activeRouteId = active, activeSiteKey = null, enabledRouteOrder = order)
             persistLocked(next)
             state = next
             snapshot = next
@@ -175,11 +197,13 @@ class TvBoxStore(private val file: File) {
         val targets: List<(TvBoxStoreState) -> Unit>
         synchronized(lock) {
             val remaining = state.routes.filter { it.id != routeId }
-            val nextActive = if (state.activeRouteId == routeId) remaining.firstOrNull { it.enabled }?.id else state.activeRouteId
+            val order = state.enabledRouteOrder.setRouteEnabled(routeId, false)
+            val nextActive = if (state.activeRouteId == routeId) order.firstOrNull { it != null } else state.activeRouteId
             val next = state.copy(
                 routes = remaining,
                 activeRouteId = nextActive,
                 activeSiteKey = if (state.activeRouteId == routeId) null else state.activeSiteKey,
+                enabledRouteOrder = order,
             )
             persistLocked(next)
             state = next
@@ -196,9 +220,15 @@ class TvBoxStore(private val file: File) {
             val root = Json.parseObject(file.readText(Charsets.UTF_8))
             val legacyActive = Json.text(root["activeRouteId"])
             val routes = Json.list(root["routes"]).mapNotNull { parseRoute(it, legacyActive) }
-            val activeRouteId = Json.text(root["activeRouteId"])?.takeIf { id -> routes.any { it.id == id } }
+            val activeRouteId = legacyActive?.takeIf { id -> routes.any { it.id == id && it.enabled } }
             val activeSiteKey = Json.text(root["activeSiteKey"])
-            TvBoxStoreState(routes, activeRouteId, activeSiteKey, root["builtInEnabled"] as? Boolean ?: (activeRouteId == null))
+            val restored = TvBoxStoreState(routes, activeRouteId, activeSiteKey, root["builtInEnabled"] as? Boolean ?: (activeRouteId == null))
+            val validIds = restored.enabledRouteOrder
+            val savedOrder = Json.list(root["enabledRouteOrder"])
+                .filter { it == null || it is String }
+                .map { it as String? }
+                .filter { it in validIds }
+            restored.copy(enabledRouteOrder = (savedOrder + validIds).distinct())
         } catch (_: Exception) {
             TvBoxStoreState()
         }
@@ -237,6 +267,7 @@ class TvBoxStore(private val file: File) {
             "activeRouteId" to next.activeRouteId,
             "activeSiteKey" to next.activeSiteKey,
             "builtInEnabled" to next.builtInEnabled,
+            "enabledRouteOrder" to next.enabledRouteOrder,
             "routes" to next.routes.map { r ->
                 linkedMapOf<String, Any?>(
                     "id" to r.id,

@@ -5,16 +5,20 @@ import app.panda.tv.storage.writeAtomic
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipFile
 
 data class SpiderJarSpec(val url: String, val md5: String)
 
 internal fun TvBoxConfig.jarFor(site: TvBoxSite): SpiderJarSpec? {
-    if (site.type != 3) return null
+    if (site.type != 3 || site.isJavaScript()) return null
     val (url, md5) = if (site.jar.isBlank()) spider to spiderMd5 else TvBoxConfigParser.splitSpider(site.jar, sourceUrl)
     return url.takeIf { it.isNotBlank() }?.let { SpiderJarSpec(it, md5) }
 }
+
+internal fun TvBoxConfig.parserJar(): SpiderJarSpec? = spider.takeIf { it.isNotBlank() }?.let { SpiderJarSpec(it, spiderMd5) }
 
 class SpiderJarReview internal constructor(
     internal val route: String,
@@ -33,9 +37,15 @@ internal class SpiderJarTrust(
     private val lock = Any()
     private var approvals: Map<String, Approval> = readApprovals()
 
-    fun current(route: String, spec: SpiderJarSpec): Approval? = synchronized(lock) { approvals[key(route, spec)] }
+    fun reload() = synchronized(lock) { approvals = readApprovals() }
+
+    fun current(route: String, spec: SpiderJarSpec): Approval? = synchronized(lock) {
+        approvals = readApprovals()
+        approvals[key(route, spec)]
+    }
 
     fun sharedContextIds(): List<String> = synchronized(lock) {
+        approvals = readApprovals()
         approvals.entries.filter { it.value.shareCloud }.map { (key, approval) -> contextId(key, approval.sha256) }
     }
 
@@ -49,11 +59,11 @@ internal class SpiderJarTrust(
     fun approve(review: SpiderJarReview, shareCloud: Boolean) = synchronized(lock) {
         val jar = jarFile(review.sha256)
         require(isVerified(jar, review.sha256)) { "插件文件已改变，请重新检查" }
-        save(approvals + (key(review.route, review.spec) to Approval(review.sha256, shareCloud)))
+        update { it + (key(review.route, review.spec) to Approval(review.sha256, shareCloud)) }
     }
 
     fun revoke(route: String, spec: SpiderJarSpec) = synchronized(lock) {
-        save(approvals - key(route, spec))
+        update { it - key(route, spec) }
     }
 
     fun authorizedJar(route: String, spec: SpiderJarSpec): AuthorizedJar {
@@ -133,7 +143,21 @@ internal class SpiderJarTrust(
         approvals = next
     }
 
+    private fun update(change: (Map<String, Approval>) -> Map<String, Approval>) {
+        val guard = fileLocks.getOrPut(approvalsFile.canonicalPath) { Any() }
+        synchronized(guard) {
+            approvalsFile.parentFile?.mkdirs()
+            // TV, the paired gateway and the plugin worker share this file across processes.
+            RandomAccessFile(File(approvalsFile.path + ".lock"), "rw").use { file ->
+                file.channel.use { channel ->
+                    channel.lock().use { save(change(readApprovals())) }
+                }
+            }
+        }
+    }
+
     companion object {
+        private val fileLocks = ConcurrentHashMap<String, Any>()
         const val MAX_JAR_BYTES = 48 * 1024 * 1024
         private val MD5 = Regex("[a-f0-9]{32}")
         private val SHA256 = Regex("[a-f0-9]{64}")

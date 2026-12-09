@@ -26,7 +26,7 @@ class MediaAdmissionTest {
         alignment: AlignmentConfig? = null,
     ): PlaybackService {
         val rules = admissionRules(keys)
-        return PlaybackService(rules, WarmMediaCache(rules), admissionCatalogue(if (serial) admissionSerial else admissionMovie, hlsSource),
+        return PlaybackService({ rules }, WarmMediaCache(), admissionCatalogue(if (serial) admissionSerial else admissionMovie, hlsSource),
             searchGraceMs = 100, betterPictureMs = betterPictureMs, firstSegmentGraceMs = 3000, turnMs = turnMs,
             mediaFetcher = fetcher, health = health, alignment = alignment)
     }
@@ -48,6 +48,79 @@ class MediaAdmissionTest {
     private fun media(respond: suspend (String) -> PublicResponse) = object : MediaFetcher {
         override suspend fun text(url: String, headers: Map<String, String>): Pair<String, String> = error("Unexpected manifest")
         override suspend fun open(url: String, headers: Map<String, String>) = respond(url)
+    }
+
+    @Test fun `unavailable required HLS audio falls back to another source`() = runBlocking {
+        val requests = Collections.synchronizedList(ArrayList<String>())
+        val fetch = object : MediaFetcher {
+            override suspend fun text(url: String, headers: Map<String, String>): Pair<String, String> {
+                requests.add(url)
+                if (url.endsWith("/audio.m3u8")) error("Audio playlist HTTP 404")
+                return """
+                    #EXTM3U
+                    #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="中文, 立体声",DEFAULT=YES,URI="audio.m3u8"
+                    #EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1920x1080,AUDIO="audio"
+                    video.m3u8
+                """.trimIndent() to url
+            }
+
+            override suspend fun open(url: String, headers: Map<String, String>): PublicResponse = admissionResponse(url).first
+        }
+        val service = client(listOf("a", "b"), fetch, hlsSource = "a")
+        assertEquals("b", withTimeout(3000) { service.resolve(admissionMovie, 1) }.sourceKey)
+        assertEquals(listOf("https://a.media.example.org/episode-1.m3u8", "https://a.media.example.org/audio.m3u8"), requests)
+    }
+
+    @Test fun `HLS range probes request only the declared bytes and keep the whole-resource cache empty`() = runBlocking {
+        val rules = admissionRules(listOf("a"))
+        val warm = WarmMediaCache()
+        val segment = "https://a.media.example.org/video.ts"
+        val fetch = object : MediaFetcher {
+            override suspend fun text(url: String, headers: Map<String, String>): Pair<String, String> =
+                "#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\n#EXT-X-BYTERANGE:1880@1880\nvideo.ts\n#EXT-X-ENDLIST\n" to url
+
+            override suspend fun open(url: String, headers: Map<String, String>): PublicResponse {
+                assertEquals(segment, url)
+                assertEquals("bytes=1880-3759", headers["Range"])
+                return admissionResponse(url, ByteArray(1880) { 0x47 }, "video/mp2t", 206).first
+            }
+        }
+        val service = PlaybackService({ rules }, warm, admissionCatalogue(hlsSource = "a"), mediaFetcher = fetch)
+        assertEquals("hls", withTimeout(3000) { service.resolve(admissionMovie, 1) }.format)
+        assertNull(warm.getWarmed(segment))
+        assertNull(warm.getShared(segment))
+    }
+
+    @Test fun `HLS range probes accept a 200 full-file response at the declared offset and still reject bad 206 ranges`() = runBlocking {
+        val rules = admissionRules(listOf("a"))
+        val warm = WarmMediaCache()
+        val segment = "https://a.media.example.org/video.ts"
+        val fullFile = ByteArray(1880 * 3) { index -> if (index in 1880 until 3760) 0x47 else 0x00 }
+        val fetch200 = object : MediaFetcher {
+            override suspend fun text(url: String, headers: Map<String, String>): Pair<String, String> =
+                "#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\n#EXT-X-BYTERANGE:1880@1880\nvideo.ts\n#EXT-X-ENDLIST\n" to url
+
+            override suspend fun open(url: String, headers: Map<String, String>): PublicResponse {
+                assertEquals(segment, url)
+                assertEquals("bytes=1880-3759", headers["Range"])
+                return admissionResponse(url, fullFile, "video/mp2t", 200).first
+            }
+        }
+        val service200 = PlaybackService({ rules }, warm, admissionCatalogue(hlsSource = "a"), mediaFetcher = fetch200)
+        assertEquals("hls", withTimeout(3000) { service200.resolve(admissionMovie, 1) }.format)
+        assertNull(warm.getWarmed(segment))
+        assertNull(warm.getShared(segment))
+
+        val fetchBad206 = object : MediaFetcher {
+            override suspend fun text(url: String, headers: Map<String, String>): Pair<String, String> =
+                "#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\n#EXT-X-BYTERANGE:1880@1880\nvideo.ts\n#EXT-X-ENDLIST\n" to url
+
+            override suspend fun open(url: String, headers: Map<String, String>): PublicResponse =
+                admissionResponse(url, ByteArray(1880) { 0x47 }, "video/mp2t", 206).first
+                    .copy(contentRange = "bytes 0-1879/5640")
+        }
+        val serviceBad206 = PlaybackService({ rules }, WarmMediaCache(), admissionCatalogue(hlsSource = "a"), mediaFetcher = fetchBad206)
+        assertTrue(runCatching { withTimeout(3000) { serviceBad206.resolve(admissionMovie, 1) } }.isFailure)
     }
 
     @Test fun `a different cut cannot replace the active media or manual preference`() = runBlocking {
@@ -318,7 +391,7 @@ class MediaAdmissionTest {
                 return admissionResponse(url, codecHead(if (high) "720" else "480"), "video/mp2t").first
             }
         }
-        val service = PlaybackService(rules, WarmMediaCache(rules), catalogue, searchGraceMs = 10, betterPictureMs = 100, mediaFetcher = media)
+        val service = PlaybackService({ rules }, WarmMediaCache(), catalogue, searchGraceMs = 10, betterPictureMs = 100, mediaFetcher = media)
         withTimeout(3000) { service.resolve(admissionMovie, 1, Quality.Q480P) }
         assertEquals("a", service.sources(admissionMovie, 1).current)
         withTimeout(3000) { service.resolve(admissionMovie, 1, Quality.Q720P) }

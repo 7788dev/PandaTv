@@ -2,6 +2,20 @@ import { extra } from '../copy.extra'
 
 const LOCAL_SUFFIX = /(?:^|\.)(?:localhost|local|internal|home|lan|test|invalid|onion)$/i
 
+/** Browsers block these service ports under the Fetch standard. Media CDNs can use ports like 65 and 18443. */
+const BAD_PORTS = new Set([
+  1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95,
+  101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179,
+  389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601,
+  636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566,
+  6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080,
+])
+export const allowedPort = (port: number) => Number.isInteger(port) && port >= 1 && port <= 65535 && !BAD_PORTS.has(port)
+
+export function validatePublicPort(url: URL): void {
+  if (url.port && !allowedPort(Number(url.port))) throw new Error('已拒绝非标准网络端口')
+}
+
 /** Syntactic check shared between runtimes. The transports also check resolved addresses. */
 export function routeUrl(raw: string, base?: string): URL {
   if (!raw.trim()) throw new Error(extra.customRouteAddress)
@@ -35,9 +49,11 @@ export function apiHeaders(value: unknown): Record<string, string> {
   const result: Record<string, string> = {}
   for (const [key, raw] of Object.entries(configRow(value))) {
     const name = key.toLowerCase()
-    if (name !== 'user-agent' && name !== 'referer' && name !== 'accept') continue
+    if (!/^[!#$%&'*+.^_`|~\da-z-]+$/.test(name) || /^(?:host|connection|content-length|transfer-encoding|proxy-|x-panda-|x-forwarded-|x-real-ip$|forwarded$|keep-alive$|te$|trailer$|upgrade$)/.test(name)) continue
     const header = typeof raw === 'string' ? raw.trim() : ''
-    if (header && header.length <= 1024 && /^[\x20-\x7E]+$/.test(header)) result[name] = header
+    const limit = name === 'cookie' || name === 'authorization' ? 16384 : 1024
+    if (header && header.length <= limit && /^[\x20-\x7E]+$/.test(header)) result[name] = header
+    if (Object.keys(result).length >= 64) break
   }
   return Object.fromEntries(Object.entries(result).sort(([a], [b]) => a.localeCompare(b)))
 }

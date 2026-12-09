@@ -1,7 +1,13 @@
 import { defineConfig } from 'electron-vite'
 import react from '@vitejs/plugin-react'
+import { copyFileSync, mkdirSync } from 'node:fs'
+import { resolve } from 'node:path'
 export default defineConfig({
-  main: { build: { externalizeDeps: false } },
+  main: { build: { externalizeDeps: false }, plugins: [{ name: 'panda-tvbox-wasm', closeBundle() {
+    const target = resolve(__dirname, 'out/main')
+    mkdirSync(target, { recursive: true })
+    copyFileSync(resolve(__dirname, 'node_modules/@jitl/quickjs-wasmfile-release-asyncify/dist/emscripten-module.wasm'), resolve(target, 'tvbox.wasm'))
+  } }] },
   preload: { build: { externalizeDeps: false } },
   renderer: {
     plugins: [react()],

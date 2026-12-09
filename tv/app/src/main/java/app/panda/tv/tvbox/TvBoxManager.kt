@@ -5,7 +5,13 @@ import android.os.Environment
 import android.util.Log
 import app.panda.tv.model.Json
 import app.panda.tv.net.PublicNetwork
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.security.MessageDigest
@@ -17,6 +23,7 @@ import java.security.MessageDigest
 interface CustomRouteResolver {
     fun hasActiveRoute(): Boolean
     fun usesBuiltInRoutes(): Boolean = !hasActiveRoute()
+    fun enabledRouteOrder(): List<String?>? = null
     fun configuredCloudProviders(): Set<CloudDriveProvider> = emptySet()
     suspend fun loadActiveConfig(): TvBoxConfig?
     fun search(site: TvBoxSite, keyword: String, quick: Boolean = true): List<TvBoxVod>
@@ -31,25 +38,40 @@ interface CustomRouteResolver {
 class TvBoxManager(
     private val appContext: Context,
     baseDir: File,
+    appScope: CoroutineScope,
     private val builtInSourceNames: () -> List<String> = { emptyList() },
 ) : CustomRouteResolver {
     val routeStore = TvBoxStore(File(baseDir, "tvbox-routes.json"))
     val liveStore = LiveSourceStore(File(baseDir, "live-sources.json"), File(baseDir, "live-cache"))
+    private val viewedChannels = Channel<String>(Channel.CONFLATED)
     val cloudStore = CloudDriveStore(File(baseDir, "cloud-drives.json"))
     val cloudAuth = CloudDriveAuth()
-    val runtime = TvBoxSpiderRuntime(
+    private val pluginProcess = TvBoxPluginProcess(appContext.applicationContext) { lanServer.startProxy() }
+    private val runtime = TvBoxSpiderRuntime(
         appContext = appContext,
         jarCacheDir = File(baseDir, "tvbox-jars"),
         cloudStore = cloudStore,
         lanPortProvider = { lanServer.startProxy() },
+        plugins = pluginProcess,
     )
+    private val gatewayHost = lazy { TvBoxNativeHost(appContext.applicationContext, { lanServer.startProxy() }, "/api/spider/media/") }
 
     private val configs = java.util.concurrent.ConcurrentHashMap<String, Pair<TvBoxRouteEntry, TvBoxConfig>>()
     private val configurationLock = Any()
+    private val phoneManagement = MutableStateFlow<TvBoxLanServer.ManagementAccess?>(null)
+    val phoneManagementAccess = phoneManagement.asStateFlow()
 
     private val routeCacheDir = File(baseDir, "tvbox-route-cache").apply { mkdirs() }
 
     init {
+        appScope.launch(Dispatchers.IO) {
+            for (channel in viewedChannels) {
+                delay(200)
+                val latest = viewedChannels.tryReceive().getOrNull() ?: channel
+                runCatching { liveStore.rememberChannel(latest) }
+                    .onFailure { Log.w("PandaTV", "无法保存上次播放的直播频道", it) }
+            }
+        }
         val accounts = cloudStore.all()
         @Suppress("DEPRECATION")
         val legacyDirectories = listOfNotNull(baseDir, appContext.cacheDir, appContext.getExternalFilesDir(null),
@@ -60,6 +82,8 @@ class TvBoxManager(
             Thread { runCatching { runtime.syncActiveSpiderCloudCredentials() } }.start()
         }
     }
+
+    fun rememberChannel(id: String) { viewedChannels.trySend(id) }
 
     @Volatile
     var onRemoteEvent: ((TvBoxRemoteEvent) -> Unit)? = null
@@ -92,10 +116,7 @@ class TvBoxManager(
             onActiveRouteChanged?.invoke()
             onRemoteEvent?.invoke(TvBoxRemoteEvent.RouteActivated(routeId))
         },
-        onSetRouteEnabled = { id, enabled ->
-            routeStore.setEnabled(id, enabled)
-            invalidateConfiguration()
-        },
+        onSetRouteEnabled = ::setRouteEnabled,
         onUseBuiltIn = {
             useBuiltInRoutes()
             onRemoteEvent?.invoke(TvBoxRemoteEvent.BuiltInActivated)
@@ -134,12 +155,12 @@ class TvBoxManager(
                 "plugins" to config?.let { cfg -> runtime.pluginSpecs(cfg).map { spec -> mapOf("url" to spec.url,
                     "md5" to spec.md5, "approval" to runtime.jarApproval(cfg.pluginScope, spec)) } }.orEmpty())
         },
-        onRefreshRoute = { id -> refreshRouteBlocking(id) },
+        onRefreshRoute = { id -> refreshRouteBlocking(id).warning },
         onSelectChild = { id, url ->
             selectStoredRoute(id, url, activate = false)
             try {
                 val route = routeStore.get().routes.firstOrNull { it.id == id } ?: error("线路已删除")
-                syncRouteLivesBlocking(route, loadRouteConfig(route))
+                importWithRouteLives(route, loadRouteConfig(route)).warning
             } finally {
                 invalidateConfiguration()
             }
@@ -170,11 +191,16 @@ class TvBoxManager(
             }
         },
         onProxyRequest = { params -> runtime.handleProxy(params) },
+        managementKeyFile = File(baseDir, "tv-phone-management-key"),
+        onSpiderRequest = { operation, data -> gatewayHost.value.request(operation, data) },
+        onSpiderMedia = { id, range -> gatewayHost.value.openMedia(id, range).let { arrayOf(it.status, it.mime, it.body, it.headers) } },
     )
 
     override fun hasActiveRoute(): Boolean = routeStore.get().enabledRoutes().isNotEmpty()
 
     override fun usesBuiltInRoutes(): Boolean = routeStore.get().builtInEnabled
+
+    override fun enabledRouteOrder(): List<String?> = routeStore.get().enabledRouteOrder
 
     override fun configuredCloudProviders(): Set<CloudDriveProvider> = cloudStore.all().keys
 
@@ -192,6 +218,31 @@ class TvBoxManager(
     fun startPairing(provider: CloudDriveProvider? = null) = lanServer.startPairing(provider)
 
     fun closePairing(pairing: TvBoxLanServer.Pairing) = lanServer.closePairing(pairing)
+
+    @Synchronized
+    fun startPhoneManagement() {
+        phoneManagement.value = runCatching { lanServer.startManagement() }
+            .onFailure { Log.w(TAG, "无法启动手机管理", it) }.getOrNull()
+        if (phoneManagement.value != null) TvBoxManagementService.start(appContext)
+    }
+
+    @Synchronized
+    fun stopPhoneManagement() {
+        lanServer.stopManagement()
+        phoneManagement.value = null
+    }
+
+    @Synchronized
+    fun resetPhoneManagementPairing() {
+        phoneManagement.value = lanServer.resetManagementPairing()
+    }
+
+    fun setRouteEnabled(id: String?, enabled: Boolean) {
+        synchronized(configurationLock) {
+            val before = routeStore.get()
+            if (routeStore.setEnabled(id, enabled) !== before) invalidateConfiguration()
+        }
+    }
 
     suspend fun importRoute(name: String, url: String, rawJson: String? = null, editingId: String? = null, activate: Boolean = true): TvBoxImportResult =
         withContext(Dispatchers.IO) { importRouteBlocking(name, url, rawJson, editingId, activate) }
@@ -274,9 +325,11 @@ class TvBoxManager(
                 )
                 firstConfig?.let { config ->
                     runtime.activateConfig(config.forRoute(saved))
-                    syncRouteLivesBlocking(saved, config)
-                } ?: discardInactiveConfig(saved)
-                TvBoxImportResult(route = saved)
+                    importWithRouteLives(saved, config)
+                } ?: run {
+                    discardInactiveConfig(saved)
+                    TvBoxImportResult(route = saved)
+                }
             }
             is ParsedTvBoxPayload.SingleConfig -> {
                 if (addresses.isNotEmpty() && (parsed.config.vodOnly || (parsed.config.sites.isEmpty() && parsed.config.lives.isEmpty()))) {
@@ -299,13 +352,7 @@ class TvBoxManager(
                         routeId = editingId,
                     )
                     runtime.activateConfig(parsed.config.forRoute(saved))
-                    val live = syncRouteLivesBlocking(saved, parsed.config)
-                    TvBoxImportResult(
-                        route = saved,
-                        liveSource = live,
-                        channelCount = live?.channelCount ?: 0,
-                        groupCount = live?.groupCount ?: 0,
-                    )
+                    importWithRouteLives(saved, parsed.config)
                 }
             }
         }
@@ -420,8 +467,19 @@ class TvBoxManager(
 
     private fun syncRouteLivesAsync(route: TvBoxRouteEntry, config: TvBoxConfig) {
         Thread({
-            runCatching { syncRouteLivesBlocking(route, config) }
+            runCatching { importWithRouteLives(route, config) }.getOrNull()?.warning?.let { message ->
+                onRemoteEvent?.invoke(TvBoxRemoteEvent.LiveSourceWarning(message))
+            }
         }, "panda-route-lives").apply { isDaemon = true }.start()
+    }
+
+    private fun importWithRouteLives(route: TvBoxRouteEntry, config: TvBoxConfig): TvBoxImportResult {
+        return try {
+            val live = syncRouteLivesBlocking(route, config)
+            TvBoxImportResult(route, live, live?.channelCount ?: 0, live?.groupCount ?: 0)
+        } catch (limit: LiveSourceLimit) {
+            TvBoxImportResult(route = route, warning = limit.message)
+        }
     }
 
     /**
@@ -453,6 +511,8 @@ class TvBoxManager(
             )
             onLiveSourcesChanged?.invoke()
             source
+        } catch (limit: LiveSourceLimit) {
+            throw limit
         } catch (_: Exception) {
             existing
         }
@@ -617,9 +677,9 @@ class TvBoxManager(
     private fun invalidateConfiguration() {
         synchronized(configurationLock) {
             configs.clear()
+            onActiveRouteChanged?.invoke()
             runtime.destroyAll()
         }
-        onActiveRouteChanged?.invoke()
     }
 
     fun refreshRouteBlocking(routeId: String): TvBoxImportResult {
@@ -703,8 +763,10 @@ class TvBoxManager(
     }
 
     fun shutdown() {
+        if (gatewayHost.isInitialized()) gatewayHost.value.close()
         lanServer.stop()
         runtime.destroyAll()
+        pluginProcess.unbind()
     }
 
     companion object {
@@ -718,6 +780,7 @@ sealed class TvBoxRemoteEvent {
     object BuiltInActivated : TvBoxRemoteEvent()
     data class RouteDeleted(val routeId: String) : TvBoxRemoteEvent()
     data class LiveSourcePushed(val source: LiveSourceEntry) : TvBoxRemoteEvent()
+    data class LiveSourceWarning(val message: String) : TvBoxRemoteEvent()
     data class LiveSourceActivated(val sourceId: String) : TvBoxRemoteEvent()
     data class LiveSourceDeleted(val sourceId: String) : TvBoxRemoteEvent()
     data class CloudUpdated(val account: CloudDriveAccount) : TvBoxRemoteEvent()

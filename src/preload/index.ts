@@ -20,6 +20,9 @@ const bridge: PandaBridge = {
     setEnabled: (id, enabled) => call('routes.setEnabled', id, enabled),
     selectChild: (id, childUrl) => call('routes.selectChild', id, childUrl),
     remove: id => call('routes.remove', id),
+    setPluginService: address => call('routes.setPluginService', address),
+    plugins: id => call('routes.plugins', id),
+    approvePlugin: (id, review) => call('routes.approvePlugin', id, review),
   },
   data: {
     home: () => call('data.home'), filters: type => call('data.filters', type),

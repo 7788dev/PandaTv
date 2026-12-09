@@ -150,6 +150,9 @@ export function reduceUser(state: UserState, action: StateAction): UserState {
           : [action.id, ...state.favorites].slice(0, 10000),
       }
     }
+    case 'favorite:remove':
+      validId(action.id)
+      return { ...state, favorites: state.favorites.filter(id => id !== action.id) }
     case 'history:record':
     case 'history:restore': {
       const entry = validateHistory(action.entry, action.type === 'history:restore' ? Number.MAX_SAFE_INTEGER : undefined)

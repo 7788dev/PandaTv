@@ -10,7 +10,7 @@
 import { DoubanDataSource } from '../src/main/data/douban'
 import { PlaybackService } from '../src/main/playback/service'
 import { MediaProxy } from '../src/main/playback/proxy'
-import { loadSourceRules } from '../src/main/playback/sources'
+import { loadSourceRules } from './local-source-rules'
 import { createTransport } from '../src/main/data/transport'
 import { describeEgress } from '../src/main/egress'
 

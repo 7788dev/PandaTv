@@ -1746,6 +1746,18 @@
     padding: 0 max(var(--sp-3), var(--sar)) max(var(--sp-3), var(--sab)) max(var(--sp-3), var(--sal));
   }
 
+  .app[data-mobile] .player[data-error] .player__center {
+    z-index: 1;
+  }
+
+  .app[data-mobile] .player__error {
+    gap: var(--sp-2);
+    max-width: 100%;
+    max-height: 100%;
+    padding: var(--sp-3) var(--sp-4);
+    overflow-y: auto;
+  }
+
   .app[data-mobile] .player[data-idle] {
     cursor: default;
   }

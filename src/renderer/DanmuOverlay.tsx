@@ -1,6 +1,6 @@
 import { useEffect, useRef, type RefObject } from 'react'
 import type { DanmuTuple } from '../shared/api'
-import { DanmuEngine, type DanmuRenderOptions } from './danmu-engine'
+import { DanmuEngine, type DanmuAvoidBand, type DanmuRenderOptions } from './danmu-engine'
 
 interface DanmuOverlayProps {
   videoRef: RefObject<HTMLVideoElement | null>
@@ -9,6 +9,7 @@ interface DanmuOverlayProps {
   options: DanmuRenderOptions
   mobile: boolean
   mini: boolean
+  avoidNotice?: boolean
 }
 
 interface DanmuViewport {
@@ -18,19 +19,21 @@ interface DanmuViewport {
   bottomControls: number
   safeTop: number
   safeBottom: number
+  avoidBand?: DanmuAvoidBand
 }
 
 const emptyViewport: DanmuViewport = { width: 0, height: 0, topControls: 0, bottomControls: 0, safeTop: 0, safeBottom: 0 }
 const emptyComments: readonly DanmuTuple[] = []
 
 function renderOptions(options: DanmuRenderOptions, viewport: DanmuViewport, mobile: boolean, mini: boolean): DanmuRenderOptions {
-  if (!mobile) return options
+  const base = viewport.avoidBand ? { ...options, avoidBand: viewport.avoidBand } : options
+  if (!mobile) return base
   const fontSize = Math.round(options.fontSize * Math.max(0.75, Math.min(1, viewport.width / 720)))
   if (!mini) {
-    return { ...options, fontSize, topPadding: viewport.safeTop + 6, bottomPadding: Math.max(6, viewport.safeBottom) }
+    return { ...base, fontSize, topPadding: viewport.safeTop + 6, bottomPadding: Math.max(6, viewport.safeBottom) }
   }
   const padding = 8
-  return { ...options, fontSize, topPadding: viewport.topControls + padding, bottomPadding: viewport.bottomControls + padding }
+  return { ...base, fontSize, topPadding: viewport.topControls + padding, bottomPadding: viewport.bottomControls + padding }
 }
 
 /**
@@ -38,13 +41,16 @@ function renderOptions(options: DanmuRenderOptions, viewport: DanmuViewport, mob
  * Stops requestAnimationFrame completely when disabled, paused, or backgrounded,
  * and releases backing GPU buffers immediately on unmount or disable.
  */
-export function DanmuOverlay({ videoRef, comments = emptyComments, enabled, options, mobile, mini }: DanmuOverlayProps) {
+export function DanmuOverlay({ videoRef, comments = emptyComments, enabled, options, mobile, mini, avoidNotice = false }: DanmuOverlayProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const engineRef = useRef<DanmuEngine | null>(null)
   const ctxRef = useRef<CanvasRenderingContext2D | null>(null)
   const viewportRef = useRef(emptyViewport)
   const optionsRef = useRef(options)
   optionsRef.current = options
+  const avoidNoticeRef = useRef(avoidNotice)
+  avoidNoticeRef.current = avoidNotice
+  const resizeRef = useRef<(() => void) | null>(null)
 
   useEffect(() => {
     const engine = new DanmuEngine()
@@ -113,6 +119,18 @@ export function DanmuOverlay({ videoRef, comments = emptyComments, enabled, opti
         canvas.style.width = `${viewport.width}px`
         canvas.style.height = `${viewport.height}px`
       }
+      if (avoidNoticeRef.current && viewport.height > 0) {
+        const notice = video.parentElement?.querySelector<HTMLElement>('.player__source-notice')
+        if (notice) {
+          const noticeRect = notice.getBoundingClientRect()
+          const canvasRect = mobile ? canvas.getBoundingClientRect() : rect
+          if (noticeRect.height > 0 && canvasRect.height > 0) {
+            const top = Math.max(0, noticeRect.top - canvasRect.top - 4)
+            const bottom = Math.min(viewport.height, noticeRect.bottom - canvasRect.top + 4)
+            if (bottom > top) viewport.avoidBand = { top, bottom }
+          }
+        }
+      }
       viewportRef.current = viewport
       const { width, height } = viewport
       const dpr = Math.min(window.devicePixelRatio || 1, 2)
@@ -176,6 +194,7 @@ export function DanmuOverlay({ videoRef, comments = emptyComments, enabled, opti
       player.addEventListener('transitionend', onControlsTransition)
       player.addEventListener('transitioncancel', onControlsTransition)
     }
+    resizeRef.current = resize
     resize()
 
     if (mobile) {
@@ -193,6 +212,7 @@ export function DanmuOverlay({ videoRef, comments = emptyComments, enabled, opti
     if (!video.paused && !video.ended && !document.hidden) startLoop()
 
     return () => {
+      resizeRef.current = null
       stopLoop()
       observer.disconnect()
       controlsObserver?.disconnect()
@@ -210,6 +230,10 @@ export function DanmuOverlay({ videoRef, comments = emptyComments, enabled, opti
       document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [enabled, comments, mobile, mini, videoRef])
+
+  useEffect(() => {
+    resizeRef.current?.()
+  }, [avoidNotice])
 
   // Repaint immediately when a setting changes while the video is paused.
   useEffect(() => {

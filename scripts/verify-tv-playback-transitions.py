@@ -19,7 +19,6 @@ import tv_runtime_helpers as h
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = "app.panda.tv"
 STATE = "/data/user/0/app.panda.tv/files/user-state.json"
-RULES = "/data/user/0/app.panda.tv/files/play-sources.json"
 
 
 def unavailable_playback_sample(name, phase, is_timeout, labels):
@@ -45,9 +44,8 @@ def main():
     parser.add_argument("--switch-repeats", type=int, default=2)
     parser.add_argument("--error-repeats", type=int, default=2)
     parser.add_argument("--line-title", default="三体", help="Real title to use when replaying source-line switching")
-    parser.add_argument("--line-choice", help="Exact line label to switch to when the run uses a controlled source-rules fixture")
+    parser.add_argument("--line-choice", help="Exact line label to switch to during replay")
     parser.add_argument("--require-missing", action="store_true", help="Require a confirmed empty catalogue verdict, instead of a retryable network error")
-    parser.add_argument("--enabled-sources", nargs="+", help="Temporarily enable only these real built-in catalogues; restore the original configuration after replay")
     args = parser.parse_args()
     h.SERIAL = args.serial
     os.environ["ADBUTILS_ADB_PATH"] = h.ADB
@@ -60,8 +58,6 @@ def main():
     report["version"] = re.search(r"versionName=(\S+)", h.run_adb("shell", "dumpsys", "package", PACKAGE))[1]
     report["apkSha256"] = h.installed_apk_sha256()
     original = None
-    original_rules = None
-    rules_changed = False
     firewall_before = {command: h.run_adb("shell", command, "-S", "OUTPUT") for command in ("iptables", "ip6tables")}
     blocked = []
     stage = {"name": "not-started"}
@@ -975,22 +971,6 @@ def main():
         h.run_adb("shell", "am", "force-stop", PACKAGE)
         original = h.run_adb("shell", "cat", STATE)
         (scratch / "original-state.json").write_text(original, encoding="utf-8")
-        if args.enabled_sources:
-            rules = json.loads((ROOT / "resources/play-sources.json").read_text(encoding="utf-8-sig"))
-            requested = set(args.enabled_sources)
-            known = {row["key"] for row in rules["sources"] if row["enabled"]}
-            assert requested <= known, f"Unknown or disabled built-in catalogues: {requested - known}"
-            if h.run_adb("shell", "ls", RULES, check=False).strip() == RULES:
-                original_rules = h.run_adb("shell", "cat", RULES)
-                (scratch / "original-rules.json").write_text(original_rules, encoding="utf-8")
-            for row in rules["sources"]:
-                row["enabled"] = row["key"] in requested
-            rules_file = scratch / "replay-rules.json"
-            rules_file.write_text(json.dumps(rules, ensure_ascii=False), encoding="utf-8")
-            h.run_adb("push", str(rules_file), "/data/local/tmp/panda-tv-playback-rules.json")
-            rules_changed = True
-            h.run_adb("shell", "cp", "/data/local/tmp/panda-tv-playback-rules.json", RULES)
-            report["enabledSources"] = sorted(requested)
         seeded = json.loads(original)
         seeded["history"] = [row for row in seeded["history"] if row["id"] != "db-26647087"]
         path = scratch / "state-without-subject-history.json"
@@ -1034,16 +1014,6 @@ def main():
             record("missing-source", missing_source)
     finally:
         restore_network()
-        if rules_changed:
-            h.run_adb("shell", "am", "force-stop", PACKAGE)
-            if original_rules is not None:
-                h.run_adb("push", str(scratch / "original-rules.json"), "/data/local/tmp/panda-tv-playback-rules.json")
-                h.run_adb("shell", "cp", "/data/local/tmp/panda-tv-playback-rules.json", RULES)
-                report["sourceRulesRestored"] = h.run_adb("shell", "cat", RULES) == original_rules
-            else:
-                h.run_adb("shell", "rm", "-f", RULES)
-                report["sourceRulesRestored"] = not h.run_adb("shell", "ls", RULES, check=False).strip()
-            h.run_adb("shell", "rm", "-f", "/data/local/tmp/panda-tv-playback-rules.json")
         if original is not None:
             h.run_adb("shell", "am", "force-stop", PACKAGE)
             h.run_adb("push", str(scratch / "original-state.json"), "/data/local/tmp/panda-tv-playback-state.json")
@@ -1053,7 +1023,7 @@ def main():
         report["firewallRulesRestored"] = all(h.run_adb("shell", command, "-S", "OUTPUT") == original
                                               for command, original in firewall_before.items())
         (out / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    assert report.get("userStateRestored") and report["firewallRulesRestored"] and report.get("sourceRulesRestored", True), "Replay did not restore device state"
+    assert report.get("userStateRestored") and report["firewallRulesRestored"], "Replay did not restore device state"
     assert not report["failures"], f"{len(report['failures'])} TV playback transition regressions"
     assert report["cases"], "No playback case actually ran to completion; check the unavailable section"
 

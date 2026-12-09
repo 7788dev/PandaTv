@@ -109,15 +109,17 @@ class MainActivity : Activity(), Navigator {
                     is TvBoxRemoteEvent.RoutePushed -> {
                         val result = event.result
                         when {
+                            result.warning != null -> toast("点播线路已保存。" + result.warning)
                             result.hasRoute && result.hasLive -> toast("已导入「${result.route?.name}」：${result.channelCount} 个直播频道")
                             result.hasLive -> toast("已导入「${result.liveSource?.name}」：${result.channelCount} 个频道")
                             else -> toast("已启用自定义线路：${result.route?.name}")
                         }
                     }
                     is TvBoxRemoteEvent.RouteActivated -> toast("已切换自定义播放线路")
-                    is TvBoxRemoteEvent.BuiltInActivated -> toast("已切回内置默认播放线路")
+                    is TvBoxRemoteEvent.BuiltInActivated -> toast("已切回默认播放线路")
                     is TvBoxRemoteEvent.RouteDeleted -> toast("已删除自定义线路")
                     is TvBoxRemoteEvent.LiveSourcePushed -> toast("已导入「${event.source.name}」：${event.source.channelCount} 个频道")
+                    is TvBoxRemoteEvent.LiveSourceWarning -> toast(event.message)
                     is TvBoxRemoteEvent.LiveSourceActivated -> toast("已切换直播源")
                     is TvBoxRemoteEvent.LiveSourceDeleted -> toast("已删除直播源")
                     is TvBoxRemoteEvent.CloudUpdated -> toast("${event.account.provider.displayName}凭证已同步")
@@ -170,6 +172,7 @@ class MainActivity : Activity(), Navigator {
                 key == "person" -> openPerson(route.getString("id") ?: break, route.getString("name"), route.getString("photo"))
                 key == "search" -> pushScreen(SearchScreen(this, this, route))
                 key == "settings" -> openSettings()
+                key == "about" -> openAboutDocument(AboutDocument.entries.firstOrNull { it.name == route.getString("document") } ?: break)
                 key == "tvbox" -> openTvBoxConfig()
                 key == "cloud" -> openCloudDrives()
                 key == "player" -> {
@@ -504,6 +507,10 @@ class MainActivity : Activity(), Navigator {
         if (app.userStore.recovery().needed) { openRecovery(); return }
         if (stack.lastOrNull() is TvBoxConfigScreen) return
         pushScreen(TvBoxConfigScreen(this, this))
+    }
+
+    override fun openAboutDocument(document: AboutDocument) {
+        pushScreen(AboutDocumentScreen(this, this, document))
     }
 
     override fun openCloudDrives() {

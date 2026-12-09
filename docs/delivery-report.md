@@ -1,6 +1,6 @@
 # Panda 交付报告
 
-当前源码的构建入口见[项目指南](../README.md)。本轮变更、运行环境和验证结果见[双端质量复核](cross-platform-quality-2026-11-27.md)。11 月 26 日 TV 播放恢复、目录补全和遥控器复测另有[设备记录](tv-ux-fixes-2026-11-26.md)。
+当前源码的构建入口见[项目指南](../README.md)。2026-12-10 的 TV、桌面与移动端 TVBox 能力、三组公开线路实播和兼容边界见 [TVBox 兼容性验收](tvbox-compatibility-20261210.md)。此前的双端质量复核和 TV 播放恢复记录分别见[11月27日报告](cross-platform-quality-2026-11-27.md)和[11月26日设备记录](tv-ux-fixes-2026-11-26.md)。
 
 ## 历次验收
 
@@ -56,7 +56,7 @@ GitHub 托管构建、手动打包与标签发布配置见[云端构建发布说
 | `PANDA_SOURCE_CONFIG` | 用指定的 `play-sources.json` 取代内置片源与去广告规则 |
 | `PANDA_UPDATE_URL` | 可选的 HTTPS 版本清单，格式为 `{ "version": "x.y.z" }`。默认检查 GitHub 稳定 Release 的 Windows 安装程序 |
 
-不改环境变量也可以更新规则：把通过校验且版本不低于内置的 `play-sources.json` 放进用户数据目录即可，规则从不联网拉取。
+桌面端优先读取 `PANDA_SOURCE_CONFIG` 指定的文件。桌面端和 TV 端也支持在用户数据目录中放置 `play-sources.json` 作为覆盖配置，其版本须达到随包清单版本。使用默认配置时，应用从 CDN、缓存和随包清单中选择版本最高的有效规则，同版本优先采用 CDN 更新。
 
 ## 架构
 

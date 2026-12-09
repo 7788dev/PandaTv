@@ -1,7 +1,7 @@
 import type { ChannelFilters, ChannelQuery, HomeFeed, MediaItem, MediaType, Page } from '../contract/types'
 import { t } from '../contract/copy'
-import { dataCopy } from '../copy.extra'
-import type { Credit, Detail, LibraryPage, PersonInfo } from '../shared/api'
+import { dataCopy, extra } from '../copy.extra'
+import type { Credit, Detail, LibraryPage, PersonInfo, SearchResults } from '../shared/api'
 import { TitleSearchIndex, initialQuery, suggestedSubjectIds, type InitialsDictionary } from '../shared/title-search'
 import { DataError } from '../main/data/errors'
 import { combineHotQueries, hotQueries } from '../main/data/hot-search'
@@ -21,6 +21,8 @@ import {
 } from '../main/data/normalize'
 import { GENRES, LANES, REGIONS, matchesRegion, matchesYear, yearChoices, yearSpan } from '../main/data/taxonomy'
 import { proxyFetch, proxyImageUrl, storageRead, storageWrite } from './native-bridge'
+import { jsonBytes, MemoryCache } from './memory-cache'
+import { checkAbort, consume } from './cancellation'
 
 const BASE = 'https://m.douban.com/rexxar/api/v2'
 const LIST_TTL = 10 * 60_000
@@ -34,6 +36,7 @@ const TYPES: MediaType[] = ['tv', 'movie', 'variety', 'anime', 'doc']
 const HOME_LISTS = ['tv', 'movies', 'variety', 'anime', 'doc', 'tvRank', 'movieRank', 'animeRank'] as const
 type HomePart = (typeof HOME_LISTS)[number]
 type HomeLists = Record<HomePart, MediaItem[]>
+type SearchRows = { values: Normalized[]; warning?: unknown }
 const HOME_SHELVES: HomePart[][] = [['tv'], ['tvRank', 'movieRank', 'animeRank'], ['movies'], ['variety'], ['anime'], ['doc']]
 
 const CHANNEL_FALLBACK_COLLECTIONS: Record<MediaType, { hot: string[]; new: string[]; score: string[] }> = {
@@ -54,9 +57,11 @@ const DOUBAN_HEADERS: Record<string, string> = {
 const endpoint = (path: string, params: Record<string, string | number> = {}) =>
   `${BASE}/${path}${Object.keys(params).length ? `?${new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)]))}` : ''}`
 
-interface CacheEntry {
-  value: unknown
-  expires: number
+interface Flight {
+  task: Promise<unknown>
+  controller: AbortController
+  readers: number
+  done: boolean
 }
 
 interface StoredMeta extends Normalized {
@@ -85,10 +90,10 @@ function decodeCursor(raw: string): Cursor {
 }
 
 export class MobileDoubanService {
-  private readonly cache = new Map<string, CacheEntry>()
-  private readonly flights = new Map<string, Promise<unknown>>()
+  private readonly cache = new MemoryCache<unknown>(250, 8 * 1024 * 1024)
+  private readonly flights = new Map<string, Flight>()
   private readonly detailFlights = new Map<string, Promise<Detail>>()
-  private readonly store = new Map<string, StoredMeta>()
+  private readonly store = new MemoryCache<StoredMeta>(600, 4 * 1024 * 1024)
   private readonly homeListeners = new Set<(feed: HomeFeed) => void>()
   private readonly libraryControllers = new Map<string, AbortController>()
   private homeLists?: { at: number; lists: HomeLists }
@@ -107,8 +112,8 @@ export class MobileDoubanService {
       if (rawMeta) {
         const parsed = JSON.parse(rawMeta) as StoredMeta[]
         if (Array.isArray(parsed)) {
-          for (const rec of parsed) {
-            if (rec?.item?.id) this.store.set(rec.item.id, rec)
+          for (const rec of parsed.slice(0, 600).reverse()) {
+            if (rec?.item?.id) this.store.set(rec.item.id, rec, jsonBytes(rec))
           }
         }
       }
@@ -147,20 +152,37 @@ export class MobileDoubanService {
     if (this.storeSaveTimer) return
     this.storeSaveTimer = setTimeout(() => {
       this.storeSaveTimer = undefined
-      const items = [...this.store.values()].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 600)
+      const items = this.store.values().sort((a, b) => b.updatedAt - a.updatedAt)
       void storageWrite('meta-store', JSON.stringify(items)).catch(() => {})
     }, 1500)
   }
 
   private async fetchJson<T>(url: string, ttl: number, validate: (value: unknown) => T, signal?: AbortSignal): Promise<T> {
+    checkAbort(signal)
     const cached = this.cache.get(url)
-    if (cached && cached.expires > Date.now()) return cached.value as T
-    const inflight = this.flights.get(url)
-    if (inflight) return inflight as Promise<T>
+    if (cached !== undefined) return cached as T
+    let flight = this.flights.get(url)
+    if (!flight || flight.controller.signal.aborted) {
+      const controller = new AbortController()
+      const created: Flight = {
+        controller, readers: 0, done: false,
+        task: this.requestJson(url, ttl, validate, controller.signal).finally(() => {
+          created.done = true
+          if (this.flights.get(url) === created) this.flights.delete(url)
+        }),
+      }
+      this.flights.set(url, created)
+      flight = created
+    }
+    flight.readers++
+    try { return await consume(flight.task as Promise<T>, signal) }
+    finally { if (--flight.readers === 0 && !flight.done) flight.controller.abort() }
+  }
 
-    const task = (async () => {
+  private async requestJson<T>(url: string, ttl: number, validate: (value: unknown) => T, signal: AbortSignal): Promise<T> {
       let lastErr: unknown
       for (let attempt = 0; attempt < 2; attempt++) {
+        checkAbort(signal)
         try {
           const res = await proxyFetch(url, {
             method: 'GET',
@@ -179,27 +201,16 @@ export class MobileDoubanService {
             throw new DataError('INVALID_RESPONSE', 'Invalid JSON from upstream', true)
           }
           const validated = validate(parsed)
-          if (ttl > 0) {
-            if (this.cache.size > 250) {
-              const firstKey = this.cache.keys().next().value
-              if (firstKey) this.cache.delete(firstKey)
-            }
-            this.cache.set(url, { value: validated, expires: Date.now() + ttl })
-          }
+          checkAbort(signal)
+          if (ttl > 0) this.cache.set(url, validated, jsonBytes(validated), ttl)
           return validated
         } catch (err) {
           lastErr = err
-          if (signal?.aborted || (err instanceof DataError && !err.retryable)) throw err
+          if (signal.aborted || (err instanceof DataError && !err.retryable)) throw err
           if (attempt === 0) await new Promise(r => setTimeout(r, 450))
         }
       }
       throw lastErr instanceof DataError ? lastErr : new DataError('NETWORK', lastErr instanceof Error ? lastErr.message : 'Network error', true)
-    })().finally(() => {
-      this.flights.delete(url)
-    })
-
-    this.flights.set(url, task)
-    return task
   }
 
   private present(item: MediaItem): MediaItem {
@@ -212,7 +223,7 @@ export class MobileDoubanService {
 
   private keep(values: Normalized[]): MediaItem[] {
     const now = Date.now()
-    for (const val of values) {
+    const kept = values.map(val => {
       const prev = this.store.get(val.item.id)
       const merged: Normalized = prev
         ? {
@@ -232,10 +243,12 @@ export class MobileDoubanService {
             },
           }
         : val
-      this.store.set(val.item.id, { ...merged, updatedAt: now })
-    }
+      const record = { ...merged, updatedAt: now }
+      this.store.set(val.item.id, record, jsonBytes(record))
+      return record.item
+    })
     if (values.length) this.scheduleStoreSave()
-    return values.map(v => this.store.get(v.item.id)!.item)
+    return kept
   }
 
   getMetadata(id: string): { kind: DoubanKind; totalEpisodes?: number; aliases?: string[] } | undefined {
@@ -280,7 +293,10 @@ export class MobileDoubanService {
           if (!backdrop) return item
           const updated = { ...item, backdrop }
           const existing = this.store.get(item.id)
-          if (existing) this.store.set(item.id, { ...existing, item: { ...existing.item, backdrop } })
+          if (existing) {
+            const record = { ...existing, item: { ...existing.item, backdrop } }
+            this.store.set(item.id, record, jsonBytes(record))
+          }
           return updated
         } catch {
           return item
@@ -519,8 +535,8 @@ export class MobileDoubanService {
 
   async subject(id: string, signal?: AbortSignal): Promise<MediaItem> {
     const detail = await this.readSubject(subjectId(id), signal)
-    if (detail.item.cast) detail.item.cast = detail.item.cast.slice(0, LEAD_ACTORS)
-    return this.present(this.keep([detail])[0]!)
+    const item = { ...detail.item, cast: detail.item.cast?.slice(0, LEAD_ACTORS) }
+    return this.present(this.keep([{ ...detail, item }])[0]!)
   }
 
   async detail(id: string): Promise<Detail> {
@@ -536,9 +552,10 @@ export class MobileDoubanService {
       ])
       const principal = credits.status === 'fulfilled' ? credits.value : undefined
       const cast = principal?.cast.length ? principal.cast : detail.item.cast?.slice(0, LEAD_ACTORS)
-      if (cast?.length) detail.item.cast = cast
-      if (photos.status === 'fulfilled') detail.item.backdrop = landscapePhoto(photos.value)
-      const item = this.present(this.keep([detail])[0]!)
+      const enriched = { ...detail.item }
+      if (cast?.length) enriched.cast = cast
+      if (photos.status === 'fulfilled') enriched.backdrop = landscapePhoto(photos.value)
+      const item = this.present(this.keep([{ ...detail, item: enriched }])[0]!)
       const people = principal?.people.map(
         (person): Credit => ({ ...person, ...(person.photo ? { photo: proxyImageUrl(person.photo) ?? undefined } : {}) }),
       )
@@ -671,14 +688,14 @@ export class MobileDoubanService {
     return this.titleIndexFlight
   }
 
-  private async searchRows(q: string, count: number): Promise<Normalized[]> {
+  private async searchRows(q: string, count: number): Promise<SearchRows> {
     try {
       const response = await this.fetchJson(endpoint('search/movie', { q, start: 0, count }), SEARCH_TTL, value => {
         requiredArray(value, 'items')
         return row(value)
       })
-      return requiredArray(response, 'items').flatMap(value => normalize(value) ?? [])
-    } catch {
+      return { values: requiredArray(response, 'items').flatMap(value => normalize(value) ?? []) }
+    } catch (primaryError) {
       const hints = await this.fetchJson(
         `https://movie.douban.com/j/subject_suggest?q=${encodeURIComponent(q)}`,
         SEARCH_TTL,
@@ -686,13 +703,20 @@ export class MobileDoubanService {
       )
       const ids = suggestedSubjectIds(hints).slice(0, count)
       const settled = await Promise.allSettled(ids.map(id => this.readSubject(id)))
-      return settled.flatMap(r => (r.status === 'fulfilled' ? [r.value] : []))
+      const values = settled.flatMap(r => r.status === 'fulfilled' ? [r.value] : [])
+      const failed = settled.find(r => r.status === 'rejected')
+      if (!values.length && failed) throw failed.reason
+      return { values, warning: failed?.reason ?? primaryError }
     }
   }
 
   async search(query: string): Promise<MediaItem[]> {
+    return (await this.searchResults(query)).items
+  }
+
+  async searchResults(query: string): Promise<SearchResults> {
     const q = query.trim().slice(0, 100)
-    if (!q) return []
+    if (!q) return { items: [] }
     let terms = [q]
     if (initialQuery(q)) {
       const index = await this.loadTitleIndex().catch(() => undefined)
@@ -701,15 +725,25 @@ export class MobileDoubanService {
     const settled = await Promise.allSettled(terms.map(term => this.searchRows(term, 30)))
     const seen = new Set<string>()
     const merged: Normalized[] = []
+    let successful = false
+    let problem: unknown
     for (const result of settled) {
-      if (result.status !== 'fulfilled') continue
-      for (const item of result.value) {
+      if (result.status === 'rejected') { problem ??= result.reason; continue }
+      successful = true
+      problem ??= result.value.warning
+      for (const item of result.value.values) {
         if (seen.has(item.item.id)) continue
         seen.add(item.item.id)
         merged.push(item)
       }
     }
-    return this.keep(merged).map(it => this.present(it))
+    const items = this.keep(merged).map(it => this.present(it))
+    if (successful && problem === undefined) return { items }
+    const code = problem instanceof DataError ? problem.code : 'UPSTREAM'
+    const message = code === 'NETWORK' ? t.state.offline : code === 'RATE_LIMITED' ? extra.rateLimited
+      : code === 'TIMEOUT' ? extra.timeout : extra.unavailable
+    if (!successful) throw new DataError(code, message, true)
+    return { items, warning: { code, message } }
   }
 
   async suggest(query: string): Promise<MediaItem[]> {
@@ -720,12 +754,12 @@ export class MobileDoubanService {
       const terms = index ? index.terms(q, 3) : []
       if (terms.length) {
         const settled = await Promise.allSettled(terms.map(term => this.searchRows(term, 10)))
-        const merged = settled.flatMap(r => (r.status === 'fulfilled' ? r.value : []))
+        const merged = settled.flatMap(r => r.status === 'fulfilled' ? r.value.values : [])
         return this.keep(merged).slice(0, 8).map(it => this.present(it))
       }
     }
     const rows = await this.searchRows(q, 8)
-    return this.keep(rows).slice(0, 8).map(it => this.present(it))
+    return this.keep(rows.values).slice(0, 8).map(it => this.present(it))
   }
 
   async titleHints(query: string): Promise<string[]> {

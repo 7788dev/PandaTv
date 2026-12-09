@@ -8,8 +8,8 @@ import { registerBackHandler } from './router'
 import { errorText, useRemote } from './state'
 
 type RouteView =
-  | { kind: 'list' | 'builtIn' | 'add' }
-  | { kind: 'detail' | 'edit' | 'remove'; id: string }
+  | { kind: 'list' | 'builtIn' | 'add' | 'service' }
+  | { kind: 'detail' | 'edit' | 'remove' | 'plugins'; id: string }
 
 const titles = {
   list: extra.routeManageTitle,
@@ -18,6 +18,8 @@ const titles = {
   add: extra.customRouteAddTitle,
   edit: extra.customRouteEditTitle,
   remove: extra.customRouteRemove,
+  service: extra.tvBoxService,
+  plugins: extra.tvBoxPlugins,
 }
 
 export function RouteSettings() {
@@ -40,7 +42,7 @@ export function RouteSettings() {
     setView(next)
   }
   const back = () => {
-    if (view.kind === 'edit' || view.kind === 'remove') navigate({ kind: 'detail', id: view.id })
+    if (view.kind === 'edit' || view.kind === 'remove' || view.kind === 'plugins') navigate({ kind: 'detail', id: view.id })
     else if (view.kind === 'list') setOpen(false)
     else navigate({ kind: 'list' })
   }
@@ -129,6 +131,10 @@ export function RouteSettings() {
               {snapshot && <>
                 {routeRow(null, extra.customRouteBuiltIn, snapshot.builtInEnabled)}
                 {snapshot.routes.map(route => routeRow(route.id, route.name, route.enabled))}
+                {routes.setPluginService && <div className="setrow">
+                  <span className="setrow__label">{extra.tvBoxService}</span>
+                  <button type="button" className="btn btn--sm" disabled={busy} onClick={() => navigate({ kind: 'service' })}>{extra.customRouteView}</button>
+                </div>}
               </>}
               {feedback}
             </>}
@@ -152,6 +158,8 @@ export function RouteSettings() {
               </label>}
               {feedback}
               <div className="dialog__actions route-settings__detail-actions">
+                {routes.plugins && <button type="button" className="btn btn--ghost" disabled={busy}
+                  onClick={() => navigate({ kind: 'plugins', id: selected.id })}>{extra.tvBoxPlugins}</button>}
                 <button type="button" className="btn btn--ghost route-settings__delete" disabled={busy}
                   onClick={() => navigate({ kind: 'remove', id: selected.id })}>{extra.customRouteRemoveShort}</button>
                 <button type="button" className="btn btn--primary" disabled={busy || config.loading || config.data === undefined}
@@ -160,6 +168,9 @@ export function RouteSettings() {
             </div>}
             {view.kind === 'add' && <RouteForm action={extra.customRouteAdd} busy={busy} feedback={feedback} cancel={back}
               save={(name, input) => void change(() => routes.add(name, input), { kind: 'list' }, extra.customRouteImporting)} />}
+            {view.kind === 'service' && <PluginServiceForm initial={snapshot?.pluginService ?? ''} busy={busy} feedback={feedback} cancel={back}
+              save={address => void change(() => routes.setPluginService!(address), { kind: 'list' })} />}
+            {view.kind === 'plugins' && selected && <PluginApprovals id={selected.id} />}
             {view.kind === 'edit' && selected && !config.loading && config.data !== undefined &&
               <RouteForm action={extra.customRouteSave} busy={busy} feedback={feedback} cancel={back}
                 initialName={selected.name} initialInput={config.data}
@@ -188,6 +199,44 @@ function BuiltInSources() {
   return <ul className="route-settings__sources">
     {sources.data.map((name, index) => <li className="setrow" key={index}><span className="setrow__label">{name}</span></li>)}
   </ul>
+}
+
+function PluginServiceForm({ initial, busy, feedback, save, cancel }: {
+  initial: string; busy: boolean; feedback: ReactNode; save: (address: string) => void; cancel: () => void;
+}) {
+  const [address, setAddress] = useState(initial)
+  return <form className="route-settings__form" onSubmit={event => { event.preventDefault(); save(address) }}>
+    <Dialog.Description className="dialog__desc">{extra.tvBoxServiceHelp}</Dialog.Description>
+    <label>{extra.tvBoxServiceAddress}
+      <input className="route-settings__input" value={address} onChange={event => setAddress(event.target.value)}
+        placeholder={extra.tvBoxServicePlaceholder} spellCheck={false} autoComplete="off" disabled={busy} maxLength={4096} />
+    </label>
+    {feedback}
+    <div className="dialog__actions">
+      <button type="button" className="btn btn--ghost" onClick={cancel} disabled={busy}>{t.action.cancel}</button>
+      <button type="submit" className="btn btn--primary" disabled={busy}>{extra.customRouteSave}</button>
+    </div>
+  </form>
+}
+
+function PluginApprovals({ id }: { id: string }) {
+  const result = useRemote(() => window.panda.routes.plugins!(id), [id])
+  const [pending, setPending] = useState('')
+  const [problem, setProblem] = useState('')
+  if (result.loading) return <Spinner />
+  if (result.error) return <ErrorState error={result.error} retry={result.reload} />
+  return <div className="route-settings__form">
+    {result.data?.length === 0 && <p className="setrow__value">{extra.tvBoxNoPlugins}</p>}
+    {result.data?.map(review => <div className="route-settings__form" key={review.scope + review.spec.url}>
+      <label>{extra.customRouteConfig}<textarea className="route-settings__input" rows={2} value={review.spec.url} readOnly spellCheck={false} /></label>
+      <label>{extra.tvBoxFingerprint}<textarea className="route-settings__input" rows={2} value={review.sha256} readOnly spellCheck={false} /></label>
+      <button type="button" className="btn btn--primary" disabled={review.approved || Boolean(pending)} onClick={() => {
+        setProblem(''); setPending(review.sha256)
+        void window.panda.routes.approvePlugin!(id, review).then(result.reload).catch(error => setProblem(errorText(error))).finally(() => setPending(''))
+      }}>{review.approved ? extra.tvBoxApproved : pending === review.sha256 ? extra.customRouteWorking : extra.tvBoxApprove}</button>
+    </div>)}
+    {problem && <p className="route-settings__feedback route-settings__feedback--error" role="alert">{problem}</p>}
+  </div>
 }
 
 function RouteForm({ action, initialName = '', initialInput = '', busy, feedback, cancel, save }: {

@@ -88,7 +88,12 @@
 <script>
 'use strict';
 const params = new URLSearchParams(location.hash.slice(1));
-const pairToken = params.get('pair');
+const scannedToken = params.get('pair');
+const pairingStorageKey = 'panda-tv-phone-management';
+function savedPairing() {
+  try { return localStorage.getItem(pairingStorageKey); } catch { return null; }
+}
+const pairToken = scannedToken || savedPairing();
 let statusData = null;
 let sheetRevision = 0;
 let busy = false;
@@ -130,7 +135,11 @@ async function request(path, body) {
     }
     const response = await fetch(path, options);
     const result = await response.json();
-    if (!response.ok || !result.ok) throw new Error(result.error || '操作未完成，请重试');
+    if (!response.ok || !result.ok) {
+      const error = new Error(result.error || '操作未完成，请重试');
+      error.status = response.status;
+      throw error;
+    }
     return result;
   } catch (error) {
     if (error instanceof TypeError || error.name === 'AbortError') throw new Error('连接未完成，请检查电视和手机的网络');
@@ -147,10 +156,16 @@ function showError(error) {
 async function loadStatus() {
   try {
     statusData = await request('/api/status');
+    if (statusData.rememberPairing && scannedToken && location.hash) {
+      try {
+        localStorage.setItem(pairingStorageKey, scannedToken);
+        history.replaceState(null, '', location.pathname + location.search);
+      } catch { /* Keep the QR link usable when the browser blocks storage. */ }
+    }
     $('connection').textContent = '已连接';
     renderRoutes(); renderLives(); renderClouds();
   } catch (error) {
-    $('connection').textContent = '请重新扫码';
+    $('connection').textContent = !pairToken || error.status === 401 || error.status === 403 ? '请扫码授权' : '连接失败';
     if (!statusData) $('routeList').replaceChildren(element('p', error.message, 'empty'));
     throw error;
   }
@@ -174,9 +189,9 @@ async function change(path, data, message = '已保存') {
   if (busy) return false;
   setBusy(true);
   try {
-    await request(path, data);
+    const result = await request(path, data);
     await loadStatus();
-    toast(message);
+    toast(result.warning ? message + '。' + result.warning : message);
     return true;
   } catch (error) { showError(error); return false; }
   finally { setBusy(false); }
@@ -192,11 +207,18 @@ function viewButton(kind, entry) {
   return node;
 }
 function renderRoutes() {
-  const builtIn = {id:null,name:'内置线路',enabled:statusData.builtInEnabled};
-  const rows = [item(builtIn.name, builtIn.enabled ? '已启用' : '已禁用', [button('查看', openBuiltIn, 'quiet'), toggle('route',builtIn)])];
+  const builtIn = {id:null,name:'默认线路',enabled:statusData.builtInEnabled};
+  const order = statusData.enabledRouteOrder || [];
+  function stateLabel(entry) {
+    if (!entry.enabled) return '已禁用';
+    const position = order.indexOf(entry.id);
+    if (position === 0) return '已启用 · 首选';
+    return position > 0 ? '已启用 · 第 ' + (position + 1) + ' 顺位' : '已启用';
+  }
+  const rows = [item(builtIn.name, stateLabel(builtIn), [button('查看', openBuiltIn, 'quiet'), toggle('route',builtIn)])];
   for (const entry of statusData.routes || []) {
     const count = entry.isMultiRepo ? entry.subRoutes.length + ' 个子仓' : entry.siteCount + ' 个片源';
-    rows.push(item(entry.name, (entry.enabled ? '已启用' : '已禁用') + ' · ' + count, [viewButton('route',entry),toggle('route',entry)]));
+    rows.push(item(entry.name, stateLabel(entry) + ' · ' + count, [viewButton('route',entry),toggle('route',entry)]));
   }
   $('routeList').replaceChildren(...rows);
 }
@@ -229,11 +251,20 @@ function closeSheet() {
 function detail(label, value) {
   $('sheetBody').append(element('div',label,'detail-label'),element('pre',value));
 }
-function openBuiltIn() {
-  openSheet('内置线路');
-  const sources = statusData.builtInSources || [];
-  for (const name of sources) $('sheetBody').append(element('div',name,'source'));
-  if (!sources.length) $('sheetBody').append(element('p','由应用维护的默认播放线路','muted'));
+async function openBuiltIn() {
+  const revision = openSheet('默认线路');
+  $('sheetBody').append(element('p','正在加载','muted'));
+  try {
+    const { sources } = await request('/api/route/default-sources');
+    if (sheetRevision !== revision) return;
+    $('sheetBody').replaceChildren(...(sources.length
+      ? sources.map(name => element('div', name, 'source'))
+      : [element('p','暂无默认片源','muted')]));
+  } catch (error) {
+    if (sheetRevision !== revision) return;
+    $('sheetBody').replaceChildren(button('重试', openBuiltIn, 'quiet'));
+    showError(error);
+  }
 }
 async function openDetail(kind, id) {
   const revision = openSheet('正在加载');
@@ -330,7 +361,7 @@ function openForm(kind, entry = {}) {
       setBusy(false);
       if (result.liveId) { switchTab('live'); await openDetail('live',result.liveId); }
       else await openDetail(kind,result.id);
-      toast('已保存');
+      toast(result.warning ? '点播线路已保存。' + result.warning : '已保存');
     } catch (error) { showError(error); }
     finally { setBusy(false); save.textContent = '保存'; }
   },'primary');
@@ -399,6 +430,9 @@ document.addEventListener('keydown',event => {
     if (event.shiftKey && document.activeElement === first) { last?.focus(); event.preventDefault(); }
     else if (!event.shiftKey && document.activeElement === last) { first?.focus(); event.preventDefault(); }
   }
+});
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && pairToken && !busy) loadStatus().catch(showError);
 });
 loadStatus().then(() => {
   if (params.get('cloud')) {

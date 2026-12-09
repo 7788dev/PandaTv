@@ -1,0 +1,59 @@
+{
+  "date": "2026-12-10",
+  "typecheck": true,
+  "rules": true,
+  "vitest": {
+    "passed": 264,
+    "files": 34
+  },
+  "releaseTools": {
+    "passed": 8
+  },
+  "desktopE2e": {
+    "passed": 36,
+    "workers": 1,
+    "silentOutput": 2,
+    "showInactive": true
+  },
+  "mobileE2e": {
+    "passed": 77,
+    "skipped": 9,
+    "browsers": [
+      "Chromium",
+      "WebKit"
+    ]
+  },
+  "android": {
+    "junit": 16,
+    "lintRelease": true,
+    "assembleRelease": true,
+    "minSdk": 24
+  },
+  "tv": {
+    "junit": 226,
+    "lintRelease": true,
+    "assembleRelease": true,
+    "minSdk": 22
+  },
+  "windowsAsar": {
+    "entries": 277,
+    "excludedDirectories": 0
+  },
+  "nativeVideoSummaries": {
+    "facat": {
+      "rendered": 2775,
+      "dropped": 0,
+      "skipped": 0
+    },
+    "fantaiying": {
+      "rendered": 3448,
+      "dropped": 0,
+      "skipped": 57
+    },
+    "wex": {
+      "rendered": 23879,
+      "dropped": 1,
+      "skipped": 210
+    }
+  }
+}

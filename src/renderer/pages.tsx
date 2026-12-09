@@ -5,7 +5,7 @@ import { DEFAULT_DANMU, QUALITIES, SPEEDS } from '../contract/constants'
 import { avatarText, continuing, episodeRanges, episodeToPlay, groupHistory, playLabel, rangeOf, rankSub, speedLabel, statusText } from '../contract/rules'
 import { fmt, t } from '../contract/copy'
 import logo from './brand/logo-mark.svg?url'
-import type { Detail } from '../shared/api'
+import type { Detail, SearchResults } from '../shared/api'
 import { extra } from '../copy.extra'
 import { Cast, ContinueCard, dataAttr, EmptyState, EpisodeCells, EpisodeRangeBar, ErrorState, FavoriteButton, Icon, IconButton, MediaCard, MediaImage, MetaRow, pagedEpisodeRanges, PosterBox, SelectMenu, Shelf, SkeletonCard, SkeletonGrid, Spinner, Tabs } from './components'
 import { errorText, useCatalogueRevision, useConfirm, useNotify, useRemote, useUser } from './state'
@@ -15,6 +15,7 @@ import { pageMemory, pageMemoryKey } from './page-memory'
 import { usePagedLibrary } from './library'
 import { useDeviceLayout } from './device'
 import { RouteSettings } from './RouteSettings'
+import { AboutNotices } from './AboutNotices'
 
 const WatchPlayer = lazy(() => import('./Player'))
 
@@ -390,11 +391,7 @@ export function MobileWatchPage({ id, initialEpisode, initialKey, startFullscree
   }, [])
 
   useEffect(() => {
-    if (!fullscreen) return
-    return registerBackHandler(() => {
-      void window.panda.window.fullscreen(false).catch(() => {})
-      return true
-    })
+    if (fullscreen) return registerBackHandler(() => true)
   }, [fullscreen])
 
   useEffect(() => {
@@ -411,12 +408,16 @@ export function MobileWatchPage({ id, initialEpisode, initialKey, startFullscree
 
   const item: Detail | undefined = result.data ? { ...(enriched.data ?? result.data), ...availability.data } : undefined
   const activeEpisode = currentEpisode || (history?.episode ?? 1)
+  const leaveLoading = () => {
+    if (fullscreen) void window.panda.window.fullscreen(false).catch(() => {})
+    else back('/')
+  }
 
   return <main className="mobile-watch" data-fullscreen={dataAttr(fullscreen)}>
     <div className="mobile-watch__stage">
       <div className="mobile-watch__player">
         <Suspense fallback={<div className="player" data-embedded="" aria-busy="true" data-waiting="">
-          <header className="player__top"><IconButton name="arrow-left" className="icon-btn--lg" label={t.action.back} onClick={() => { void window.panda.window.fullscreen(false); back('/') }} /></header>
+          <header className="player__top"><IconButton name="arrow-left" className="icon-btn--lg" label={fullscreen ? t.player.exitFullscreen : t.action.back} onClick={leaveLoading} /></header>
           <div className="player__center"><span className="spinner" role="status" aria-label={extra.loading} /></div>
         </div>}>
           <WatchPlayer
@@ -543,15 +544,19 @@ export function PersonPage({ id }: { id: string }) {
 }
 
 export function SearchPage({ query }: { query: string }) {
-  const result = useRemote(() => query ? window.panda.data.search(query) : Promise.resolve([]), [query])
+  const result = useRemote<SearchResults>(async () => {
+    if (!query) return { items: [] }
+    const { data } = window.panda
+    return data.searchResults ? data.searchResults(query) : { items: await data.search(query) }
+  }, [query])
   const formFactor = useDeviceLayout(window.panda?.app.platform ?? 'win32')
   const isPhone = formFactor === 'phone'
   const [type, setType] = useState('')
   const { dispatch } = useUser()
   const notify = useNotify()
   useEffect(() => { setType(''); if (query.trim()) void dispatch({ type: 'search:add', query: query.trim() }).catch(error => notify(errorText(error))) }, [query, dispatch])
-  const present = mediaTypes.filter(value => result.data?.some(item => item.type === value))
-  const rows = (result.data ?? []).filter(item => !type || item.type === type)
+  const present = mediaTypes.filter(value => result.data?.items.some(item => item.type === value))
+  const rows = (result.data?.items ?? []).filter(item => !type || item.type === type)
   const best = rows[0]
   const exact = best && best.title.toLowerCase().includes(query.trim().toLowerCase())
   const cards = exact ? rows.slice(1) : rows
@@ -560,7 +565,11 @@ export function SearchPage({ query }: { query: string }) {
       <h1 className="sr-only">{query || t.search.label}</h1>
       {present.length > 1 && <div className="m-search-tabs"><Tabs variant="plain" value={type} items={[{ value: '', label: t.search.all }, ...present.map(value => ({ value, label: t.nav[value] }))]} onChange={setType} /></div>}
     </> : <header className="page__head"><div className="page__heading"><div className="page__kicker">{t.search.results}</div><h1 className="page__title">{query || t.search.label}</h1></div>{present.length > 1 && <div className="page__tools"><Tabs variant="plain" value={type} items={[{ value: '', label: t.search.all }, ...present.map(value => ({ value, label: t.nav[value] }))]} onChange={setType} /></div>}</header>}
-    {result.loading ? <SkeletonGrid /> : result.error ? <ErrorState error={result.error} retry={result.reload} /> : !rows.length ? <EmptyState icon="search-x" text={t.search.empty} /> : <div className="fade-in" key={`${query}:${type}`}>
+    {!result.loading && result.data?.warning && <div className="setrow" role="status">
+      <span className="setrow__label">{extra.partialSearch} · {result.data.warning.message}</span>
+      <button className="btn btn--sm" onClick={result.reload}>{t.action.retry}</button>
+    </div>}
+    {result.loading ? <SkeletonGrid /> : result.error ? <ErrorState error={result.error} retry={result.reload} /> : !rows.length ? !result.data?.warning && <EmptyState icon="search-x" text={t.search.empty} /> : <div className="fade-in" key={`${query}:${type}`}>
       {exact && <div className="feature"><a className="poster feature__poster" href={`#/detail/${best.id}`} tabIndex={-1}><MediaImage src={best.poster} fallback={<span className="card__fallback">{best.title}</span>} /></a><div><h2 className="feature__title"><a href={`#/detail/${best.id}`} title={best.title}>{best.title}</a></h2><MetaRow item={best} className="feature__meta" region />{(best.synopsis || best.tagline) && <p className="feature__tagline">{best.synopsis || best.tagline}</p>}<div className="feature__actions"><a className="btn btn--primary" href={`#/play/${best.id}`}><Icon name="play" />{t.action.play}</a><a className="btn" href={`#/detail/${best.id}`}>{t.action.detail}</a></div></div></div>}
       {cards.length > 0 && <div className="grid grid--poster">{cards.map(item => <MediaCard key={item.id} item={item} />)}</div>}
     </div>}
@@ -583,6 +592,12 @@ export function LibraryPage({ historyTab }: { historyTab: boolean }) {
 }
 
 function LibraryResults({ ids, historyTab, history, cacheKey }: { ids: string[]; historyTab: boolean; history: HistoryEntry[]; cacheKey: string }) {
+  const { dispatch } = useUser()
+  const notify = useNotify()
+  const removeFavorite = async (id: string) => {
+    try { await dispatch({ type: 'favorite:remove', id }); notify(t.toast.unfavorited) }
+    catch (error) { notify(errorText(error)) }
+  }
   const result = usePagedLibrary(ids, cacheKey)
   const retryTarget = useRef<string | undefined>(undefined)
   const sentinel = useRef<HTMLDivElement>(null)
@@ -604,7 +619,13 @@ function LibraryResults({ ids, historyTab, history, cacheKey }: { ids: string[];
   const failureText = (code: string) => code === 'NOT_FOUND' ? extra.notFound : code === 'TIMEOUT' ? extra.timeout : code === 'NETWORK' ? t.state.offline : code === 'RATE_LIMITED' ? extra.rateLimited : extra.unavailable
   return <>
     {!result.loaded && result.loading ? <SkeletonGrid wide={historyTab} /> : result.items.length ? historyTab ? groupHistory(history.filter(entry => byId.has(entry.id))).map(group => <section className="group" key={group.label}><h2 className="group__label">{group.label}</h2><div className="grid grid--wide">{group.items.map(entry => <ContinueCard history={entry} item={byId.get(entry.id)!} key={entry.id} />)}</div></section>) : <div className="grid grid--poster">{result.items.map(item => <MediaCard item={item} key={item.id} />)}</div> : !ids.length ? <EmptyState icon={historyTab ? 'history' : 'bookmark'} text={historyTab ? t.me.emptyHistory : t.me.emptyFavorites} /> : null}
-    {result.failures.length > 0 && <section className="setgroup"><h2 className="setgroup__label">{extra.partialMetadata}</h2>{result.failures.map(failure => <div className="setrow" key={failure.id}><span className="setrow__label">{fmt(extra.libraryItem, { index: ids.indexOf(failure.id) + 1 })} · {failureText(failure.code)}</span><button className="btn btn--sm" disabled={result.loading} aria-label={fmt(extra.retryLibraryItem, { index: ids.indexOf(failure.id) + 1 })} onClick={() => { retryTarget.current = failure.id; result.retry(failure.id) }}>{t.action.retry}</button></div>)}</section>}
+    {result.failures.length > 0 && <section className="setgroup"><h2 className="setgroup__label">{extra.partialMetadata}</h2>{result.failures.map(failure => <div className="setrow" key={failure.id}>
+      <span className="setrow__label">{fmt(extra.libraryItem, { index: ids.indexOf(failure.id) + 1 })} · {failureText(failure.code)}</span>
+      <div className="setrow__side">
+        <button className="btn btn--sm" disabled={result.loading} aria-label={fmt(extra.retryLibraryItem, { index: ids.indexOf(failure.id) + 1 })} onClick={() => { retryTarget.current = failure.id; result.retry(failure.id) }}>{t.action.retry}</button>
+        {!historyTab && <button className="btn btn--sm" onClick={() => void removeFavorite(failure.id)}>{extra.removeFavorite}</button>}
+      </div>
+    </div>)}</section>}
     {Boolean(result.error) && <ErrorState error={result.error} retry={result.more} />}
     {result.loaded && result.loading ? <Spinner /> : result.hasMore ? <div ref={sentinel}><button className="btn" onClick={result.more}>{extra.loadMore}</button></div> : ids.length > 0 && result.loaded && !result.error && result.failures.length === 0 ? <p className="list-end">{t.channel.end}</p> : null}
   </>
@@ -720,6 +741,8 @@ export function SettingsPage() {
           {update.showReleases && <button className="btn btn--sm" onClick={() => void window.panda.app.openReleases().catch(error => notify(errorText(error)))}>{extra.openReleases}</button>}
         </div>}
       </div>}</div>
-      {Boolean(info.error) && <ErrorState error={info.error} retry={info.reload} />}</section>
+      {Boolean(info.error) && <ErrorState error={info.error} retry={info.reload} />}
+      <AboutNotices />
+    </section>
   </div></main>
 }

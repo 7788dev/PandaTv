@@ -52,7 +52,9 @@ class LocalProxyServer(
     private val onNativeAction: ((NativeAction) -> Unit)? = null,
     private val updater: MobileUpdater? = null,
     private val onInstallApk: ((File) -> String)? = null,
+    private val context: android.content.Context? = null,
 ) {
+    private val tvBox by lazy { context?.let { app.panda.tv.tvbox.TvBoxNativeHost(it, { port }) } }
     internal var casting: MobileCasting? = null
     private val gson = Gson()
     private val running = AtomicBoolean(false)
@@ -140,6 +142,7 @@ class LocalProxyServer(
 
     fun stop() {
         casting?.close()
+        tvBox?.close()
         running.set(false)
         try {
             serverSocket?.close()
@@ -177,6 +180,37 @@ class LocalProxyServer(
 
             when {
                 req.path == "/__panda/config.json" && req.method == "GET" -> handleConfig(output)
+                req.path.startsWith("/__panda/spider/media/") && req.method == "GET" -> {
+                    try {
+                        val host = tvBox ?: error("TVBox 原生服务不可用")
+                        val media = host.openMedia(req.path.removePrefix("/__panda/spider/media/"), req.headers["range"])
+                        val headers = corsHeaders() + media.headers.filterKeys { !it.equals("Transfer-Encoding", true) && !it.equals("Content-Length", true) } +
+                            ("Content-Type" to media.mime)
+                        media.body.use { writeResponseHeaders(output, media.status, headers, -1); it.copyTo(output, 32 * 1024); output.flush() }
+                    } catch (_: Exception) { writeResponse(output, 502, corsHeaders(), ByteArray(0)) }
+                }
+                req.path.startsWith("/__panda/spider/") && req.method == "POST" -> {
+                    if (!isAuthorizedHeader(req)) { writeResponse(output, 401, corsHeaders(), ByteArray(0)); return }
+                    try {
+                        val host = tvBox ?: error("TVBox 原生服务不可用")
+                        val value = host.request(req.path.removePrefix("/__panda/spider/"), app.panda.tv.model.Json.parseObject(String(req.body, StandardCharsets.UTF_8)))
+                        writeJson(output, 200, gson.toJsonTree(value).asJsonObject)
+                    } catch (error: Exception) {
+                        writeJson(output, 502, JsonObject().apply { addProperty("error", error.message ?: "TVBox 爬虫运行失败") })
+                    }
+                }
+                req.path == "/proxy" && req.method == "GET" -> {
+                    try {
+                        val result = tvBox?.proxy(req.query) ?: error("TVBox 代理未就绪")
+                        val body = when (val value = result.getOrNull(2)) {
+                            is java.io.InputStream -> value
+                            is ByteArray -> java.io.ByteArrayInputStream(value)
+                            else -> java.io.ByteArrayInputStream(value?.toString().orEmpty().toByteArray(StandardCharsets.UTF_8))
+                        }
+                        body.use { writeResponseHeaders(output, (result.getOrNull(0) as? Number)?.toInt() ?: 200,
+                            corsHeaders() + ("Content-Type" to (result.getOrNull(1)?.toString() ?: "application/octet-stream")), -1); it.copyTo(output) }
+                    } catch (_: Exception) { writeResponse(output, 502, corsHeaders(), ByteArray(0)) }
+                }
                 req.path == "/__panda/fetch" && req.method == "POST" -> {
                     if (!isAuthorizedHeader(req)) {
                         writeResponse(output, 401, mapOf("Content-Type" to "text/plain"), "Unauthorized".toByteArray())
@@ -369,7 +403,7 @@ class LocalProxyServer(
         if (customHeaders != null) {
             for (entry in customHeaders.entrySet()) {
                 val k = entry.key
-                if (publicOnly && k.lowercase(Locale.US) !in PUBLIC_HEADERS) continue
+                if (publicOnly && !isPlaybackHeader(k, entry.value.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString.orEmpty())) continue
                 val v = entry.value.asString
                 if (k.equals("content-type", ignoreCase = true)) contentType = v
                 reqBuilder.header(k, v)
@@ -608,6 +642,13 @@ class LocalProxyServer(
             req.query["accept"]?.let { decodeBase64Url(it) }?.takeIf { it.length in 1..1024 && it.all { char -> char in ' '..'~' } }
                 ?.let { reqBuilder.header("Accept", it) }
         }
+        val customHeaders = req.query["h"]?.let(::decodeBase64Url)?.let { encoded ->
+            runCatching { JsonParser.parseString(encoded).asJsonObject }.getOrNull()
+        }
+        customHeaders?.entrySet()?.take(64)?.forEach { (key, value) ->
+            val text = value.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString.orEmpty()
+            if (isPlaybackHeader(key, text)) reqBuilder.header(key, text)
+        }
         req.headers["range"]?.let { range ->
             reqBuilder.header("Range", range)
         }
@@ -621,18 +662,24 @@ class LocalProxyServer(
                     throw IOException("Invalid media response")
                 }
                 val body = resp.body
-                val contentLength = body?.contentLength() ?: -1L
+                val contentLength = resp.header("Content-Length")?.toLongOrNull() ?: body?.contentLength() ?: -1L
+                val range = if (resp.code == 200 && resp.header("Content-Encoding") == null) {
+                    boundedRange(req.headers["range"], contentLength)
+                } else null
+                val status = if (range != null) 206 else resp.code
+                val length = range?.let { it.last - it.first + 1 } ?: contentLength
                 val headers = LinkedHashMap<String, String>(corsHeaders()).apply {
                     put("Content-Type", castMime ?: resp.header("Content-Type") ?: "video/mp2t")
                     put("Accept-Ranges", "bytes")
                     resp.header("Content-Range")?.let { put("Content-Range", it) }
+                    if (range != null) put("Content-Range", "bytes ${range.first}-${range.last}/${if (contentLength >= 0L) contentLength.toString() else "*"}")
                     put("Cache-Control", "no-store")
                 }
                 if (req.method == "HEAD") {
-                    writeResponseHeaders(output, resp.code, headers, resp.header("Content-Length")?.toLongOrNull() ?: -1)
-                } else if (body != null && (contentLength >= 0L || publicOnly || onMedia != null)) {
+                    writeResponseHeaders(output, status, headers, length)
+                } else if (body != null && (length >= 0L || publicOnly || onMedia != null)) {
                     if (resp.isSuccessful) onMedia?.invoke()
-                    writeStreamingResponse(output, resp.code, headers, contentLength, body.byteStream())
+                    writeStreamingResponse(output, status, headers, length, body.byteStream(), range?.first ?: 0L)
                 } else {
                     writeResponse(output, resp.code, headers, body?.bytes() ?: ByteArray(0))
                 }
@@ -846,14 +893,24 @@ class LocalProxyServer(
         headers: Map<String, String>,
         contentLength: Long,
         stream: java.io.InputStream,
+        skip: Long,
     ) {
         try {
             writeResponseHeaders(output, status, headers, contentLength)
             val buffer = ByteArray(16_384)
-            while (true) {
-                val n = stream.read(buffer)
+            var offset = skip
+            while (offset > 0L) {
+                val n = stream.read(buffer, 0, minOf(offset, buffer.size.toLong()).toInt())
+                if (n <= 0) return
+                offset -= n
+            }
+            var remaining = contentLength
+            while (remaining != 0L) {
+                val count = if (remaining < 0L) buffer.size else minOf(remaining, buffer.size.toLong()).toInt()
+                val n = stream.read(buffer, 0, count)
                 if (n <= 0) break
                 output.write(buffer, 0, n)
+                if (remaining > 0L) remaining -= n
             }
             output.flush()
         } catch (_: Exception) {
@@ -862,9 +919,25 @@ class LocalProxyServer(
     }
 
     companion object {
+        private val CLOSED_RANGE = Regex("bytes=(\\d+)-(\\d+)")
+
+        private fun boundedRange(header: String?, total: Long): LongRange? {
+            val match = CLOSED_RANGE.matchEntire(header ?: return null) ?: return null
+            val start = match.groupValues[1].toLongOrNull() ?: return null
+            val end = match.groupValues[2].toLongOrNull() ?: return null
+            return (start..end).takeIf { end >= start && end - start < Long.MAX_VALUE && (total < 0L || end < total) }
+        }
+
         private val KEY_REGEX = Regex("^[A-Za-z0-9._-]{1,64}$")
         private val LOCAL_SUFFIX = Regex("(?:^|\\.)(localhost|local|internal|home|lan|test|invalid|onion)$")
-        private val PUBLIC_HEADERS = setOf("accept", "referer", "user-agent")
+        private val PLAYBACK_HEADER_NAME = Regex("[!#$%&'*+.^_`|~a-z0-9-]+")
+        private val BLOCKED_PLAYBACK_HEADER = Regex("^(host$|connection$|content-length$|transfer-encoding$|proxy-|x-panda-|x-forwarded-|x-real-ip$|forwarded$|keep-alive$|te$|trailer$|upgrade$)")
+        private fun isPlaybackHeader(key: String, value: String): Boolean {
+            val name = key.lowercase(Locale.US)
+            val limit = if (name == "cookie" || name == "authorization") 16_384 else 1024
+            return PLAYBACK_HEADER_NAME.matches(name) && !BLOCKED_PLAYBACK_HEADER.containsMatchIn(name) &&
+                value.length in 1..limit && value.all { it in ' '..'~' }
+        }
         private val REDIRECTS = setOf(301, 302, 303, 307, 308)
         private const val MAX_ROUTE_BYTES = 2 * 1024 * 1024
 

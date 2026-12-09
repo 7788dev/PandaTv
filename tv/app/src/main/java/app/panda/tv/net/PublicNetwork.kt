@@ -134,6 +134,17 @@ object PublicNetwork {
         return "$scheme://${uri.host}$portPart"
     }
 
+    fun headersForRedirect(from: String, to: String, headers: Map<String, String>): Map<String, String> {
+        fun origin(raw: String): Triple<String, String, Int> {
+            val uri = URI(raw)
+            val scheme = uri.scheme.orEmpty().lowercase(Locale.US)
+            return Triple(scheme, uri.host.orEmpty().lowercase(Locale.US),
+                if (uri.port != -1) uri.port else if (scheme == "https") 443 else 80)
+        }
+        if (origin(from) == origin(to)) return headers
+        return headers.filterKeys { !it.equals("Cookie", true) && !it.equals("Authorization", true) }
+    }
+
     fun openPublic(
         rawUrl: String,
         method: String = "GET",
@@ -141,6 +152,7 @@ object PublicNetwork {
         connectTimeoutMs: Int = 8000,
         readTimeoutMs: Int = 12000,
         depth: Int = 0,
+        followRedirects: Boolean = true,
         onConnection: (HttpURLConnection) -> Unit = {},
     ): PublicResponse {
         val uri = validatePublicUrl(rawUrl)
@@ -180,12 +192,13 @@ object PublicNetwork {
             val msg = if (e.message?.contains("timed out", ignoreCase = true) == true) "片源响应超时" else "网络请求失败或超时"
             throw PublicNetworkException(msg, e)
         }
-        if (status in listOf(301, 302, 303, 307, 308)) {
+        if (followRedirects && status in listOf(301, 302, 303, 307, 308)) {
             val location = conn.getHeaderField("Location")
             conn.disconnect()
             if (!location.isNullOrBlank()) {
                 val next = resolveUrl(uri.toString(), location)
-                return openPublic(next, method, headers, connectTimeoutMs, readTimeoutMs, depth + 1, onConnection)
+                return openPublic(next, method, headersForRedirect(uri.toString(), next, headers), connectTimeoutMs, readTimeoutMs,
+                    depth + 1, onConnection = onConnection)
             }
         }
         val stream = try {

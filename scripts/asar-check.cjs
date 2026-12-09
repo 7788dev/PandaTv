@@ -1,6 +1,17 @@
 const asar = require('@electron/asar')
+const { readFileSync } = require('node:fs')
+const { join } = require('node:path')
 const file = process.argv[2]
 const entries = asar.listPackage(file).map(entry => entry.replaceAll('\\', '/'))
+const sourcesPath = 'resources/play-sources.json'
+if (!entries.includes('/' + sourcesPath) || !asar.extractFile(file, sourcesPath).equals(readFileSync(sourcesPath))) {
+  throw new Error('Missing or invalid bundled default source manifest')
+}
+for (const path of ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'resources/licenses/AGPL-3.0.txt', 'resources/third-party-sources.txt']) {
+  if (!asar.extractFile(file, join(...path.split('/'))).equals(readFileSync(path))) {
+    throw new Error('Incomplete packaged license notice: ' + path)
+  }
+}
 const bad = entries.filter(e => /node_modules|[\/]design[\/](mock|art|preview)|fixtures|[\/]tests[\/]|[\/]e2e[\/]|[\/]scripts[\/]|\.map$|\.tmp/.test(e))
 console.log(`asar entries: ${entries.length}; node_modules / design mock·art·preview / fixtures / tests / e2e / scripts / source maps / .tmp: ${bad.length}`)
 if (bad.length) {

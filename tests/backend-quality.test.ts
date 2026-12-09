@@ -4,7 +4,7 @@ import { DoubanHttp, DataError } from '../src/main/data/http'
 import { DoubanDataSource } from '../src/main/data/douban'
 import { WorkLimiter, isPublicAddress, validatePublicUrl } from '../src/main/playback/network'
 import { filterPlaylist } from '../src/main/playback/filter'
-import { loadSourceRules } from '../src/main/playback/sources'
+import { loadSourceRules } from '../scripts/local-source-rules'
 import { initialQuery, suggestedSubjectIds, titleSearchScore, type InitialsDictionary } from '../src/shared/title-search'
 
 const endpoint = 'https://m.douban.com/rexxar/api/v2/movie/41'

@@ -459,7 +459,7 @@ final class LocalProxyServer {
     var upstreamReq = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: max(1.0, timeoutMs / 1000.0))
     upstreamReq.httpMethod = method
     for (k, v) in customHeaders {
-      if publicOnly && !["accept", "referer", "user-agent"].contains(k.lowercased()) { continue }
+      if publicOnly && !Self.isPlaybackHeader(k, v) { continue }
       upstreamReq.setValue(v, forHTTPHeaderField: k)
     }
     if publicOnly {
@@ -865,6 +865,13 @@ final class LocalProxyServer {
     if let rangeHeader = req.headers["range"] {
       upstream.setValue(rangeHeader, forHTTPHeaderField: "Range")
     }
+    if let encoded = req.queryItems["h"], let text = Self.decodeBase64Url(encoded),
+       let data = text.data(using: .utf8), let headers = (try? JSONSerialization.jsonObject(with: data)) as? [String: String] {
+      for (key, value) in headers.sorted(by: { $0.key < $1.key }).prefix(64) where Self.isPlaybackHeader(key, value) {
+        upstream.setValue(value, forHTTPHeaderField: key)
+      }
+      if let rangeHeader = req.headers["range"] { upstream.setValue(rangeHeader, forHTTPHeaderField: "Range") }
+    }
     upstream.httpMethod = req.method
     if req.queryItems["public"] == "1" {
       if let encoded = req.queryItems["a"], let agent = Self.decodeBase64Url(encoded),
@@ -878,7 +885,7 @@ final class LocalProxyServer {
       streamSegment(upstream, publicOnly: true, mediaType: mediaType, on: connection)
       return
     }
-    if streaming {
+    if streaming || req.headers["range"] != nil || req.queryItems["h"] != nil {
       streamSegment(upstream, publicOnly: false, mediaType: mediaType, on: connection)
       return
     }
@@ -901,6 +908,14 @@ final class LocalProxyServer {
       headers["Cache-Control"] = "no-store"
       self.sendResponse(connection, status: httpResp.statusCode, headers: headers, body: data)
     }.resume()
+  }
+
+  static func isPlaybackHeader(_ key: String, _ value: String) -> Bool {
+    let name = key.lowercased()
+    let limit = name == "cookie" || name == "authorization" ? 16384 : 1024
+    return name.range(of: "^[!#$%&'*+.^_`|~a-z0-9-]+$", options: .regularExpression) != nil &&
+      name.range(of: "^(host$|connection$|content-length$|transfer-encoding$|proxy-|x-panda-|x-forwarded-|x-real-ip$|forwarded$|keep-alive$|te$|trailer$|upgrade$)", options: .regularExpression) == nil &&
+      (1...limit).contains(value.utf8.count) && value.utf8.allSatisfy { (32...126).contains($0) }
   }
 
   private func streamSegment(_ request: URLRequest, publicOnly: Bool, mediaType: String?, on connection: NWConnection) {
@@ -932,11 +947,20 @@ final class LocalProxyServer {
         let length = request.httpMethod == "HEAD"
           ? response.value(forHTTPHeaderField: "Content-Length").flatMap(Int64.init) ?? -1
           : response.expectedContentLength
-        if length >= 0 && response.value(forHTTPHeaderField: "Content-Encoding") == nil {
+        let identity = response.value(forHTTPHeaderField: "Content-Encoding") == nil
+        let range = response.statusCode == 200 && identity
+          ? Self.boundedRange(request.value(forHTTPHeaderField: "Range"), total: length) : nil
+        var skip = range?.lowerBound ?? 0
+        var remaining = range.map { $0.upperBound - $0.lowerBound + 1 } ?? -1
+        if let range {
+          let total = length >= 0 ? String(length) : "*"
+          headers["Content-Range"] = "bytes \(range.lowerBound)-\(range.upperBound)/\(total)"
+          headers["Content-Length"] = String(remaining)
+        } else if length >= 0 && identity {
           headers["Content-Length"] = String(length)
         }
         started = true
-        try await sendChunk(Self.responseHeader(status: response.statusCode, headers: headers), on: connection)
+        try await sendChunk(Self.responseHeader(status: range == nil ? response.statusCode : 206, headers: headers), on: connection)
         if request.httpMethod == "HEAD" {
           connection.cancel()
           return
@@ -944,7 +968,12 @@ final class LocalProxyServer {
         var chunk = Data()
         chunk.reserveCapacity(65536)
         for try await byte in bytes {
+          if skip > 0 { skip -= 1; continue }
           chunk.append(byte)
+          if remaining > 0 {
+            remaining -= 1
+            if remaining == 0 { break }
+          }
           if chunk.count >= 65536 {
             try await sendChunk(chunk, on: connection)
             chunk.removeAll(keepingCapacity: true)
@@ -1099,6 +1128,14 @@ final class LocalProxyServer {
     }
     guard let data = Data(base64Encoded: base64) else { return nil }
     return String(data: data, encoding: .utf8)
+  }
+
+  static func boundedRange(_ header: String?, total: Int64) -> ClosedRange<Int64>? {
+    guard let header, header.hasPrefix("bytes=") else { return nil }
+    let parts = header.dropFirst(6).split(separator: "-", omittingEmptySubsequences: false)
+    guard parts.count == 2, let start = Int64(parts[0]), let end = Int64(parts[1]),
+          start >= 0, end >= start, end - start < Int64.max, total < 0 || end < total else { return nil }
+    return start...end
   }
 
   static func isValidStorageKey(_ key: String) -> Bool {

@@ -5,6 +5,8 @@ import app.panda.tv.storage.writeAtomic
 import java.io.File
 import java.util.UUID
 
+internal class LiveSourceLimit(limit: Int) : IllegalArgumentException("直播源已达上限（$limit 条），请先移除一条")
+
 /**
  * Atomic persistence for user-imported live sources plus their parsed channel cache.
  * Cache files live beside the JSON index so a source opens instantly after the first import
@@ -16,6 +18,7 @@ class LiveSourceStore(
 ) {
     private val lock = Any()
     private val listeners = ArrayList<(LiveSourceState) -> Unit>()
+    private val channelFile = File(file.parentFile, file.nameWithoutExtension + "-last-channel.json")
     private var state: LiveSourceState = loadInitial()
 
     fun get(): LiveSourceState = synchronized(lock) { state }
@@ -53,6 +56,7 @@ class LiveSourceStore(
             require(owner != null || state.sources.none {
                 it.ownerRouteId == null && it.id != existing?.id && cleanUrl.isNotEmpty() && it.url == cleanUrl
             }) { "该直播源已添加" }
+            if (existing == null && state.sources.size >= MAX_SOURCES) throw LiveSourceLimit(MAX_SOURCES)
             saved = LiveSourceEntry(
                 id = existing?.id ?: UUID.randomUUID().toString(),
                 name = cleanName,
@@ -65,7 +69,7 @@ class LiveSourceStore(
                 updatedAt = System.currentTimeMillis(),
                 enabled = existing?.enabled ?: true,
             )
-            val updated = (listOf(saved) + state.sources.filter { it.id != saved.id }).take(MAX_SOURCES)
+            val updated = listOf(saved) + state.sources.filter { it.id != saved.id }
             val next = state.copy(
                 sources = updated,
                 activeSourceId = if (activate && saved.enabled) saved.id else state.activeSourceId,
@@ -118,9 +122,16 @@ class LiveSourceStore(
     }
 
     fun rememberChannel(channelId: String?) {
-        val current = get()
-        if (current.lastChannelId == channelId) return
-        mutate { it.copy(lastChannelId = channelId) }
+        val snapshot: LiveSourceState
+        val targets: List<(LiveSourceState) -> Unit>
+        synchronized(lock) {
+            if (state.lastChannelId == channelId) return
+            writeAtomic(channelFile, Json.stringify(mapOf("lastChannelId" to channelId)).toByteArray(Charsets.UTF_8))
+            state = state.copy(lastChannelId = channelId)
+            snapshot = state
+            targets = listeners.toList()
+        }
+        for (listener in targets) listener(snapshot)
     }
 
     fun deleteSource(id: String): LiveSourceState {
@@ -182,8 +193,7 @@ class LiveSourceStore(
     }
 
     private fun loadInitial(): LiveSourceState {
-        if (!file.exists()) return LiveSourceState()
-        return try {
+        val saved = if (!file.exists()) LiveSourceState() else try {
             val root = Json.parseObject(file.readText(Charsets.UTF_8))
             val sources = Json.list(root["sources"]).mapNotNull { raw ->
                 val row = Json.row(raw)
@@ -210,6 +220,13 @@ class LiveSourceStore(
             )
         } catch (_: Exception) {
             LiveSourceState()
+        }
+        if (!channelFile.isFile) return saved
+        return try {
+            val channel = Json.parseObject(channelFile.readText(Charsets.UTF_8))
+            if ("lastChannelId" in channel) saved.copy(lastChannelId = Json.text(channel["lastChannelId"])) else saved
+        } catch (_: Exception) {
+            saved
         }
     }
 

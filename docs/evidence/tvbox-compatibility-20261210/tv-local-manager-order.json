@@ -1,0 +1,25 @@
+{
+  "at": "2026-12-09T19:08:00.364Z",
+  "input": "Native TV screen operated with individually spaced D-pad and Enter keys",
+  "before": {
+    "builtInEnabled": false,
+    "order": [
+      "王二小"
+    ]
+  },
+  "first": {
+    "builtInEnabled": false,
+    "order": [
+      "肥猫",
+      "饭太硬"
+    ]
+  },
+  "reEnabled": {
+    "builtInEnabled": false,
+    "order": [
+      "饭太硬",
+      "肥猫"
+    ]
+  },
+  "passed": true
+}

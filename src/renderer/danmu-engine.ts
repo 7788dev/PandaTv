@@ -2,6 +2,11 @@ import { DEFAULT_DANMU } from '../contract/constants'
 import type { DanmuColorMode } from '../contract/types'
 import type { DanmuTuple } from '../shared/api'
 
+export interface DanmuAvoidBand {
+  top: number
+  bottom: number
+}
+
 export interface DanmuRenderOptions {
   opacity: number
   fontSize: number
@@ -9,6 +14,7 @@ export interface DanmuRenderOptions {
   speed: number
   topPadding?: number
   bottomPadding?: number
+  avoidBand?: DanmuAvoidBand
   colorMode?: DanmuColorMode
   blockWords?: readonly string[]
 }
@@ -35,6 +41,8 @@ interface DanmuLayout {
   laneCount: number
   upperLanes: number
   speed: number
+  avoidTop?: number
+  avoidBottom?: number
 }
 
 const MAX_ACTIVE_ITEMS = 80
@@ -53,6 +61,25 @@ function laneLimit(mode: ActiveDanmu['mode'], layout: DanmuLayout): number {
 
 function laneRow(mode: ActiveDanmu['mode'], lane: number, layout: DanmuLayout): number {
   return mode === 4 ? layout.laneCount - 1 - lane : lane
+}
+
+function overlapsAvoidBand(row: number, layout: DanmuLayout): boolean {
+  if (layout.avoidTop === undefined || layout.avoidBottom === undefined) return false
+  const rowTop = layout.top + row * layout.lineHeight
+  return rowTop + layout.lineHeight > layout.avoidTop && rowTop < layout.avoidBottom
+}
+
+function effectiveLaneLimit(mode: ActiveDanmu['mode'], layout: DanmuLayout): number {
+  const target = laneLimit(mode, layout)
+  if (layout.avoidTop === undefined || layout.avoidBottom === undefined) return target
+  let clear = 0
+  for (let lane = 0; lane < layout.laneCount; lane++) {
+    if (!overlapsAvoidBand(laneRow(mode, lane, layout), layout)) {
+      clear++
+      if (clear === target) return lane + 1
+    }
+  }
+  return layout.laneCount
 }
 
 function canFollow(previous: ActiveDanmu, x: number, vx: number): boolean {
@@ -201,11 +228,14 @@ export class DanmuEngine {
     const laneCount = Math.floor(usableHeight / lineHeight)
     const upperLanes = Math.min(laneCount, Math.max(1, Math.floor(usableHeight * Math.max(0.2, Math.min(1, options.area)) / lineHeight)))
     const speed = Math.max(0.5, Math.min(2, options.speed))
+    const avoidTop = options.avoidBand && options.avoidBand.bottom > options.avoidBand.top ? options.avoidBand.top : undefined
+    const avoidBottom = avoidTop !== undefined ? options.avoidBand!.bottom : undefined
     const previous = this.layout
     const layout = previous && previous.width === width && previous.fontSize === fontSize && previous.top === top &&
-      previous.laneCount === laneCount && previous.upperLanes === upperLanes && previous.speed === speed
+      previous.laneCount === laneCount && previous.upperLanes === upperLanes && previous.speed === speed &&
+      previous.avoidTop === avoidTop && previous.avoidBottom === avoidBottom
       ? previous
-      : { width, fontSize, lineHeight, top, laneCount, upperLanes, speed }
+      : { width, fontSize, lineHeight, top, laneCount, upperLanes, speed, avoidTop, avoidBottom }
     this.layout = layout
 
     const blocks = this.syncBlockWords(options.blockWords)
@@ -214,8 +244,9 @@ export class DanmuEngine {
     this.colorMode = colorMode
     this.lanes.length = 0
     let kept = 0
+    const deferred: ActiveDanmu[] = []
     for (const item of this.active) {
-      if (item.lane >= laneLimit(item.mode, layout) || isDanmuBlocked(item.text, blocks)) continue
+      if (item.lane >= effectiveLaneLimit(item.mode, layout) || isDanmuBlocked(item.text, blocks)) continue
       if (item.mode === 1) {
         item.x -= item.vx * dt
         if (item.x + item.width < -16) continue
@@ -229,6 +260,10 @@ export class DanmuEngine {
         const travel = width + item.width
         item.x = item.mode === 1 ? width - progress * travel : Math.max(8, (width - item.width) / 2)
         if (item.mode === 1) item.vx = travel * speed / SCROLL_BASE_DURATION_SEC
+        if (overlapsAvoidBand(row, layout)) {
+          deferred.push(item)
+          continue
+        }
         item.y = top + row * lineHeight
 
         const occupant = this.lanes[row]
@@ -238,17 +273,34 @@ export class DanmuEngine {
       this.lanes[row] = item
       this.active[kept++] = item
     }
+    for (const item of deferred) {
+      const relocated = this.allocateLane(item.mode, layout, item.x, item.vx)
+      if (relocated < 0) continue
+      const row = laneRow(item.mode, relocated, layout)
+      item.lane = relocated
+      item.y = top + row * lineHeight
+      if (recolor) item.colorHex = resolveDanmuColor(item.rawColor, item.paletteColor, colorMode)
+      this.lanes[row] = item
+      this.active[kept++] = item
+    }
     this.active.length = kept
     return layout
   }
 
   private allocateLane(mode: ActiveDanmu['mode'], layout: DanmuLayout, x: number, vx: number): number {
-    const limit = laneLimit(mode, layout)
+    const limit = effectiveLaneLimit(mode, layout)
+    let hasClear = false
+    let fallback = -1
     for (let lane = 0; lane < limit; lane++) {
-      const occupant = this.lanes[laneRow(mode, lane, layout)]
-      if (!occupant || (mode === 1 && canFollow(occupant, x, vx))) return lane
+      const row = laneRow(mode, lane, layout)
+      const blocked = overlapsAvoidBand(row, layout)
+      if (!blocked) hasClear = true
+      const occupant = this.lanes[row]
+      if (occupant && (mode !== 1 || !canFollow(occupant, x, vx))) continue
+      if (!blocked) return lane
+      if (fallback < 0) fallback = lane
     }
-    return -1
+    return hasClear ? -1 : fallback
   }
 
   /**

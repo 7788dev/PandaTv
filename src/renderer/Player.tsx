@@ -60,6 +60,7 @@ export default function Player({
   onSelectEpisode?: (episode: number, key?: string) => void
 }) {
   const { state } = useUser()
+  const notify = useNotify()
   const history = useRef(state.history.find(entry => entry.id === id))
   const preferred = requested || Math.min(history.current?.episode ?? 1, 10000)
   const preferredKey = requested ? requestedKey : history.current?.episodeKey
@@ -86,7 +87,7 @@ export default function Player({
   const leaveLoading = () => {
     if (embedded) {
       void window.panda.window.getState().then(s => {
-        if (s.fullscreen) void window.panda.window.fullscreen(false)
+        if (s.fullscreen) void window.panda.window.fullscreen(false).catch(error => notify(errorText(error)))
         else back('/')
       }, () => back('/'))
       return
@@ -169,6 +170,9 @@ function PlayerMedia({
   /** Replaces the attached source's playback after it fails; set while a source is installed. */
   const failCurrent = useRef<(() => void) | undefined>(undefined)
   const [currentMedia, setCurrentMedia] = useState<Playback>()
+  const noticeKey = JSON.stringify([item.id, episodeKey ?? requested])
+  const lastNotice = useRef<string>(undefined)
+  const [sourceNotice, setSourceNotice] = useState<string>()
   const cast = window.panda.cast
   const dlnaActive = useRef(false)
   const dlnaConnecting = useRef(false)
@@ -209,11 +213,12 @@ function PlayerMedia({
   }, [item.id, requested, episodeKey, quality, request.revision], true, request.revision)
   const [lines, setLines] = useState<PlaySources>()
   const [resolveTries, setResolveTries] = useState(0)
-  // The failure that has been asked about again; it stays on hand until the new answer is in.
-  const [askedAgain, setAskedAgain] = useState<unknown>(null)
+  // The same cached error can recur in a later request. Track the request that triggered the retry.
+  const [askedAgain, setAskedAgain] = useState<number | null>(null)
+  const retryingRequest = askedAgain === request.revision
   // A failed manual choice is the viewer's answer, not a failure to ask again by itself.
   const manualFailed = Boolean(request.from && playback.error)
-  const resolvingAgain = !manualFailed && Boolean(playback.error) && (playback.error === askedAgain || (!finalAnswer(playback.error) && resolveTries < RESOLVE_TRIES))
+  const resolvingAgain = !manualFailed && Boolean(playback.error) && (retryingRequest || (!finalAnswer(playback.error) && resolveTries < RESOLVE_TRIES))
   useEffect(() => { sessionPreferences.observeDefaults(state.settings) }, [state.settings])
   useEffect(() => {
     let active = true
@@ -223,11 +228,10 @@ function PlayerMedia({
   useEffect(() => { setResolveTries(0) }, [item.id, episode])
   useEffect(() => { if (playback.data) setResolveTries(0) }, [playback.data])
   useEffect(() => {
-    if (!resolvingAgain || playback.error === askedAgain) return
-    const failure = playback.error
-    const timer = setTimeout(() => { setAskedAgain(failure); setResolveTries(value => value + 1); setRequest(value => ({ ...value, userRetry: false, retryFailure: undefined, revision: value.revision + 1 })) }, RESOLVE_AGAIN_MS)
+    if (!resolvingAgain || retryingRequest) return
+    const timer = setTimeout(() => { setAskedAgain(request.revision); setResolveTries(value => value + 1); setRequest(value => ({ ...value, userRetry: false, retryFailure: undefined, revision: value.revision + 1 })) }, RESOLVE_AGAIN_MS)
     return () => clearTimeout(timer)
-  }, [resolvingAgain, playback.error, askedAgain])
+  }, [resolvingAgain, playback.error, request.revision, retryingRequest])
   const [paused, setPaused] = useState(false)
   const [waiting, setWaiting] = useState(true)
   const [ready, setReady] = useState(false)
@@ -272,6 +276,8 @@ function PlayerMedia({
   const mini = Boolean(embedded && !fullscreen)
   const platform = window.panda?.app.platform ?? 'win32'
   const mobile = isMobilePlatform(platform)
+  const mobileWatch = embedded && mobile
+  const mobileFullscreen = mobileWatch && fullscreen
   const appleMobile = isAppleMobile(platform)
   const danmuOptions = {
     opacity: danmuOpacity,
@@ -374,10 +380,16 @@ function PlayerMedia({
       return
     }
     if (v.ended) seekTo(0)
-    playRequested.current = v.paused
-    const fail = failCurrent.current
-    if (playRequested.current) void v.play().catch(reason => { if (reason.name !== 'NotAllowedError' && reason.name !== 'AbortError') fail?.() })
-    else v.pause()
+    if (v.paused) {
+      playRequested.current = true
+      const fail = failCurrent.current
+      void v.play().catch(reason => {
+        if (reason.name !== 'NotAllowedError' && reason.name !== 'AbortError') fail?.()
+      })
+    } else {
+      playRequested.current = false
+      v.pause()
+    }
     wake()
   }
   const startCast = (session: CastSession) => {
@@ -468,7 +480,10 @@ function PlayerMedia({
     setSpeed(value)
     if (video.current) { video.current.defaultPlaybackRate = value; video.current.playbackRate = value }
   }
-  const toggleFullscreen = () => void window.panda.window.fullscreen(!fullscreen).catch(error => notify(errorText(error)))
+  const toggleFullscreen = () => {
+    if (mobileFullscreen) return
+    void window.panda.window.fullscreen(!fullscreen).catch(error => notify(errorText(error)))
+  }
   const updateDanmuSetting = (patch: Partial<typeof state.settings>) => {
     void dispatch({ type: 'settings', patch }).catch(error => notify(errorText(error)))
   }
@@ -577,7 +592,10 @@ function PlayerMedia({
       else if (key === 'n') actions.next()
       else if (key === 'Escape') {
         if (latest.current.danmuOpen) { setDanmuOpen(false); event.preventDefault(); return }
-        void window.panda.window.getState().then(value => value.fullscreen ? window.panda.window.fullscreen(false) : actions.leave())
+        void window.panda.window.getState().then(value => {
+          if (!value.fullscreen) actions.leave()
+          else if (!mobileWatch) void window.panda.window.fullscreen(false)
+        })
       }
       else return
       event.preventDefault()
@@ -597,12 +615,12 @@ function PlayerMedia({
   }, [])
 
   useEffect(() => {
-    if (!fullscreen) return
+    if (!fullscreen || mobileWatch) return
     return registerBackHandler(() => {
       void window.panda.window.fullscreen(false).catch(error => notify(errorText(error)))
       return true
     })
-  }, [fullscreen, notify])
+  }, [fullscreen, mobileWatch, notify])
 
   useEffect(() => {
     if (!danmuOpen) return
@@ -741,6 +759,7 @@ function PlayerMedia({
       detachMedia.current?.()
       installed.current = { source, offset }
       setCurrentMedia(source)
+      if (!source.builtIn) setSourceNotice(undefined)
       started.current = false
       sourceHealthy.current = false
       setWaiting(true); setReady(false); setPaused(!playRequested.current); setLevels([]); setActualQuality(source.quality)
@@ -792,6 +811,7 @@ function PlayerMedia({
           return
         }
         failed = true
+        setSourceNotice(undefined)
         captureFrame(v)
         keepPosition()
         sourceHealthy.current = false
@@ -830,7 +850,10 @@ function PlayerMedia({
         if (playRequested.current) void v.play().catch(error => { if (error.name === 'NotAllowedError') { sourceStarted = true; setPaused(true); setWaiting(false) } else if (error.name !== 'AbortError') fail() })
       })
       on('durationchange', refresh); on('progress', refresh)
-      on('play', () => { startup.setEnabled(playRequested.current); setPaused(false); wake() })
+      on('play', () => {
+        if (v.paused) return
+        startup.setEnabled(playRequested.current); setPaused(false); wake()
+      })
       const takeOver = () => {
         if (failed) return
         startup.finish()
@@ -847,6 +870,10 @@ function PlayerMedia({
       }
       on('playing', () => {
         takeOver(); alive()
+        if (!failed && source.builtIn && lastNotice.current !== noticeKey) {
+          lastNotice.current = noticeKey
+          setSourceNotice(noticeKey)
+        }
         buffering = false
         try {
           const quality = v.getVideoPlaybackQuality()
@@ -888,11 +915,10 @@ function PlayerMedia({
           else v.currentTime = v.duration
         }
       })
-      on('ended', advance)
+      on('ended', () => { setSourceNotice(undefined); advance() })
       on('error', () => { if (!hls.current) fail() })
       if (Hls?.isSupported()) {
-        // Keep a larger forward buffer for the rotating public CDNs, while bounding the reverse
-        // buffer so long viewing sessions do not retain hundreds of megabytes in the renderer.
+        // Fill the forward buffer during playback and cap retained media behind the playhead.
         // Failed fragments retry briefly, then the player watchdog can move to another source.
         const instance = new Hls({
           enableWorker: true,
@@ -1180,14 +1206,21 @@ function PlayerMedia({
   </div> : null
   const appHost = embedded ? (root.current?.closest('.app') ?? document.body) : null
   const shade = <div className="player__shade" />
+  const showingSourceNotice = sourceNotice === noticeKey && !error && !television
   return <Dialog.Root open={panelOpen} onOpenChange={setPanelOpen}><Shell className="player" ref={root} data-embedded={dataAttr(embedded)} data-mini={dataAttr(mini)} data-paused={dataAttr(paused)} data-waiting={dataAttr(busy && !error)} data-error={dataAttr(error)} data-idle={dataAttr(idle && !error && !busy)} onPointerDown={mobile ? undefined : wake} onFocus={wake} onKeyDown={wake}>
     <video className="player__video" ref={video} playsInline preload="auto" crossOrigin="anonymous" poster={embedded ? undefined : (item.backdrop ?? undefined)} onClick={onVideoTap} onDoubleClick={mobile ? undefined : toggleFullscreen} />
     <img className="player__handoff" ref={handoff} alt="" aria-hidden="true" />
     {mobile && shade}
-    <DanmuOverlay videoRef={video} comments={danmuData?.comments} enabled={danmuEnabled && !error && !television} options={danmuOptions} mobile={mobile} mini={mini} />
+    <DanmuOverlay videoRef={video} comments={danmuData?.comments} enabled={danmuEnabled && !error && !television} options={danmuOptions} mobile={mobile} mini={mini} avoidNotice={showingSourceNotice} />
     {!mobile && shade}
+    {showingSourceNotice && <div className="player__source-notice" role="status" key={sourceNotice}>
+      <div className="player__source-notice-pill" onAnimationEnd={() => setSourceNotice(undefined)}>
+        <span className="player__source-notice-icon"><Icon name="alert" size="sm" /></span>
+        <span>{extra.sourceAdNotice}</span>
+      </div>
+    </div>}
     <header className="player__top" inert={idle && !error && !busy} onPointerDown={mobile ? wake : undefined}>
-      <IconButton name="arrow-left" className="icon-btn--lg" label={fullscreen && embedded ? t.player.exitFullscreen : t.action.back} shortcut="Esc" onClick={leave} />
+      <IconButton name="arrow-left" className="icon-btn--lg" label={fullscreen && embedded ? t.player.exitFullscreen : t.action.back} shortcut={mobileFullscreen ? undefined : 'Esc'} onClick={leave} />
       <div className="player__heading"><span className="player__title" role="heading" aria-level={1} title={item.title}>{item.title}</span>{episodeHeading(item, episode) && <span className="player__ep">{episodeHeading(item, episode)}</span>}</div>
       {cast?.kind === 'dlna' && currentMedia && <DlnaCasting key={`${episode}:${currentMedia.url}`} bridge={cast} media={currentMedia} video={video} enabled={ready && !error} title={[item.title, episodeHeading(item, episode)].filter(Boolean).join(' · ')} notify={notify}
         onConnecting={value => { dlnaConnecting.current = value }} onStart={startCast} onPosition={value => {
@@ -1197,8 +1230,13 @@ function PlayerMedia({
       {cast?.kind === 'airplay' && currentMedia && <AirPlayCasting key={`${episode}:${currentMedia.url}`} bridge={cast} media={currentMedia} video={video} enabled={ready && !error && Boolean(changeAirPlayAddress.current)} readyUrl={airPlayReadyUrl}
         onUrl={(source, url) => changeAirPlayAddress.current?.(source, url)} />}
     </header>
-    <div className="player__center">{television ? <div className="player__cast-status" role="status"><Icon name="cast" /><span>{fmt(extra.castPlayingOn, { name: television.name })}</span></div>
-      : <><button className="player__bigplay" aria-label={t.player.play} tabIndex={-1} onClick={play} disabled={!ready}><Icon name="play" /></button>{busy && !error && <span className="spinner" role="status" aria-label={extra.loading} />}<div className="player__error empty" role="alert"><Icon name="alert" size="xl" /><p className="empty__text">{error ? errorText(error) : t.player.error}</p><button className="btn" onClick={() => retry()}>{t.action.retry}</button></div></>}
+    <div className="player__center">
+      {television ? <div className="player__cast-status" role="status"><Icon name="cast" /><span>{fmt(extra.castPlayingOn, { name: television.name })}</span></div>
+        : <>
+          <button className="player__bigplay" aria-label={t.player.play} tabIndex={-1} onClick={play} disabled={!ready}><Icon name="play" /></button>
+          {busy && !error && <span className="spinner" role="status" aria-label={extra.loading} />}
+        </>}
+      {!television && <div className="player__error empty" role="alert"><Icon name="alert" size="xl" /><p className="empty__text">{error ? errorText(error) : t.player.error}</p><button className="btn" onClick={() => retry()}>{t.action.retry}</button></div>}
     </div>
     <div className="osd" role="status" data-open={dataAttr(osd)}>{osd && <><Icon name={osd.name} /><span>{osd.text}</span></>}</div>
     <button className="btn btn--glass player__skip" data-open={dataAttr(!television && showSkipIntro(time.position, currentMedia ?? {}, state.settings) && upNext === null && !panelOpen)} onClick={() => { if (currentMedia?.intro) seekTo(currentMedia.intro.end) }}>{t.player.skipIntro}</button>
@@ -1252,7 +1290,7 @@ function PlayerMedia({
         {!mini && choices.length > 1 && <SelectMenu className="btn btn--ghost" label={t.player.quality} side="top" value={actualQuality ?? currentMedia?.quality ?? quality} items={choices.map(value => ({ value, label: value }))} onChange={changeQuality}>{actualQuality ?? currentMedia?.quality ?? t.player.quality}</SelectMenu>}
         {!mini && lines && lines.list.length > 1 && <SelectMenu className="btn btn--ghost" label={extra.line} side="top" value={lines.current ?? ''} items={lines.list.map(entry => ({ value: entry.key, label: entry.name }))} onChange={changeLine}>{extra.line}</SelectMenu>}
         {!embedded && document.pictureInPictureEnabled && <IconButton name="pip" label={t.player.pip} onClick={() => void pip()} disabled={!ready} side="top" />}
-        <IconButton name={fullscreen ? 'fullscreen-exit' : 'fullscreen'} label={fullscreen ? t.player.exitFullscreen : t.player.fullscreen} shortcut="F" onClick={toggleFullscreen} side="top" />
+        {!mobileFullscreen && <IconButton name={fullscreen ? 'fullscreen-exit' : 'fullscreen'} label={fullscreen ? t.player.exitFullscreen : t.player.fullscreen} shortcut="F" onClick={toggleFullscreen} side="top" />}
       </div></div>
     </div>
     {embedded && danmuPanel && appHost && createPortal(<>

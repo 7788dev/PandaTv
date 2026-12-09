@@ -175,4 +175,26 @@ describe('DanmuEngine canvas layout, color modes, and block words', () => {
       patch: { danmuBlockWords: Array.from({ length: 51 }, (_, i) => `词${i}`) },
     })).toThrow('INVALID_INPUT')
   })
+
+  it('avoids the opening source-notice band and relocates active comments when it appears', () => {
+    const comments: DanmuTuple[] = Array.from({ length: 8 }, (_, i) => [1 + i * 0.02, 1, 0xffffff, `弹幕 ${i}`])
+    const engine = new DanmuEngine()
+    engine.setComments(comments, 0)
+    const lineHeight = Math.round(22 * 1.38)
+    const avoidBand = { top: 88, bottom: 136 }
+    const base = { opacity: 0.85, fontSize: 22, area: 0.5, speed: 1 }
+
+    const active = engine.step(1.2, 1280, 720, { ...base, avoidBand })
+    expect(active).toHaveLength(8)
+    expect(active.every(item => item.y + lineHeight <= avoidBand.top || item.y >= avoidBand.bottom)).toBe(true)
+
+    // Comments already in the notice band relocate out of it as soon as avoidBand becomes active.
+    const engine2 = new DanmuEngine()
+    engine2.setComments(comments.slice(0, 5), 0)
+    const before = engine2.step(1.2, 1280, 720, base)
+    expect(before.some(item => item.y + lineHeight > avoidBand.top && item.y < avoidBand.bottom)).toBe(true)
+    const relocated = engine2.step(1.25, 1280, 720, { ...base, avoidBand })
+    expect(relocated).toHaveLength(5)
+    expect(relocated.every(item => item.y + lineHeight <= avoidBand.top || item.y >= avoidBand.bottom)).toBe(true)
+  })
 })

@@ -18,16 +18,14 @@ import java.util.Locale
 @UnstableApi
 class PandaMediaDataSource(
     private val cache: WarmMediaCache,
-    private val rules: SourceRules,
     private val scope: PublicMediaScope? = null,
 ) : BaseDataSource(true) {
 
     class Factory(
         private val cache: WarmMediaCache,
-        private val rules: SourceRules,
         private val scope: PublicMediaScope? = null,
     ) : DataSource.Factory {
-        override fun createDataSource(): DataSource = PandaMediaDataSource(cache, rules, scope)
+        override fun createDataSource(): DataSource = PandaMediaDataSource(cache, scope)
     }
 
     private var activeUri: Uri? = null
@@ -180,20 +178,19 @@ class PandaMediaDataSource(
         }
     }
 
-    private fun processPlaylist(rawText: String, finalUrl: String, ctx: Pair<PlaySource, Boolean>?): ByteArray {
+    private fun processPlaylist(rawText: String, finalUrl: String, ctx: WarmMediaCache.SourceContext?): ByteArray {
         val clean = if (rawText.isNotEmpty() && rawText[0] == '\uFEFF') rawText.substring(1) else rawText
         if (!clean.trimStart().startsWith("#EXTM3U")) throw IOException("播放清单格式无效")
-        val source = ctx?.first
-        val preserve = (ctx?.second ?: false) || PlaylistFilter.hasSynchronizedTracks(clean)
-        val filteredText = if (source != null) {
-            val res = PlaylistFilter.filterPlaylist(clean, finalUrl, source, rules, preserve)
-            cache.recordDiagnostic(source.key, res)
+        val preserve = ctx?.preserveTimeline == true || PlaylistFilter.hasSynchronizedTracks(clean)
+        val filteredText = if (ctx != null) {
+            val res = PlaylistFilter.filterPlaylist(clean, finalUrl, ctx.source, ctx.rules, preserve)
+            cache.recordDiagnostic(ctx.source.key, res)
             res.text
         } else {
             clean
         }
         val rewritten = PlaylistFilter.absolutizePlaylist(filteredText, finalUrl) { childUrl ->
-            if (source != null) cache.registerSource(childUrl, source, preserve, scope)
+            if (ctx != null) cache.registerSource(childUrl, ctx.source, ctx.rules, preserve, scope)
         }
         return rewritten.toByteArray(Charsets.UTF_8)
     }

@@ -11,8 +11,7 @@ import java.io.EOFException
 class MediaDataSourceTest {
     // Inject only the received transport state: the read/close implementation is the production DataSource.
     private fun source(remaining: Long): Pair<PandaMediaDataSource, ObservedStream> {
-        val rules = admissionRules(listOf("a"))
-        val source = PandaMediaDataSource(WarmMediaCache(rules), rules)
+        val source = PandaMediaDataSource(WarmMediaCache())
         val (response, stream) = admissionResponse("https://a.media.example.org/first.ts", ByteArray(0), length = remaining)
         source.javaClass.getDeclaredField("response").apply { isAccessible = true }.set(source, response)
         source.javaClass.getDeclaredField("streamBytesLeft").apply { isAccessible = true }.setLong(source, remaining)

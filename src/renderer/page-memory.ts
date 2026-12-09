@@ -7,7 +7,8 @@ type Memory = { top: number; href?: string; pages?: Page<MediaItem>[]; library?:
 export function pageMemoryKey(path: string, query = new URLSearchParams()) {
   const sorted = new URLSearchParams(query)
   sorted.sort()
-  return path + (sorted.size ? `?${sorted}` : '')
+  const search = sorted.toString()
+  return search ? `${path}?${search}` : path
 }
 
 /** Content and its departure anchor share one bounded lifetime. Evicted pages start afresh. */

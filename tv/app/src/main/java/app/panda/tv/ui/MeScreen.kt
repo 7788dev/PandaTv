@@ -208,6 +208,16 @@ class MeScreen(ctx: Context, nav: Navigator, initialTab: String? = null) : Scree
         loadPage(id)
     }
 
+    private fun removeFavorite(id: String) {
+        nav.saveUser(StateAction.RemoveFavorite(id)) {
+            if (!destroyed) {
+                nav.toast(Copy.Toast.UNFAVORITED)
+                if (entries.isEmpty()) favTabBtn.requestFocus()
+                refresh()
+            }
+        }
+    }
+
     private fun syncFooter() {
         val first = requestedIds?.firstOrNull { failures.containsKey(it) }?.let { failures[it] }
         when {
@@ -218,6 +228,7 @@ class MeScreen(ctx: Context, nav: Navigator, initialTab: String? = null) : Scree
             else -> pageFooter.show()
         }
         pageFooter.showMore(if (nextCursor != null && !loading) ({ loadPage() }) else null)
+        pageFooter.showRemove(if (tab == "favorites" && !loading && first != null) ({ removeFavorite(first.id) }) else null)
     }
 
     private fun merge(page: LibraryPage) {
@@ -256,6 +267,13 @@ class MeScreen(ctx: Context, nav: Navigator, initialTab: String? = null) : Scree
             if (first != null || pageError != null) {
                 val message = first?.let { "${Copy.fmt(Copy.Extra.LIBRARY_ITEM, "index" to (ids.indexOf(it.id) + 1))} · ${Copy.errorText(DataError(it.code, "Library item"))}" } ?: Copy.errorText(pageError)
                 val box = Theme.emptyOrErrorBox(ctx, message, Copy.Action.RETRY) { retryFailedOrPage() }
+                if (tab == "favorites" && first != null) {
+                    box.addView(Theme.pillButton(ctx, Copy.Action.REMOVE_FAVORITE).apply {
+                        setOnClickListener { removeFavorite(first.id) }
+                    }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = Theme.dp(ctx, 8)
+                    })
+                }
                 if (nextCursor != null) box.addView(Theme.pillButton(ctx, Copy.Extra.LOAD_MORE).apply { setOnClickListener { loadPage() } })
                 bodyBox.addView(box)
             } else bodyBox.addView(Theme.loadingBox(ctx))

@@ -14,7 +14,13 @@ test('CI and release classification rebuild consumers of shared files', () => {
   assert.deepEqual(changedTargets(['src/contract/constants.ts']), all);
   assert.deepEqual(changedTargets(['src/main/adult.ts']), all);
   assert.deepEqual(changedTargets(['src/shared/playback-rules.ts']), all);
+  assert.deepEqual(changedTargets(['src/shared/hls.ts']), all);
+  assert.deepEqual(changedTargets(['src/shared/source-rules.ts']), all);
+  assert.deepEqual(changedTargets(['src/shared/custom-route-address.ts']), all);
+  assert.deepEqual(changedTargets(['scripts/local-source-rules.ts']), { ...none, desktop: true, tv: true });
   assert.deepEqual(changedTargets(['scripts/changed-targets.mjs']), all);
+  assert.deepEqual(changedTargets(['LICENSE']), all);
+  assert.deepEqual(changedTargets(['resources/third-party-sources.txt']), all);
   assert.deepEqual(changedTargets(['e2e/mobile.production.spec.ts']), { ...all, tv: false });
   assert.deepEqual(changedTargets(['android/app/build.gradle.kts']), { ...none, android: true });
   assert.deepEqual(changedTargets(['README.md']), none);
@@ -34,6 +40,11 @@ test('the ASAR gate rejects test and script directories on the packaging host', 
   mkdirSync(join(tree, 'resources'), { recursive: true });
   writeFileSync(join(tree, 'resources/search-titles.tsv'), '# Panda title index v1\n');
   writeFileSync(join(tree, 'resources/search-initials.json'), '{"version":1}');
+  writeFileSync(join(tree, 'resources/play-sources.json'), readFileSync('resources/play-sources.json'));
+  mkdirSync(join(tree, 'resources/licenses'));
+  for (const path of ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'resources/licenses/AGPL-3.0.txt', 'resources/third-party-sources.txt']) {
+    writeFileSync(join(tree, path), readFileSync(path));
+  }
   const inspect = async name => {
     const file = join(root, name + '.asar');
     await createPackage(tree, file);
@@ -48,6 +59,10 @@ test('the ASAR gate rejects test and script directories on the packaging host', 
   assert.equal(rejected.status, 1);
   assert.match(rejected.stderr, /\/tests\/sample\.txt/);
   assert.match(rejected.stderr, /\/scripts\/sample\.txt/);
+  writeFileSync(join(tree, 'resources/play-sources.json'), '{"sources":[]}');
+  const bundled = await inspect('bundled-sources');
+  assert.equal(bundled.status, 1);
+  assert.match(bundled.stderr, /Missing or invalid bundled default source manifest/);
 });
 
 test('metadata matches independent desktop, TV, Android and iOS versions and the release tag', () => {

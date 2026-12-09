@@ -103,6 +103,10 @@ class UserStore(private val file: File) {
                 else (listOf(action.id) + state.favorites).take(10000)
                 state.copy(favorites = next)
             }
+            is StateAction.RemoveFavorite -> {
+                requireValidId(action.id)
+                state.copy(favorites = state.favorites.filter { it != action.id })
+            }
             is StateAction.RecordHistory -> {
                 val e = validateHistory(action.entry)
                 val next = (listOf(e) + state.history.filter { it.id != e.id })

@@ -125,9 +125,9 @@ test('desktop settings independently enable routes and the player can switch bet
   await page.locator('a[href="#/settings"]').click()
   await expect(page.getByText(extra.customRouteBuiltIn, { exact: true })).toHaveCount(0)
   await manage.click()
-  await expect(settings.locator('.setrow')).toHaveCount(1)
-  await expect(settings.getByRole('button', { name: '禁用「内置线路」' })).toBeVisible()
-  await view('内置线路')
+  await expect(settings.locator('.route-settings__actions')).toHaveCount(1)
+  await expect(settings.getByRole('button', { name: '禁用「默认线路」' })).toBeVisible()
+  await view('默认线路')
   await expect(page.getByRole('dialog', { name: extra.customRouteBuiltIn }).getByRole('listitem')).toHaveText(['线路甲', '线路乙', '线路丙'])
   await back()
   await add('验收线路', 'https://b.catalog.qa.example.org/routes.json')
@@ -156,7 +156,7 @@ test('desktop settings independently enable routes and the player can switch bet
   await manage.click()
   await expect(settings.getByRole('button', { name: '禁用「XML 线路」' })).toBeVisible()
   await expect(settings.getByRole('button', { name: '禁用「备用线路」' })).toBeVisible()
-  await expect(settings.getByRole('button', { name: '禁用「内置线路」' })).toBeVisible()
+  await expect(settings.getByRole('button', { name: '禁用「默认线路」' })).toBeVisible()
   await expect.poll(async () => (await sources()).list.map(row => row.name).sort())
     .toEqual(['线路甲', '线路乙', '线路丙', '回归 XML 采集站', '自定义采集站'].sort())
   await close()
@@ -169,8 +169,8 @@ test('desktop settings independently enable routes and the player can switch bet
 
   await page.evaluate(() => { location.hash = '#/settings' })
   await manage.click()
-  await settings.getByRole('button', { name: '禁用「内置线路」' }).click()
-  await expect(settings.getByRole('button', { name: '启用「内置线路」' })).toBeVisible()
+  await settings.getByRole('button', { name: '禁用「默认线路」' }).click()
+  await expect(settings.getByRole('button', { name: '启用「默认线路」' })).toBeVisible()
   const callsBeforeCustomOnly = network.calls.length
   await expect.poll(async () => (await sources()).list.map(row => row.name).sort()).toEqual(['回归 XML 采集站', '自定义采集站'].sort())
   expect(network.calls.slice(callsBeforeCustomOnly).some(call => call.path === '/xml-vod')).toBe(true)
@@ -185,8 +185,8 @@ test('desktop settings independently enable routes and the player can switch bet
   await settings.getByRole('button', { name: '禁用「备用线路」' }).click()
   await expect(settings.getByRole('button', { name: '启用「备用线路」' })).toBeVisible()
   await expect(page.evaluate(() => window.panda.data.playback('db-2001', 1))).rejects.toThrow(extra.customRouteNoneEnabled)
-  await settings.getByRole('button', { name: '启用「内置线路」' }).click()
-  await expect(settings.getByRole('button', { name: '禁用「内置线路」' })).toBeVisible()
+  await settings.getByRole('button', { name: '启用「默认线路」' }).click()
+  await expect(settings.getByRole('button', { name: '禁用「默认线路」' })).toBeVisible()
   expect((await sources()).list.map(row => row.key).sort()).toEqual(['a', 'b', 'c'])
 })
 
@@ -207,8 +207,8 @@ test('a multi-repository and CMS address share one desktop route and both provid
   await expect(settings.getByRole('button', { name: '启用「线路 A」' })).toBeVisible({ timeout: 12000 })
   await settings.getByRole('button', { name: '启用「线路 A」' }).click()
   await expect(settings.getByRole('button', { name: '禁用「线路 A」' })).toBeVisible()
-  await settings.getByRole('button', { name: '禁用「内置线路」' }).click()
-  await expect(settings.getByRole('button', { name: '启用「内置线路」' })).toBeVisible()
+  await settings.getByRole('button', { name: '禁用「默认线路」' }).click()
+  await expect(settings.getByRole('button', { name: '启用「默认线路」' })).toBeVisible()
   await page.reload()
   await manage.click()
   await settings.getByRole('button', { name: '查看「线路 A」' }).click()
@@ -260,6 +260,40 @@ test('an advancing HLS playhead with a short buffer keeps its original source', 
   await playing(page, 8, 18000)
   expect(await page.locator('video').evaluate(v => (v as HTMLVideoElement).currentSrc)).toBe(original)
   await expect(page.locator('.player[data-error]')).toHaveCount(0)
+})
+
+test('HLS fills the forward buffer during playback after a seek and rides out a short outage', async () => {
+  const { page, network } = desktop
+  const release = network.holdSegmentsAfterFirst()
+  let endOutage: (() => void) | undefined
+  try {
+    await openFixturePlayer(page)
+    const video = page.locator('video')
+    const original = await video.evaluate(v => (v as HTMLVideoElement).currentSrc)
+    await expect(page.locator('.player__top').getByText('预缓冲', { exact: true })).toHaveCount(0)
+    await page.locator('.seek').press('PageUp')
+    await expect.poll(() => video.evaluate(v => (v as HTMLVideoElement).currentTime)).toBeGreaterThan(55)
+    await expect(video).toHaveJSProperty('paused', false)
+    const at = await video.evaluate(v => (v as HTMLVideoElement).currentTime)
+
+    network.state.segmentDelayMs = 500
+    release()
+    await playing(page, at + 1, 10000)
+    const bufferedAhead = () => video.evaluate((element: HTMLVideoElement) => {
+      const { buffered, currentTime } = element
+      for (let i = 0; i < buffered.length; i++) {
+        if (buffered.start(i) <= currentTime && currentTime < buffered.end(i)) return buffered.end(i) - currentTime
+      }
+      return 0
+    })
+    await expect.poll(bufferedAhead, { timeout: 15000 }).toBeGreaterThan(18)
+
+    endOutage = network.holdSegmentsAfterFirst()
+    const duringOutage = await video.evaluate(v => (v as HTMLVideoElement).currentTime)
+    await playing(page, duringOutage + 4, 10000)
+    await expect(video).toHaveJSProperty('currentSrc', original)
+    await expect(page.locator('.player[data-waiting], .player[data-error]')).toHaveCount(0)
+  } finally { endOutage?.(); release() }
 })
 
 test('a preventive probe that returns the current HLS address retains its buffer', async () => {

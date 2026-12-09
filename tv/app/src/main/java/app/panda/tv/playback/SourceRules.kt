@@ -2,8 +2,6 @@ package app.panda.tv.playback
 
 import app.panda.tv.model.Json
 import app.panda.tv.net.PublicNetwork
-import java.io.File
-import java.io.InputStream
 
 data class PlaySource(
     val key: String,
@@ -23,7 +21,11 @@ data class SourceRules(
     val maxDropRatio: Double,
     val foreignBlockMaxSeconds: Double,
     val sources: List<PlaySource>,
-)
+) {
+    companion object {
+        val EMPTY = SourceRules(0, "", 0.15, 60.0, emptyList())
+    }
+}
 
 object SourceRulesLoader {
     private val RECORD_ID = Regex("^[A-Za-z0-9_-]{1,64}$")
@@ -94,23 +96,5 @@ object SourceRulesLoader {
             sources.add(PlaySource(key, name, api, enabled, priorityNum.toInt(), adPaths, fingerprints, excluded))
         }
         return SourceRules(version, verifiedAt, maxDropRatio, foreignMax, sources)
-    }
-
-    fun resolve(bundledStream: InputStream, overrideFile: File?, report: (String) -> Unit = {}): SourceRules {
-        val shipped = validate(bundledStream.bufferedReader(Charsets.UTF_8).readText())
-        if (overrideFile == null || !overrideFile.exists()) return shipped
-        return try {
-            val custom = validate(overrideFile.readText(Charsets.UTF_8))
-            if (custom.version < shipped.version) {
-                report("rules override v${custom.version} is older than bundled v${shipped.version}; ignored")
-                shipped
-            } else {
-                report("rules override v${custom.version} in use")
-                custom
-            }
-        } catch (e: Exception) {
-            report("rules override rejected: ${e.message}")
-            shipped
-        }
     }
 }

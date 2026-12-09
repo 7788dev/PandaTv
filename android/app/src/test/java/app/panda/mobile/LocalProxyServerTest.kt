@@ -89,6 +89,37 @@ class LocalProxyServerTest {
     }
 
     @Test
+    fun mediaRelayPreservesPluginCredentialsAndFiltersApplicationHeaders() {
+        val upstream = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
+        var captured = ""
+        val worker = Thread {
+            upstream.accept().use { socket ->
+                val reader = socket.getInputStream().bufferedReader(StandardCharsets.US_ASCII)
+                val lines = mutableListOf<String>()
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    if (line.isEmpty()) break
+                    lines += line
+                }
+                captured = lines.joinToString("\n").lowercase()
+                socket.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nContent-Length: 3\r\nConnection: close\r\n\r\nts!".toByteArray())
+            }
+        }.apply { isDaemon = true; start() }
+        fun encoded(text: String) = Base64.getUrlEncoder().withoutPadding().encodeToString(text.toByteArray())
+        val url = encoded("http://127.0.0.1:${upstream.localPort}/segment.ts")
+        val headers = encoded("""{"Cookie":"session=1","Authorization":"Bearer source-token","Origin":"https://source.example.org","X-Video-Token":"video-token","X-Panda-Token":"private","Connection":"private"}""")
+        try {
+            assertEquals(200 to "ts!", request("GET", "/__panda/seg/$testKey?u=$url&h=$headers"))
+            worker.join(1000)
+            assertTrue(captured.contains("cookie: session=1"))
+            assertTrue(captured.contains("authorization: bearer source-token"))
+            assertTrue(captured.contains("origin: https://source.example.org"))
+            assertTrue(captured.contains("x-video-token: video-token"))
+            assertTrue(!captured.contains("x-panda-token") && !captured.contains("connection: private"))
+        } finally { upstream.close() }
+    }
+
+    @Test
     fun persistsStorageAtomicallyAndRejectsInvalidKeys() {
         val path = "/__panda/storage/user-state"
         assertEquals(404, request("GET", path, testKey).first)
@@ -177,6 +208,7 @@ class LocalProxyServerTest {
             Map::class.java,
             Long::class.javaPrimitiveType,
             java.io.InputStream::class.java,
+            Long::class.javaPrimitiveType,
         )
         writeStreaming.isAccessible = true
         writeStreaming.invoke(
@@ -186,6 +218,7 @@ class LocalProxyServerTest {
             mapOf("Content-Type" to "video/mp2t"),
             1024L,
             ByteArrayInputStream(ByteArray(1024)),
+            0L,
         )
     }
 

@@ -1,6 +1,6 @@
 {
   "name": "panda-desktop",
-  "version": "1.2.7",
+  "version": "1.2.8",
   "private": true,
   "description": "Panda 影视桌面应用",
   "author": "Panda",
@@ -19,6 +19,7 @@
     "build": "npm run versions:sync && npm run typecheck && electron-vite build",
     "build:bundle": "npm run versions:sync && electron-vite build",
     "build:mobile": "npm run versions:sync && vite build --config vite.mobile.config.ts",
+    "build:tvbox": "vite build --config vite.tvbox.config.ts",
     "preview": "electron-vite preview",
     "pack": "npm run build && electron-builder --dir",
     "dist": "npm run build && electron-builder --win nsis --x64",
@@ -50,6 +51,7 @@
       "out/**/*",
       "resources/**/*",
       "package.json",
+      "LICENSE",
       "THIRD_PARTY_NOTICES.md",
       "!node_modules/**/*"
     ],
@@ -125,8 +127,12 @@
     "@base-ui/react": "1.9.0",
     "@fontsource-variable/inter": "5.3.0",
     "@fontsource-variable/noto-sans-sc": "5.3.1",
+    "@jitl/quickjs-wasmfile-release-asyncify": "0.32.0",
     "@xmldom/xmldom": "0.9.12",
+    "crypto-js": "4.2.0",
     "hls.js": "1.7.4",
+    "linkedom": "0.18.12",
+    "quickjs-emscripten-core": "0.32.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },

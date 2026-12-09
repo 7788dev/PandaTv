@@ -10,13 +10,10 @@ export async function fixtureDesktop(label: string) {
   const dir = resolve('.tmp/quality-fixtures/runs', `${label}-${Date.now()}-${process.pid}-${++fixtureRunSeq}`)
   mkdirSync(dir, { recursive: true })
   const network = await qualityNetwork()
-  const sourceConfig = join(dir, 'sources.json')
-  writeFileSync(sourceConfig, JSON.stringify({ version: 3, verifiedAt: '2026-11-24T00:00:00Z', maxDropRatio: .15, foreignBlockMaxSeconds: 45,
-    sources: ['a', 'b', 'c'].map((key, i) => ({ key, name: `线路${['甲', '乙', '丙'][i]}`, api: `https://${key}.catalog.qa.example.org/api`, enabled: true, priority: 20 - i, adPaths: [], fingerprints: [] })) }))
   const env: Record<string, string> = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined))
   delete env.ELECTRON_RUN_AS_NODE
+  delete env.PANDA_SOURCE_CONFIG
   env.PANDA_USER_DATA_DIR = join(dir, 'user-data')
-  env.PANDA_SOURCE_CONFIG = sourceConfig
   env.PANDA_E2E_NETWORK_ORIGIN = network.origin
   delete env.NODE_OPTIONS
   delete env.ELECTRON_RENDERER_URL

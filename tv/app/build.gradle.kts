@@ -1,5 +1,6 @@
 import groovy.json.JsonSlurper
 import java.util.Properties
+import javax.inject.Inject
 
 plugins {
     id("com.android.application")
@@ -13,6 +14,56 @@ val keystoreProps = Properties().apply {
 }
 val versionConfig = JsonSlurper().parseText(rootProject.file("../versions.json").readText()) as Map<*, *>
 val tvVersion = versionConfig["tv"] as Map<*, *>
+
+abstract class CopyBundledAssets : DefaultTask() {
+    @get:Inject
+    abstract val fileSystemOperations: FileSystemOperations
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val documents: ConfigurableFileCollection
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val sourceRules: RegularFileProperty
+
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val scriptRuntime: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+
+    @TaskAction
+    fun copy() {
+        fileSystemOperations.sync {
+            from(documents) { into("legal") }
+            from(sourceRules)
+            from(scriptRuntime) { into("tvbox-js") }
+            into(outputDirectory)
+        }
+    }
+}
+
+val bundledAssets = tasks.register<CopyBundledAssets>("copyBundledAssets") {
+    sourceRules.set(rootProject.file("../resources/play-sources.json"))
+    scriptRuntime.set(rootProject.file("../dist-tvbox"))
+    documents.from(rootProject.files(
+        "../LICENSE",
+        "../THIRD_PARTY_NOTICES.md",
+        "../resources/third-party-sources.txt",
+        "../resources/licenses/tv-native.txt",
+        "../resources/licenses/Apache-2.0.txt",
+        "../resources/licenses/MPL-2.0.txt",
+        "../resources/licenses/OkHttp-Public-Suffix-NOTICE.txt",
+        "../resources/licenses/jsoup-MIT.txt",
+        "../resources/licenses/SLF4J-MIT.txt",
+    ))
+}
+
+androidComponents.onVariants { variant ->
+    variant.sources.assets?.addGeneratedSourceDirectory(bundledAssets, CopyBundledAssets::outputDirectory)
+}
 
 android {
     namespace = "app.panda.tv"

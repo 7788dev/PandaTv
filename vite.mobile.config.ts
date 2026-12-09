@@ -1,8 +1,9 @@
-import { copyFileSync, mkdirSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { copyFileSync, cpSync, mkdirSync, writeFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import cascadeLayers from '@csstools/postcss-cascade-layers'
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
+import licenseInventory from './resources/dependency-licenses.json'
 
 const rootDir = resolve(__dirname)
 const mobileRoot = resolve(rootDir, 'src/mobile')
@@ -20,10 +21,21 @@ function copyMobileResources(): Plugin {
     name: 'panda-copy-mobile-resources',
     closeBundle() {
       const target = resolve(outDir, 'resources')
-      const license = resolve(target, 'licenses/xmldom.txt')
-      mkdirSync(dirname(license), { recursive: true })
-      copyFileSync(resolve(rootDir, 'resources/licenses/_xmldom_xmldom/LICENSE'), license)
-      for (const file of BUNDLED_RESOURCES) {
+      mkdirSync(target, { recursive: true })
+      for (const file of ['LICENSE', 'THIRD_PARTY_NOTICES.md']) {
+        copyFileSync(resolve(rootDir, file), resolve(target, file))
+      }
+      const electronLicense = resolve(rootDir, 'resources/licenses/electron')
+      cpSync(resolve(rootDir, 'resources/licenses'), resolve(target, 'licenses'), {
+        recursive: true,
+        filter: source => source !== electronLicense,
+      })
+      writeFileSync(resolve(target, 'dependency-licenses.json'), JSON.stringify(
+        licenseInventory.filter(dependency => dependency.name !== 'electron'), null, 2,
+      ))
+      for (const file of [
+        ...BUNDLED_RESOURCES, 'third-party-sources.txt', 'LICENSE-lucide.txt', 'LICENSE-pinyin-pro.txt',
+      ]) {
         copyFileSync(resolve(rootDir, 'resources', file), resolve(target, file))
       }
     },

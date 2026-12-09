@@ -186,8 +186,16 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             }
         })
 
+        col.addView(rowShell(Copy.SettingsCopy.OPEN_SOURCE_LICENSES, trailing = documentAction()) {
+            nav.openAboutDocument(AboutDocument.LICENSES)
+        })
+        col.addView(rowShell(Copy.SettingsCopy.THIRD_PARTY_SOURCES, trailing = documentAction()) {
+            nav.openAboutDocument(AboutDocument.SOURCES)
+        })
         firstRow.post { firstRow.requestFocus() }
     }
+
+    private fun documentAction() = Theme.label(ctx, Copy.SettingsCopy.VIEW_DOCUMENT, sp = 14f, color = Theme.PAPER_70)
 
     private fun openRelease(release: TvRelease) {
         try { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.page))) }

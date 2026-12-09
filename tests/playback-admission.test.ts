@@ -5,12 +5,17 @@ import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import type { IncomingMessage } from 'node:http'
 import type { MediaItem } from '../src/contract/types'
+import { extra } from '../src/copy.extra'
 import { MediaProxy } from '../src/main/playback/proxy'
 import { PlaybackService } from '../src/main/playback/service'
-import { loadSourceRules, type SourceRules } from '../src/main/playback/sources'
+import { loadSourceRules } from '../scripts/local-source-rules'
+import type { SourceRules } from '../src/shared/playback-rules'
+import { RemoteSourceRules } from '../src/shared/source-rules'
 import { SourceHealthStore } from '../src/main/health/store'
 import { parseRuleCalibration } from '../src/main/health/config'
 import { CustomRoutes } from '../src/shared/custom-routes'
+import { registerTvBoxMediaOrigin } from '../src/main/playback/tvbox-media'
+import type { LocalSpiders } from '../src/shared/local-spiders'
 
 const transport = vi.hoisted(() => ({ getText: vi.fn(), openPublic: vi.fn() }))
 vi.mock(import('../src/main/playback/network'), async original => ({ ...await original(), ...transport }))
@@ -57,6 +62,14 @@ function catalogue(item = movie, format = 'mp4') {
     return { url, text: JSON.stringify({ pagecount: 1, list: [{ vod_id: 1, vod_name: item.title, vod_year: '2023', type_name: item.type === 'movie' ? '电影' : '电视剧', vod_play_from: format, vod_play_url: entries.join('#') }] }) }
   })
 }
+async function customRoutes() {
+  const routes = new CustomRoutes({ read: () => null, write: () => {} }, async () => { throw new Error('Unexpected import request') })
+  const snapshot = await routes.add('custom', JSON.stringify({ sites: [{
+    type: 1, api: 'https://custom.catalog.example.org/api', key: 'custom', name: 'custom',
+  }] }))
+  await routes.setEnabled(snapshot.routes[0]!.id, true)
+  return routes
+}
 function response(url: string, bytes = mp4, type = 'video/mp4', status = 200) {
   const stream = new PassThrough()
   Object.assign(stream, { statusCode: status, complete: true, headers: { 'content-type': type, 'content-length': String(bytes.length) } })
@@ -73,7 +86,220 @@ afterEach(async () => {
 })
 
 describe('source admission and selection ownership', () => {
-  it('bounds a large custom search including its queue so the next film can reach a fast built-in', async () => {
+  it('probes and serves paired JAR HLS capabilities through the desktop media proxy', async () => {
+    const origin = 'http://127.0.0.1:19979'
+    const path = '/api/spider/media/'
+    const manifest = origin + path + '11111111-1111-4111-8111-111111111111'
+    const segment = origin + path + '22222222-2222-4222-8222-222222222222'
+    registerTvBoxMediaOrigin(origin)
+    const row = { vod_id: 'opaque-id', vod_name: movie.title, vod_year: '2023', type_name: '电影' }
+    const spiders: LocalSpiders = { run: async (_source, call) => ({
+      text: JSON.stringify(call.action === 'player' ? { url: manifest, type: 'hls', parse: 0 }
+        : { list: [{ ...row, ...(call.action === 'detail' ? { vod_play_from: '原画', vod_play_url: '正片$opaque-token' } : {}) }] }),
+      url: new URL(origin), nativeMedia: call.action === 'player',
+    }) }
+    const routes = new CustomRoutes({ read: () => null, write: () => {} }, async () => { throw Error('Unexpected import request') }, spiders)
+    const { routes: [route] } = await routes.add('JAR', JSON.stringify({ spider: 'https://box.example.org/plugin.jar', sites: [{ key: 'jar', type: 3, api: 'csp_Example' }] }))
+    await routes.setEnabled(route!.id, true)
+    await routes.setEnabled(null, false)
+    transport.getText.mockImplementation(async raw => ({ url: new URL(raw), text: `#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\n${segment}\n#EXT-X-ENDLIST\n` }))
+    const bytes = Buffer.alloc(1880, 0x47)
+    transport.openPublic.mockImplementation(async raw => response(String(raw), bytes, 'video/mp2t'))
+    const client = await service([], { routes })
+    const playback = await client.resolve(movie, 1)
+    expect(playback.format).toBe('hls')
+    const playlist = await (await fetch(playback.url)).text()
+    const address = playlist.split('\n').find(line => line.startsWith('http'))!
+    expect(address).not.toBe(segment)
+    expect(Buffer.from(await (await fetch(address)).arrayBuffer())).toEqual(bytes)
+    const source = (await routes.pool()).sources[0]!
+    expect(() => proxies.at(-1)!.registerMedia(origin + '/private', source)).toThrow()
+  })
+
+  it('searches Android JAR class entries and resolves opaque IDs through the production playback service', async () => {
+    const calls: string[] = []
+    const spiders = { run: vi.fn(async (_source, call) => {
+      calls.push(call.action)
+      const row = { vod_id: 'opaque-id', vod_name: movie.title, vod_year: '2023', type_name: '电影' }
+      const result = call.action === 'player' ? { url: 'https://media.example.org/video.mp4', parse: 0, header: { Cookie: 'session=1' } }
+        : { list: [{ ...row, ...(call.action === 'detail' ? { vod_play_from: '原画', vod_play_url: '正片$opaque-play-token' } : {}) }] }
+      return { text: JSON.stringify(result), url: new URL('https://box.example.org/') }
+    }) }
+    const routes = new CustomRoutes({ read: () => null, write: () => {} }, async () => { throw Error('Unexpected import request') }, spiders)
+    const { routes: [route] } = await routes.add('JAR', JSON.stringify({ spider: 'https://box.example.org/plugin.jar', sites: [{ key: 'jar', type: 3, api: 'csp_Example' }] }))
+    await routes.setEnabled(route!.id, true)
+    await routes.setEnabled(null, false)
+    transport.openPublic.mockImplementation(async (raw, options) => {
+      expect(options.headers.cookie).toBe('session=1')
+      return response(String(raw))
+    })
+    const client = await service([], { routes })
+    expect(await client.resolve(movie, 1)).toMatchObject({ format: 'mp4', sourceKey: (await routes.pool()).sources[0]!.key })
+    expect(calls).toContain('search')
+    expect(calls).toContain('detail')
+    expect(calls).toContain('player')
+  })
+
+  it('falls back when the selected HLS variant needs an unavailable audio playlist', async () => {
+    catalogue(movie, 'm3u8')
+    const original = transport.getText.getMockImplementation()!
+    const requested: string[] = []
+    transport.getText.mockImplementation(async (raw: string | URL) => {
+      const url = new URL(raw)
+      if (url.hostname.startsWith('a.media') && url.pathname === '/episode-1.m3u8') return {
+        url, text: [
+          '#EXTM3U',
+          '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="中文, 立体声",DEFAULT=YES,URI="audio.m3u8"',
+          '#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1920x1080,AUDIO="audio"',
+          'video.m3u8',
+        ].join('\n'),
+      }
+      if (url.pathname === '/audio.m3u8') {
+        requested.push(url.href)
+        throw new Error('Audio playlist HTTP 404')
+      }
+      return original(raw)
+    })
+    transport.openPublic.mockImplementation(async (raw: URL) => response(raw.href, Buffer.alloc(1880, 0x47), 'video/mp2t'))
+    const client = await service(['a', 'b'])
+    await expect(client.resolve(movie, 1)).resolves.toMatchObject({ format: 'hls', sourceKey: 'b' })
+    expect(requested).toEqual(['https://a.media.example.org/audio.m3u8'])
+  })
+
+  it('probes the declared HLS byte range without storing a partial response as a whole segment', async () => {
+    catalogue(movie, 'm3u8')
+    const original = transport.getText.getMockImplementation()!
+    transport.getText.mockImplementation(async (raw: string | URL) => {
+      const url = new URL(raw)
+      if (url.hostname.includes('.catalog.')) return original(raw)
+      return { url, text: ['#EXTM3U', '#EXT-X-VERSION:4', '#EXT-X-TARGETDURATION:6', '#EXTINF:6,',
+        '#EXT-X-BYTERANGE:1880@1880', 'video.ts', '#EXT-X-ENDLIST'].join('\n') }
+    })
+    transport.openPublic.mockImplementation(async (url: URL, options?: { headers?: { Range?: string } }) =>
+      options?.headers?.Range === 'bytes=1880-3759'
+        ? response(url.href, Buffer.alloc(1880, 0x47), 'video/mp2t', 206)
+        : response(url.href, Buffer.alloc(0), 'text/plain', 403))
+    const client = await service(['a'])
+    const share = vi.spyOn(proxies.at(-1)!, 'share')
+    await expect(client.resolve(movie, 1)).resolves.toMatchObject({ format: 'hls', sourceKey: 'a' })
+    expect(share).not.toHaveBeenCalled()
+  })
+
+  it('probes and serves just the requested HLS bytes when the origin returns the whole file', async () => {
+    catalogue(movie, 'm3u8')
+    const original = transport.getText.getMockImplementation()!
+    const prefix = Buffer.alloc(512, 0x11), segment = Buffer.alloc(1880, 0x47)
+    const full = Buffer.concat([prefix, segment, Buffer.alloc(512, 0x22)])
+    transport.getText.mockImplementation(async (raw: string | URL) => {
+      const url = new URL(raw)
+      if (url.hostname.includes('.catalog.')) return original(raw)
+      return { url, text: `#EXTM3U\n#EXTINF:6,\n#EXT-X-BYTERANGE:${segment.length}@${prefix.length}\nfile.ts\n#EXT-X-ENDLIST` }
+    })
+    transport.openPublic.mockImplementation(async (url: URL) => response(String(url), full, 'video/mp2t'))
+    const client = await service(['a'])
+    const share = vi.spyOn(proxies.at(-1)!, 'share')
+    const playback = await client.resolve(movie, 1)
+    const playlist = await (await fetch(playback.url)).text()
+    const address = playlist.split('\n').find(line => line.startsWith('http'))!
+    const fetched = await fetch(address, { headers: { Range: 'bytes=512-2391' } })
+    expect(fetched.status).toBe(206)
+    expect(fetched.headers.get('Content-Range')).toBe(`bytes 512-2391/${full.length}`)
+    expect(Buffer.from(await fetched.arrayBuffer())).toEqual(segment)
+    expect(share).not.toHaveBeenCalled()
+  })
+
+  it('keeps proxy URLs tied to the filtering rules that registered them across same-version refreshes', async () => {
+    const old = rules(['a']), source = old.sources[0]!
+    const next = { ...old, sources: [{ ...source, adPaths: ['/ads/block/'] }] }
+    const proxy = new MediaProxy()
+    await proxy.start(); proxies.push(proxy)
+    const address = new URL('https://media.example.org/video.m3u8')
+    const text = ['#EXTM3U', ...Array.from({ length: 10 }, (_, i) => `#EXTINF:5,\n${i ? '/film/' + i : '/ads/block/clip'}.ts`), '#EXT-X-ENDLIST'].join('\n')
+    proxy.warm(address.href, address, Buffer.from(text), 'application/vnd.apple.mpegurl')
+    const before = proxy.registerMedia(address.href, source, { rules: old })
+    const after = proxy.registerMedia(address.href, next.sources[0], { rules: next })
+    expect(after).not.toBe(before)
+    expect(proxy.registerMedia(address.href, next.sources[0], { rules: next })).toBe(after)
+    expect((await (await fetch(after)).text()).match(/#EXTINF:/g)).toHaveLength(9)
+    expect((await (await fetch(before)).text()).match(/#EXTINF:/g)).toHaveLength(10)
+  })
+
+  it('preserves a default manifest error when enabled custom catalogues have no match', async () => {
+    const routes = await customRoutes()
+    const error = new Error(extra.defaultSourcesUnavailable)
+    const client = await service([], { routes, loadDefaultRules: async () => { throw error } })
+    transport.getText.mockImplementation(async (raw: URL | string) => ({ url: new URL(raw), text: '{"list":[]}' }))
+    await expect(client.resolve(movie, 1)).rejects.toBe(error)
+
+    catalogue()
+    transport.openPublic.mockImplementation(async (raw: URL | string) => response(String(raw)))
+    await expect(client.resolve(movie, 1)).resolves.toMatchObject({ builtIn: false, format: 'mp4' })
+  })
+
+  it('plays an imported episode during the manifest download and retries a missing episode after it recovers', async () => {
+    let finishDownload!: () => void
+    const pendingDownload = new Promise<void>(resolve => { finishDownload = resolve })
+    const download = vi.fn().mockImplementationOnce(async () => {
+      await pendingDownload
+      throw new Error('CDN unavailable')
+    }).mockResolvedValue(JSON.stringify(rules(['a'])))
+    const loader = new RemoteSourceRules({ download, read: async () => null, write: async () => {} })
+    const routes = await customRoutes()
+    const client = await service([], { routes, loadDefaultRules: () => loader.load() })
+    transport.getText.mockImplementation(async (raw: string | URL) => {
+      const url = new URL(raw)
+      const episodes = ['第1集$https://media.example.org/1.mp4']
+      if (url.hostname !== 'custom.catalog.example.org') episodes.push('第2集$https://media.example.org/2.mp4')
+      return { url, text: JSON.stringify({ list: [{ vod_id: 1, vod_name: serial.title, vod_year: serial.year,
+        type_name: '电视剧', vod_play_from: 'mp4', vod_play_url: episodes.join('#') }] }) }
+    })
+    transport.openPublic.mockImplementation(async (raw: string | URL) => response(String(raw)))
+    const pending = client.resolve(serial, 1)
+    try {
+      await expect(Promise.race([pending, delay(750).then(() => null)])).resolves.toMatchObject({ builtIn: false })
+      expect(download).toHaveBeenCalledTimes(1)
+    } finally { finishDownload() }
+
+    await expect(client.availability(serial, {}, 2)).rejects.toThrow(extra.defaultSourcesUnavailable)
+    await expect(client.sources(serial, 2)).rejects.toThrow(extra.defaultSourcesUnavailable)
+    await expect(client.resolve(serial, 2)).rejects.toThrow(extra.defaultSourcesUnavailable)
+    await expect(client.resolve(serial, 1)).resolves.toMatchObject({ builtIn: false })
+
+    const realNow = Date.now
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + 5_001)
+    try {
+      await expect(client.resolve(serial, 2, undefined, true)).resolves.toMatchObject({ builtIn: true, sourceKey: 'a' })
+      expect(download).toHaveBeenCalledTimes(2)
+    } finally { clock.mockRestore() }
+  })
+
+  it('uses the imported HLS rules consistently for admission, prefetch, and the proxy playlist', async () => {
+    const routes = await customRoutes()
+    const source = (await routes.pool()).sources[0]!
+    const media = 'https://media.example.org/episode.m3u8'
+    const playlist = ['#EXTM3U', '#EXT-X-TARGETDURATION:10', '#EXT-X-DISCONTINUITY', '#EXTINF:10,', 'other/ad.ts',
+      '#EXT-X-DISCONTINUITY', ...Array.from({ length: 10 }, (_, i) => `#EXTINF:10,\ncore/${i}.ts`), '#EXT-X-ENDLIST'].join('\n')
+    transport.getText.mockImplementation(async (raw: string | URL) => {
+      const url = new URL(raw)
+      return { url, text: url.href === media ? playlist : JSON.stringify({ list: [{ vod_id: 1, vod_name: movie.title,
+        vod_year: movie.year, type_name: '电影', vod_play_from: 'hls', vod_play_url: '正片$' + media }] }) }
+    })
+    transport.openPublic.mockImplementation(async (raw: string | URL) => response(String(raw), mp4, 'video/mp2t'))
+    const client = await service(['a'], { rules: { ...rules(['a']), foreignBlockMaxSeconds: 0 }, routes })
+    const verify = async (from: string, seconds: number, firstSegment: string) => {
+      const playback = await client.resolve(movie, 1, undefined, false, {}, from)
+      expect(playback.duration).toBe(seconds)
+      expect(new URL(transport.openPublic.mock.lastCall![0]).pathname).toBe(firstSegment)
+      const proxied = await (await fetch(playback.url)).text()
+      expect(proxied.match(/^#EXTINF:/gm)).toHaveLength(seconds / 10)
+    }
+    await verify(source.key, 100, '/core/0.ts')
+    await verify('a', 110, '/other/ad.ts')
+    await routes.setEnabled(null, false)
+    await verify(source.key, 100, '/core/0.ts')
+  })
+
+  it('keeps fast built-ins responsive while a large custom search is queued and cancels route changes', async () => {
     const routes = new CustomRoutes({ read: () => null, write: () => {} }, async url => ({ url, text: '{"list":[]}' }))
     const added = await routes.add('large route', JSON.stringify({ sites: Array.from({ length: 32 }, (_, i) => ({
       type: 4, api: `https://custom${i}.catalog.example.org/api`, key: `custom${i}`, name: `custom${i}`,
@@ -99,7 +325,33 @@ describe('source admission and selection ownership', () => {
     await next
     expect(started).toEqual([movie.title, secondTitle])
     expect(customStarts.filter(term => term === movie.title)).toHaveLength(12)
+    await routes.setEnabled(added.routes[0]!.id, false)
     await delay(160)
+    expect(customStarts.filter(term => term === movie.title)).toHaveLength(12)
+  })
+
+  it('gives a working imported site beyond the first two waves its full search deadline', async () => {
+    const routes = new CustomRoutes({ read: () => null, write: () => {} }, async () => { throw Error('Unexpected import request') })
+    const { routes: [route] } = await routes.add('large route', JSON.stringify({ sites: Array.from({ length: 31 }, (_, i) => ({
+      type: 4, api: `https://custom${i}.catalog.example.org/api`, key: `custom${i}`,
+    })) }))
+    await routes.setEnabled(route!.id, true)
+    await routes.setEnabled(null, false)
+    const started: string[] = []
+    transport.getText.mockImplementation(async (raw: URL | string, options: { signal: AbortSignal }) => {
+      const url = new URL(raw)
+      started.push(url.hostname)
+      await delay(25)
+      options.signal.throwIfAborted()
+      return { url, text: JSON.stringify({ list: url.hostname.startsWith('custom30.') ? [{
+        vod_id: 1, vod_name: movie.title, vod_year: movie.year, type_name: '电影', vod_play_from: 'mp4',
+        vod_play_url: '正片$https://media.example.org/video.mp4',
+      }] : [] }) }
+    })
+    const client = await service([], { routes, searchTimeoutMs: 60 })
+    const result = await client.sources(movie, 1)
+    expect(started).toHaveLength(31)
+    expect(result.list.map(source => source.name)).toEqual(['custom30'])
   })
 
   it.each(['mp4', 'm3u8'])('keeps dynamic HTTP Spider headers in %s probes and isolated proxy media', async format => {

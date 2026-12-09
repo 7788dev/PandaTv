@@ -4,6 +4,10 @@ import dns from 'node:dns'
 import { isIP } from 'node:net'
 import { watchHandshake } from '../handshake'
 import { directEgress } from '../egress'
+import { validatePublicPort } from '../../shared/custom-route-address'
+import { isRegisteredTvBoxMedia } from './tvbox-media'
+
+export { allowedPort } from '../../shared/custom-route-address'
 
 export function isPublicAddress(raw: string): boolean {
   const ip = raw.toLowerCase().replace(/^\[|\]$/g, '')
@@ -15,18 +19,6 @@ export function isPublicAddress(raw: string): boolean {
   if (isIP(ip) === 6) return !(ip === '::' || ip === '::1' || /^f[cd]/.test(ip) || /^fe[89ab]/.test(ip) || ip.startsWith('ff') || ip.startsWith('2001:db8:'))
   return false
 }
-
-/**
- * The ports browsers refuse to fetch from: the Fetch standard's "bad ports" (mail, SSH, DNS, IRC,
- * SIP, X11, NFS and the like). Media CDNs serve HLS on whatever port they have free, 18443 and
- * 65 among those seen, and a browser plays them; requests to other services' ports stay refused.
- */
-const BAD_PORTS = new Set([
-  1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179, 389, 427,
-  465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666,
-  6667, 6668, 6669, 6679, 6697, 10080,
-])
-export const allowedPort = (port: number) => Number.isInteger(port) && port >= 1 && port <= 65535 && !BAD_PORTS.has(port)
 
 const NOT_PUBLIC = '已拒绝非公开网络地址'
 /**
@@ -42,8 +34,14 @@ export function validatePublicUrl(raw: string | URL): URL {
   const host = url.hostname.toLowerCase().replace(/\.$/, '').replace(/^\[|\]$/g, '')
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('不支持的播放地址')
   if (!host || /(?:^|\.)(?:localhost|local|internal|test|invalid)$/.test(host) || (isIP(host) && !isPublicAddress(host))) throw new Error(NOT_PUBLIC)
-  if (url.port && !allowedPort(Number(url.port))) throw new Error('已拒绝非标准网络端口')
+  validatePublicPort(url)
   return url
+}
+
+/** Paired plugin hosts expose only opaque media capabilities; all other targets stay public. */
+export function validateMediaUrl(raw: string | URL): URL {
+  const url = new URL(raw)
+  return isRegisteredTvBoxMedia(url) ? url : validatePublicUrl(url)
 }
 
 const dnsCache = new Map<string, { addresses: dns.LookupAddress[]; expires: number }>()
@@ -134,26 +132,32 @@ const route = egress ? { localAddress: egress.localAddress } : {}
 const httpAgent = new http.Agent({ keepAlive: true, maxSockets: 8, lookup: publicLookup, ...route })
 const httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 12, lookup: publicLookup, ...route })
 
-export interface NetworkOptions { timeoutMs?: number; /** Deadline for a new connection to finish connecting; see watchHandshake. */ handshakeMs?: number; signal?: AbortSignal; headers?: Record<string, string>; method?: 'GET' | 'HEAD' }
+export interface NetworkOptions { timeoutMs?: number; /** Deadline for a new connection to finish connecting; see watchHandshake. */ handshakeMs?: number; signal?: AbortSignal; headers?: Record<string, string>; method?: 'GET' | 'HEAD' | 'POST'; body?: string; followRedirects?: boolean }
 export interface NetworkResponse { response: IncomingMessage; url: URL }
 
 export async function openPublic(raw: string | URL, options: NetworkOptions = {}, depth = 0): Promise<NetworkResponse> {
-  const url = validatePublicUrl(raw)
+  const input = new URL(raw)
+  const native = isRegisteredTvBoxMedia(input)
+  const url = native ? input : validatePublicUrl(raw)
   if (depth > 5) throw new Error('网络重定向次数过多')
   const response = await new Promise<IncomingMessage>((resolve, reject) => {
     const request = (url.protocol === 'https:' ? https : http).request(url, {
-      method: options.method ?? 'GET', agent: url.protocol === 'https:' ? httpsAgent : httpAgent,
+      method: options.method ?? 'GET', agent: native ? false : url.protocol === 'https:' ? httpsAgent : httpAgent,
       headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36', 'Accept': '*/*', 'Accept-Encoding': 'identity', 'Referer': `${url.origin}/`, ...options.headers },
       signal: options.signal,
     }, resolve)
     request.setTimeout(options.timeoutMs ?? 12000, () => request.destroy(new Error('连接超时')))
     if (options.handshakeMs) watchHandshake(request, options.handshakeMs, () => { markStalled(request.socket?.remoteAddress); request.destroy(new Error('连接超时')) })
     request.once('error', cause => reject(new Error(options.signal?.aborted ? '请求已取消' : '网络请求失败或超时', { cause })))
-    request.end()
+    request.end(options.body)
   })
-  if ([301, 302, 303, 307, 308].includes(response.statusCode ?? 0) && response.headers.location) {
+  if (options.followRedirects !== false && [301, 302, 303, 307, 308].includes(response.statusCode ?? 0) && response.headers.location) {
     response.destroy()
-    return openPublic(new URL(response.headers.location, url), options, depth + 1)
+    const next = new URL(response.headers.location, url)
+    const headers = next.origin === url.origin ? options.headers : Object.fromEntries(Object.entries(options.headers ?? {})
+      .filter(([key]) => !/^(?:authorization|cookie)$/i.test(key)))
+    const reset = response.statusCode === 303 || ([301, 302].includes(response.statusCode ?? 0) && options.method === 'POST')
+    return openPublic(next, reset ? { ...options, headers, method: 'GET', body: undefined } : { ...options, headers }, depth + 1)
   }
   return { response, url }
 }
@@ -175,12 +179,13 @@ export class NetworkHttpError extends Error {
   constructor(readonly status: number) { super(`上游服务暂不可用（${status}）`) }
 }
 
-export async function getText(raw: string | URL, options: NetworkOptions = {}, limit = 4 * 1024 * 1024): Promise<{ text: string; url: URL }> {
+export async function getText(raw: string | URL, options: NetworkOptions = {}, limit = 4 * 1024 * 1024): Promise<{ text: string; url: URL; status?: number; headers?: Record<string, string> }> {
   const result = await openPublic(raw, options)
   const status = result.response.statusCode ?? 500
   if (status < 200 || status >= 300) { result.response.destroy(); throw new NetworkHttpError(status) }
   const body = await readLimited(result.response, limit)
-  return { text: body.toString('utf8').replace(/^\uFEFF/, ''), url: result.url }
+  return { text: body.toString('utf8').replace(/^\uFEFF/, ''), url: result.url, status,
+    headers: Object.fromEntries(Object.entries(result.response.headers).flatMap(([key, value]) => typeof value === 'string' ? [[key, value]] : [])) }
 }
 
 export class WorkLimiter {

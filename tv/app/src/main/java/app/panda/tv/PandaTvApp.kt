@@ -1,8 +1,17 @@
 package app.panda.tv
 
 import android.app.Application
+import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.os.Build
 import android.system.Os
 import android.util.Log
+import android.webkit.WebView
 import app.panda.tv.data.DoubanDataSource
 import app.panda.tv.data.TitleSearchIndex
 import app.panda.tv.image.ImageLoader
@@ -10,19 +19,20 @@ import app.panda.tv.net.TlsCompat
 import app.panda.tv.playback.PlaybackService
 import app.panda.tv.playback.RuleCalibration
 import app.panda.tv.playback.RuleCalibrationLoader
-import app.panda.tv.playback.SourceRules
-import app.panda.tv.playback.SourceRulesLoader
+import app.panda.tv.playback.RemoteSourceRules
 import app.panda.tv.playback.WarmMediaCache
 import app.panda.tv.state.SourceHealthStore
 import app.panda.tv.state.UserStore
 import app.panda.tv.state.UserStateWriter
 import app.panda.tv.model.StateAction
+import app.panda.tv.tvbox.TVBOX_PLUGIN_PROCESS
 import app.panda.tv.tvbox.TvBoxManager
 import app.panda.tv.ui.PlaybackPreferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import java.io.File
 
 class PandaTvApp : Application() {
@@ -31,8 +41,6 @@ class PandaTvApp : Application() {
     lateinit var userWriter: UserStateWriter
         private set
     lateinit var douban: DoubanDataSource
-        private set
-    lateinit var sourceRules: SourceRules
         private set
     lateinit var warmCache: WarmMediaCache
         private set
@@ -55,6 +63,13 @@ class PandaTvApp : Application() {
         runCatching { Os.setenv("GODEBUG", "asyncpreemptoff=1", false) }
         TlsCompat.installAsync(this)
 
+        val process = if (Build.VERSION.SDK_INT >= 28) getProcessName() else {
+            runCatching { File("/proc/self/cmdline").readText().substringBefore('\u0000') }.getOrNull()
+        }
+        if (process == packageName + TVBOX_PLUGIN_PROCESS) return
+
+        WebView.setWebContentsDebuggingEnabled(applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0)
+
         val metaDir = File(filesDir, "cache").apply { mkdirs() }
         userStore = UserStore(File(filesDir, "user-state.json"))
         userWriter = UserStateWriter(userStore, appScope, onCommitted = { action, _ ->
@@ -67,12 +82,12 @@ class PandaTvApp : Application() {
         }, onSearchDiagnostic = { event -> Log.i("PandaTV", "[search] $event") }) { w ->
             Log.w("PandaTV", "[douban] ${w.operation}: ${w.code} (${w.message})")
         }
-        sourceRules = assets.open("play-sources.json").use { stream ->
-            SourceRulesLoader.resolve(stream, File(filesDir, "play-sources.json")) { msg ->
-                Log.i("PandaTV", "[rules] $msg")
-            }
-        }
-        warmCache = WarmMediaCache(sourceRules) { src, res ->
+        val sourceRules = RemoteSourceRules(appScope, File(filesDir, "default-sources-v1.json"),
+            report = { Log.i("PandaTV", "[rules] $it") },
+            bundled = { assets.open("play-sources.json").bufferedReader(Charsets.UTF_8).use { it.readText() } },
+            overrideFile = File(filesDir, "play-sources.json"),
+            updated = { if (::playback.isInitialized) playback.invalidateCaches() })
+        warmCache = WarmMediaCache { src, res ->
             if (res.removedSegments > 0 || res.reason !in setOf("clean-or-unverified")) {
                 Log.i("PandaTV", "[ad] $src: ${res.reason} (-${res.removedSegments} segs, ${res.removedSeconds}s, ${res.evidence})")
             }
@@ -86,9 +101,11 @@ class PandaTvApp : Application() {
                 onWriteFailure = { message -> Log.w("PandaTV", "[health] $message") },
             )
         }
-        tvBox = TvBoxManager(this, filesDir) { sourceRules.sources.filter { it.enabled }.map { it.name } }
+        tvBox = TvBoxManager(this, filesDir, appScope) {
+            runBlocking { sourceRules.load().sources.filter { it.enabled }.map { it.name } }
+        }
         playback = PlaybackService(
-            sourceRules,
+            sourceRules::load,
             warmCache,
             health = sourceHealth,
             alignment = ruleCalibration?.alignment,
@@ -98,6 +115,24 @@ class PandaTvApp : Application() {
         }
         tvBox.onActiveRouteChanged = { playback.invalidateCaches() }
         images = ImageLoader(this)
+        watchPhoneManagementNetwork()
+    }
+
+    private fun watchPhoneManagementNetwork() {
+        fun refresh() { appScope.launch(Dispatchers.IO) { tvBox.startPhoneManagement() } }
+
+        val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val request = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
+            .build()
+        runCatching {
+            connectivity?.registerNetworkCallback(request, object : ConnectivityManager.NetworkCallback() {
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) = refresh()
+                override fun onLost(network: Network) = refresh()
+            })
+        }.onFailure { Log.w("PandaTV", "无法监听局域网变化", it) }
+        refresh()
     }
 
     fun flushAll() {

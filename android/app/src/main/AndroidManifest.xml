@@ -40,5 +40,6 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <service android:name="app.panda.tv.tvbox.TvBoxPluginService" android:exported="false" android:process=":tvbox_plugins" />
     </application>
 </manifest>

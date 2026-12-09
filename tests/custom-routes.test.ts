@@ -10,6 +10,51 @@ const config = JSON.stringify({ sites: [
   { type: 1, key: 'disabled', api: base + 'second', searchable: '0' },
 ] })
 
+test('imports the TVBox hex envelope through the shared route importer', async () => {
+  const encoder = new TextEncoder()
+  const hex = (bytes: Uint8Array) => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+  const keyText = 'box-example-key!'
+  const ivText = 'example-tv-iv'
+  const key = await crypto.subtle.importKey('raw', encoder.encode(keyText), 'AES-CBC', false, ['encrypt'])
+  const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-CBC', iv: encoder.encode(ivText.padEnd(16, '0')) }, key, encoder.encode(config)))
+  const envelope = '2423' + hex(encoder.encode(keyText)) + '2324' + hex(cipher) + hex(encoder.encode(ivText))
+  const routes = new CustomRoutes({ read: () => null, write: () => {} }, async () => { throw new Error('Offline catalogue') })
+  const { routes: [route] } = await routes.add('加密配置', envelope)
+  await routes.setEnabled(route!.id, true)
+  expect((await routes.pool()).sources.map(source => source.api)).toEqual([base + 'vod'])
+  expect(parseRoute(btoa(config), 'plain-base64').sources.map(source => source.api)).toEqual([base + 'vod'])
+})
+
+test('deduplicates equivalent sites across enabled routes without merging different request headers', async () => {
+  const routes = new CustomRoutes({ read: () => null, write: () => {} }, async () => { throw new Error('Offline catalogue') })
+  const input = (api: string, name: string, referer: string) => JSON.stringify({ sites: [{ type: 1, api, name, headers: { Referer: referer } }] })
+  const api = 'https://catalogue.example.org/api.php/provide/vod/'
+  const first = (await routes.add('第一条', input(api + '?ac=detail', '原站点', 'https://a.example.org/'))).routes[0]!
+  const second = (await routes.add('第二条', input(api, '同一站点', 'https://a.example.org/'))).routes[1]!
+  const third = (await routes.add('第三条', input(api, '用户配置不同', 'https://b.example.org/'))).routes[2]!
+  await routes.setEnabled(first.id, true)
+  await routes.setEnabled(second.id, true)
+  await routes.setEnabled(third.id, true)
+  expect((await routes.pool()).sources.map(source => source.name)).toEqual(['原站点', '用户配置不同'])
+  await routes.setEnabled(first.id, false)
+  expect((await routes.pool()).sources.map(source => source.name)).toEqual(['同一站点', '用户配置不同'])
+})
+
+test('uses a configured TVBox JSON parser for a Type 4 play result that asks for parsing', async () => {
+  const source = parseRoute(JSON.stringify({
+    sites: [{ type: 4, api: base + 'remote' }],
+    parses: [{ type: 1, url: 'https://parser.example.org/vod?url=', ext: { header: { 'User-Agent': 'Fixture/1' } } }],
+  }), 'route').sources[0]!
+  const episode = customLines(source, { vod_play_from: 'remote', vod_play_url: '正片$token' })[0]!.episodes[0]!
+  const resolved = await resolveCustomEpisode(source, episode, async (url, options) => {
+    if (url.href.startsWith(base + 'remote')) return { url, text: JSON.stringify({ parse: 1, url: 'https://video.example.org/watch/1' }) }
+    expect(url.searchParams.get('url')).toBe('https://video.example.org/watch/1')
+    expect(options?.headers).toEqual({ 'user-agent': 'Fixture/1' })
+    return { url, text: JSON.stringify({ url: 'https://cdn.example.org/segment-directory', type: 'm3u8' }) }
+  })
+  expect(resolved).toMatchObject({ url: 'https://cdn.example.org/segment-directory', format: 'hls' })
+})
+
 test('imports comment-tolerant sites and a child from the final address of a redirected route', async () => {
   const parsed = parseRoute(`/* route */ { "sites": [ { "type": "1", "api": "https://catalogue.example.org/vod", }, ], }`, 'route')
   expect(parsed.sources).toMatchObject([{ custom: { type: 1 }, api: 'https://catalogue.example.org/vod' }])
@@ -231,9 +276,9 @@ test.each(['header', 'headers'])('keeps safe playback %s overrides scoped to the
       [field]: field === 'header' ? overrides : JSON.stringify(overrides) }) }
   })
   expect(resolved).toMatchObject({ url: 'https://media.example.org/movie.m3u8', headers: {
-    referer: 'https://player.example.org/', 'user-agent': 'Player/2.0', accept: 'video/*',
+    referer: 'https://player.example.org/', 'user-agent': 'Player/2.0', accept: 'video/*', cookie: 'session=secret', range: 'bytes=1-',
   } })
-  expect(Object.keys(resolved.headers)).toEqual(['accept', 'referer', 'user-agent'])
+  expect(Object.keys(resolved.headers)).toEqual(['accept', 'cookie', 'range', 'referer', 'user-agent'])
   expect(source).toEqual(original)
 })
 

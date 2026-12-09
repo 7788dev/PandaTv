@@ -1,5 +1,8 @@
 package app.panda.tv.ui
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ObjectAnimator
 import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Color
@@ -11,6 +14,7 @@ import android.view.KeyEvent
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.LinearInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -97,6 +101,27 @@ class PlayerScreen(
         isFocusableInTouchMode = false
     }
     private val videoShutter = View(ctx).apply { setBackgroundColor(Color.BLACK) }
+    private val sourceNotice = LinearLayout(ctx).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(Theme.dp(ctx, 8), Theme.dp(ctx, 4), Theme.dp(ctx, 12), Theme.dp(ctx, 4))
+        background = Theme.box(Theme.GLASS_STRONG, Theme.LINE_2, radiusDp = 999, ctx = ctx)
+        visibility = View.INVISIBLE
+        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        val iconBadge = FrameLayout(ctx).apply {
+            background = Theme.box(Theme.CINNABAR_SOFT, radiusDp = 999, ctx = ctx)
+            val size = Theme.dp(ctx, 16)
+            addView(TvIconView(ctx, TvIcon.ALERT, Theme.CINNABAR_400), FrameLayout.LayoutParams(size, size, Gravity.CENTER))
+        }
+        val badgeSize = Theme.dp(ctx, 24)
+        addView(iconBadge, LinearLayout.LayoutParams(badgeSize, badgeSize).apply { rightMargin = Theme.dp(ctx, 8) })
+        addView(Theme.label(ctx, Copy.Player.SOURCE_AD_NOTICE, sp = 16f).apply {
+            setSingleLine()
+            ellipsize = null
+        })
+    }
+    private var sourceNoticeAnimation: ObjectAnimator? = null
+    private var notifiedEpisode: Int? = null
     private val centerSpinner = ProgressBar(ctx).apply {
         indeterminateTintList = android.content.res.ColorStateList.valueOf(Theme.BAMBOO_400)
         visibility = View.VISIBLE
@@ -293,6 +318,7 @@ class PlayerScreen(
 
     override fun onHidden() {
         screenShown = false
+        hideSourceNotice()
         pauseStartupWatch()
         resetProgressWatch()
         idleJob?.cancel()
@@ -321,6 +347,7 @@ class PlayerScreen(
 
     override fun onDestroy() {
         destroyed = true
+        hideSourceNotice()
         loadGeneration++
         saveHistory()
         loadJob?.cancel()
@@ -450,6 +477,9 @@ class PlayerScreen(
     private fun buildLayout() {
         root.addView(surfaceView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
         root.addView(videoShutter, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        root.addView(sourceNotice, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = m.safeV + Theme.dp(ctx, 53)
+        })
         root.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
             if (r - l != or - ol || b - t != ob - ot) {
                 lastVideoSize?.let { adjustVideoAspect(it) }
@@ -670,8 +700,8 @@ class PlayerScreen(
                         Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_POSITION_DISCONTINUITY,
                         Player.EVENT_AVAILABLE_COMMANDS_CHANGED,
                     )) refreshTimelineUi()
-                if (events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_AVAILABLE_COMMANDS_CHANGED)) {
-                    syncChapterButton()
+                if (events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_PLAYBACK_STATE_CHANGED, Player.EVENT_AVAILABLE_COMMANDS_CHANGED)) {
+                    syncPlayerTools()
                 }
             }
 
@@ -706,6 +736,7 @@ class PlayerScreen(
                 startupWatchJob?.cancel()
                 startupBudget.finish()
                 syncButtons()
+                if (player.isPlaying) showSourceNotice()
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -744,6 +775,7 @@ class PlayerScreen(
                         scheduleIdleHide()
                     }
                     Player.STATE_ENDED -> {
+                        hideSourceNotice()
                         showBuffering(false)
                         val s = nav.app.userStore.get().settings
                         if (hasNextEpisode() && s.autoNext && !upNextCancelled) {
@@ -760,6 +792,12 @@ class PlayerScreen(
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (!isCurrentMedia()) return
                 resetProgressWatch()
+                if (isPlaying) {
+                    sourceNoticeAnimation?.resume()
+                    if (sourceStarted) showSourceNotice()
+                } else {
+                    sourceNoticeAnimation?.pause()
+                }
                 if (isPlaying && requestedSpeed > 1.0) measureSpeedPlayback()
                 else if (!isPlaying) resetSpeedWindow()
                 syncButtons()
@@ -851,6 +889,7 @@ class PlayerScreen(
         idleJob?.cancel()
         if (!keepPicture) {
             // A different episode must never show or save the old episode's media.
+            hideSourceNotice()
             activeMediaId = null
             startedPlayback = false
             playingEpisode = null
@@ -905,7 +944,7 @@ class PlayerScreen(
                             lastError = error
                             val message = error.message.orEmpty()
                             val finalAnswer = message in listOf(
-                                Copy.Extra.SOURCE_UNAVAILABLE, Copy.Extra.NO_EPISODE,
+                                Copy.Extra.SOURCE_UNAVAILABLE, Copy.Extra.NO_ENABLED_ROUTES, Copy.Extra.NO_EPISODE,
                                 Copy.Extra.NOT_FOUND, Copy.Extra.INVALID_INPUT, Copy.Extra.UNSUPPORTED_PLAYBACK,
                                 Copy.Extra.LINES_EXHAUSTED,
                             )
@@ -1011,10 +1050,11 @@ class PlayerScreen(
                 .setReadTimeoutMs(25_000)
                 .setUserAgent(ua)
                 .setDefaultRequestProperties(extraHeaders)
-            DefaultMediaSourceFactory(httpFactory).createMediaSource(m3Item)
+            if (pb.format == "hls") HlsMediaSource.Factory(httpFactory).createMediaSource(m3Item)
+            else DefaultMediaSourceFactory(httpFactory).createMediaSource(m3Item)
         } else {
             val scope = pb.sourceKey?.takeIf { pb.publicMedia }?.let { PublicMediaScope(it, pb.headers) }
-            val dsFactory = PandaMediaDataSource.Factory(nav.app.warmCache, nav.app.sourceRules, scope)
+            val dsFactory = PandaMediaDataSource.Factory(nav.app.warmCache, scope)
             if (pb.format == "hls") {
                 HlsMediaSource.Factory(dsFactory).createMediaSource(m3Item)
             } else {
@@ -1022,6 +1062,7 @@ class PlayerScreen(
             }
         }
         playingEpisode = targetEpisode
+        if (!pb.builtIn) hideSourceNotice()
         activeMediaId = mediaId
         startupBudget = PlaybackStartupBudget()
         player.setMediaSource(source, (startSec * 1000.0).toLong().coerceAtLeast(0L))
@@ -1037,6 +1078,39 @@ class PlayerScreen(
         startupWatchJob?.cancel()
         startupWatchJob = null
         startupBudget.pause(android.os.SystemClock.elapsedRealtime())
+    }
+
+    private fun showSourceNotice() {
+        val currentEpisode = playingEpisode ?: return
+        if (!screenShown || playbackData?.builtIn != true || notifiedEpisode == currentEpisode) return
+        notifiedEpisode = currentEpisode
+        hideSourceNotice()
+        val unconstrained = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        sourceNotice.measure(unconstrained, unconstrained)
+        val width = sourceNotice.measuredWidth
+        val playerWidth = root.width.takeIf { it > 0 } ?: m.screenW
+        sourceNotice.layoutParams = sourceNotice.layoutParams.apply { this.width = width }
+        sourceNotice.translationX = playerWidth.toFloat()
+        sourceNotice.visibility = View.VISIBLE
+        val animation = ObjectAnimator.ofFloat(sourceNotice, View.TRANSLATION_X, playerWidth.toFloat(), -width.toFloat()).apply {
+            duration = 13_000L
+            interpolator = LinearInterpolator()
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    if (sourceNoticeAnimation !== animation) return
+                    sourceNoticeAnimation = null
+                    sourceNotice.visibility = View.INVISIBLE
+                }
+            })
+        }
+        sourceNoticeAnimation = animation
+        animation.start()
+    }
+
+    private fun hideSourceNotice() {
+        sourceNoticeAnimation?.cancel()
+        sourceNoticeAnimation = null
+        sourceNotice.visibility = View.INVISIBLE
     }
 
     private fun watchStartup() {
@@ -1075,6 +1149,7 @@ class PlayerScreen(
             switchEvents.add(SwitchEvent(now, "auto"))
         } else {
             if (activeMediaId == null) return false
+            hideSourceNotice()
             playbackData?.candidateId?.let(failedCandidates::add)
             activeMediaId = null
         }
@@ -1099,6 +1174,7 @@ class PlayerScreen(
     }
 
     private fun showError(t: Throwable) {
+        hideSourceNotice()
         startedPlayback = false
         sourceStarted = false
         activeMediaId = null
@@ -1350,20 +1426,20 @@ class PlayerScreen(
             }
         }
 
-        syncChapterButton()
+        syncPlayerTools()
         val srcs = playSources
         lineBtn.visibility = if (srcs != null && srcs.list.size > 1) View.VISIBLE else View.GONE
         val curName = srcs?.list?.firstOrNull { it.key == srcs.current }?.name
         (lineBtn.getChildAt(1) as? TextView)?.text = if (curName != null) "${Copy.Extra.LINE}: $curName" else Copy.Extra.LINE
     }
 
-    private fun chapterPlayer(): ExoPlayer? = exoPlayer?.takeIf {
+    private fun seekablePlayer(): ExoPlayer? = exoPlayer?.takeIf {
         sourceStarted && activeMediaId != null && it.currentMediaItem?.mediaId == activeMediaId &&
             it.duration > 0L && it.isCurrentMediaItemSeekable
     }
 
-    private fun syncChapterButton() {
-        chaptersBtn.visibility = if (chapterPlayer() != null) View.VISIBLE else View.GONE
+    private fun syncPlayerTools() {
+        chaptersBtn.visibility = if (seekablePlayer() != null) View.VISIBLE else View.GONE
     }
 
     private fun togglePlayPause() {
@@ -1620,7 +1696,7 @@ class PlayerScreen(
             Panel.CHAPTERS -> {
                 val source = playbackData?.sourceKey ?: return
                 val mediaId = activeMediaId ?: return
-                val player = chapterPlayer() ?: return
+                val player = seekablePlayer() ?: return
                 val position = player.currentPosition / 1000.0
                 val duration = player.duration / 1000.0
                 val at = Rules.clock(position)
@@ -1631,7 +1707,7 @@ class PlayerScreen(
                 selected = -1
                 label = { labels[it] }
                 pick = { index ->
-                    if (activeMediaId == mediaId && chapterPlayer() === player) {
+                    if (activeMediaId == mediaId && seekablePlayer() === player) {
                         saveChapterMark(source, index, position, duration)
                     }
                 }
@@ -1806,8 +1882,5 @@ class PlayerScreen(
             delay(Constants.OSD_MS)
             if (!destroyed) osdBox.visibility = View.GONE
         }
-    }
-
-    companion object {
     }
 }

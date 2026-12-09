@@ -16,6 +16,24 @@ class SpiderJarTrustTest {
     private val spec = SpiderJarSpec("https://plugins.example.org/spider.jar", "")
 
     @Test
+    fun `independent TV and gateway trust stores merge approvals and observe revocations`() {
+        val jar = jarBytes("approved")
+        val file = File(temp.root, "trust.json")
+        val cache = File(temp.root, "jars")
+        val tv = SpiderJarTrust(file, cache) { jar }
+        val gateway = SpiderJarTrust(file, cache) { jar }
+        val tvReview = tv.review("tv-route", spec)
+        val gatewayReview = gateway.review("gateway-route", spec)
+        tv.approve(tvReview, false)
+        gateway.approve(gatewayReview, false)
+        assertEquals(tvReview.sha256, gateway.current("tv-route", spec)?.sha256)
+        assertEquals(gatewayReview.sha256, tv.current("gateway-route", spec)?.sha256)
+        gateway.revoke("tv-route", spec)
+        assertNull(tv.current("tv-route", spec))
+        assertNotNull(tv.current("gateway-route", spec))
+    }
+
+    @Test
     fun `verified byte identity and cloud approval survive restarts and stay scoped to a route`() {
         val jar = jarBytes("approved")
         val approvals = File(temp.root, "trust.json")

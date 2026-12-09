@@ -27,7 +27,7 @@ class TvRecoveryTest {
         val rules = admissionRules(listOf("only"))
         val calls = AtomicInteger()
         var offline = false
-        val service = PlaybackService(rules, WarmMediaCache(rules), admissionCatalogue(), health = health(),
+        val service = PlaybackService({ rules }, WarmMediaCache(), admissionCatalogue(), health = health(),
             mediaFetcher = media { url ->
                 calls.incrementAndGet()
                 if (offline) error("temporary media outage")
@@ -51,7 +51,7 @@ class TvRecoveryTest {
         val rules = admissionRules(listOf("a", "b", "c"))
         val store = health()
         val calls = AtomicInteger()
-        val service = PlaybackService(rules, WarmMediaCache(rules), admissionCatalogue(), health = store,
+        val service = PlaybackService({ rules }, WarmMediaCache(), admissionCatalogue(), health = store,
             mediaFetcher = media { url -> calls.incrementAndGet(); admissionResponse(url).first })
         val first = service.resolve(admissionMovie, 1, from = "a")
         store.markCooldown("c")
@@ -76,7 +76,7 @@ class TvRecoveryTest {
         val catalogue = admissionCatalogue()
         val late = CompletableDeferred<Unit>()
         val earlyProbes = AtomicInteger()
-        val service = PlaybackService(rules, WarmMediaCache(rules), CatalogueFetcher { url, ms ->
+        val service = PlaybackService({ rules }, WarmMediaCache(), CatalogueFetcher { url, ms ->
             if (url.contains("early.catalog.")) {
                 catalogue.getJson(url, ms).replace("episode-1.mp4", "episode-1.mp4#第1集\$https://early.media.example.org/mirror.mp4")
             } else {
@@ -107,7 +107,7 @@ class TvRecoveryTest {
         val started = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         val store = health()
-        val service = PlaybackService(rules, WarmMediaCache(rules), admissionCatalogue(), turnMs = 20, health = store,
+        val service = PlaybackService({ rules }, WarmMediaCache(), admissionCatalogue(), turnMs = 20, health = store,
             mediaFetcher = media { url -> started.complete(Unit); release.await(); admissionResponse(url).first })
         val first = async { service.resolve(admissionMovie, 1) }
         withTimeout(2000) { started.await() }
@@ -123,7 +123,7 @@ class TvRecoveryTest {
         var now = 60_000L
         val calls = AtomicInteger()
         val cat = admissionCatalogue()
-        val p = PlaybackService(rules, WarmMediaCache(rules), CatalogueFetcher { url, ms ->
+        val p = PlaybackService({ rules }, WarmMediaCache(), CatalogueFetcher { url, ms ->
             if (calls.incrementAndGet() <= 3) error("temporary failure")
             cat.getJson(url, ms)
         }, requeryDelayMs = 1, catalogueClock = { now })
@@ -141,7 +141,7 @@ class TvRecoveryTest {
         val rules = admissionRules(listOf("only"))
         val hold = CountDownLatch(1)
         val calls = AtomicInteger()
-        val p = PlaybackService(rules, WarmMediaCache(rules), CatalogueFetcher { _, _ ->
+        val p = PlaybackService({ rules }, WarmMediaCache(), CatalogueFetcher { _, _ ->
             calls.incrementAndGet()
             hold.await()
             """{"list":[]}"""
@@ -157,7 +157,7 @@ class TvRecoveryTest {
         val rules = admissionRules(listOf("early", "late"))
         val late = CompletableDeferred<Unit>()
         val calls = AtomicInteger()
-        val p = PlaybackService(rules, WarmMediaCache(rules), CatalogueFetcher { url, _ ->
+        val p = PlaybackService({ rules }, WarmMediaCache(), CatalogueFetcher { url, _ ->
             calls.incrementAndGet()
             val n = if (url.contains("late.catalog")) { late.await(); 5 } else 1
             val eps = (1..n).joinToString("#") { "第" + it + "集\$https://media.example.org/" + it + ".mp4" }
@@ -176,7 +176,7 @@ class TvRecoveryTest {
     }
 
     @Test fun adBearingEditionIsExcludedBeforeCandidateLimit() = runBlocking {
-        val shipped = SourceRulesLoader.validate(File("src/main/assets/play-sources.json").readText())
+        val shipped = repositorySourceRules()
         val hongniu = shipped.sources.single { it.key == "hongniu" }
         assertTrue("71759" in hongniu.excludedRecordIds)
         val rules = shipped.copy(sources = listOf(hongniu))
@@ -188,7 +188,7 @@ class TvRecoveryTest {
             Json.stringify(mapOf("list" to rows))
         }
         val requests = mutableListOf<String>()
-        val p = PlaybackService(rules, WarmMediaCache(rules), fetch,
+        val p = PlaybackService({ rules }, WarmMediaCache(), fetch,
             mediaFetcher = media { url -> requests.add(url); admissionResponse(url).first })
         assertEquals("https://media.example.org/99.mp4", p.resolve(admissionMovie, 1).url)
         assertEquals(listOf("https://media.example.org/99.mp4"), requests)

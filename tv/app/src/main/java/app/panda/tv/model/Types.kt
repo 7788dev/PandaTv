@@ -147,6 +147,7 @@ data class Playback(
     val headers: Map<String, String> = emptyMap(),
     val chapterSeriesKey: String? = null,
     val publicMedia: Boolean = false,
+    val builtIn: Boolean = false,
 )
 
 data class HistoryEntry(
@@ -195,6 +196,7 @@ data class PlaySources(
 
 sealed class StateAction {
     data class ToggleFavorite(val id: String) : StateAction()
+    data class RemoveFavorite(val id: String) : StateAction()
     data class RecordHistory(val entry: HistoryEntry) : StateAction()
     data class RemoveHistory(val id: String) : StateAction()
     object ClearHistory : StateAction()

@@ -1,12 +1,6 @@
 import AVFoundation
 import UIKit
 
-enum AppOrientation {
-  static var mask: UIInterfaceOrientationMask = UIDevice.current.userInterfaceIdiom == .pad
-    ? .all
-    : .portrait
-}
-
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate {
   func application(
@@ -31,7 +25,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     _ application: UIApplication,
     supportedInterfaceOrientationsFor window: UIWindow?
   ) -> UIInterfaceOrientationMask {
-    AppOrientation.mask
+    window?.rootViewController?.supportedInterfaceOrientations ?? WebShellViewController.browsingOrientations
   }
 
   private func configureAudioSession() {

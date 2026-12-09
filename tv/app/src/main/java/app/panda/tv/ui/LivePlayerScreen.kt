@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
@@ -39,6 +40,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private const val LIVE_STARTUP_TIMEOUT_MS = 15_000L
 
 /**
  * Full-screen live television player with D-pad channel zapping, multi-line failover,
@@ -136,9 +139,14 @@ class LivePlayerScreen(
     private var lineIndex = 0
     private var playRequested = true
     private var destroyed = false
+    private var screenShown = false
     private var drawerOpen = false
     private var overlayVisible = true
     private var playbackGeneration = 0L
+    private var activeMediaId: String? = null
+    private var recoveredLiveWindow = false
+    private var sourceStarted = false
+    private var watchJob: Job? = null
     private var exoPlayer: ExoPlayer? = null
     private var osdJob: Job? = null
     private var idleJob: Job? = null
@@ -191,10 +199,16 @@ class LivePlayerScreen(
     }
 
     override fun onShown() {
-        if (playRequested) exoPlayer?.play()
+        screenShown = true
+        exoPlayer?.let { player ->
+            if (playRequested && activeMediaId != null) player.play()
+            watchPlayback(player)
+        }
     }
 
     override fun onHidden() {
+        screenShown = false
+        watchJob?.cancel()
         exoPlayer?.pause()
     }
 
@@ -347,15 +361,19 @@ class LivePlayerScreen(
             }
 
             override fun onRenderedFirstFrame() {
+                if (!isActiveLine(player)) return
+                sourceStarted = true
                 videoShutter.visibility = View.GONE
                 centerSpinner.visibility = View.GONE
                 showOverlay()
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
+                if (!isActiveLine(player)) return
                 when (playbackState) {
                     Player.STATE_BUFFERING -> centerSpinner.visibility = View.VISIBLE
                     Player.STATE_READY -> centerSpinner.visibility = View.GONE
+                    Player.STATE_ENDED -> failLine(player)
                     else -> Unit
                 }
             }
@@ -365,7 +383,7 @@ class LivePlayerScreen(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                handlePlaybackError(error)
+                if (isActiveLine(player)) handlePlaybackError(player, error)
             }
         })
         exoPlayer = player
@@ -398,7 +416,7 @@ class LivePlayerScreen(
         channelIndex = index
         playRequested = true
         lineIndex = line.coerceIn(0, channel.lines.size - 1)
-        nav.app.tvBox.liveStore.rememberChannel(channel.id)
+        nav.app.tvBox.rememberChannel(channel.id)
         titleTv.text = channel.name
         subtitleTv.text = channel.group + if (channel.lines.size > 1) " · ${channel.lines.size} ${Copy.Live.LINES}" else ""
         exoPlayer?.let(::startLine)
@@ -411,7 +429,10 @@ class LivePlayerScreen(
     private fun startLine(player: ExoPlayer) {
         val channel = currentChannel() ?: return
         val line = channel.lines.getOrNull(lineIndex) ?: return
-        val generation = ++playbackGeneration
+        val mediaId = "${channel.id}:$lineIndex:${++playbackGeneration}"
+        activeMediaId = mediaId
+        recoveredLiveWindow = false
+        sourceStarted = false
         videoShutter.visibility = View.VISIBLE
         centerSpinner.visibility = View.VISIBLE
         errorBox.visibility = View.GONE
@@ -428,12 +449,13 @@ class LivePlayerScreen(
         val source = DefaultMediaSourceFactory(httpFactory).createMediaSource(
             Media3Item.Builder()
                 .setUri(line.url)
-                .setMediaId("${channel.id}:$lineIndex:$generation")
+                .setMediaId(mediaId)
                 .build()
         )
         player.setMediaSource(source)
         player.prepare()
-        player.playWhenReady = playRequested
+        player.playWhenReady = playRequested && screenShown
+        watchPlayback(player)
         showOsd(buildString {
             append(String.format(java.util.Locale.US, "%03d", channel.number))
             append("  ")
@@ -450,22 +472,62 @@ class LivePlayerScreen(
         showOverlay()
     }
 
-    private fun handlePlaybackError(error: PlaybackException) {
-        if (destroyed) return
-        if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
-            exoPlayer?.let { player ->
-                player.seekToDefaultPosition()
-                player.prepare()
+    private fun isActiveLine(player: ExoPlayer): Boolean =
+        !destroyed && activeMediaId?.let { it == player.currentMediaItem?.mediaId } == true
+
+    private fun watchPlayback(player: ExoPlayer) {
+        watchJob?.cancel()
+        val mediaId = activeMediaId ?: return
+        if (!screenShown || !playRequested) return
+        watchJob = scope.launch {
+            val startedAt = SystemClock.elapsedRealtime()
+            var progress = PlaybackProgressSample(player.currentPosition, startedAt)
+            var started = sourceStarted
+            while (true) {
+                delay(1_000)
+                if (activeMediaId != mediaId || !isActiveLine(player) || !player.playWhenReady) return@launch
+                val now = SystemClock.elapsedRealtime()
+                if (player.isPlaying) {
+                    val previous = progress
+                    progress = PlaybackProgressPolicy.observe(player.currentPosition, now, progress)
+                    if (progress.positionMs > previous.positionMs) sourceStarted = true
+                }
+                if (sourceStarted && !started) {
+                    started = true
+                    progress = PlaybackProgressSample(player.currentPosition, now)
+                }
+                val timedOut = if (started) PlaybackProgressPolicy.isStalled(now, progress)
+                    else now - startedAt >= LIVE_STARTUP_TIMEOUT_MS
+                if (timedOut) {
+                    failLine(player)
+                    return@launch
+                }
             }
+        }
+    }
+
+    private fun handlePlaybackError(player: ExoPlayer, error: PlaybackException) {
+        if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW && !recoveredLiveWindow) {
+            recoveredLiveWindow = true
+            player.seekToDefaultPosition()
+            player.prepare()
             return
         }
+        failLine(player)
+    }
+
+    private fun failLine(player: ExoPlayer) {
+        if (!isActiveLine(player)) return
+        activeMediaId = null
+        watchJob?.cancel()
         val channel = currentChannel() ?: return
         if (lineIndex + 1 < channel.lines.size) {
             lineIndex += 1
             showOsd("${Copy.Live.LINE} ${lineIndex + 1}/${channel.lines.size}")
-            exoPlayer?.let(::startLine)
+            startLine(player)
             return
         }
+        player.stop()
         showError(Copy.Live.SOURCE_UNAVAILABLE)
     }
 
@@ -496,7 +558,8 @@ class LivePlayerScreen(
     private fun setPlaying(value: Boolean) {
         val player = exoPlayer ?: return
         playRequested = value
-        if (playRequested) player.play() else player.pause()
+        if (playRequested && activeMediaId != null) player.play() else player.pause()
+        watchPlayback(player)
         showOsd(if (playRequested) Copy.Player.PLAY else Copy.Player.PAUSE)
     }
 

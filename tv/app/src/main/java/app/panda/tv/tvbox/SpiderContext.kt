@@ -1,12 +1,16 @@
 package app.panda.tv.tvbox
 
+import android.app.Application
 import android.content.Context
-import android.content.ContextWrapper
 import java.io.File
 
-/** Keeps the files and preferences exposed to ordinary CatVod plugins separate by approved JAR. */
-internal class SpiderContext(base: Context, private val id: String) : ContextWrapper(base) {
+/** Provides the Application expected by CatVod plugins with files and preferences scoped to the approved JAR. */
+internal class SpiderContext(base: Context, private val id: String) : Application() {
     private val root = File(base.filesDir, "tvbox-plugin-data/$id")
+
+    init {
+        attachBaseContext(base)
+    }
 
     override fun getApplicationContext(): Context = this
     override fun getFilesDir(): File = File(root, "files").apply { mkdirs() }

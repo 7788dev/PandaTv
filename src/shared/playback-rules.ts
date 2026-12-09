@@ -2,6 +2,7 @@ import type { MediaItem, MediaType, Quality } from '../contract/types'
 import { adultShelf } from '../main/adult'
 import { REGIONS, REGION_GROUPS } from '../main/data/taxonomy'
 import { sha256Hex } from './hash'
+import { tvBoxEpisodeNumber } from './tvbox-episodes'
 
 export interface PlaySource {
   key: string
@@ -205,7 +206,7 @@ export function workTerms(title: string, aliases: string[] = []): string[] {
   return [...new Set([...searchTerms(title), ...serials.flatMap(searchTerms), ...others.map(alias => searchTerms(alias)[0]!).filter(Boolean)])]
 }
 
-function hasEpisodeNumber(episode: Episode, entries: number) {
+export function hasEpisodeNumber(episode: Episode, entries: number) {
   const n = episode.number
   return (
     n != null &&
@@ -237,9 +238,10 @@ export function parseLines(from: string, value: string, customEntry?: (raw: stri
       const raw = (separator >= 0 ? entry.slice(separator + 1) : entry).trim().replaceAll('&amp;', '&')
       const target = customEntry ? customEntry(raw, name) : directEntry(raw)
       if (!target) continue
-      if (title && /预告|花絮|特辑|解说|彩蛋|幕后|速看|精彩片段/.test(title)) continue
+      if (title && /预告|花絮|特辑|解说|彩蛋|幕后|速看|速读|\d+\s*分钟看完|品[《〈]|剧情梗概|整体评价|有声(?:书|小说)|影评|书评|精彩片段/.test(title)) continue
       const numberMatch = /^(?:第)?0*(\d+)(?:集|期|话|回)?(?:已?完结|大结局|完)?$/.exec(title) ?? /^(?:EP|E)0*(\d+)$/i.exec(title)
-      episodes.push({ title, ...target, ...(numberMatch ? { number: Number(numberMatch[1]) } : {}) })
+      const number = numberMatch ? Number(numberMatch[1]) : customEntry ? tvBoxEpisodeNumber(title) : undefined
+      episodes.push({ title, ...target, ...(number !== undefined ? { number } : {}) })
     }
     if (!episodes.length) return []
     const numbered = episodes.every(episode => hasEpisodeNumber(episode, episodes.length))

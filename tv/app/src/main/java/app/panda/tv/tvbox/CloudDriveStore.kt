@@ -11,8 +11,10 @@ class CloudDriveStore(private val file: File) {
     private val accounts = LinkedHashMap<CloudDriveProvider, CloudDriveAccount>()
 
     init {
-        loadInitial()
+        reload()
     }
+
+    internal fun reload() = synchronized(lock) { accounts.clear(); loadInitial() }
 
     fun all(): Map<CloudDriveProvider, CloudDriveAccount> = synchronized(lock) { LinkedHashMap(accounts) }
 

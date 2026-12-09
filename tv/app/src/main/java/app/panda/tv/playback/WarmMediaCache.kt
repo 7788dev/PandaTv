@@ -13,6 +13,7 @@ data class FirstSegment(
     val iv: ByteArray? = null,
     val sealed: Boolean = false,
     val seconds: Double? = null,
+    val range: HlsByteRange? = null,
 )
 
 data class WarmedEntry(
@@ -159,24 +160,24 @@ class SharedSegmentFlow(
 data class PublicMediaScope(val sourceKey: String, val headers: Map<String, String>)
 
 class WarmMediaCache(
-    private val rules: SourceRules,
     private val onDiagnostic: (String, FilterResult) -> Unit = { _, _ -> },
 ) {
+    data class SourceContext(val source: PlaySource, val rules: SourceRules, val preserveTimeline: Boolean)
     private data class RequestKey(val url: String, val scope: PublicMediaScope?)
 
     private val lock = Any()
     private val warmed = LinkedHashMap<RequestKey, WarmedEntry>(16, 0.75f, true)
     private var warmedBytes = 0L
     private val flows = HashMap<RequestKey, SharedSegmentFlow>()
-    private val sourceMap = LinkedHashMap<RequestKey, Pair<PlaySource, Boolean>>(256, 0.75f, true)
+    private val sourceMap = LinkedHashMap<RequestKey, SourceContext>(256, 0.75f, true)
 
     private fun requestKey(url: String, scope: PublicMediaScope?) =
         RequestKey(runCatching { PublicNetwork.validatePublicUrl(url).toString() }.getOrDefault(url), scope)
 
-    fun registerSource(url: String, source: PlaySource, preserveTimeline: Boolean, scope: PublicMediaScope? = null) {
+    fun registerSource(url: String, source: PlaySource, rules: SourceRules, preserveTimeline: Boolean, scope: PublicMediaScope? = null) {
         val key = requestKey(url, scope)
         synchronized(lock) {
-            sourceMap[key] = source to preserveTimeline
+            sourceMap[key] = SourceContext(source, rules, preserveTimeline)
             while (sourceMap.size > 40000) {
                 val oldest = sourceMap.keys.firstOrNull() ?: break
                 sourceMap.remove(oldest)
@@ -184,7 +185,7 @@ class WarmMediaCache(
         }
     }
 
-    fun sourceFor(url: String, scope: PublicMediaScope? = null): Pair<PlaySource, Boolean>? {
+    fun sourceFor(url: String, scope: PublicMediaScope? = null): SourceContext? {
         val key = requestKey(url, scope)
         return synchronized(lock) { sourceMap[key] }
     }
@@ -256,7 +257,7 @@ class WarmMediaCache(
         return synchronized(lock) { flows[key] }
     }
 
-    fun firstSegment(text: String, baseUrl: String, source: PlaySource, preserveTimeline: Boolean): FirstSegment? {
+    fun firstSegment(text: String, baseUrl: String, source: PlaySource, rules: SourceRules, preserveTimeline: Boolean): FirstSegment? {
         val filtered = PlaylistFilter.filterPlaylist(
             text,
             baseUrl,
@@ -267,6 +268,7 @@ class WarmMediaCache(
         var keyLine: String? = null
         var sequence = 0L
         var seconds: Double? = null
+        var range: HlsByteRange? = null
         for (raw in filtered.split(Regex("\\r?\\n"))) {
             val line = raw.trim()
             when {
@@ -275,14 +277,15 @@ class WarmMediaCache(
                 }
                 line.startsWith("#EXT-X-KEY:") -> keyLine = line
                 line.startsWith("#EXTINF:") -> seconds = line.substring(8).substringBefore(',').toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+                line.startsWith("#EXT-X-BYTERANGE:") -> range = hlsFirstByteRange(line.substringAfter(':'))
                 line.isNotEmpty() && !line.startsWith("#") -> {
                     val segUrl = PublicNetwork.resolveUrl(baseUrl, line)
                     if (keyLine == null || keyLine.contains("METHOD=NONE")) {
-                        return FirstSegment(segUrl, seconds = seconds)
+                        return FirstSegment(segUrl, seconds = seconds, range = range)
                     }
                     val uri = Regex("""URI="([^"]+)"""").find(keyLine)?.groupValues?.get(1)
                     if (!Regex("METHOD=AES-128(?:,|$)").containsMatchIn(keyLine) || uri == null) {
-                        return FirstSegment(segUrl, sealed = true, seconds = seconds)
+                        return FirstSegment(segUrl, sealed = true, seconds = seconds, range = range)
                     }
                     val stated = Regex("IV=0x([0-9a-f]{1,32})", RegexOption.IGNORE_CASE).find(keyLine)?.groupValues?.get(1)
                     val iv = ByteArray(16)
@@ -298,7 +301,7 @@ class WarmMediaCache(
                         iv[14] = ((v ushr 8) and 0xff).toByte()
                         iv[15] = (v and 0xff).toByte()
                     }
-                    return FirstSegment(segUrl, keyUrl = PublicNetwork.resolveUrl(baseUrl, uri), iv = iv, seconds = seconds)
+                    return FirstSegment(segUrl, keyUrl = PublicNetwork.resolveUrl(baseUrl, uri), iv = iv, seconds = seconds, range = range)
                 }
             }
         }

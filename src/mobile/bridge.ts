@@ -21,17 +21,10 @@ export async function installMobileBridge(): Promise<PandaBridge> {
   const progressListeners = new Set<(progress: UpdateDownloadProgress) => void>()
   const beforeCloseListeners = new Set<() => void | Promise<void>>()
 
-  const isPhoneDevice = () => {
-    if (cfg.platform === 'ios') return true
-    if (cfg.platform !== 'android' || typeof window === 'undefined') return false
-    const shortSide = Math.min(window.innerWidth || 0, window.innerHeight || 0)
-    return shortSide > 0 && shortSide <= 500
-  }
-  if (isPhoneDevice()) {
-    void nativeAction('orientation', { mode: 'portrait' })
-  }
-
   let windowState: WindowState = { maximized: false, fullscreen: false }
+  let fullscreenRequest = Promise.resolve()
+  let appliedFullscreen = false
+  let fullscreenGeneration = 0
 
   const emitWindowState = () => {
     for (const listener of windowListeners) listener({ ...windowState })
@@ -63,6 +56,9 @@ export async function installMobileBridge(): Promise<PandaBridge> {
       setEnabled: (id, enabled) => routes.setEnabled(id, enabled),
       selectChild: (id, childUrl) => routes.selectChild(id, childUrl),
       remove: id => routes.remove(id),
+      setPluginService: address => routes.setPluginService(address),
+      plugins: id => routes.plugins(id),
+      approvePlugin: (id, review) => routes.approvePlugin(id, review),
     },
     data: {
       home: () => douban.home(),
@@ -75,12 +71,13 @@ export async function installMobileBridge(): Promise<PandaBridge> {
       libraryPage: (ids, cursor, request, cachedOnly) => douban.libraryPage(ids, cursor, request, cachedOnly),
       cancelLibrary: async request => { douban.cancelLibrary(request) },
       search: q => douban.search(q),
+      searchResults: q => douban.searchResults(q),
       suggest: q => douban.suggest(q),
       titleHints: q => douban.titleHints(q),
       hotSearches: () => douban.hotSearches(),
       person: id => douban.person(id),
       personWorks: (id, cursor) => douban.personWorks(id, cursor),
-      availability: id => playback.availability(id),
+      availability: (id, episode, key) => playback.availability(id, episode, key),
       playback: (id, episode, quality, episodeKey) => playback.playback(id, episode, quality, episodeKey),
       retryPlayback: (id, episode, quality) => playback.retryPlayback(id, episode, quality),
       sources: (id, episode, episodeKey) => playback.sources(id, episode, episodeKey),
@@ -144,13 +141,22 @@ export async function installMobileBridge(): Promise<PandaBridge> {
       minimize: async () => {},
       maximize: async () => {},
       close: async () => {},
-      fullscreen: async value => {
+      fullscreen: value => {
+        if (windowState.fullscreen === value) return fullscreenRequest
+        const generation = ++fullscreenGeneration
         windowState = { ...windowState, fullscreen: value }
+        fullscreenRequest = fullscreenRequest.catch(() => {}).then(async () => {
+          await nativeAction('fullscreen', { enabled: value })
+          appliedFullscreen = value
+        }).catch(error => {
+          if (generation === fullscreenGeneration) {
+            windowState = { ...windowState, fullscreen: appliedFullscreen }
+            emitWindowState()
+          }
+          throw error
+        })
         emitWindowState()
-        await nativeAction('fullscreen', { enabled: value })
-        if (isPhoneDevice()) {
-          await nativeAction('orientation', { mode: value ? 'landscape' : 'portrait' })
-        }
+        return fullscreenRequest
       },
       getState: async () => ({ ...windowState }),
       subscribe: listener => {

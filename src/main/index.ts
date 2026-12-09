@@ -12,7 +12,7 @@ import { DanmuService } from './danmu/service'
 import { MediaProxy } from './playback/proxy'
 import { PlaybackService } from './playback/service'
 import { desktopCustomRoutes } from './playback/custom-routes'
-import { resolveSourceRules, SOURCE_RULES_FILE } from './playback/sources'
+import { desktopSourceRules } from './playback/sources'
 import { loadRuleCalibration } from './health/config'
 import { SourceHealthStore } from './health/store'
 import { OffsetCache } from './playback/offset-cache'
@@ -33,6 +33,7 @@ let data: DoubanDataSource | undefined
 let proxy: MediaProxy | undefined
 let health: SourceHealthStore | undefined
 let danmu: DanmuService | undefined
+let user: UserStore | undefined
 let closingNonce: string | undefined
 let closeTimer: ReturnType<typeof setTimeout> | undefined
 let boundsTimer: ReturnType<typeof setTimeout> | undefined
@@ -93,6 +94,7 @@ async function finishClose() {
   saveBounds()
   await data?.flush()
   await health?.close()
+  await user?.flush()
   mainWindow?.close()
 }
 async function loadRenderer(window: BrowserWindow) {
@@ -139,8 +141,9 @@ async function createWindow() {
   const updatesDir = join(app.getPath('userData'), 'updates')
   void cleanupUpdateCache(updatesDir)
   const restoredWindow = readBounds()
-  const rules = resolveSourceRules(join(app.getPath('userData'), SOURCE_RULES_FILE), message => console.info('[media]', message))
-  proxy = new MediaProxy({ rules, imageDir: join(app.getPath('userData'), 'images'), onSlowImage: report => console.info('[image]', JSON.stringify(report)), onDiagnostic: (source, result) => {
+  const sourceRules = desktopSourceRules(app.getPath('userData'),
+    join(app.getAppPath(), 'resources/play-sources.json'), () => services.playback.refreshDefaultCatalogues())
+  proxy = new MediaProxy({ imageDir: join(app.getPath('userData'), 'images'), onSlowImage: report => console.info('[image]', JSON.stringify(report)), onDiagnostic: (source, result) => {
     if (result.removedSegments || ['safety-limit', 'ad-block-too-long', 'encrypted-implicit-iv', 'unclosed-ad-break'].includes(result.reason)) console.info('[media]', source, JSON.stringify(result))
   } })
   await proxy.start()
@@ -169,7 +172,6 @@ async function createWindow() {
   })
   // The home page is what the window opens on: read it while the window is still being built.
   void data.home().catch(() => { /* The page's own request reports the failure. */ })
-  let user: UserStore | undefined
   const userPath = join(app.getPath('userData'), 'user-v1.json')
   const getUser = () => user ??= new UserStore(userPath)
   const routes = desktopCustomRoutes(join(app.getPath('userData'), 'custom-routes-v1.json'))
@@ -177,7 +179,7 @@ async function createWindow() {
   const services: Services = {
     data,
     routes,
-    playback: new PlaybackService({ proxy, rules, health, routes,
+    playback: new PlaybackService({ proxy, loadDefaultRules: () => sourceRules.load(), health, routes,
       onSourceFailure: (source, reason, ms) => console.info('[source]', source, reason, ms + 'ms'),
       onCatalogueUpdate: id => mainWindow?.webContents.send('panda:catalogue', id),
     }),

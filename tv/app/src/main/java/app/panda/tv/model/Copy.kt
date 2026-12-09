@@ -43,6 +43,7 @@ object Copy {
         const val RESUME_EPISODE = "继续播放 第{n}{unit}"
         const val FAVORITE = "收藏"
         const val FAVORITED = "已收藏"
+        const val REMOVE_FAVORITE = "取消收藏"
         const val DETAIL = "详情"
         const val MORE = "更多"
         const val EXPAND = "展开"
@@ -113,6 +114,10 @@ object Copy {
     }
 
     object SettingsCopy {
+        const val OPEN_SOURCE_LICENSES = "开源许可证"
+        const val THIRD_PARTY_SOURCES = "第三方片源说明"
+        const val VIEW_DOCUMENT = "查看"
+        const val DOCUMENT_UNAVAILABLE = "无法读取随包文档"
         const val TITLE = "设置"
         const val PLAYBACK = "播放"
         const val AUTO_NEXT = "自动播放下一集"
@@ -127,14 +132,8 @@ object Copy {
         const val CLEAR_SEARCHES_TITLE = "清空搜索记录？"
     }
 
-    object Pairing {
-        const val GENERATING = "正在生成二维码"
-        const val READY = "二维码 5 分钟内有效"
-        const val EXPIRED = "二维码已过期，请刷新"
-        const val NETWORK_REQUIRED = "请连接 Wi-Fi 后重试"
-    }
-
     object Player {
+        const val SOURCE_AD_NOTICE = "PandaTv提醒您：请勿轻信片源中的广告或弹窗，勿点击广告链接、扫码、付款或填写个人信息。"
         const val PLAY = "播放"
         const val PAUSE = "暂停"
         const val NEXT = "下一集"
@@ -202,6 +201,8 @@ object Copy {
         const val SAVE_ERROR = "保存失败"
         const val UNAVAILABLE = "暂时无法连接，请重试"
         const val SOURCE_UNAVAILABLE = "未找到可用片源"
+        const val NO_ENABLED_ROUTES = "请先到「线路与直播」启用点播线路"
+        const val DEFAULT_SOURCES_UNAVAILABLE = "无法下载默认片源，请检查网络后重试"
         const val NO_SOURCE_YET = "该影片没有片源，请稍后再试"
         const val CHECKING_SOURCES = "正在查找片源"
         const val PAGE_NOT_FOUND = "页面不存在"
@@ -233,7 +234,7 @@ object Copy {
         const val LIBRARY_ITEM = "第 {index} 个条目"
 
         val ALL_SAFE = setOf(
-            LOADING, LOAD_MORE, SAVE_ERROR, UNAVAILABLE, SOURCE_UNAVAILABLE,
+            LOADING, LOAD_MORE, SAVE_ERROR, UNAVAILABLE, SOURCE_UNAVAILABLE, NO_ENABLED_ROUTES, DEFAULT_SOURCES_UNAVAILABLE,
             NO_SOURCE_YET, CHECKING_SOURCES,
             PAGE_NOT_FOUND, UNKNOWN_ERROR, UPDATE_UNAVAILABLE, INVALID_INPUT,
             NOT_FOUND, TIMEOUT, RATE_LIMITED, PARTIAL_METADATA, CACHED_METADATA,

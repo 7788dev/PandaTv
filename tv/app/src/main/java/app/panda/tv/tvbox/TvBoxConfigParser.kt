@@ -33,6 +33,7 @@ object TvBoxConfigParser {
         val rawUrls = Json.list(root["urls"]) + Json.list(root["storeHouse"])
         if (rawUrls.isNotEmpty() && Json.list(root["sites"]).isEmpty()) {
             val routes = ArrayList<TvBoxSubRoute>(rawUrls.size)
+            val seenUrls = HashSet<String>()
             for (entry in rawUrls) {
                 val row = Json.row(entry)
                 val rawUrl = (row["url"] ?: row["sourceUrl"]) as? String ?: continue
@@ -40,7 +41,7 @@ object TvBoxConfigParser {
                 if (resolved.isBlank()) continue
                 val name = ((row["name"] ?: row["sourceName"]) as? String)?.trim().takeUnless { it.isNullOrEmpty() }
                     ?: guessNameFromUrl(resolved)
-                if (routes.none { it.url == resolved }) routes.add(TvBoxSubRoute(name = name, url = resolved))
+                if (seenUrls.add(canonicalTvBoxUrl(resolved))) routes.add(TvBoxSubRoute(name = name, url = resolved))
             }
             if (routes.isNotEmpty()) return ParsedTvBoxPayload.MultiRepo(routes)
         }
@@ -73,7 +74,7 @@ object TvBoxConfigParser {
                     key = key,
                     name = name.ifEmpty { key },
                     type = type,
-                    api = if (type == 0 || type == 1 || type == 4) resolveUrl(baseUrl, api) else api,
+                    api = if (type == 0 || type == 1 || type == 4 || (type == 3 && !api.startsWith("csp_"))) resolveUrl(baseUrl, api) else api,
                     searchable = searchable,
                     quickSearch = quickSearch,
                     filterable = filterable,
@@ -94,7 +95,7 @@ object TvBoxConfigParser {
             val type = (row["type"] as? Number)?.toInt() ?: 0
             val extRow = Json.row(row["ext"])
             val headers = parseHeaderMap(extRow["header"] ?: row["header"])
-            parses.add(TvBoxParse(name, type, url, headers))
+            parses.add(TvBoxParse(name, type, if (type == 0 || type == 1) resolveUrl(baseUrl, url) else url, headers, extRow))
         }
 
         val hostHeaders = ArrayList<TvBoxHostHeader>()
@@ -123,6 +124,7 @@ object TvBoxConfigParser {
                 parses = parses,
                 hostHeaders = hostHeaders,
                 lives = lives,
+                flags = Json.list(root["flags"]).mapNotNull { Json.text(it) },
             )
         )
     }

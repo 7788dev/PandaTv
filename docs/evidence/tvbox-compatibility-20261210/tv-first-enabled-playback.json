@@ -1,0 +1,26 @@
+{
+  "at": "2026-12-09T19:15:12.800Z",
+  "enabledOrder": [
+    "饭太硬",
+    "肥猫"
+  ],
+  "builtInEnabled": false,
+  "configuration": "饭太硬",
+  "source": "光影不卡",
+  "speed": 1,
+  "samples": [
+    {
+      "at": 1796843597.3984997,
+      "clock": "20:36 / 43:36",
+      "line": "线路: ..光影┃不卡",
+      "playing": true
+    },
+    {
+      "at": 1796843633.0856411,
+      "clock": "21:11 / 43:36",
+      "line": "线路: ..光影┃不卡",
+      "playing": true
+    }
+  ],
+  "passed": true
+}

@@ -1,0 +1,32 @@
+import { RemoteSourceRules, SOURCE_RULES_CACHE, SOURCE_RULES_TIMEOUT_MS, SOURCE_RULES_URL } from '../shared/source-rules'
+import { proxyFetch, storageRead, storageWrite } from './native-bridge'
+
+export function mobileSourceRules(updated: () => void) {
+  return new RemoteSourceRules({
+    download: async () => {
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), SOURCE_RULES_TIMEOUT_MS)
+      try {
+        const response = await proxyFetch(SOURCE_RULES_URL, {
+          headers: { Accept: 'application/json' },
+          timeoutMs: SOURCE_RULES_TIMEOUT_MS,
+          followRedirects: false,
+          publicOnly: true,
+          signal: controller.signal,
+        })
+        if (response.status !== 200) throw new Error('Default sources HTTP ' + response.status)
+        return response.text
+      } finally {
+        clearTimeout(timer)
+      }
+    },
+    read: () => storageRead(SOURCE_RULES_CACHE),
+    bundled: async () => {
+      const response = await fetch('./resources/play-sources.json')
+      if (!response.ok) throw new Error('Default sources asset HTTP ' + response.status)
+      return response.text()
+    },
+    write: text => storageWrite(SOURCE_RULES_CACHE, text),
+    updated,
+  })
+}

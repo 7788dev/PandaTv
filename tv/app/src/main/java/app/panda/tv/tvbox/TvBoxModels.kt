@@ -35,6 +35,7 @@ data class TvBoxSite(
     val playerType: Int = 0,
     val headers: Map<String, String> = emptyMap(),
     val vodOnly: Boolean = false,
+    val crawlerKey: String = key,
 )
 
 data class TvBoxParse(
@@ -42,6 +43,7 @@ data class TvBoxParse(
     val type: Int,
     val url: String,
     val headers: Map<String, String> = emptyMap(),
+    val ext: Map<String, Any?> = emptyMap(),
 )
 
 data class TvBoxHostHeader(
@@ -62,6 +64,7 @@ data class TvBoxConfig(
     val lives: List<TvBoxLiveSpec> = emptyList(),
     val pluginScope: String = sourceUrl,
     val vodOnly: Boolean = false,
+    val flags: List<String> = emptyList(),
 )
 
 sealed class ParsedTvBoxPayload {
@@ -81,6 +84,7 @@ data class TvBoxImportResult(
     val liveSource: LiveSourceEntry? = null,
     val channelCount: Int = 0,
     val groupCount: Int = 0,
+    val warning: String? = null,
 ) {
     val hasRoute: Boolean get() = route != null
     val hasLive: Boolean get() = liveSource != null
@@ -124,6 +128,7 @@ data class TvBoxPlayResult(
     val parse: Boolean = false,
     val jx: Boolean = false,
     val danmaku: String = "",
+    val format: String = "",
 )
 
 enum class CloudDriveProvider(

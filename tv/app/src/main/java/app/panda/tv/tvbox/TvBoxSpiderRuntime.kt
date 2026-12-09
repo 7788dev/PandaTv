@@ -27,7 +27,7 @@ import java.net.UnknownHostException
  *
  * Also handles CatVod `/proxy` calls (`com.github.catvod.spider.Proxy.proxy(Map)`).
  */
-class TvBoxSpiderRuntime(
+internal class TvBoxSpiderRuntime(
     private val appContext: Context,
     private val jarCacheDir: File,
     private val cloudStore: CloudDriveStore,
@@ -43,6 +43,8 @@ class TvBoxSpiderRuntime(
         .retryOnConnectionFailure(true)
         .followRedirects(true)
         .build(),
+    private val plugins: TvBoxPluginProcess? = null,
+    private val allowPluginExecution: Boolean = false,
 ) {
     private val lock = Any()
     private val contextLocks = ConcurrentHashMap<String, Any>()
@@ -67,6 +69,7 @@ class TvBoxSpiderRuntime(
     @Volatile
     private var siteConfigs: Map<String, TvBoxConfig> = emptyMap()
     private var primaryJar: LoadedJar? = null
+    private var jsRuntime: TvBoxJsRuntime? = null
 
     private class LoadedJar(
         val loader: DexClassLoader,
@@ -74,6 +77,7 @@ class TvBoxSpiderRuntime(
         val contextId: String,
         val cloudLock: Any,
         val shareCloud: Boolean,
+        val sha256: String,
     ) {
         val proxyId = java.util.UUID.randomUUID().toString()
         var initialized = false
@@ -81,7 +85,7 @@ class TvBoxSpiderRuntime(
 
     init {
         // A force stop can leave mirrors behind. Repopulate them only when a shared JAR loads.
-        for (id in trust.sharedContextIds()) clearCloud(SpiderContext(appContext, id))
+        if (allowPluginExecution) for (id in trust.sharedContextIds()) clearCloud(SpiderContext(appContext, id))
     }
 
     fun currentConfig(): TvBoxConfig? = activeConfig
@@ -100,9 +104,11 @@ class TvBoxSpiderRuntime(
 
     fun activateConfig(config: TvBoxConfig) = activateConfigs(listOf(config))
 
-    fun activateConfigs(configs: List<TvBoxConfig>) {
+    fun activateConfigs(requested: List<TvBoxConfig>) {
         val retired = synchronized(lock) {
+            val configs = if (plugins != null) uniqueTvBoxSites(requested, trust::current) else requested
             if (activeConfigs.values.toList() == configs) return
+            plugins?.setConfigs(configs)
             activeConfigs = configs.associateBy { it.pluginScope }
             siteConfigs = configs.flatMap { config -> config.sites.map { it.key to config } }.toMap()
             val sites = (0 until (configs.maxOfOrNull { it.sites.size } ?: 0)).flatMap { index ->
@@ -117,7 +123,21 @@ class TvBoxSpiderRuntime(
     private fun configFor(site: TvBoxSite): TvBoxConfig =
         siteConfigs[site.key]?.takeIf { site in it.sites } ?: throw IllegalStateException("线路已更新，请重试")
 
-    fun pluginSpecs(config: TvBoxConfig): List<SpiderJarSpec> = config.sites.mapNotNull { config.jarFor(it) }.distinct()
+    fun activeSite(key: String): TvBoxSite? = siteConfigs[key]?.sites?.firstOrNull { it.key == key }
+
+    fun refreshPluginState() {
+        trust.reload()
+        cloudStore.reload()
+    }
+
+    private fun approvedPlugin(site: TvBoxSite): String {
+        val config = configFor(site)
+        val jar = config.jarFor(site) ?: throw IOException("该线路未配置可用的 Spider JAR")
+        return trust.current(config.pluginScope, jar)?.sha256 ?: throw IOException("请在线路页确认 TVBox 插件")
+    }
+
+    fun pluginSpecs(config: TvBoxConfig): List<SpiderJarSpec> = (config.sites.mapNotNull { config.jarFor(it) } +
+        listOfNotNull(config.parserJar().takeIf { config.parses.any { parse -> parse.type in setOf(2, 3) } })).distinct()
 
     fun reviewJar(route: String, spec: SpiderJarSpec): SpiderJarReview = trust.review(route, spec)
 
@@ -125,6 +145,8 @@ class TvBoxSpiderRuntime(
         val retired = synchronized(lock) {
             val previous = trust.current(review.route, review.spec)
             trust.approve(review, shareCloud)
+            plugins?.clearFailure(review.sha256)
+            plugins?.setConfigs(activeConfigs.values.toList())
             detachPlugins().also { clearPreviousSharing(review.route, review.spec, previous) }
         }
         destroySpiders(retired)
@@ -134,6 +156,7 @@ class TvBoxSpiderRuntime(
         val retired = synchronized(lock) {
             val previous = trust.current(route, spec)
             trust.revoke(route, spec)
+            plugins?.setConfigs(activeConfigs.values.toList())
             detachPlugins().also { clearPreviousSharing(route, spec, previous) }
         }
         destroySpiders(retired)
@@ -152,6 +175,7 @@ class TvBoxSpiderRuntime(
     }
 
     private fun loadJar(config: TvBoxConfig, spec: SpiderJarSpec): LoadedJar {
+        check(allowPluginExecution) { "TVBox JAR must run in the plugin process" }
         val existing = synchronized(lock) {
             check(activeConfigs[config.pluginScope] === config) { "TVBox 线路已切换" }
             loaders[PluginKey(config.pluginScope, spec)]
@@ -161,14 +185,14 @@ class TvBoxSpiderRuntime(
             if (!loaded.initialized) {
                 synchronized(lock) {
                     check(loaders[PluginKey(config.pluginScope, spec)] === loaded) { "TVBox 插件授权已切换" }
-                    lanPortProvider()
+                    com.github.catvod.Proxy.setPort(lanPortProvider())
                     if (loaded.shareCloud) loaded.context.syncCloud(cloudStore.all())
-                    if (primaryJar == null) primaryJar = loaded
                 }
                 try {
                     initSpiderJar(loaded)
                     if (loaded.shareCloud) syncJarCloud(config, spec, loaded)
                     loaded.initialized = true
+                    synchronized(lock) { if (primaryJar == null) primaryJar = loaded }
                 } finally {
                     clearDetachedCloud(loaded)
                 }
@@ -194,6 +218,7 @@ class TvBoxSpiderRuntime(
                 contextId,
                 contextLocks.getOrPut(contextId) { Any() },
                 jar.approval.shareCloud,
+                jar.approval.sha256,
             )
             loaders[PluginKey(config.pluginScope, spec)] = loaded
             loaded
@@ -201,6 +226,11 @@ class TvBoxSpiderRuntime(
     }
 
     fun syncActiveSpiderCloudCredentials() {
+        if (plugins != null) {
+            plugins.syncCloud()
+            return
+        }
+        cloudStore.reload()
         val sharedJars = synchronized(lock) {
             loaders.filterValues { it.shareCloud }.mapNotNull { (key, loaded) ->
                 activeConfigs[key.scope]?.let { Triple(it, key.spec, loaded) }
@@ -262,12 +292,12 @@ class TvBoxSpiderRuntime(
     }
 
     private fun initSpiderJar(loaded: LoadedJar) {
-        try {
-            val initClass = loaded.loader.loadClass("com.github.catvod.spider.Init")
-            val initMethod = initClass.getMethod("init", Context::class.java)
-            initMethod.invoke(null, loaded.context)
-        } catch (t: Throwable) {
-            Log.w(TAG, "Spider Init.init warning: ${t.cause?.message ?: t.message}")
+        val initClass = try { loaded.loader.loadClass("com.github.catvod.spider.Init") }
+        catch (_: ClassNotFoundException) { return }
+        initClass.getMethod("init", Context::class.java).invoke(null, loaded.context)
+        val nativeLoader = runCatching { initClass.getMethod("loader") }.getOrNull()
+        if (nativeLoader != null && ClassLoader::class.java.isAssignableFrom(nativeLoader.returnType)) {
+            check(nativeLoader.invoke(null) != null) { "TVBox 插件初始化没有返回类加载器" }
         }
     }
 
@@ -287,6 +317,7 @@ class TvBoxSpiderRuntime(
             val className = if (simpleName.contains('.')) simpleName else "com.github.catvod.spider.$simpleName"
             val clazz = loaded.loader.loadClass(className)
             val instance = clazz.getDeclaredConstructor().newInstance() as Spider
+            instance.siteKey = site.crawlerKey.ifBlank { site.key }
             if (site.ext.isNotBlank()) {
                 instance.init(loaded.context, site.ext)
             } else {
@@ -304,7 +335,21 @@ class TvBoxSpiderRuntime(
         }
     }
 
+    private fun js(site: TvBoxSite, call: Map<String, Any?>): String {
+        val config = configFor(site)
+        val runtime = synchronized(lock) { jsRuntime ?: TvBoxJsRuntime(appContext).also { jsRuntime = it } }
+        val source = mapOf("key" to site.key, "api" to site.api, "name" to site.name, "enabled" to true,
+            "priority" to 0, "adPaths" to emptyList<String>(), "fingerprints" to emptyList<String>(),
+            "custom" to mapOf("type" to 3, "headers" to site.headers, "flags" to config.flags,
+                "plugin" to mapOf("kind" to "js", "scope" to config.pluginScope, "siteKey" to site.crawlerKey, "ext" to site.ext)))
+        return runtime.run(source, call)
+    }
+
     fun home(site: TvBoxSite): TvBoxHomeResult {
+        if (site.isJavaScript()) return parseHomePayload(js(site, mapOf("action" to "home", "filter" to site.filterable)), site.key)
+        if (site.type == 3 && plugins != null) {
+            return checkNotNull(plugins.call("home", listOf(site.key), TvBoxHomeResult::class.java, approvedPlugin(site)))
+        }
         return when (site.type) {
             3 -> {
                 val spider = resolveSpider(site)
@@ -331,6 +376,12 @@ class TvBoxSpiderRuntime(
     }
 
     fun category(site: TvBoxSite, tid: String, page: Int = 1): List<TvBoxVod> {
+        if (site.isJavaScript()) return parseVodListPayload(js(site, mapOf("action" to "category", "id" to tid,
+            "page" to page.toString(), "filter" to false, "extend" to emptyMap<String, String>())), site.key)
+        if (site.type == 3 && plugins != null) {
+            return plugins.call("category", listOf(site.key, tid, page.toString()), Array<TvBoxVod>::class.java, approvedPlugin(site))
+                ?.toList().orEmpty()
+        }
         return when (site.type) {
             3 -> {
                 val spider = resolveSpider(site)
@@ -353,6 +404,11 @@ class TvBoxSpiderRuntime(
 
     fun search(site: TvBoxSite, keyword: String, quick: Boolean = true): List<TvBoxVod> {
         if (!site.searchable) return emptyList()
+        if (site.isJavaScript()) return parseVodListPayload(js(site, mapOf("action" to "search", "keyword" to keyword, "quick" to quick, "page" to "1")), site.key)
+        if (site.type == 3 && plugins != null) {
+            return plugins.call("search", listOf(site.key, keyword, quick.toString()), Array<TvBoxVod>::class.java, approvedPlugin(site))
+                ?.toList().orEmpty()
+        }
         return when (site.type) {
             3 -> {
                 val spider = resolveSpider(site)
@@ -374,6 +430,10 @@ class TvBoxSpiderRuntime(
     }
 
     fun detail(site: TvBoxSite, vodId: String): TvBoxVod? {
+        if (site.isJavaScript()) return parseVodListPayload(js(site, mapOf("action" to "detail", "id" to vodId)), site.key).firstOrNull()
+        if (site.type == 3 && plugins != null) {
+            return plugins.call("detail", listOf(site.key, vodId), TvBoxVod::class.java, approvedPlugin(site))
+        }
         val parsed = when (site.type) {
             3 -> {
                 val spider = resolveSpider(site)
@@ -399,6 +459,19 @@ class TvBoxSpiderRuntime(
     }
 
     fun play(site: TvBoxSite, flag: String, id: String): TvBoxPlayResult {
+        if (site.isJavaScript()) {
+            val config = configFor(site)
+            val raw = js(site, mapOf("action" to "player", "flag" to flag, "id" to id, "flags" to config.flags))
+            val play = parsePlayPayload(raw, id, site.headers, config, null)
+            if ((play.parse || play.jx) && !looksDirectStream(play.url)) parse(site, play.url, flag)?.let { return completePlay(it, config) }
+            return completePlay(play, config)
+        }
+        if (site.type == 3 && plugins != null) {
+            val plugin = approvedPlugin(site)
+            val result = checkNotNull(plugins.call("play", listOf(site.key, flag, id), TvBoxPlayResult::class.java, plugin))
+            plugins.rememberProxy(result.url, plugin)
+            return completePlay(result, configFor(site))
+        }
         val config = configFor(site)
         val fallback = if (id.startsWith("http://", true) || id.startsWith("https://", true)) id else ""
         var proxyId: String? = null
@@ -412,13 +485,17 @@ class TvBoxSpiderRuntime(
                     primaryJar = loaded
                     proxyId = loaded.proxyId
                 }
-                spider.playerContent(flag, id, emptyList()).orEmpty()
+                spider.playerContent(flag, id, config.flags).orEmpty()
             }
             4 -> {
                 val url = appendQuery(site.api, mapOf("flag" to flag, "play" to id))
                 httpGetText(url, site.headers)
             }
-            else -> return TvBoxPlayResult(url = normalizePlayUrl(id, config), headers = mergeHostHeaders(id, site.headers, config))
+            else -> {
+                val play = TvBoxPlayResult(url = normalizePlayUrl(id, config), headers = mergeHostHeaders(id, site.headers, config))
+                if (!looksDirectStream(play.url)) parse(site, play.url, flag)?.let { return completePlay(it, config) }
+                return completePlay(play, config)
+            }
         }
         if (raw.isBlank()) {
             Log.w(TAG, "play(${site.key}, flag=$flag) returned blank")
@@ -429,13 +506,47 @@ class TvBoxSpiderRuntime(
         val safeUrl = parsed.url.substringBefore('?').take(120)
         Log.i(TAG, "play(${site.key}, flag=$flag) -> url=$safeUrl parse=${parsed.parse} jx=${parsed.jx} headers=${parsed.headers.keys}")
         if ((parsed.parse || parsed.jx) && parsed.url.isNotBlank() && !looksDirectStream(parsed.url)) {
-            resolveViaJsonParses(parsed.url, config, proxyId)?.let { return it }
+            resolveViaJsonParses(parsed.url, flag, config, proxyId, site)?.let { return it }
         }
-        return parsed
+        return if (allowPluginExecution) parsed else completePlay(parsed, config)
+    }
+
+    private fun completePlay(input: TvBoxPlayResult, config: TvBoxConfig): TvBoxPlayResult {
+        val play = input.copy(url = TvBoxSniffer.normalize(input.url))
+        TvBoxSniffer.mediaFormat(play.url)?.let { return play.copy(format = it, parse = false, jx = false) }
+        if (play.format in setOf("hls", "mp4")) return play
+        val uri = runCatching { java.net.URI(play.url) }.getOrNull() ?: return play
+        if (uri.scheme !in setOf("http", "https") || uri.host in setOf("127.0.0.1", "localhost", "::1")) return play
+        if (!play.parse && !play.jx) {
+            runCatching {
+                PublicNetwork.validatePublicUrl(play.url)
+                val request = Request.Builder().url(play.url).apply { play.headers.forEach { (key, value) -> header(key, value) } }
+                    .header("Range", "bytes=0-511").build()
+                client.newBuilder().callTimeout(4, TimeUnit.SECONDS).build().newCall(request).execute().use { response ->
+                    if (response.isSuccessful) {
+                        val head = ByteArray(512)
+                        val length = response.body?.byteStream()?.read(head) ?: 0
+                        val format = TvBoxSniffer.mediaFormat(response.request.url.toString(), response.header("Content-Type"))
+                            ?: if (length > 0 && head.copyOf(length).toString(Charsets.UTF_8).trimStart().startsWith("#EXTM3U")) "hls"
+                            else if (length >= 8 && head.copyOfRange(4, 8).toString(Charsets.US_ASCII) == "ftyp") "mp4" else null
+                        if (format != null) return play.copy(url = response.request.url.toString(), format = format)
+                    }
+                }
+            }
+        }
+        val sniffer = TvBoxSniffer(appContext)
+        val parser = config.parses.firstOrNull { it.type == 0 }
+        if ((play.parse || play.jx) && parser != null) {
+            val address = if (parser.url.contains("url=")) parser.url + URLEncoder.encode(play.url, "UTF-8")
+                else appendQuery(parser.url, mapOf("url" to play.url))
+            sniffer.sniff(address, play.headers + parser.headers, 6000)?.let { return it }
+        }
+        return sniffer.sniff(play.url, play.headers, if (parser == null) 9000 else 3000) ?: play
     }
 
     fun action(site: TvBoxSite, actionStr: String): String {
         if (site.type != 3) return ""
+        if (plugins != null) return plugins.call("action", listOf(site.key, actionStr), String::class.java, approvedPlugin(site)).orEmpty()
         val spider = resolveSpider(site)
         return spider.action(actionStr).orEmpty()
     }
@@ -444,19 +555,27 @@ class TvBoxSpiderRuntime(
      * Bridges local HTTP `/proxy?...` requests directly into loaded CatVod DEX spiders.
      * Supports both standard `Proxy.proxy(Map)` and WexGuard `Init.proxyInvoke(Map)`.
      */
-    fun handleProxy(params: Map<String, String>): Array<Any>? {
+    fun handleProxy(params: Map<String, String>, onPlugin: (String) -> Unit = {}): Array<Any>? {
+        if (plugins != null) return plugins.proxy(params)
         val proxyId = params[PROXY_JAR_PARAM]?.takeIf { it.isNotEmpty() }
         val scope = params[PROXY_SCOPE_PARAM]
-        val loader = synchronized(lock) {
+        val loaded = synchronized(lock) {
             when {
-                proxyId != null -> loaders.values.firstOrNull { it.proxyId == proxyId }?.loader
-                scope == null -> primaryJar?.loader
+                proxyId != null -> loaders.values.firstOrNull { it.proxyId == proxyId }
+                scope == null -> primaryJar
                 else -> loaders.entries.filter { it.key.scope == scope }.let { matches ->
-                    (matches.firstOrNull { it.value === primaryJar } ?: matches.firstOrNull())?.value?.loader
+                    (matches.firstOrNull { it.value === primaryJar } ?: matches.firstOrNull())?.value
                 }
             }
-        } ?: return null
-        return invokeProxy(loader, params - PROXY_SCOPE_PARAM - PROXY_JAR_PARAM)
+        }?.takeIf { it.initialized } ?: return null
+        onPlugin(loaded.sha256)
+        val clean = params - PROXY_SCOPE_PARAM - PROXY_JAR_PARAM
+        val siteKey = clean["siteKey"]
+        if (clean["do"] == "jar" && !siteKey.isNullOrBlank()) {
+            val spider = spiders.values.firstOrNull { it.siteKey == siteKey && it.javaClass.classLoader === loaded.loader }
+            if (spider != null) runCatching { spider.proxy(clean) }.getOrNull()?.let { return it }
+        }
+        return invokeProxy(loaded.loader, clean)
     }
 
     private fun invokeProxy(loader: DexClassLoader, params: Map<String, String>): Array<Any>? {
@@ -482,6 +601,7 @@ class TvBoxSpiderRuntime(
 
     fun destroyAll() {
         val retired = synchronized(lock) {
+            if (activeConfigs.isNotEmpty()) plugins?.setConfigs(emptyList())
             activeConfig = null
             activeConfigs = emptyMap()
             siteConfigs = emptyMap()
@@ -497,6 +617,8 @@ class TvBoxSpiderRuntime(
         spiderLocks.clear()
         loaders.clear()
         primaryJar = null
+        jsRuntime?.close()
+        jsRuntime = null
         for (loaded in sharedJars) clearCloud(loaded.context)
         return retired
     }
@@ -515,9 +637,10 @@ class TvBoxSpiderRuntime(
             val proxy = "http://127.0.0.1:$port/proxy"
             return appendQuery(if (query.isEmpty()) proxy else "$proxy?$query", binding)
         }
-        val address = runCatching { java.net.URI(trimmed) }.getOrNull()
-        if (address?.host in setOf("127.0.0.1", "localhost") && address?.path == "/proxy") {
-            return appendQuery(trimmed.substringBefore('#'), binding)
+        val localQuery = localProxyQuery(trimmed)
+        if (localQuery != null) {
+            val proxy = "http://127.0.0.1:${lanPortProvider()}/proxy"
+            return appendQuery(if (localQuery.isEmpty()) proxy else "$proxy?$localQuery", binding)
         }
         return trimmed
     }
@@ -535,10 +658,43 @@ class TvBoxSpiderRuntime(
             lower.contains("/proxy?")
     }
 
-    private fun resolveViaJsonParses(pageUrl: String, config: TvBoxConfig, proxyId: String?): TvBoxPlayResult? {
-        val parses = config.parses.filter { it.type == 1 && it.url.startsWith("http", ignoreCase = true) }
-        for (parse in parses.take(4)) {
+    fun parse(site: TvBoxSite, pageUrl: String, flag: String, parserIndex: Int? = null): TvBoxPlayResult? =
+        resolveViaJsonParses(pageUrl, flag, configFor(site), null, site, parserIndex)
+
+    private fun resolveViaJsonParses(pageUrl: String, flag: String, config: TvBoxConfig, proxyId: String?, site: TvBoxSite, parserIndex: Int? = null): TvBoxPlayResult? {
+        for ((index, parse) in config.parses.take(32).withIndex()) {
+            if (parse.type !in setOf(1, 2, 3) || parserIndex != null && parserIndex != index) continue
             try {
+                if (parse.type == 2 || parse.type == 3) {
+                    if (plugins != null) {
+                        val spec = config.parserJar() ?: config.jarFor(site) ?: continue
+                        val plugin = trust.current(config.pluginScope, spec)?.sha256 ?: throw IOException("请在线路页确认 TVBox 解析插件")
+                        val parsed = plugins.call("parse", listOf(site.key, pageUrl, flag, index.toString()), TvBoxPlayResult::class.java, plugin) ?: continue
+                        plugins.rememberProxy(parsed.url, plugin)
+                        if (looksDirectStream(parsed.url) && !parsed.parse && !parsed.jx) return parsed
+                        continue
+                    }
+                    val spec = config.parserJar() ?: config.jarFor(site) ?: continue
+                    val loaded = loadJar(config, spec)
+                    val simple = parse.url.removePrefix("csp_")
+                    require(simple.matches(Regex("[\\w$]+"))) { "TVBox 解析器入口无效" }
+                    val json = if (parse.type == 2) {
+                        val endpoints = java.util.LinkedHashMap<String, String>()
+                        config.parses.filter { it.type == 1 }.forEach { endpoints[it.name] = it.url }
+                        loaded.loader.loadClass("com.github.catvod.parser.Json$simple")
+                            .getMethod("parse", java.util.LinkedHashMap::class.java, String::class.java)
+                            .invoke(null, endpoints, pageUrl)
+                    } else {
+                        val endpoints = java.util.LinkedHashMap<String, HashMap<String, String>>()
+                        config.parses.filter { it.type == 1 }.forEach { endpoints[it.name] = hashMapOf("url" to it.url, "type" to "1", "ext" to Json.stringify(it.ext)) }
+                        loaded.loader.loadClass("com.github.catvod.parser.Mix$simple")
+                            .getMethod("parse", java.util.LinkedHashMap::class.java, String::class.java, String::class.java, String::class.java)
+                            .invoke(null, endpoints, parse.name, flag, pageUrl)
+                    }
+                    val parsed = parsePlayPayload(json?.toString().orEmpty(), "", parse.headers, config, loaded.proxyId)
+                    if (looksDirectStream(parsed.url) && !parsed.parse && !parsed.jx) return parsed
+                    continue
+                }
                 val target = if (parse.url.contains("url=", ignoreCase = true)) {
                     "${parse.url}${URLEncoder.encode(pageUrl, "UTF-8")}"
                 } else {
@@ -546,7 +702,7 @@ class TvBoxSpiderRuntime(
                 }
                 val text = httpGetText(target, parse.headers)
                 val parsed = parsePlayPayload(text, "", parse.headers, config, proxyId)
-                if (parsed.url.startsWith("http://", true) || parsed.url.startsWith("https://", true)) {
+                if (parsed.url.isNotBlank() && !parsed.parse && !parsed.jx && looksDirectStream(parsed.url)) {
                     return parsed
                 }
             } catch (_: Throwable) {
@@ -589,8 +745,8 @@ class TvBoxSpiderRuntime(
                     if (key.isNotEmpty() && value.isNotEmpty()) headers[key] = value
                 }
             }
-            val parseFlag = (root["parse"] as? Number)?.toInt() == 1 || root["parse"] == "1"
-            val jxFlag = (root["jx"] as? Number)?.toInt() == 1 || root["jx"] == "1"
+            val parseFlag = (root["parse"] as? Number)?.toInt() == 1 || root["parse"] == "1" || root["parse"] == true
+            val jxFlag = (root["jx"] as? Number)?.toInt() == 1 || root["jx"] == "1" || root["jx"] == true
             val danmaku = Json.text(root["danmaku"]).orEmpty()
             TvBoxPlayResult(
                 url = url,
@@ -598,6 +754,9 @@ class TvBoxSpiderRuntime(
                 parse = parseFlag,
                 jx = jxFlag,
                 danmaku = danmaku,
+                format = Json.text(root["format"] ?: root["type"]).orEmpty().let {
+                    when (it.lowercase()) { "hls", "m3u8", "application/vnd.apple.mpegurl", "application/x-mpegurl" -> "hls"; "mp4", "video/mp4" -> "mp4"; else -> "" }
+                },
             )
         } catch (_: Exception) {
             val cleanFallback = normalizePlayUrl(fallbackUrl, config, proxyId)
@@ -648,8 +807,9 @@ class TvBoxSpiderRuntime(
 
     private fun downloadJar(url: String): ByteArray {
         val uri = PublicNetwork.validatePublicUrl(url)
-        require(uri.scheme.equals("https", ignoreCase = true)) { "TVBox 插件下载地址必须使用 HTTPS" }
-        val request = Request.Builder().url(url).build()
+        // Some TVBox configs still declare HTTP for plugin hosts that already serve the same file over HTTPS.
+        val secureUrl = if (uri.scheme.equals("http", ignoreCase = true)) "https${uri.toString().substring(4)}" else uri.toString()
+        val request = Request.Builder().url(secureUrl).build()
         jarClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("插件下载失败（HTTP ${response.code}）")
             val body = response.body ?: throw IOException("插件下载为空")
@@ -661,6 +821,12 @@ class TvBoxSpiderRuntime(
         private const val TAG = "PandaTvBox"
         internal const val PROXY_SCOPE_PARAM = "panda_scope"
         internal const val PROXY_JAR_PARAM = "panda_jar"
+
+        internal fun localProxyQuery(url: String): String? {
+            if (!Regex("^https?://(?:127\\.0\\.0\\.1|localhost|\\[::1\\])(?::(?:-1|[0-9]{1,5}))?/proxy(?:[?#]|$)",
+                    RegexOption.IGNORE_CASE).containsMatchIn(url)) return null
+            return url.substringBefore('#').substringAfter('?', "")
+        }
 
         fun parsePlayLines(playFrom: String, playUrl: String): List<TvBoxPlayLine> {
             if (playUrl.isBlank()) return emptyList()

@@ -6,6 +6,14 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
   private var proxyServer: LocalProxyServer?
   private var isFullscreen = false
 
+  static var browsingOrientations: UIInterfaceOrientationMask {
+    UIDevice.current.userInterfaceIdiom == .pad ? .all : .portrait
+  }
+
+  override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+    isFullscreen ? .landscape : Self.browsingOrientations
+  }
+
   override var preferredStatusBarStyle: UIStatusBarStyle {
     .lightContent
   }
@@ -96,40 +104,7 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
   private func handleNativeAction(_ event: NativeActionEvent) {
     switch event.name {
     case "fullscreen":
-      let enabled = (event.payload["enabled"] as? Bool) ?? false
-      isFullscreen = enabled
-      UIView.animate(withDuration: 0.2) {
-        self.setNeedsStatusBarAppearanceUpdate()
-      }
-      setNeedsUpdateOfHomeIndicatorAutoHidden()
-
-    case "orientation":
-      guard UIDevice.current.userInterfaceIdiom != .pad else { return }
-      let mode = (event.payload["mode"] as? String) ?? "portrait"
-      let targetMask: UIInterfaceOrientationMask
-      switch mode {
-      case "landscape":
-        targetMask = .landscape
-      case "auto":
-        targetMask = [.portrait, .landscapeLeft, .landscapeRight]
-      default:
-        targetMask = .portrait
-      }
-      AppOrientation.mask = targetMask
-      if #available(iOS 16.0, *) {
-        setNeedsUpdateOfSupportedInterfaceOrientations()
-        if let scene = view.window?.windowScene {
-          let prefs = UIWindowScene.GeometryPreferences.iOS(interfaceOrientations: targetMask)
-          scene.requestGeometryUpdate(prefs) { _ in }
-        }
-      } else {
-        if mode == "landscape" {
-          UIDevice.current.setValue(UIInterfaceOrientation.landscapeRight.rawValue, forKey: "orientation")
-        } else {
-          UIDevice.current.setValue(UIInterfaceOrientation.portrait.rawValue, forKey: "orientation")
-        }
-        UIViewController.attemptRotationToDeviceOrientation()
-      }
+      setFullscreen((event.payload["enabled"] as? Bool) ?? false)
 
     case "open-url":
       if let raw = event.payload["url"] as? String,
@@ -142,6 +117,42 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
 
     default:
       break
+    }
+  }
+
+  func setFullscreen(_ enabled: Bool) {
+    guard isFullscreen != enabled else { return }
+    isFullscreen = enabled
+    guard let scene = viewIfLoaded?.window?.windowScene else { return }
+
+    UIView.animate(withDuration: 0.2) {
+      self.setNeedsStatusBarAppearanceUpdate()
+    }
+    setNeedsUpdateOfHomeIndicatorAutoHidden()
+
+    let target: UIInterfaceOrientation?
+    if enabled && !scene.interfaceOrientation.isLandscape {
+      target = .landscapeRight
+    } else if !enabled && Self.browsingOrientations == .portrait && scene.interfaceOrientation != .portrait {
+      target = .portrait
+    } else {
+      target = nil
+    }
+
+    if #available(iOS 16.0, *) {
+      setNeedsUpdateOfSupportedInterfaceOrientations()
+      if let target {
+        let mask: UIInterfaceOrientationMask = target == .landscapeRight ? .landscapeRight : .portrait
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { error in
+          NSLog("Panda orientation request failed: %@", error.localizedDescription)
+        }
+      }
+    } else {
+      if let target {
+        // UIKit pairs interface landscape values with the opposite device-orientation values.
+        UIDevice.current.setValue(target.rawValue, forKey: "orientation")
+      }
+      UIViewController.attemptRotationToDeviceOrientation()
     }
   }
 
