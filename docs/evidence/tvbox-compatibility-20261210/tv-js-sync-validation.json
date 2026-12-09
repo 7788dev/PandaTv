@@ -1,0 +1,55 @@
+{
+  "at": "2026-12-09T19:49:13.293Z",
+  "platform": "MuMu Android 15 ARM translation QA",
+  "engine": "QuickJS release-sync 0.32.0",
+  "fixtureCommit": "c317939f2efdbba6d8b542bd0ad1367644728604",
+  "requestBoundary": "Original public fixture URLs through production native Java network bridge; no substituted responses",
+  "results": [
+    {
+      "id": "sync-cold-0-search",
+      "text": "{\"list\":[{\"vod_id\":\"opaque-fixture-item\",\"vod_name\":\"三体\",\"vod_year\":2023,\"type_name\":\"电视剧\",\"vod_remarks\":\"第1集\"}]}",
+      "error": ""
+    },
+    {
+      "id": "sync-cold-1-search",
+      "text": "{\"list\":[{\"vod_id\":\"opaque-fixture-item\",\"vod_name\":\"三体\",\"vod_year\":2023,\"type_name\":\"电视剧\",\"vod_remarks\":\"第1集\"}]}",
+      "error": ""
+    },
+    {
+      "id": "sync-cold-2-search",
+      "text": "{\"list\":[{\"vod_id\":\"opaque-fixture-item\",\"vod_name\":\"三体\",\"vod_year\":2023,\"type_name\":\"电视剧\",\"vod_remarks\":\"第1集\"}]}",
+      "error": ""
+    },
+    {
+      "id": "sync-cold-3-search",
+      "text": "{\"list\":[{\"vod_id\":\"opaque-fixture-item\",\"vod_name\":\"三体\",\"vod_year\":2023,\"type_name\":\"电视剧\",\"vod_remarks\":\"第1集\"}]}",
+      "error": ""
+    },
+    {
+      "id": "sync-cold-4-search",
+      "text": "{\"list\":[{\"vod_id\":\"opaque-fixture-item\",\"vod_name\":\"三体\",\"vod_year\":2023,\"type_name\":\"电视剧\",\"vod_remarks\":\"第1集\"}]}",
+      "error": ""
+    },
+    {
+      "id": "sync-cold-5-search",
+      "text": "{\"list\":[{\"vod_id\":\"opaque-fixture-item\",\"vod_name\":\"三体\",\"vod_year\":2023,\"type_name\":\"电视剧\",\"vod_remarks\":\"第1集\"}]}",
+      "error": ""
+    },
+    {
+      "id": "sync-cold-5-detail",
+      "text": "{\"list\":[{\"vod_id\":\"opaque-fixture-item\",\"vod_name\":\"三体\",\"vod_year\":2023,\"type_name\":\"电视剧\",\"vod_play_from\":\"fixture\",\"vod_play_url\":\"第1集$opaque-play-token\"}]}",
+      "error": ""
+    },
+    {
+      "id": "sync-cold-5-player",
+      "text": "{\"url\":\"https://storage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4\",\"type\":\"mp4\",\"parse\":0,\"header\":{\"X-Fixture-Parser\":\"js\"}}",
+      "error": ""
+    }
+  ],
+  "upstreamMedia": {
+    "status": 403,
+    "playing": false,
+    "publicConfigurationPlayback": false,
+    "reason": "The sample MP4 upstream denied the Media3 request; fixture validates parser results only."
+  }
+}

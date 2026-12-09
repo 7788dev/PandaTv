@@ -1,0 +1,39 @@
+{
+  "at": "2026-12-09T19:17:19.445Z",
+  "platform": "MuMu Android 15 ARM translation QA",
+  "input": "JAR fetched from the pushed repository at the network boundary; production native host and plugin process",
+  "fixtureCommit": "c317939f2efdbba6d8b542bd0ad1367644728604",
+  "fixtureSha256": "4643b81a07b3a8c90972f893823e7a7da1594239ead20f7bcc7ee05cd4330572",
+  "results": [
+    {
+      "kind": "json",
+      "parserIndex": 1,
+      "parsed": {
+        "url": "https://storage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4",
+        "header": {
+          "X-Fixture-Parser": "json"
+        },
+        "type": "mp4",
+        "parse": 0,
+        "jx": 0
+      },
+      "nativeMedia": false,
+      "passed": true
+    },
+    {
+      "kind": "mix",
+      "parserIndex": 2,
+      "parsed": {
+        "url": "https://storage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4",
+        "header": {
+          "X-Fixture-Parser": "mix"
+        },
+        "type": "mp4",
+        "parse": 0,
+        "jx": 0
+      },
+      "nativeMedia": false,
+      "passed": true
+    }
+  ]
+}

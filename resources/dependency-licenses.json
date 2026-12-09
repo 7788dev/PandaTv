@@ -88,6 +88,14 @@
     ]
   },
   {
+    "name": "@jitl/quickjs-wasmfile-release-sync",
+    "version": "0.32.0",
+    "license": "MIT",
+    "files": [
+      "licenses/_jitl_quickjs-wasmfile-release-sync/LICENSE"
+    ]
+  },
+  {
     "name": "@types/react",
     "version": "19.3.0",
     "license": "MIT",

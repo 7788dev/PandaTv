@@ -1,4 +1,4 @@
-import { newQuickJSAsyncWASMModuleFromVariant, type QuickJSAsyncContext, type QuickJSHandle } from 'quickjs-emscripten-core'
+import { newQuickJSAsyncWASMModuleFromVariant, type ContextEvalOptions, type QuickJSAsyncContext, type QuickJSContext, type QuickJSHandle } from 'quickjs-emscripten-core'
 import RELEASE_ASYNC from '@jitl/quickjs-wasmfile-release-asyncify'
 import type { CustomSource, RouteRead } from './custom-routes'
 import { routeUrl } from './custom-route-address'
@@ -10,6 +10,11 @@ const MAX_SCRIPT_BYTES = 2 * 1024 * 1024
 const MAX_CONTEXTS = 4
 const CALL_TIMEOUT = 20_000
 const newContext = async () => (await newQuickJSAsyncWASMModuleFromVariant(RELEASE_ASYNC)).newContext()
+export type SyncRouteRead = (url: URL, options?: Parameters<RouteRead>[1]) => Awaited<ReturnType<RouteRead>>
+const isAsyncContext = (context: QuickJSContext): context is QuickJSAsyncContext =>
+  typeof (context as QuickJSAsyncContext).evalCodeAsync === 'function'
+const evaluate = async (context: QuickJSContext, code: string, filename?: string, options?: ContextEvalOptions) =>
+  isAsyncContext(context) ? context.evalCodeAsync(code, filename, options) : context.evalCode(code, filename, options)
 const PRELUDE = `
 globalThis.window = globalThis; globalThis.global = globalThis;
 globalThis.console = { log() {}, warn() {}, error() {} }; globalThis.log = console.log;
@@ -35,7 +40,7 @@ globalThis.getItem = (key, fallback) => __pandaLocal('get', String(key), '') || 
 `
 
 interface Instance {
-  context: QuickJSAsyncContext
+  context: QuickJSContext
   queue: Promise<unknown>
   running: boolean
   deadline: number
@@ -55,8 +60,9 @@ export class JsSpiders implements LocalSpiders {
   private disposed = false
 
   constructor(private readonly read: RouteRead,
-    private readonly contextFactory: () => Promise<QuickJSAsyncContext> = newContext,
-    private readonly builtins: Readonly<Record<string, string>> = {}) {}
+    private readonly contextFactory: () => Promise<QuickJSContext> = newContext,
+    private readonly builtins: Readonly<Record<string, string>> = {},
+    private readonly readSync?: SyncRouteRead) {}
 
   async run(source: CustomSource, call: SpiderCall, signal?: AbortSignal): Promise<SpiderResponse> {
     if (this.disposed || source.custom.plugin?.kind !== 'js') throw new Error('该线路未配置 JavaScript 爬虫')
@@ -78,14 +84,14 @@ export class JsSpiders implements LocalSpiders {
                 : entry.default || entry.__JS_SPIDER__ || globalThis.__JS_SPIDER__ || entry;
               globalThis.__pandaInit = typeof __pandaSpider.init === 'function'
                 ? __pandaSpider.init(${JSON.stringify(source.custom.plugin!.ext)}) : undefined;`
-            const result = await context.evalCodeAsync(code, 'panda-entry.mjs', { type: 'module' })
-            context.unwrapResult(result).dispose()
-            await this.result(instance, await context.evalCodeAsync('__pandaInit', 'panda-init.js'))
+            const result = await evaluate(context, code, 'panda-entry.mjs', { type: 'module' })
+            await this.result(instance, result)
+            await this.result(instance, await evaluate(context, '__pandaInit', 'panda-init.js'))
             instance.initialized = true
           }
           const [method, args] = this.arguments(call)
           const aliases: Record<string, string> = { home: 'homeContent', category: 'categoryContent', search: 'searchContent', detail: 'detailContent', play: 'playerContent' }
-          const result = await context.evalCodeAsync(`
+          const result = await evaluate(context, `
             (() => {
               const primary = ${JSON.stringify(method)}, alternate = ${JSON.stringify(aliases[method] ?? method)};
               const method = typeof __pandaSpider[primary] === 'function' ? primary : alternate;
@@ -106,7 +112,7 @@ export class JsSpiders implements LocalSpiders {
     }
   }
 
-  private async result(instance: Instance, result: Awaited<ReturnType<QuickJSAsyncContext['evalCodeAsync']>>): Promise<string> {
+  private async result(instance: Instance, result: ReturnType<QuickJSContext['evalCode']>): Promise<string> {
     const context = instance.context
     const handle = context.unwrapResult(result)
     try {
@@ -154,6 +160,10 @@ export class JsSpiders implements LocalSpiders {
 
   private async create(source: CustomSource): Promise<Instance> {
     const context = await this.contextFactory()
+    if (!this.readSync && !isAsyncContext(context)) {
+      context.dispose()
+      throw new Error('TVBox 同步引擎需要同步网络接口')
+    }
     const instance: Instance = { context, queue: Promise.resolve(), running: false, deadline: Date.now() + CALL_TIMEOUT,
       initialized: false, hostJobs: new Set() }
     context.runtime.setMemoryLimit(64 * 1024 * 1024)
@@ -162,7 +172,7 @@ export class JsSpiders implements LocalSpiders {
     const api = routeUrl(source.api).href
     const properties = this.values.get(source.key) ?? new Map<string, string>()
     this.values.set(source.key, properties)
-    const assign = (name: string, handle: ReturnType<QuickJSAsyncContext['newString']>) => handle.consume(value => context.setProp(context.global, name, value))
+    const assign = (name: string, handle: QuickJSHandle) => handle.consume(value => context.setProp(context.global, name, value))
     assign('__pandaApi', context.newString(api))
     assign('__pandaUrl', context.newFunction('url', (base, path) => context.newString(routeUrl(context.getString(path), context.getString(base)).href)))
     assign('__pandaDom', context.newFunction('dom', (html, selector, op, attribute) => context.newString(
@@ -184,47 +194,66 @@ export class JsSpiders implements LocalSpiders {
       if (!Number.isInteger(length) || length < 0 || length > 65536) throw new Error('TVBox 随机内容超出限制')
       return context.newString(JSON.stringify(Array.from(globalThis.crypto.getRandomValues(new Uint8Array(length)))))
     }))
-    const request = (target: QuickJSHandle, options: QuickJSHandle) => {
+    const requestOptions = (target: QuickJSHandle, options: QuickJSHandle) => {
       const address = routeUrl(context.getString(target), api)
       const value = JSON.parse(context.getString(options)) as Record<string, unknown>
       const headers = { ...source.custom.headers, ...this.headers(value.headers) }
-      const method = String(value.method ?? 'GET').toUpperCase() === 'POST' ? 'POST' : 'GET'
+      const method: 'GET' | 'POST' = String(value.method ?? 'GET').toUpperCase() === 'POST' ? 'POST' : 'GET'
       const body = typeof value.body === 'string' ? value.body : undefined
-      return this.read(address, { headers, method, body, signal: instance.signal ?? AbortSignal.timeout(Math.max(1, instance.deadline - Date.now())) })
-        .then(response => {
-          if (response.text.length > MAX_SCRIPT_BYTES) throw new Error('TVBox 网络响应超出限制')
-          return JSON.stringify({ code: response.status ?? 200, content: response.text, headers: response.headers ?? {}, url: response.url.href })
-        })
+      return { address, options: { headers, method, body, signal: instance.signal ?? AbortSignal.timeout(Math.max(1, instance.deadline - Date.now())) } }
     }
-    assign('__pandaRequest', context.newAsyncifiedFunction('request', async (target, options) => context.newString(await request(target, options))))
-    assign('__pandaRequestAsync', context.newFunction('requestAsync', (target, options) => {
-      // Pending-job execution is synchronous in the public QuickJS API. Use a guest
-      // promise there; the initial synchronous TVBox request still uses Asyncify.
-      const deferred = context.newPromise()
-      const settling = request(target, options).then(value => context.newString(value).consume(deferred.resolve),
-        error => context.newError(error instanceof Error ? error.message : String(error)).consume(deferred.reject))
-        .finally(() => { instance.hostJobs.delete(settling); deferred.dispose() })
-      instance.hostJobs.add(settling)
-      return deferred.handle.dup()
-    }))
-    context.runtime.setModuleLoader(async name => {
+    const responseText = (response: Awaited<ReturnType<RouteRead>>) => {
+      if (response.text.length > MAX_SCRIPT_BYTES) throw new Error('TVBox 网络响应超出限制')
+      return JSON.stringify({ code: response.status ?? 200, content: response.text, headers: response.headers ?? {}, url: response.url.href })
+    }
+    const knownScript = (name: string) => {
       const known = this.builtins[name] ?? (name === 'catvod' ? TVBOX_CATVOD_MODULE
         : /^assets:\/\/.*cheerio(?:\.min)?\.js$/.test(name) ? CHEERIO_MODULE
         : /^assets:\/\/.*crypto-js(?:\.min)?\.js$/.test(name) ? TVBOX_CRYPTO_MODULE : undefined)
       if (known !== undefined) return known
-      const address = routeUrl(name)
-      const cached = this.scripts.get(address.href)
-      if (cached) return cached
-      const response = await this.read(address, { signal: instance.signal ?? AbortSignal.timeout(Math.max(1, instance.deadline - Date.now())) })
+      return this.scripts.get(routeUrl(name).href)
+    }
+    const cacheScript = (name: string, response: Awaited<ReturnType<RouteRead>>) => {
       if (response.text.length > MAX_SCRIPT_BYTES) throw new Error('TVBox 脚本超出限制')
       if (this.scripts.size >= 64) this.scripts.delete(this.scripts.keys().next().value!)
       const script = /\bexport\s+(?:default|\{|\*|(?:async\s+)?(?:function|class|const|let|var))/.test(response.text) ? response.text
         : response.text + '\nexport default typeof __JS_SPIDER__ !== "undefined" ? __JS_SPIDER__ : globalThis.__JS_SPIDER__ || {};'
-      this.scripts.set(address.href, script)
+      this.scripts.set(routeUrl(name).href, script)
       return script
-    }, (base, name) => name.startsWith('assets://') || name === 'catvod' ? name : routeUrl(name, base.startsWith('http') ? base : api).href)
+    }
+    const normalize = (base: string, name: string) => name.startsWith('assets://') || name === 'catvod' ? name : routeUrl(name, base.startsWith('http') ? base : api).href
+    const moduleOptions = () => ({ signal: instance.signal ?? AbortSignal.timeout(Math.max(1, instance.deadline - Date.now())) })
+    const readSync = this.readSync
+    if (readSync) {
+      // Native TV networking already has a synchronous Java bridge. Avoid Asyncify's
+      // WASM stack rewinding on older WebViews while keeping guest promises supported.
+      const request = (target: QuickJSHandle, options: QuickJSHandle) => {
+        const value = requestOptions(target, options)
+        return context.newString(responseText(readSync(value.address, value.options)))
+      }
+      assign('__pandaRequest', context.newFunction('request', request))
+      assign('__pandaRequestAsync', context.newFunction('requestAsync', request))
+      context.runtime.setModuleLoader(name => knownScript(name) ?? cacheScript(name, readSync(routeUrl(name), moduleOptions())), normalize)
+    } else if (isAsyncContext(context)) {
+      const request = (target: QuickJSHandle, options: QuickJSHandle) => {
+        const value = requestOptions(target, options)
+        return this.read(value.address, value.options).then(responseText)
+      }
+      assign('__pandaRequest', context.newAsyncifiedFunction('request', async (target, options) => context.newString(await request(target, options))))
+      assign('__pandaRequestAsync', context.newFunction('requestAsync', (target, options) => {
+        // Pending-job execution is synchronous in the public QuickJS API. Use a guest
+        // promise there; the initial synchronous TVBox request still uses Asyncify.
+        const deferred = context.newPromise()
+        const settling = request(target, options).then(value => context.newString(value).consume(deferred.resolve),
+          error => context.newError(error instanceof Error ? error.message : String(error)).consume(deferred.reject))
+          .finally(() => { instance.hostJobs.delete(settling); deferred.dispose() })
+        instance.hostJobs.add(settling)
+        return deferred.handle.dup()
+      }))
+      context.runtime.setModuleLoader(async name => knownScript(name) ?? cacheScript(name, await this.read(routeUrl(name), moduleOptions())), normalize)
+    }
     try {
-      context.unwrapResult(await context.evalCodeAsync(`globalThis.window = globalThis; globalThis.global = globalThis;
+      context.unwrapResult(await evaluate(context, `globalThis.window = globalThis; globalThis.global = globalThis;
         globalThis.crypto = { getRandomValues: value => { const bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
           bytes.set(JSON.parse(__pandaRandom(bytes.length))); return value; } };\n` + TVBOX_CRYPTO_SOURCE + '\n' + PRELUDE)).dispose()
       return instance

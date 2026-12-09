@@ -3,7 +3,7 @@
   "typecheck": true,
   "rules": true,
   "vitest": {
-    "passed": 264,
+    "passed": 267,
     "files": 34
   },
   "releaseTools": {
@@ -36,7 +36,7 @@
     "minSdk": 22
   },
   "windowsAsar": {
-    "entries": 277,
+    "entries": 280,
     "excludedDirectories": 0
   },
   "nativeVideoSummaries": {
@@ -55,5 +55,17 @@
       "dropped": 1,
       "skipped": 210
     }
+  },
+  "nativeParsers": {
+    "json": true,
+    "mix": true
+  },
+  "nativeJs": {
+    "engine": "release-sync",
+    "coldContexts": 6,
+    "search": true,
+    "detail": true,
+    "playerResolution": true,
+    "sampleUpstreamStatus": 403
   }
 }

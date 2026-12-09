@@ -267,7 +267,9 @@ jobs:
   apple:
     if: inputs.run-desktop || inputs.run-ios
     name: Apple (macOS & iOS)
-    runs-on: macos-26
+    # arm64 hosted jobs were cancelled before runner acquisition during this release.
+    # Intel still cross-builds both DMGs and the universal arm64 iOS IPA.
+    runs-on: macos-26-intel
     timeout-minutes: 35
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'

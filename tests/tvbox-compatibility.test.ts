@@ -1,4 +1,7 @@
 import { afterEach, expect, test } from 'vitest'
+import { readFile } from 'node:fs/promises'
+import { newQuickJSWASMModuleFromVariant } from 'quickjs-emscripten-core'
+import RELEASE_SYNC from '@jitl/quickjs-wasmfile-release-sync'
 import { parseRoute, CustomRoutes, type RouteRead } from '../src/shared/custom-routes'
 import { customLines, readCustomCatalogue, readCustomDetail, resolveCustomEpisode } from '../src/shared/custom-catalogue'
 import { JsSpiders } from '../src/shared/js-spiders'
@@ -133,6 +136,48 @@ test('awaits class-based spider initialization and HTTP continuations with Crypt
   const [source] = parseRoute(JSON.stringify({ sites: [{ type: 3, api: './class.js' }] }), 'class', base).sources
   const engine = new JsSpiders(read); engines.push(engine)
   expect((await readCustomCatalogue(source!, read, { wd: '三体', pg: '1' }, undefined, engine)).list[0]!.vod_name).toBe('三体')
+})
+
+for (const sync of [false, true]) test(`runs the class fixture from cold ${sync ? 'native sync' : 'asyncified'} contexts with DOM and CryptoJS after async init`, async () => {
+  const names = ['spider.js', 'init.txt', 'search.html']
+  const directory = new URL('./fixtures/tvbox-js/', import.meta.url)
+  const contents = Object.fromEntries(await Promise.all(names.map(async name =>
+    [name, await readFile(new URL(name, directory), 'utf8')])))
+  const readSync = (url: URL) => {
+    const text = contents[url.pathname.split('/').pop()!]
+    if (text === undefined) throw Error('Unexpected fixture network request')
+    return { url, text, status: 200 }
+  }
+  const read: RouteRead = async url => readSync(url)
+  const contextFactory = sync ? async () => (await newQuickJSWASMModuleFromVariant(RELEASE_SYNC)).newContext() : undefined
+  const engine = new JsSpiders(read, contextFactory, {}, sync ? readSync : undefined); engines.push(engine)
+  for (let index = 0; index < 6; index++) {
+    const [source] = parseRoute(JSON.stringify({ sites: [{ key: 'cold-' + index, type: 3,
+      api: './spider.js', ext: { host: 'https://box.example.org/config' } }] }), 'cold-' + index, base).sources
+    const catalogue = await readCustomCatalogue(source!, read, { wd: '三体', pg: '1' }, undefined, engine)
+    expect(catalogue.list[0]!.vod_id).toBe('opaque-fixture-item')
+    const detail = await readCustomDetail(source!, read, catalogue.list[0]!, undefined, engine)
+    const [line] = customLines(source!, detail!)
+    const media = await resolveCustomEpisode(source!, line!.episodes[0]!, read, undefined, engine)
+    expect(media).toMatchObject({ format: 'mp4', headers: { 'x-fixture-parser': 'js' } })
+  }
+})
+
+test('awaits top-level module jobs before native sync spider initialization', async () => {
+  const readSync = (url: URL) => ({ url, text: url.pathname.endsWith('.js') ? `
+    await Promise.resolve();
+    export default class {
+      async init() { await Promise.resolve(); this.token = (await req('https://vod.example.org/init')).content; }
+      searchContent(keyword) {
+        if (this.token !== 'ready') throw Error('init was skipped');
+        return {list: [{vod_id: 'tla', vod_name: keyword}]};
+      }
+    }` : 'ready' })
+  const read: RouteRead = async url => readSync(url)
+  const [source] = parseRoute(JSON.stringify({ sites: [{ type: 3, api: './tla.js' }] }), 'tla', base).sources
+  const engine = new JsSpiders(read, async () => (await newQuickJSWASMModuleFromVariant(RELEASE_SYNC)).newContext(), {}, readSync)
+  engines.push(engine)
+  expect((await readCustomCatalogue(source!, read, { wd: '测试', pg: '1' }, undefined, engine)).list[0]!.vod_id).toBe('tla')
 })
 
 test('executes legacy global JS spiders that have no ES module exports', async () => {

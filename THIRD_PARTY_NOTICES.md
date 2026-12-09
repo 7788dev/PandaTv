@@ -4,6 +4,8 @@ The desktop and mobile clients include JavaScript dependency notices under resou
 
 The Android mobile and Android TV clients bundle native dependency notices in android-native.txt and tv-native.txt, respectively.
 
+The TVBox compatibility interfaces reference FongMi/TV, `fongmi` branch commit `cdc311120b03c310f8b475ae89108b6e178a052d`, under the Apache License 2.0. The TV JavaScript runtime bundles QuickJS and quickjs-emscripten 0.32.0 (MIT), CryptoJS 4.2.0 (MIT), and the shared DOM compatibility dependencies. Their complete notices are included in `tvbox-js/legal/runtime-licenses.txt` and the application About screen.
+
 The shared pinyin initials dictionary is generated from pinyin-pro 3.29.5, Copyright (c) 2022-present zh-lx, MIT License. The license file is named LICENSE-pinyin-pro.txt. The title vocabulary contains public catalogue names used only to resolve search queries. Displayed metadata is retrieved from its upstream provider.
 
 Playback source configuration and reviewed filtering ideas reference SeeWorld (见界), Copyright (c) 2026 7788dev and SeeWorld contributors, MIT License:

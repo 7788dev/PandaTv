@@ -4,6 +4,9 @@
 
 - [playback.json](playback.json)：三组公开配置在 TV、桌面、Android 手机上的九组持续播放采样。
 - [checks.json](checks.json)：本地最终单测、UI 回归、构建与原生渲染统计。
+- [native-parser-validation.json](native-parser-validation.json)：原创 DEX 夹具通过生产 Json/Mix 原生反射解析。
+- [tv-js-sync-validation.json](tv-js-sync-validation.json)：同步 VM 的六个冷上下文及详情、播放地址解析；夹具媒体上游 HTTP 403，未计入实播。
+- [tv-first-enabled-playback.json](tv-first-enabled-playback.json)：多路线启用时，第一条启用路线的正常倍速持续播放。
 - [tv-local-manager-order.json](tv-local-manager-order.json)：TV 遥控器启停和启用顺序。
 - [tv-manager-after-exit.json](tv-manager-after-exit.json)：离开 TV 线路页面后，原管理网页继续切换与编辑。
 

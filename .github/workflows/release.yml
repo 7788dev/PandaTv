@@ -147,7 +147,7 @@ jobs:
       run-android: ${{ needs.validate.outputs.run-android == 'true' }}
       run-ios: ${{ needs.validate.outputs.run-ios == 'true' }}
       mac-arch: all
-      ios-test-mode: unit
+      ios-test-mode: simulator
       signed-tv: true
       signed-android: true
     secrets:

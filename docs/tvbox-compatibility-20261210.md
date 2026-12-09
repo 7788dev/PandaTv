@@ -33,7 +33,7 @@
 | --- | --- |
 | 配置导入 | 单仓、多仓、相对路径、Base64、十六进制加密；保留 ext、站点/根 JAR、flags、parses 与请求头。共享解析器和 TV 解析器均有生产代码回归。 |
 | XML/JSON CMS、HTTP Spider | type 0/1/4 的目录、详情、选集和播放，桌面/移动可直接访问。 |
-| JavaScript Spider | type 3 的 ES module、class 与旧全局导出；QuickJS WASM 内运行，支持同步 req、常用 Cheerio/DOM、CryptoJS 与不透明播放 ID。生产 JS 单测验证初始化与多次异步请求。 |
+| JavaScript Spider | type 3 的 ES module、class 与旧全局导出；QuickJS WASM 内运行，支持同步 req、常用 Cheerio/DOM、CryptoJS 与不透明播放 ID。TV 使用同步原生网络桥与同步 VM，桌面/移动使用 Asyncify；共用 Spider 实现，并等待模块及异步初始化完成。 |
 | Android JAR Spider | TV 与 Android 手机在本机授权执行；桌面、iPhone/iPad 使用配对 Panda TV 网关。独立插件进程、来源和 SHA-256 授权；网盘访问单独授权。 |
 | 根 JAR 的 Json/Mix | 实现 type 2/3 的 CatVod 反射入口，保留端点映射、ext、解析器名、flag 与 page。原创 DEX 夹具见 [tvbox-parsers](../tests/fixtures/tvbox-parsers/README.md)。 |
 | 嗅探与媒体转发 | 网页解析媒体嗅探；本地插件代理、带请求头媒体、HLS 清单/密钥/分片通过授权服务转发，媒体准入识别无扩展名的 HLS/MP4。 |
@@ -42,6 +42,8 @@
 参考实现固定为 FongMi/TV 的 `fongmi` 分支提交 `cdc311120b03c310f8b475ae89108b6e178a052d`，对照 CatVod Spider、JarLoader、Json/Mix、QuickJS Loader/Spider/Module、Sniffer 与 Proxy 调用约定；相关许可和依赖原文随应用提供，可在「关于」阅读。
 
 尚未支持 Python Spider、旧 XPath 规则引擎、任意原生插件 ABI、部分新式 JS API，以及 JS 二进制响应/自定义代理组合。第三方网盘登录、授权、DRM、专用编解码器和远端服务故障也可能限制可用性。上述边界保留明确错误，不把导入成功冒称为全部站点可播放。
+
+原创 Json/Mix DEX 夹具通过生产 NativeHost 和独立插件进程执行，两个原生反射入口均返回正确的 MP4 地址、解析状态与请求头。JS 夹具通过真实原生网络桥读取已推送的脚本、初始化文本和 HTML；六个新沙箱的检索、后续详情和播放地址解析均成功。TV 旧 Asyncify 在 MuMu 的 ARM 转译与 x86_64 进程首次调用均发生 WASM 栈溢出，改用同步 VM 后复验通过。夹具的 Big Buck Bunny 媒体请求返回上游 HTTP 403，因此夹具只证明解析能力，不计入上述三组公开配置的持续播放结果。
 
 ## 反馈复验
 
@@ -54,15 +56,15 @@
 | 检查 | 本轮本地最终结果 |
 | --- | --- |
 | TypeScript / 规则字面量 | 通过 |
-| Vitest | 264 项，34 个文件，通过 |
+| Vitest | 267 项，34 个文件，通过 |
 | 发布工具 | 8 项通过 |
 | 桌面离线 E2E | 36 项通过；生产 Electron，串行，隔离音频输出 |
 | 移动离线 E2E | 77 项通过、9 项按平台跳过；Chromium/WebKit |
 | Android 原生 | 16 项 JUnit，lintRelease、assembleRelease 通过 |
 | TV 原生 | 226 项 JUnit，黄金向量、API22 lint、assembleRelease 通过 |
 | 构建 | desktop、mobile、tvbox-js、Windows NSIS 通过 |
-| Windows asar | 277 个条目，排除目录命中0；随包默认源与许可校验通过 |
+| Windows asar | 280 个条目，排除目录命中0；随包默认源与许可校验通过 |
 
-iOS 编译、原生单测及其他桌面发行包由 GitHub 工作流验收；原生全屏模拟器用例可通过 CI 的 simulator 模式执行。未将 Windows 本地 WebKit 浏览器验收等同于 iOS 原生真机结果。
+iOS 编译、原生单测及其他桌面发行包由 GitHub 工作流验收；本轮 CI 与 Release 使用 simulator 模式执行原生全屏方向用例。首次 Apple job 因 GitHub 托管 ARM runner 容量不足而在取得 runner 前被取消，后续改用 Intel runner，仍构建两种 macOS DMG 与 arm64 通用 iOS IPA。未将 Windows 本地 WebKit 浏览器验收等同于 iOS 原生真机结果。
 
 脱敏采样与截图统一保存在 [evidence/tvbox-compatibility-20261210](evidence/tvbox-compatibility-20261210/)。记录不包含配对令牌、Cookie、Authorization、签名媒体地址或可扫码配对的二维码。

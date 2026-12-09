@@ -112,7 +112,7 @@ jobs:
       run-android: ${{ needs.changes.outputs.android == 'true' }}
       run-ios: ${{ needs.changes.outputs.ios == 'true' }}
       mac-arch: ${{ github.event_name == 'workflow_dispatch' && inputs.all-mac-archs && 'all' || 'arm64' }}
-      ios-test-mode: ${{ github.event_name == 'workflow_dispatch' && inputs.ios-test-mode || 'unit' }}
+      ios-test-mode: ${{ github.event_name == 'workflow_dispatch' && inputs.ios-test-mode || 'simulator' }}
       signed-tv: ${{ github.event_name == 'workflow_dispatch' && inputs.signed-tv }}
       signed-android: ${{ github.event_name == 'workflow_dispatch' && inputs.signed-android }}
     secrets:
