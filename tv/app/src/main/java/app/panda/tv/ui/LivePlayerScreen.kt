@@ -626,7 +626,7 @@ class LivePlayerScreen(
 
     private fun drawerRow(): TextView = TextView(ctx).apply {
         Theme.applyTypeface(this)
-        setTextSize(TypedValue.COMPLEX_UNIT_PX, 14f * Theme.unit(ctx))
+        setTextSize(TypedValue.COMPLEX_UNIT_PX, Theme.textPx(ctx, 14f))
         maxLines = 1
         ellipsize = android.text.TextUtils.TruncateAt.END
         isFocusable = true

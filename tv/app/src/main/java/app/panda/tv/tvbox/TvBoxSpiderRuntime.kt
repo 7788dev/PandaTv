@@ -463,7 +463,7 @@ internal class TvBoxSpiderRuntime(
         if (site.isJavaScript()) {
             val config = configFor(site)
             val raw = js(site, mapOf("action" to "player", "flag" to flag, "id" to id, "flags" to config.flags))
-            val play = parsePlayPayload(raw, id, site.headers, config, null)
+            val play = parsePlayPayload(raw, id, site.headers, config, null, site.api)
             if ((play.parse || play.jx) && !looksDirectStream(play.url)) parse(site, play.url, flag)?.let { return completePlay(it, config) }
             return completePlay(play, config)
         }
@@ -493,7 +493,8 @@ internal class TvBoxSpiderRuntime(
                 httpGetText(url, site.headers)
             }
             else -> {
-                val play = TvBoxPlayResult(url = normalizePlayUrl(id, config), headers = mergeHostHeaders(id, site.headers, config))
+                val url = normalizePlayUrl(id, config)
+                val play = TvBoxPlayResult(url = url, headers = mergeHostHeaders(url, PublicNetwork.headersForRedirect(site.api, url, site.headers), config))
                 if (!looksDirectStream(play.url)) parse(site, play.url, flag)?.let { return completePlay(it, config) }
                 return completePlay(play, config)
             }
@@ -501,9 +502,9 @@ internal class TvBoxSpiderRuntime(
         if (raw.isBlank()) {
             Log.w(TAG, "play(${site.key}, flag=$flag) returned blank")
             val url = normalizePlayUrl(fallback, config, proxyId)
-            return TvBoxPlayResult(url = url, headers = mergeHostHeaders(url, site.headers, config))
+            return TvBoxPlayResult(url = url, headers = mergeHostHeaders(url, PublicNetwork.headersForRedirect(site.api, url, site.headers), config))
         }
-        val parsed = parsePlayPayload(raw, fallback, site.headers, config, proxyId)
+        val parsed = parsePlayPayload(raw, fallback, site.headers, config, proxyId, site.api)
         val safeUrl = parsed.url.substringBefore('?').take(120)
         Log.i(TAG, "play(${site.key}, flag=$flag) -> url=$safeUrl parse=${parsed.parse} jx=${parsed.jx} headers=${parsed.headers.keys}")
         if ((parsed.parse || parsed.jx) && parsed.url.isNotBlank() && !looksDirectStream(parsed.url)) {
@@ -518,29 +519,12 @@ internal class TvBoxSpiderRuntime(
         if (play.format in setOf("hls", "mp4")) return play
         val uri = runCatching { java.net.URI(play.url) }.getOrNull() ?: return play
         if (uri.scheme !in setOf("http", "https") || uri.host in setOf("127.0.0.1", "localhost", "::1")) return play
-        if (!play.parse && !play.jx) {
-            runCatching {
-                PublicNetwork.validatePublicUrl(play.url)
-                val request = Request.Builder().url(play.url).apply { play.headers.forEach { (key, value) -> header(key, value) } }
-                    .header("Range", "bytes=0-511").build()
-                client.newBuilder().callTimeout(4, TimeUnit.SECONDS).build().newCall(request).execute().use { response ->
-                    if (response.isSuccessful) {
-                        val head = ByteArray(512)
-                        val length = response.body?.byteStream()?.read(head) ?: 0
-                        val format = TvBoxSniffer.mediaFormat(response.request.url.toString(), response.header("Content-Type"))
-                            ?: if (length > 0 && head.copyOf(length).toString(Charsets.UTF_8).trimStart().startsWith("#EXTM3U")) "hls"
-                            else if (length >= 8 && head.copyOfRange(4, 8).toString(Charsets.US_ASCII) == "ftyp") "mp4" else null
-                        if (format != null) return play.copy(url = response.request.url.toString(), format = format)
-                    }
-                }
-            }
-        }
         val sniffer = TvBoxSniffer(appContext)
         val parser = config.parses.firstOrNull { it.type == 0 }
         if ((play.parse || play.jx) && parser != null) {
             val address = if (parser.url.contains("url=")) parser.url + URLEncoder.encode(play.url, "UTF-8")
                 else appendQuery(parser.url, mapOf("url" to play.url))
-            sniffer.sniff(address, play.headers + parser.headers, 6000)?.let { return it }
+            sniffer.sniff(address, PublicNetwork.headersForRedirect(play.url, address, play.headers) + parser.headers, 6000)?.let { return it }
         }
         return sniffer.sniff(play.url, play.headers, if (parser == null) 9000 else 3000) ?: play
     }
@@ -692,7 +676,7 @@ internal class TvBoxSpiderRuntime(
                             .getMethod("parse", java.util.LinkedHashMap::class.java, String::class.java, String::class.java, String::class.java)
                             .invoke(null, endpoints, parse.name, flag, pageUrl)
                     }
-                    val parsed = parsePlayPayload(json?.toString().orEmpty(), "", parse.headers, config, loaded.proxyId)
+                    val parsed = parsePlayPayload(json?.toString().orEmpty(), "", parse.headers, config, loaded.proxyId, parse.url)
                     if (looksDirectStream(parsed.url) && !parsed.parse && !parsed.jx) return parsed
                     continue
                 }
@@ -702,7 +686,7 @@ internal class TvBoxSpiderRuntime(
                     appendQuery(parse.url, mapOf("url" to pageUrl))
                 }
                 val text = httpGetText(target, parse.headers)
-                val parsed = parsePlayPayload(text, "", parse.headers, config, proxyId)
+                val parsed = parsePlayPayload(text, "", parse.headers, config, proxyId, target)
                 if (parsed.url.isNotBlank() && !parsed.parse && !parsed.jx && looksDirectStream(parsed.url)) {
                     return parsed
                 }
@@ -714,7 +698,7 @@ internal class TvBoxSpiderRuntime(
     }
 
     private fun parsePlayPayload(
-        rawJson: String, fallbackUrl: String, siteHeaders: Map<String, String>, config: TvBoxConfig, proxyId: String?,
+        rawJson: String, fallbackUrl: String, siteHeaders: Map<String, String>, config: TvBoxConfig, proxyId: String?, headerAddress: String,
     ): TvBoxPlayResult {
         return try {
             val root = Json.parseObject(TvBoxConfigParser.sanitizeTvBoxJson(rawJson))
@@ -732,7 +716,7 @@ internal class TvBoxSpiderRuntime(
                 else -> ""
             }.ifBlank { normalizePlayUrl(fallbackUrl, config, proxyId) }
 
-            val headers = LinkedHashMap<String, String>(siteHeaders)
+            val headers = LinkedHashMap(PublicNetwork.headersForRedirect(headerAddress, url, siteHeaders))
             val headerField = root["header"] ?: root["headers"]
             val parsedHeaders = when (headerField) {
                 is Map<*, *> -> headerField
@@ -761,7 +745,7 @@ internal class TvBoxSpiderRuntime(
             )
         } catch (_: Exception) {
             val cleanFallback = normalizePlayUrl(fallbackUrl, config, proxyId)
-            TvBoxPlayResult(url = cleanFallback, headers = mergeHostHeaders(cleanFallback, siteHeaders, config))
+            TvBoxPlayResult(url = cleanFallback, headers = mergeHostHeaders(cleanFallback, PublicNetwork.headersForRedirect(headerAddress, cleanFallback, siteHeaders), config))
         }
     }
 

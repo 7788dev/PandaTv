@@ -56,6 +56,7 @@ jobs:
             package-lock.json
             tv/app/build.gradle.kts
             android/app/build.gradle.kts
+            android/tvbox-runtime-sources.json
             tv/gradle/wrapper/gradle-wrapper.properties
             ios/project.yml
           sparse-checkout-cone-mode: false
@@ -102,7 +103,7 @@ jobs:
             CAN_DIFF=true
             echo "Files changed since $PREV_TAG:"
             echo "$CHANGED"
-            TARGETS=$(printf '%s\n' "$CHANGED" | node scripts/changed-targets.mjs --allow-empty)
+            TARGETS=$(printf '%s\n' "$CHANGED" | node scripts/changed-targets.mjs --allow-empty --base "refs/tags/$PREV_TAG")
           fi
 
           run_tv=true

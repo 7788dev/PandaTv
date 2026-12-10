@@ -202,8 +202,8 @@ export function isCustomSource(source: PlaySource): source is CustomSource {
   return 'custom' in source
 }
 
-export function customMediaScope(source: PlaySource): string | undefined {
-  return isCustomSource(source) ? source.key + ':' + sha256Hex(JSON.stringify(source.custom.headers)) : undefined
+export function customMediaScope(source: PlaySource, headerOrigin?: string): string | undefined {
+  return isCustomSource(source) ? source.key + ':' + sha256Hex(JSON.stringify([source.custom.headers, headerOrigin])) : undefined
 }
 
 function sourceIdentity(source: CustomSource): string {

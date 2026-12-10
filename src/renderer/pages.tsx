@@ -363,36 +363,40 @@ function EpisodeSection({ item, current, onSelect, showCount = false, phone = fa
 }
 
 export function MobileWatchPage({ id, initialEpisode, initialKey, startFullscreen }: { id: string; initialEpisode: number; initialKey?: string; startFullscreen: boolean }) {
+  const [started, setStarted] = useState(startFullscreen)
   const [fullscreen, setFullscreen] = useState(startFullscreen)
   const [selected, setSelected] = useState<{ episode: number; key?: string }>(() => ({ episode: initialEpisode, key: initialKey }))
-  const [currentEpisode, setCurrentEpisode] = useState<number>(initialEpisode || 1)
+  const [currentEpisode, setCurrentEpisode] = useState<number | undefined>(initialEpisode || undefined)
   const result = useRemote(() => window.panda.data.subject(id), [id])
   const enriched = useRemote(() => window.panda.data.detail(id), [id])
   const related = useRemote(() => window.panda.data.related(id), [id])
   const catalogueRevision = useCatalogueRevision(id)
   const availability = useRemote(() => window.panda.data.availability(id), [id, catalogueRevision], true)
   const { state } = useUser()
+  const notify = useNotify()
   const history = state.history.find(entry => entry.id === id)
+  const exitFullscreen = useCallback(() => {
+    void window.panda.window.fullscreen(false).catch(error => notify(errorText(error)))
+  }, [notify])
 
   useEffect(() => {
+    if (!started) return
     const unsubscribe = window.panda.window.subscribe(value => setFullscreen(value.fullscreen))
     if (startFullscreen) {
-      void window.panda.window.fullscreen(true).catch(() => {})
+      void window.panda.window.fullscreen(true).catch(error => notify(errorText(error)))
     } else {
       void window.panda.window.getState().then(value => setFullscreen(value.fullscreen), () => {})
     }
     return () => {
       unsubscribe()
+      void window.panda.window.fullscreen(false).catch(() => {})
     }
-  }, [startFullscreen])
-
-  useEffect(() => () => {
-    void window.panda.window.fullscreen(false).catch(() => {})
-  }, [])
+  }, [started, startFullscreen, notify])
 
   useEffect(() => {
-    if (fullscreen) return registerBackHandler(() => true)
-  }, [fullscreen])
+    if (!fullscreen) return
+    return registerBackHandler(() => { exitFullscreen(); return true })
+  }, [fullscreen, exitFullscreen])
 
   useEffect(() => {
     if (initialEpisode > 0) {
@@ -404,19 +408,21 @@ export function MobileWatchPage({ id, initialEpisode, initialKey, startFullscree
   const selectEpisode = useCallback((episode: number, key?: string) => {
     setSelected({ episode, key })
     setCurrentEpisode(episode)
+    setStarted(true)
   }, [])
 
   const item: Detail | undefined = result.data ? { ...(enriched.data ?? result.data), ...availability.data } : undefined
-  const activeEpisode = currentEpisode || (history?.episode ?? 1)
+  const historyEpisode = history && (availability.data ? episodeToPlay(availability.data, history.episode, history.episodeKey) : history.episode)
+  const activeEpisode = currentEpisode ?? historyEpisode ?? (started ? 1 : undefined)
   const leaveLoading = () => {
-    if (fullscreen) void window.panda.window.fullscreen(false).catch(() => {})
+    if (fullscreen) exitFullscreen()
     else back('/')
   }
 
   return <main className="mobile-watch" data-fullscreen={dataAttr(fullscreen)}>
     <div className="mobile-watch__stage">
       <div className="mobile-watch__player">
-        <Suspense fallback={<div className="player" data-embedded="" aria-busy="true" data-waiting="">
+        {started ? <Suspense fallback={<div className="player" data-embedded="" aria-busy="true" data-waiting="">
           <header className="player__top"><IconButton name="arrow-left" className="icon-btn--lg" label={fullscreen ? t.player.exitFullscreen : t.action.back} onClick={leaveLoading} /></header>
           <div className="player__center"><span className="spinner" role="status" aria-label={extra.loading} /></div>
         </div>}>
@@ -428,7 +434,12 @@ export function MobileWatchPage({ id, initialEpisode, initialKey, startFullscree
             onEpisodeChange={ep => setCurrentEpisode(ep)}
             onSelectEpisode={selectEpisode}
           />
-        </Suspense>
+        </Suspense> : <div className="mobile-watch__preview">
+          {item && <MediaImage src={item.backdrop ?? item.poster} className="mobile-watch__art" eager />}
+          <div className="player__shade" />
+          <header className="player__top"><IconButton name="arrow-left" className="icon-btn--lg" label={t.action.back} onClick={leaveLoading} /></header>
+          {item && <button className="btn btn--primary" type="button" onClick={() => setStarted(true)}><Icon name="play" />{playLabel(item, history)}</button>}
+        </div>}
       </div>
     </div>
     <div className="mobile-watch__body" inert={fullscreen}>
@@ -548,7 +559,7 @@ export function SearchPage({ query }: { query: string }) {
     if (!query) return { items: [] }
     const { data } = window.panda
     return data.searchResults ? data.searchResults(query) : { items: await data.search(query) }
-  }, [query])
+  }, [query], false, query)
   const formFactor = useDeviceLayout(window.panda?.app.platform ?? 'win32')
   const isPhone = formFactor === 'phone'
   const [type, setType] = useState('')
@@ -565,11 +576,11 @@ export function SearchPage({ query }: { query: string }) {
       <h1 className="sr-only">{query || t.search.label}</h1>
       {present.length > 1 && <div className="m-search-tabs"><Tabs variant="plain" value={type} items={[{ value: '', label: t.search.all }, ...present.map(value => ({ value, label: t.nav[value] }))]} onChange={setType} /></div>}
     </> : <header className="page__head"><div className="page__heading"><div className="page__kicker">{t.search.results}</div><h1 className="page__title">{query || t.search.label}</h1></div>{present.length > 1 && <div className="page__tools"><Tabs variant="plain" value={type} items={[{ value: '', label: t.search.all }, ...present.map(value => ({ value, label: t.nav[value] }))]} onChange={setType} /></div>}</header>}
-    {!result.loading && result.data?.warning && <div className="setrow" role="status">
+    {!result.loading && result.data?.warning && <div className="setrow search-warning" role="status">
       <span className="setrow__label">{extra.partialSearch} · {result.data.warning.message}</span>
       <button className="btn btn--sm" onClick={result.reload}>{t.action.retry}</button>
     </div>}
-    {result.loading ? <SkeletonGrid /> : result.error ? <ErrorState error={result.error} retry={result.reload} /> : !rows.length ? !result.data?.warning && <EmptyState icon="search-x" text={t.search.empty} /> : <div className="fade-in" key={`${query}:${type}`}>
+    {result.loading ? <SkeletonGrid /> : result.error ? <ErrorState error={result.error} retry={result.reload} context={extra.searchIncomplete} /> : !rows.length ? !result.data?.warning && <EmptyState icon="search-x" text={t.search.empty} /> : <div className="fade-in" key={`${query}:${type}`}>
       {exact && <div className="feature"><a className="poster feature__poster" href={`#/detail/${best.id}`} tabIndex={-1}><MediaImage src={best.poster} fallback={<span className="card__fallback">{best.title}</span>} /></a><div><h2 className="feature__title"><a href={`#/detail/${best.id}`} title={best.title}>{best.title}</a></h2><MetaRow item={best} className="feature__meta" region />{(best.synopsis || best.tagline) && <p className="feature__tagline">{best.synopsis || best.tagline}</p>}<div className="feature__actions"><a className="btn btn--primary" href={`#/play/${best.id}`}><Icon name="play" />{t.action.play}</a><a className="btn" href={`#/detail/${best.id}`}>{t.action.detail}</a></div></div></div>}
       {cards.length > 0 && <div className="grid grid--poster">{cards.map(item => <MediaCard key={item.id} item={item} />)}</div>}
     </div>}

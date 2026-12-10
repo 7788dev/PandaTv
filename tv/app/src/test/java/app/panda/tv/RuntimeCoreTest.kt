@@ -4,6 +4,7 @@ import app.panda.tv.model.HistoryEntry
 import app.panda.tv.model.Json
 import app.panda.tv.model.Quality
 import app.panda.tv.model.StateAction
+import app.panda.tv.model.TvFontSize
 import app.panda.tv.net.PublicNetwork
 import app.panda.tv.net.TlsCompat
 import app.panda.tv.playback.SharedSegmentFlow
@@ -83,11 +84,14 @@ class RuntimeCoreTest {
         val tmpDir = Files.createTempDirectory("panda-tv-state-").toFile()
         try {
             val file = File(tmpDir, "user-state.json")
+            file.writeText("""{"favorites":[],"history":[],"searches":[],"settings":{"muted":true}}""")
             val store = UserStore(file)
+            assertEquals(TvFontSize.STANDARD, store.get().settings.fontSize)
             store.dispatch(StateAction.ToggleFavorite("db-26647087"))
             store.dispatch(StateAction.AddSearch("三体"))
             store.dispatch(StateAction.AddSearch("凡人修仙传"))
             store.dispatch(StateAction.RecordHistory(HistoryEntry("db-26647087", 3, 420.0, 2700.0, System.currentTimeMillis())))
+            store.dispatch(StateAction.UpdateSettings(fontSize = TvFontSize.EXTRA_LARGE))
             store.dispatch(StateAction.UpdateSettings(quality = Quality.Q720P, speed = 1.25))
 
             val restored = UserStore(file).get()
@@ -97,6 +101,8 @@ class RuntimeCoreTest {
             assertEquals(3, restored.history[0].episode)
             assertEquals(Quality.Q720P, restored.settings.quality)
             assertEquals(1.25, restored.settings.speed, 0.0001)
+            assertTrue(restored.settings.muted)
+            assertEquals(TvFontSize.EXTRA_LARGE, restored.settings.fontSize)
         } finally {
             tmpDir.deleteRecursively()
         }

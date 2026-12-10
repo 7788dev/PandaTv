@@ -594,8 +594,8 @@ function PlayerMedia({
         if (latest.current.danmuOpen) { setDanmuOpen(false); event.preventDefault(); return }
         void window.panda.window.getState().then(value => {
           if (!value.fullscreen) actions.leave()
-          else if (!mobileWatch) void window.panda.window.fullscreen(false)
-        })
+          else return window.panda.window.fullscreen(false)
+        }).catch(error => notify(errorText(error)))
       }
       else return
       event.preventDefault()

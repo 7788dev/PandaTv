@@ -171,6 +171,10 @@
     transition-delay: 0s;
   }
 
+  .page.search-home {
+    max-width: 760px;
+  }
+
   .search__group + .search__group {
     margin-top: var(--sp-4);
   }

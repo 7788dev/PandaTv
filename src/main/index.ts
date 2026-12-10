@@ -26,6 +26,7 @@ app.setName('Panda')
 if (process.platform === 'win32') app.setAppUserModelId('com.panda.desktop')
 
 const desktopPlatform: DesktopPlatform = process.platform === 'darwin' ? 'darwin' : process.platform === 'linux' ? 'linux' : 'win32'
+const minimumWindowSize = desktopPlatform === 'win32' ? { minWidth: 720, minHeight: 480 } : { minWidth: 1080, minHeight: 640 }
 const rendererPath = join(__dirname, '../renderer/index.html')
 const devUrl = !app.isPackaged ? process.env.ELECTRON_RENDERER_URL : undefined
 let mainWindow: BrowserWindow | undefined
@@ -37,6 +38,7 @@ let user: UserStore | undefined
 let closingNonce: string | undefined
 let closeTimer: ReturnType<typeof setTimeout> | undefined
 let boundsTimer: ReturnType<typeof setTimeout> | undefined
+let savedWindowBounds: Electron.Rectangle | undefined
 let canClose = false
 let checkedUpdateAsset: UpdateAsset | undefined
 let downloadedUpdate: { asset: UpdateAsset; filePath: string } | undefined
@@ -59,27 +61,35 @@ function trusted(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
 function windowState() { return { maximized: mainWindow?.isMaximized() ?? false, fullscreen: mainWindow?.isFullScreen() ?? false } }
 function emitWindowState() { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('panda:window', windowState()) }
 interface SavedWindowState {
-  bounds: Partial<Electron.BrowserWindowConstructorOptions>
+  bounds?: Electron.Rectangle
   maximized: boolean
 }
 function readBounds(): SavedWindowState {
   try {
     const value = JSON.parse(readFileSync(join(app.getPath('userData'), 'window.json'), 'utf8'))
     const { x, y, width, height } = value
-    if (![x, y, width, height].every(Number.isFinite) || width < 1000 || height < 600 || width > 10000 || height > 10000) return { bounds: {}, maximized: false }
+    const minSavedWidth = Math.min(1000, minimumWindowSize.minWidth)
+    const minSavedHeight = Math.min(600, minimumWindowSize.minHeight)
+    if (![x, y, width, height].every(Number.isFinite) || width < minSavedWidth || height < minSavedHeight || width > 10000 || height > 10000) return { maximized: false }
     const visible = screen.getAllDisplays().some(({ workArea: a }) => x + width > a.x + 100 && x < a.x + a.width - 100 && y >= a.y && y < a.y + a.height - 100)
-    return { bounds: visible ? { x, y, width, height } : {}, maximized: value.maximized === true }
-  } catch { return { bounds: {}, maximized: false } }
+    return { bounds: visible ? { x, y, width, height } : undefined, maximized: value.maximized === true }
+  } catch { return { maximized: false } }
 }
 function saveBounds() {
   clearTimeout(boundsTimer)
   boundsTimer = undefined
   if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isFullScreen()) return
+  const normal = mainWindow.getNormalBounds()
+  const previous = savedWindowBounds
+  // Windows can round a restored frameless window by one DIP at fractional display scales.
+  const bounds = desktopPlatform === 'win32' && previous &&
+    (['x', 'y', 'width', 'height'] as const).every(key => Math.abs(previous[key] - normal[key]) <= 1) ? previous : normal
   const path = join(app.getPath('userData'), 'window.json')
   try {
     mkdirSync(app.getPath('userData'), { recursive: true })
-    writeFileSync(path + '.tmp', JSON.stringify({ ...mainWindow.getNormalBounds(), maximized: mainWindow.isMaximized() }))
+    writeFileSync(path + '.tmp', JSON.stringify({ ...bounds, maximized: mainWindow.isMaximized() }))
     renameSync(path + '.tmp', path)
+    savedWindowBounds = bounds
   } catch { /* Geometry is optional. User data writes use the error-reporting store. */ }
 }
 function scheduleSaveBounds() {
@@ -141,6 +151,7 @@ async function createWindow() {
   const updatesDir = join(app.getPath('userData'), 'updates')
   void cleanupUpdateCache(updatesDir)
   const restoredWindow = readBounds()
+  savedWindowBounds = restoredWindow.bounds
   const sourceRules = desktopSourceRules(app.getPath('userData'),
     join(app.getAppPath(), 'resources/play-sources.json'), () => services.playback.refreshDefaultCatalogues())
   proxy = new MediaProxy({ imageDir: join(app.getPath('userData'), 'images'), onSlowImage: report => console.info('[image]', JSON.stringify(report)), onDiagnostic: (source, result) => {
@@ -196,7 +207,7 @@ async function createWindow() {
   }
   const isMac = process.platform === 'darwin'
   mainWindow = new BrowserWindow({
-    width: 1440, height: 900, minWidth: 1080, minHeight: 640, ...restoredWindow.bounds,
+    width: 1440, height: 900, ...minimumWindowSize, ...restoredWindow.bounds,
     ...(isMac
       ? { frame: true, titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 16, y: 22 } }
       : { frame: false }),
@@ -209,6 +220,7 @@ async function createWindow() {
       webSecurity: true, spellcheck: false, backgroundThrottling: !keepWindowHidden,
     }
   })
+  if (desktopPlatform === 'win32' && restoredWindow.bounds) mainWindow.setBounds(restoredWindow.bounds)
   if (restoredWindow.maximized) mainWindow.maximize()
   if (isMac) {
     Menu.setApplicationMenu(Menu.buildFromTemplate([

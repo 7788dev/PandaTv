@@ -66,7 +66,10 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:none
-          sparse-checkout: scripts/changed-targets.mjs
+          sparse-checkout: |
+            scripts/changed-targets.mjs
+            scripts/versions.mjs
+            android/tvbox-runtime-sources.json
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -76,6 +79,9 @@ jobs:
       - name: Classify changed paths
         id: filter
         shell: bash
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
         run: |
           if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
             echo "desktop=${{ inputs.run-desktop }}" >> "$GITHUB_OUTPUT"
@@ -85,22 +91,24 @@ jobs:
             exit 0
           fi
 
-          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
-            git fetch --no-tags --filter=blob:none origin "${{ github.base_ref }}" || true
-            CHANGED=$(git diff --name-only "origin/${{ github.base_ref }}...HEAD" || git diff --name-only HEAD~1 HEAD || true)
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+            git fetch --no-tags --filter=blob:none origin "$BASE_REF" || true
+            BASE=$(git merge-base "origin/$BASE_REF" HEAD 2>/dev/null || git rev-parse --verify HEAD^ 2>/dev/null || true)
           else
-            BEFORE="${{ github.event.before }}"
             if [[ -n "$BEFORE" && "$BEFORE" != "0000000000000000000000000000000000000000" ]] && git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
-              CHANGED=$(git diff --name-only "$BEFORE..HEAD" 2>/dev/null || true)
+              BASE="$BEFORE"
             else
-              CHANGED=$(git diff --name-only HEAD~1 HEAD 2>/dev/null || true)
+              BASE=$(git rev-parse --verify HEAD^ 2>/dev/null || true)
             fi
           fi
 
-          echo "Changed files:"
-          echo "$CHANGED"
-
-          printf '%s\n' "$CHANGED" | node scripts/changed-targets.mjs >> "$GITHUB_OUTPUT"
+          if [[ -n "$BASE" ]] && CHANGED=$(git diff --name-only "$BASE" HEAD); then
+            echo "Changed files:"
+            echo "$CHANGED"
+            printf '%s\n' "$CHANGED" | node scripts/changed-targets.mjs --base "$BASE" >> "$GITHUB_OUTPUT"
+          else
+            node scripts/changed-targets.mjs < /dev/null >> "$GITHUB_OUTPUT"
+          fi
 
   build:
     needs: changes

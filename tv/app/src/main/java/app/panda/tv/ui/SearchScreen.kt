@@ -55,7 +55,7 @@ class SearchScreen(
         hint = Copy.Extra.SEARCH_INITIALS_PLACEHOLDER
         setHintTextColor(Theme.PAPER_52)
         setTextColor(Theme.PAPER_100)
-        setTextSize(TypedValue.COMPLEX_UNIT_PX, 15f * Theme.unit(ctx))
+        setTextSize(TypedValue.COMPLEX_UNIT_PX, Theme.textPx(ctx, 15f))
         isSingleLine = true
         Theme.applyTypeface(this)
         // Search uses the in-app D-pad keyboard below the field. Do not let a TV ROM
@@ -505,7 +505,7 @@ class SearchScreen(
                     }
                     tag = "pad:$keyText"
                     text = keyText
-                    setTextSize(TypedValue.COMPLEX_UNIT_PX, 13.5f * Theme.unit(ctx))
+                    setTextSize(TypedValue.COMPLEX_UNIT_PX, Theme.textPx(ctx, 13.5f))
                     Theme.applyTypeface(this, bold = true)
                     maxLines = 1
                     gravity = Gravity.CENTER
@@ -588,7 +588,7 @@ class SearchScreen(
             val c = parent.context
             val tv = TextView(c).apply {
                 Theme.applyTypeface(this)
-                setTextSize(TypedValue.COMPLEX_UNIT_PX, 13f * Theme.unit(c))
+                setTextSize(TypedValue.COMPLEX_UNIT_PX, Theme.textPx(c, 13f))
                 setTextColor(Theme.PAPER_100)
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
@@ -632,7 +632,7 @@ class SearchScreen(
             val c = parent.context
             val tv = TextView(c).apply {
                 Theme.applyTypeface(this)
-                setTextSize(TypedValue.COMPLEX_UNIT_PX, 13f * Theme.unit(c))
+                setTextSize(TypedValue.COMPLEX_UNIT_PX, Theme.textPx(c, 13f))
                 maxLines = 1
                 isFocusable = true
                 isFocusableInTouchMode = true

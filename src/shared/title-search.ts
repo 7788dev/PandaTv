@@ -63,14 +63,16 @@ function entryMatch(entry: TitleEntry, query: string, expression: RegExp): Title
   return { score: (exact ? 0 : offset === 0 ? 10 : 40 + offset) + (alternate ? 2 : 0) + (entry.key.length - query.length) / 1000, offset, length: query.length };
 }
 
-/** Literal titles still outrank initials. Infinity means the title has no matching evidence. */
+/** Complete literal and initials matches precede partial matches. */
 export function titleSearchScore(title: string, query: string, dictionary: InitialsDictionary): number {
   const characters = titleCharacters(title);
   const plain = characters.join('').toLowerCase();
   const literal = titleCharacters(query).join('').toLowerCase();
-  if (literal && plain.includes(literal)) return plain === literal ? -2 : -1;
+  const offset = literal ? plain.indexOf(literal) : -1;
+  if (offset === 0 && plain === literal) return -2;
   const initials = initialQuery(query);
-  if (!initials) return Infinity;
+  if (!initials) return offset >= 0 ? -1 : Infinity;
+  if (offset >= 0) return offset === 0 ? 3 : 4;
   const letters = characters.map(character => characterLetters(character, dictionary));
   const key = letters.map(group => group[0]).join('');
   return entryMatch({ title, key, variants: letters.join('|') }, initials, variantExpression(initials))?.score ?? Infinity;
@@ -114,4 +116,7 @@ export class TitleSearchIndex {
     return [...terms];
   }
   score(title: string, query: string) { return titleSearchScore(title, query, this.dictionary); }
+  scoreTitles(titles: readonly (string | undefined)[], query: string) {
+    return Math.min(...titles.flatMap(title => title ? [this.score(title, query)] : []));
+  }
 }

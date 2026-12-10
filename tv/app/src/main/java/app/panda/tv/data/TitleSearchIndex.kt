@@ -71,8 +71,10 @@ class TitleSearchIndex(dictionaryJson: String, titles: String) {
         val characters = titleCharacters(title)
         val plain = characters.joinToString("").lowercase(Locale.ROOT)
         val literal = titleCharacters(query).joinToString("").lowercase(Locale.ROOT)
-        if (literal.isNotEmpty() && plain.contains(literal)) return if (plain == literal) -2.0 else -1.0
-        val initials = initialQuery(query) ?: return Double.POSITIVE_INFINITY
+        val offset = if (literal.isNotEmpty()) plain.indexOf(literal) else -1
+        if (offset == 0 && plain == literal) return -2.0
+        val initials = initialQuery(query) ?: return if (offset >= 0) -1.0 else Double.POSITIVE_INFINITY
+        if (offset >= 0) return if (offset == 0) 3.0 else 4.0
         val letters = characters.map(::characterLetters)
         val key = letters.joinToString("") { it.take(1) }
         return match(Entry(title, key, letters.joinToString("|")), initials, variantExpression(initials))?.score ?: Double.POSITIVE_INFINITY

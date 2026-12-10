@@ -19,8 +19,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.ByteArrayInputStream
 import java.io.IOException
-import java.net.URI
-import java.net.UnknownHostException
+import java.net.Proxy
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
@@ -64,11 +63,9 @@ internal class TvBoxJsRuntime(private val context: Context) {
     private val requests = ConcurrentHashMap<Call, Boolean>()
     private val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
         .callTimeout(15, TimeUnit.SECONDS)
+        .proxy(Proxy.NO_PROXY)
         .dns(object : Dns {
-            override fun lookup(hostname: String) = Dns.SYSTEM.lookup(hostname).also { addresses ->
-                val allowFakeIp = !PublicNetwork.isIpLiteral(hostname)
-                if (addresses.isEmpty() || addresses.any { !PublicNetwork.isPublicAddress(it.hostAddress.orEmpty(), allowFakeIp = allowFakeIp) }) throw UnknownHostException(PublicNetwork.NOT_PUBLIC)
-            }
+            override fun lookup(hostname: String) = PublicNetwork.checkedAddresses(hostname, Dns.SYSTEM.lookup(hostname))
         }).build()
 
     class Bridge(private val owner: TvBoxJsRuntime, private val loaded: CountDownLatch) {
@@ -173,7 +170,7 @@ internal class TvBoxJsRuntime(private val context: Context) {
                 val location = response.header("Location")
                 if (response.code in setOf(301, 302, 303, 307, 308) && location != null) {
                     val next = PublicNetwork.resolveUrl(address, location)
-                    if (URI(next).authority != URI(address).authority) headers = headers.filterKeys { !it.equals("Authorization", true) && !it.equals("Cookie", true) }
+                    headers = PublicNetwork.headersForRedirect(address, next, headers)
                     if (response.code in setOf(301, 302, 303)) method = "GET"
                     address = next
                 } else {

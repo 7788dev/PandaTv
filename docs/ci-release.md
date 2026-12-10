@@ -43,7 +43,7 @@ gh run download <run-id> --dir release/cloud
 
 4. [Release 工作流](../.github/workflows/release.yml)定位为**正式发版打包**（`test-profile: release`）：
    - 桌面端在三平台重新编译并执行 asar 与核心冒烟验证；
-   - Android TV、Android 手机 / 平板与 Universal iOS / iPadOS 自动对比自上一个已公开 Release 以来的文件变更：未改动且上一版存在对应安装包与 `SHA256SUMS.txt` 时直接跳过对应构建，在发布阶段下载并严格执行 `sha256sum --check --strict` 校验复用；有改动（或在手动 `workflow_dispatch` 勾选 `rebuild-tv` / `rebuild-android` / `rebuild-ios`）时重新构建、验签/单测；
+   - Android TV、Android 手机 / 平板与 Universal iOS / iPadOS 根据上一个公开 Release 以来的源码、依赖和各端版本变化决定构建范围。仅提高桌面版本时，其他端已有对应安装包与 `SHA256SUMS.txt` 即可复用，发布时执行 `sha256sum --check --strict`。也可在 `workflow_dispatch` 勾选 `rebuild-tv` / `rebuild-android` / `rebuild-ios` 重新构建。iOS 打包校验 IPA 内的版本和构建号均与 `versions.json` 一致。
    - 最终由 `scripts/ci-release.mjs checksums` 核验全部八个安装包并生成新的 `SHA256SUMS.txt`，上传至草稿 Release 全部成功后公开。
 
 Release 附件为：

@@ -17,8 +17,7 @@ xcodebuild -project Panda.xcodeproj -scheme Panda -configuration Release \
   -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$stage/build" \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= \
   COMPILER_INDEX_STORE_ENABLE=NO \
-  DEBUG_INFORMATION_FORMAT=dwarf \
-  CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER:-1}" build
+  DEBUG_INFORMATION_FORMAT=dwarf build
 
 app="$stage/build/Build/Products/Release-iphoneos/Panda.app"
 test "$(lipo -archs "$app/Panda")" = "arm64"
@@ -38,10 +37,14 @@ if codesign -d "$app/Panda" 2>/dev/null; then
   exit 1
 fi
 
-python3 - "$app/Info.plist" <<'PY'
-import plistlib, sys
+python3 - "$app/Info.plist" ../versions.json <<'PY'
+import json, plistlib, sys
 with open(sys.argv[1], "rb") as file:
     info = plistlib.load(file)
+with open(sys.argv[2], encoding="utf-8") as file:
+    expected = json.load(file)["ios"]
+assert info["CFBundleShortVersionString"] == expected["version"], "IPA version must match versions.json"
+assert info["CFBundleVersion"] == str(expected["buildNumber"]), "IPA build number must match versions.json"
 assert info["UIDeviceFamily"] == [1, 2], f"Expected universal [1, 2], got {info.get('UIDeviceFamily')}"
 assert info["MinimumOSVersion"] == "15.0", f"Expected MinimumOSVersion 15.0, got {info.get('MinimumOSVersion')}"
 assert info["CFBundleSupportedPlatforms"] == ["iPhoneOS"]

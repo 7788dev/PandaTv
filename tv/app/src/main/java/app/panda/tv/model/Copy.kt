@@ -119,6 +119,8 @@ object Copy {
         const val VIEW_DOCUMENT = "查看"
         const val DOCUMENT_UNAVAILABLE = "无法读取随包文档"
         const val TITLE = "设置"
+        const val DISPLAY = "显示"
+        const val FONT_SIZE = "字体大小"
         const val PLAYBACK = "播放"
         const val AUTO_NEXT = "自动播放下一集"
         const val SKIP_INTRO = "自动跳过片头片尾"
@@ -130,6 +132,15 @@ object Copy {
         const val ABOUT = "关于"
         const val CHECK_UPDATE = "检查更新"
         const val CLEAR_SEARCHES_TITLE = "清空搜索记录？"
+
+        fun fontSizeLabel(size: TvFontSize): String {
+            val name = when (size) {
+                TvFontSize.STANDARD -> "标准"
+                TvFontSize.LARGE -> "大号"
+                TvFontSize.EXTRA_LARGE -> "特大号"
+            }
+            return "$name ${size.percent}%"
+        }
     }
 
     object Player {

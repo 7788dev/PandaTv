@@ -251,6 +251,26 @@
         "title": "B超",
         "query": "BC",
         "score": 0
+      },
+      {
+        "title": "S/T",
+        "query": "ST",
+        "score": -2
+      },
+      {
+        "title": "三体",
+        "query": "ST",
+        "score": 0
+      },
+      {
+        "title": "St. Luke’s",
+        "query": "ST",
+        "score": 3
+      },
+      {
+        "title": "Ghost",
+        "query": "ST",
+        "score": 4
       }
     ]
   },

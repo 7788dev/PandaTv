@@ -20,6 +20,7 @@ import { hlsAttributes, hlsRangeOffset, requiredAudioPlaylist } from '../../shar
 import { mp4Chapters } from './chapters'
 import type { SourceHealthStore } from '../health/store'
 import { customLines, needsCustomDetail, readCustomCatalogue, readCustomDetail, resolveCustomEpisode } from '../../shared/custom-catalogue'
+import { headersForTarget } from '../../shared/custom-route-address'
 import { checkRoutePool, customMediaScope, enabledSources, isCustomSource, type CustomRoutes, type RoutePool } from '../../shared/custom-routes'
 import { readRoute } from './custom-routes'
 import type { LocalSpiders } from '../../shared/local-spiders'
@@ -939,7 +940,9 @@ export class PlaybackService {
       if (resolved) episode = resolved
       const headers = resolved?.headers
       const source = custom && headers ? { ...custom, custom: { ...custom.custom, headers } } : configuredSource
-      const scope = customMediaScope(source)
+      const headerOrigin = custom ? new URL(episode.url).origin : undefined
+      const scopedHeaders = (address: string | URL) => headers && headerOrigin ? headersForTarget(headerOrigin, address, headers) : headers
+      const scope = customMediaScope(source, headerOrigin)
       if (episode.format === 'mp4') {
         const { response } = await openPublic(episode.url, { headers: { ...headers, Range: 'bytes=0-16383' }, signal: reach })
         let head = Buffer.alloc(0)
@@ -961,12 +964,12 @@ export class PlaybackService {
         const reading = mp4Duration(head)
         // A fresh address each time: Chromium can retain a native media read that failed even
         // for a no-store response, so reusing the same proxy URL would replay that failure.
-        const url = this.options.proxy.registerMedia(episode.url, source, { fresh: true, rules })
+        const url = this.options.proxy.registerMedia(episode.url, source, { fresh: true, rules, headerOrigin })
         return { playback: { url, format: 'mp4', sourceKey: source.key, duration: reading.seconds ?? undefined, durationSource: reading.source, ...mp4Chapters(head, reading.seconds) }, whole: Promise.resolve(), margin: () => undefined, received: () => head.length }
       }
       let current = episode.url; let selected: Quality | undefined; let qualities: Quality[] | undefined; let preserveTimeline = false
       for (let depth = 0; depth < 4; depth++) {
-        const { text, url } = await getText(current, { signal: reach, headers }, 4 * 1024 * 1024)
+        const { text, url } = await getText(current, { signal: reach, headers: scopedHeaders(current) }, 4 * 1024 * 1024)
         if (!text.trimStart().startsWith('#EXTM3U')) throw new Error('播放清单无效')
         if (/#EXT-X-MEDIA:.*TYPE=(?:AUDIO|SUBTITLES)/.test(text)) preserveTimeline = true
         const variants = manifestVariants(text, url)
@@ -979,7 +982,7 @@ export class PlaybackService {
           const audio = variant.audioGroup && requiredAudioPlaylist(text, variant.audioGroup, url)
           if (audio) {
             preserveTimeline = true
-            const track = await getText(audio, { signal: reach, headers })
+            const track = await getText(audio, { signal: reach, headers: scopedHeaders(audio) })
             if (!track.text.trimStart().startsWith('#EXTM3U') || !/^\s*#EXTINF:/m.test(track.text)) throw new Error('音轨清单无效')
             if (track.text.includes('#EXT-X-ENDLIST')) {
               this.options.proxy.warm(audio.href, track.url, Buffer.from(track.text), 'application/vnd.apple.mpegurl', scope)
@@ -994,11 +997,12 @@ export class PlaybackService {
         if (!first) throw new Error('播放清单没有媒体分片')
         const segment = first.url
         // Nothing plays without the key, so a source that cannot hand it over has not been reached.
-        const secret = first.cipher ? within(this.key(first.cipher.key, reach, headers, scope)) : undefined
+        const secret = first.cipher ? within(this.key(first.cipher.key, reach, scopedHeaders(first.cipher.key), scope)) : undefined
         secret?.catch(() => {})
         const segmentStarted = Date.now()
         const range = first.range
-        const requestHeaders = range ? { ...headers, Range: range.header } : headers
+        const segmentHeaders = scopedHeaders(segment)
+        const requestHeaders = range ? { ...segmentHeaders, Range: range.header } : segmentHeaders
         const { response } = await within(openPublic(segment, { signal: body, headers: requestHeaders }))
         const length = response.headers['content-encoding'] ? NaN : Number(response.headers['content-length'])
         let stream: AsyncIterable<Buffer> = response
@@ -1061,7 +1065,7 @@ export class PlaybackService {
         const durationFields = reading.seconds !== null
           ? { duration: reading.seconds, durationSource: reading.source, ...(reading.fingerprint ? { manifestFingerprint: reading.fingerprint } : {}) }
           : { durationSource: 'missing' as const }
-        return { playback: { url: this.options.proxy.registerMedia(target, source, { preserveTimeline, rules }), format: 'hls', sourceKey: source.key, ...durationFields, ...hlsChapters(filtered), ...(!preserveTimeline && label ? { quality: label } : {}), ...(!preserveTimeline && several ? { qualities } : {}) }, whole, shown: shown ?? selected, margin: () => playbackMargin(first.seconds, declared > 0 ? declared : undefined, size, (measuredUntil ?? Date.now()) - segmentStarted, complete), received: () => size }
+        return { playback: { url: this.options.proxy.registerMedia(target, source, { preserveTimeline, rules, headerOrigin }), format: 'hls', sourceKey: source.key, ...durationFields, ...hlsChapters(filtered), ...(!preserveTimeline && label ? { quality: label } : {}), ...(!preserveTimeline && several ? { qualities } : {}) }, whole, shown: shown ?? selected, margin: () => playbackMargin(first.seconds, declared > 0 ? declared : undefined, size, (measuredUntil ?? Date.now()) - segmentStarted, complete), received: () => size }
       }
       throw new Error('播放清单嵌套过深')
     } catch (error) { own.abort(); throw error }

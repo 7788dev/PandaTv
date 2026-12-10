@@ -93,6 +93,17 @@ final class PublicRouteProxy {
     return URLSession(configuration: config)
   }
 
+#if os(iOS)
+  @available(iOS 17.0, *)
+  func webKitProxy() -> ProxyConfiguration? {
+    guard let endpointPort = NWEndpoint.Port(rawValue: port), port != 0 else { return nil }
+    var configuration = ProxyConfiguration(httpCONNECTProxy: .hostPort(host: .ipv4(.loopback), port: endpointPort))
+    configuration.applyCredential(username: "panda", password: password)
+    configuration.allowFailover = false
+    return configuration
+  }
+#endif
+
   func response(
     _ request: URLRequest, session: URLSession, followRedirects: Bool
   ) async throws -> (URLSession.AsyncBytes, HTTPURLResponse) {
@@ -129,6 +140,18 @@ final class PublicRouteProxy {
     return allowedHost(host)
   }
 
+  static func sameOrigin(_ first: URL, _ second: URL) -> Bool {
+    let scheme = first.scheme?.lowercased()
+    let defaultPort = scheme == "https" ? 443 : 80
+    return scheme == second.scheme?.lowercased() && first.host?.lowercased() == second.host?.lowercased() &&
+      (first.port ?? defaultPort) == (second.port ?? defaultPort)
+  }
+
+  fileprivate static func isHostname(_ rawHost: String) -> Bool {
+    let host = rawHost.trimmingCharacters(in: CharacterSet(charactersIn: "[]."))
+    return IPv4Address(host) == nil && IPv6Address(host) == nil
+  }
+
   private static func allowedHost(_ raw: String) -> Bool {
     let host = raw.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]."))
     let local = ["localhost", "local", "internal", "home", "lan", "test", "invalid", "onion"]
@@ -149,7 +172,7 @@ final class PublicRouteProxy {
 
   static func resolveHost(_ rawHost: String) throws -> [NWEndpoint.Host] {
     let host = rawHost.trimmingCharacters(in: CharacterSet(charactersIn: "[]."))
-    let allowFakeIp = IPv4Address(host) == nil && IPv6Address(host) == nil
+    let allowFakeIp = isHostname(host)
     var hints = addrinfo()
     hints.ai_family = AF_UNSPEC
     hints.ai_socktype = SOCK_STREAM
@@ -237,7 +260,12 @@ private final class PublicRouteTaskDelegate: NSObject, URLSessionTaskDelegate, @
       return
     }
     remaining -= 1
-    completionHandler(request)
+    var scoped = request
+    if response.url.map({ !PublicRouteProxy.sameOrigin($0, url) }) ?? true {
+      scoped.setValue(nil, forHTTPHeaderField: "Cookie")
+      scoped.setValue(nil, forHTTPHeaderField: "Authorization")
+    }
+    completionHandler(scoped)
   }
 }
 
@@ -357,7 +385,7 @@ private final class PublicRouteRelay {
     }
     let resolver = self.resolver
     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-      let result = Result { try PublicRouteProxy.validatedAddresses(resolver(host)) }
+      let result = Result { try PublicRouteProxy.validatedAddresses(resolver(host), allowFakeIp: PublicRouteProxy.isHostname(host)) }
       self?.queue.async { [weak self] in
         guard let self, !self.finished else { return }
         switch result {

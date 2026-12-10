@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { apiHeaders, routeUrl } from '../../shared/custom-route-address'
+import { apiHeaders, headersForTarget, routeUrl } from '../../shared/custom-route-address'
 import type { SpiderResponse } from '../../shared/local-spiders'
 import { tvBoxMediaFormat } from '../../shared/tvbox-media-format'
 import { isPublicAddress } from './network'
@@ -24,7 +24,7 @@ export async function sniffTvBoxPage(page: URL, headers: Record<string, string>,
       throw error
     }
   })()
-  const requests = new Map<number, Record<string, string>>()
+  const requests = new Map<number, { url: string; headers: Record<string, string> }>()
   const network = browser.webContents.session.webRequest
   const supplied = apiHeaders(headers)
   browser.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -40,7 +40,7 @@ export async function sniffTvBoxPage(page: URL, headers: Record<string, string>,
           if (!format) return
           settled = true
           resolve({ url: page, text: JSON.stringify({ url: media.href, type: format, parse: 0,
-            header: apiHeaders({ referer: page.href, ...supplied, ...requestHeaders }) }) })
+            header: apiHeaders({ referer: page.href, ...headersForTarget(page, media, supplied), ...requestHeaders }) }) })
         } else { settled = true; reject(new Error('TVBox 网页没有返回可播放的媒体')) }
         clearTimeout(timer)
         signal?.removeEventListener('abort', abort)
@@ -57,27 +57,27 @@ export async function sniffTvBoxPage(page: URL, headers: Record<string, string>,
         }, () => callback({ cancel: true }))
       })
       network.onBeforeSendHeaders((details, callback) => {
-        const scoped = apiHeaders(details.requestHeaders)
+        const previous = requests.get(details.id)
+        const outgoing = previous ? headersForTarget(previous.url, details.url, details.requestHeaders) : details.requestHeaders
+        const scoped = apiHeaders(outgoing)
         if (new URL(details.url).origin === page.origin) Object.assign(scoped, supplied)
         if (requests.size >= 512) requests.delete(requests.keys().next().value!)
-        requests.set(details.id, scoped)
-        callback({ requestHeaders: { ...details.requestHeaders, ...scoped } })
-        if (details.resourceType !== 'mainFrame') finish(details.url, scoped)
+        requests.set(details.id, { url: details.url, headers: scoped })
+        callback({ requestHeaders: { ...Object.fromEntries(Object.entries(outgoing).filter(([name]) => !(name.toLowerCase() in scoped))), ...scoped } })
       })
       network.onHeadersReceived((details, callback) => {
         callback({})
-        const requestHeaders = requests.get(details.id)
-        requests.delete(details.id)
         if (details.statusCode >= 200 && details.statusCode < 300) {
           const type = Object.entries(details.responseHeaders ?? {}).find(([key]) => key.toLowerCase() === 'content-type')?.[1]?.[0]
-          finish(details.url, requestHeaders, type)
+          finish(details.url, requests.get(details.id)?.headers, type)
+          requests.delete(details.id)
         }
       })
       browser.webContents.on('dom-ready', () => {
         void browser.webContents.executeJavaScript(`document.querySelectorAll('video').forEach(v => { v.muted = true; v.play().catch(() => {}); });`).catch(() => {})
       })
       browser.on('closed', abort)
-      void browser.loadURL(page.href, { extraHeaders: Object.entries(supplied).map(([key, value]) => key + ': ' + value).join('\r\n') }).catch(() => {})
+      void browser.loadURL(page.href).catch(() => {})
     })
   } finally {
     network.onBeforeRequest(null)

@@ -157,7 +157,9 @@ class SharedSegmentFlow(
     }
 }
 
-data class PublicMediaScope(val sourceKey: String, val headers: Map<String, String>)
+data class PublicMediaScope(val sourceKey: String, val headers: Map<String, String>, val address: String) {
+    fun headersFor(target: String): Map<String, String> = PublicNetwork.headersForRedirect(address, target, headers)
+}
 
 class WarmMediaCache(
     private val onDiagnostic: (String, FilterResult) -> Unit = { _, _ -> },

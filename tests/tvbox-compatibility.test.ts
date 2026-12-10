@@ -10,6 +10,7 @@ import { apiHeaders } from '../src/shared/custom-route-address'
 import { nativeMediaUrl } from '../src/shared/tvbox-service'
 import { tvBoxMediaFormat } from '../src/shared/tvbox-media-format'
 import { tvBoxEpisodeNumber } from '../src/shared/tvbox-episodes'
+import { readTvBoxPage } from '../src/mobile/tvbox-page'
 
 const base = 'https://box.example.org/config/index.json'
 const jar = 'https://box.example.org/spider.jar'
@@ -223,16 +224,38 @@ test.each(['hls', 'mp4'] as const)('recognizes an extensionless %s media respons
 })
 
 test('uses a TVBox type-zero web parser and preserves the media request headers it captured', async () => {
-  const [source] = parseRoute(JSON.stringify({ parses: [{ type: 0, url: 'https://parser.example.org/?url=', ext: { header: { 'User-Agent': 'TVBox/1.0' } } }],
-    sites: [{ key: 'cms', type: 1, api: 'https://cms.example.org/vod' }] }), 'cms').sources
+  const [source] = parseRoute(JSON.stringify({ parses: [{ type: 0, url: 'https://parser.example.org/?url=', ext: {
+    header: { 'User-Agent': 'TVBox/1.0', Authorization: 'Bearer parser-test' },
+  } }], sites: [{ key: 'cms', type: 1, api: 'https://cms.example.org/vod', header: { Cookie: 'site=1' } }] }), 'cms').sources
   const [line] = customLines(source!, { vod_id: 'id', vod_play_from: 'qq', vod_play_url: '正片$https://page.example.org/watch/1' })
   const spiders = { run: async () => { throw Error('Unexpected JAR request') }, sniff: async (url: URL, headers: Record<string, string>) => {
     expect(url.hostname).toBe('parser.example.org')
     expect(url.searchParams.get('url')).toBe('https://page.example.org/watch/1')
     expect(headers['user-agent']).toBe('TVBox/1.0')
+    expect(headers.authorization).toBe('Bearer parser-test')
+    expect(headers.cookie).toBeUndefined()
     return { url, text: JSON.stringify({ url: 'https://media.example.org/stream', type: 'hls', header: { Cookie: 'sniff=1', Referer: url.href } }) }
   } }
   const playback = await resolveCustomEpisode(source!, line!.episodes[0]!, async () => { throw Error('Unexpected JSON parser') }, undefined, spiders)
   expect(playback).toMatchObject({ url: 'https://media.example.org/stream', format: 'hls', headers: { cookie: 'sniff=1', 'user-agent': 'TVBox/1.0' } })
+  expect(playback.headers.authorization).toBeUndefined()
   expect(tvBoxMediaFormat(new URL('https://parser.example.org/?url=https://media.example.org/video.mp4'))).toBeUndefined()
+})
+
+test('the iOS markup parser follows the response base and identifies media using the upstream MIME type', async () => {
+  const page = new URL('https://parser.example.org/start')
+  const read: RouteRead = async (url, options) => {
+    if (url.href === page.href) {
+      expect(options?.headers?.cookie).toBe('page=1')
+      return { url: new URL('https://page.example.org/details/index.html'), text:
+        '<base href="../media/"><video><source src="clip?id=1&amp;quality=hd"></video>' }
+    }
+    expect(url.href).toBe('https://page.example.org/media/clip?id=1&quality=hd')
+    expect(options?.headers?.cookie).toBeUndefined()
+    return { url, text: 'media head', headers: { 'content-type': 'video/mp4' } }
+  }
+  const result = await readTvBoxPage(page, { cookie: 'page=1', 'user-agent': 'Panda test' }, read)
+  const payload = JSON.parse(result.text)
+  expect(payload).toMatchObject({ url: 'https://page.example.org/media/clip?id=1&quality=hd', type: 'mp4', header: { 'user-agent': 'Panda test' } })
+  expect(payload.header.cookie).toBeUndefined()
 })

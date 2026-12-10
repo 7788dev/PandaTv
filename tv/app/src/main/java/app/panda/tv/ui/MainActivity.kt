@@ -17,6 +17,7 @@ import app.panda.tv.model.Copy
 import app.panda.tv.model.MediaType
 import app.panda.tv.model.Rules
 import app.panda.tv.model.StateAction
+import app.panda.tv.model.TvFontSize
 import app.panda.tv.model.UserState
 import app.panda.tv.tvbox.TvBoxRemoteEvent
 import kotlinx.coroutines.CancellationException
@@ -32,6 +33,9 @@ import kotlinx.coroutines.launch
 class MainActivity : Activity(), Navigator {
     override lateinit var app: PandaTvApp
         private set
+    internal var fontSize: TvFontSize = TvFontSize.STANDARD
+        private set
+    private var fontSizeChangePending = false
 
     private lateinit var rootLayout: FrameLayout
     private lateinit var mainCol: LinearLayout
@@ -69,6 +73,8 @@ class MainActivity : Activity(), Navigator {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         app = application as PandaTvApp
+        val needsRecovery = app.userStore.recovery().needed
+        if (!needsRecovery) fontSize = app.userStore.get().settings.fontSize
 
         rootLayout = FrameLayout(this).apply {
             setBackgroundColor(Theme.INK_950)
@@ -131,7 +137,7 @@ class MainActivity : Activity(), Navigator {
                 }
             }
         }
-        if (app.userStore.recovery().needed) openRecovery()
+        if (needsRecovery) openRecovery()
         else if (!restoreNavigation(savedInstanceState?.getBundle("navigation"))) openHome()
         liveStoreListener = app.tvBox.liveStore.subscribe {
             runOnUiThread { if (!isFinishing && !isDestroyed) refreshLiveTab() }
@@ -279,6 +285,7 @@ class MainActivity : Activity(), Navigator {
 
     private fun buildTopBar(): LinearLayout {
         val m = Theme.metrics(this)
+        val largeText = fontSize != TvFontSize.STANDARD
         val wrap = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Theme.INK_950)
@@ -291,7 +298,8 @@ class MainActivity : Activity(), Navigator {
             clipChildren = false
             clipToPadding = false
             setPadding(m.pageH, Theme.dp(this@MainActivity, 11), m.pageH, Theme.dp(this@MainActivity, 9))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Theme.dp(this@MainActivity, 64))
+            minimumHeight = Theme.dp(this@MainActivity, 64)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
 
         val logo = PandaLogoView(this).apply {
@@ -300,7 +308,7 @@ class MainActivity : Activity(), Navigator {
         }
         val brand = Theme.label(this, Copy.App.NAME, sp = 18.5f, color = Theme.PAPER_100, bold = true).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                rightMargin = Theme.dp(this@MainActivity, 20)
+                rightMargin = Theme.dp(this@MainActivity, if (largeText) 12 else 20)
             }
         }
         bar.addView(logo)
@@ -351,19 +359,20 @@ class MainActivity : Activity(), Navigator {
 
         bar.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
 
-        val tvBoxBtn = Theme.pillButton(this, "线路", icon = TvIcon.LINE, padH = 12, padV = 7, sp = 13f).apply {
+        val tvBoxBtn = Theme.pillButton(this, "线路", icon = TvIcon.LINE, padH = if (largeText) 10 else 12, padV = 7, sp = 13f).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 rightMargin = Theme.dp(this@MainActivity, 8)
             }
             setOnClickListener { openTvBoxConfig() }
         }
-        val searchBtn = Theme.pillButton(this, Copy.Search.LABEL, icon = TvIcon.SEARCH, padH = 13, padV = 7, sp = 13f).apply {
+        val launcherPad = if (largeText) 10 else 13
+        val searchBtn = Theme.pillButton(this, Copy.Search.LABEL, icon = TvIcon.SEARCH, padH = launcherPad, padV = 7, sp = 13f).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 rightMargin = Theme.dp(this@MainActivity, 8)
             }
             setOnClickListener { openSearch() }
         }
-        val settingsBtn = Theme.pillButton(this, Copy.Nav.SETTINGS, icon = TvIcon.SETTINGS, padH = 13, padV = 7, sp = 13f).apply {
+        val settingsBtn = Theme.pillButton(this, Copy.Nav.SETTINGS, icon = TvIcon.SETTINGS, padH = launcherPad, padV = 7, sp = 13f).apply {
             setOnClickListener { openSettings() }
         }
         bar.addView(tvBoxBtn)
@@ -501,6 +510,18 @@ class MainActivity : Activity(), Navigator {
         if (app.userStore.recovery().needed) { openRecovery(); return }
         if (stack.lastOrNull() is SettingsScreen) return
         pushScreen(SettingsScreen(this, this))
+    }
+
+    override fun updateFontSize(size: TvFontSize) {
+        if (fontSizeChangePending || size == fontSize) return
+        fontSizeChangePending = true
+        app.userWriter.dispatch({ StateAction.UpdateSettings(fontSize = size) }) { result ->
+            if (isFinishing || isDestroyed) return@dispatch
+            result.fold(onSuccess = { recreate() }, onFailure = {
+                fontSizeChangePending = false
+                toast(Copy.Extra.SAVE_ERROR)
+            })
+        }
     }
 
     override fun openTvBoxConfig() {
@@ -670,6 +691,10 @@ class MainActivity : Activity(), Navigator {
         rootCache.clear()
         contentFrame.removeAllViews()
         val screen = RecoveryScreen(this, this) {
+            if (app.userStore.get().settings.fontSize != fontSize) {
+                recreate()
+                return@RecoveryScreen
+            }
             stack.forEach { it.onDestroy() }
             stack.clear()
             contentFrame.removeAllViews()

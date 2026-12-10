@@ -23,10 +23,32 @@ test('CI and release classification rebuild consumers of shared files', () => {
   assert.deepEqual(changedTargets(['resources/third-party-sources.txt']), all);
   assert.deepEqual(changedTargets(['e2e/mobile.production.spec.ts']), { ...all, tv: false });
   assert.deepEqual(changedTargets(['android/app/build.gradle.kts']), { ...none, android: true });
+  for (const source of JSON.parse(readFileSync('android/tvbox-runtime-sources.json', 'utf8'))) {
+    const path = `tv/app/src/main/java/${source}`;
+    assert.ok(existsSync(path), path);
+    assert.deepEqual(changedTargets([path]), { ...none, tv: true, android: true });
+  }
+  assert.deepEqual(changedTargets(['package-lock.json']), all);
   assert.deepEqual(changedTargets(['scripts/install-xcodegen.sh']), { ...none, ios: true });
   assert.deepEqual(changedTargets(['README.md']), none);
   assert.deepEqual(changedTargets([]), all);
   assert.deepEqual(changedTargets([], { allowEmpty: true }), none);
+});
+
+test('a desktop-only version bump leaves existing mobile and TV packages eligible for reuse', () => {
+  const paths = ['versions.json', 'package.json', 'package-lock.json'];
+  const base = Object.fromEntries(paths.map(path => [path, JSON.parse(readFileSync(path, 'utf8'))]));
+  const head = structuredClone(base);
+  const nextDesktop = '9.0.0';
+  head['versions.json'].desktop.version = nextDesktop;
+  head['package.json'].version = nextDesktop;
+  head['package-lock.json'].version = head['package-lock.json'].packages[''].version = nextDesktop;
+  const readVersionFile = (revision, path) => JSON.stringify((revision === 'base' ? base : head)[path]);
+  assert.deepEqual(changedTargets(paths, { readVersionFile }), { desktop: true, tv: false, android: false, ios: false });
+  head['versions.json'].android.versionCode++;
+  assert.deepEqual(changedTargets(paths, { readVersionFile }), { desktop: true, tv: false, android: true, ios: false });
+  head['package-lock.json'].packages[''].dependencies.linkedom = '0.0.0';
+  assert.deepEqual(changedTargets(paths, { readVersionFile }), { desktop: true, tv: true, android: true, ios: true });
 });
 
 function temporary(t) {

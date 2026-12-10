@@ -83,7 +83,7 @@ object Theme {
     /**
      * Canonical 960x540 TV viewport scale factor.
      * At 1920x1080 this equals 2.0 regardless of whether a domestic TV ROM reports 160, 240, 320, or 480 dpi
-     * or an oversized system fontScale, guaranteeing zero DPI/fontScale overflow across all 720p/1080p/4K TVs.
+     * or an oversized system fontScale. Panda's font preference is applied separately to text.
      */
     fun unit(ctx: Context): Float {
         val dm = ctx.resources.displayMetrics
@@ -134,8 +134,11 @@ object Theme {
     fun dp(ctx: Context, value: Int): Int =
         (value * unit(ctx)).roundToInt()
 
-    fun sp(ctx: Context, value: Float): Int =
-        (value * unit(ctx)).roundToInt()
+    private fun fontScale(ctx: Context): Float = (ctx as? MainActivity)?.fontSize?.scale ?: 1f
+
+    fun textPx(ctx: Context, value: Float): Float = value * unit(ctx) * fontScale(ctx)
+
+    fun sp(ctx: Context, value: Float): Int = textPx(ctx, value).roundToInt()
 
     fun box(bg: Int, stroke: Int = 0, radiusDp: Int = 8, strokeDp: Int = 1, ctx: Context? = null): GradientDrawable {
         val u = if (ctx != null) unit(ctx) else 2f
@@ -233,7 +236,7 @@ object Theme {
         return TextView(ctx).apply {
             this.text = text
             applyTypeface(this, bold)
-            setTextSize(TypedValue.COMPLEX_UNIT_PX, sp * unit(ctx))
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, textPx(ctx, sp))
             setTextColor(color)
             if (maxLines > 0) {
                 this.maxLines = maxLines
@@ -539,13 +542,14 @@ object Theme {
         return TextView(ctx).apply {
             this.text = text
             applyTypeface(this)
-            setTextSize(TypedValue.COMPLEX_UNIT_PX, 13.5f * unit(ctx))
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, textPx(ctx, 13.5f))
             gravity = Gravity.CENTER
             maxLines = 1
             isFocusable = true
             isFocusableInTouchMode = true
             isClickable = true
-            setPadding(dp(ctx, 14), dp(ctx, 6), dp(ctx, 14), dp(ctx, 6))
+            val padH = dp(ctx, if (fontScale(ctx) > 1f) 8 else 14)
+            setPadding(padH, dp(ctx, 6), padH, dp(ctx, 6))
             background = focusBox(
                 ctx,
                 normalBg = Color.TRANSPARENT,
@@ -780,7 +784,7 @@ class MediaCardView(ctx: Context, private val wide: Boolean) : LinearLayout(ctx)
 
         scoreBadge.apply {
             Theme.applyTypeface(this, bold = true)
-            setTextSize(TypedValue.COMPLEX_UNIT_PX, 11f * Theme.unit(ctx))
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, Theme.textPx(ctx, 11f))
             setTextColor(Theme.AMBER_400)
             visibility = View.INVISIBLE
             setPadding(Theme.dp(ctx, 6), Theme.dp(ctx, 2), Theme.dp(ctx, 6), Theme.dp(ctx, 2))
@@ -793,7 +797,7 @@ class MediaCardView(ctx: Context, private val wide: Boolean) : LinearLayout(ctx)
 
         statusBadge.apply {
             Theme.applyTypeface(this)
-            setTextSize(TypedValue.COMPLEX_UNIT_PX, 10.5f * Theme.unit(ctx))
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, Theme.textPx(ctx, 10.5f))
             setTextColor(Theme.PAPER_70)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END

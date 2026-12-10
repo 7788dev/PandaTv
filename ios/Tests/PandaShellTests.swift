@@ -75,6 +75,51 @@ final class PandaShellTests: XCTestCase {
     XCTAssertThrowsError(try PublicRouteProxy.validatedAddresses([nat64Private], allowFakeIp: true))
   }
 
+  func testUpstreamHeaderMetadataIncludesMediaAndSessionHeaders() throws {
+    let url = try XCTUnwrap(URL(string: "https://media.example.org/asset"))
+    let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 206, httpVersion: "HTTP/1.1", headerFields: [
+      "Content-Type": "video/mp4", "Content-Range": "bytes 0-7/100", "Set-Cookie": "session=sample; Path=/",
+    ]))
+    let headers = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(LocalProxyServer.upstreamHeaders(response).utf8)) as? [String: String])
+    XCTAssertEqual(headers["content-type"], "video/mp4")
+    XCTAssertEqual(headers["content-range"], "bytes 0-7/100")
+    XCTAssertEqual(headers["set-cookie"], "session=sample; Path=/")
+  }
+
+#if os(iOS)
+  func testWebParserRunsInAnEphemeralWebViewThroughThePublicProxy() async throws {
+    guard #available(iOS 17.0, *) else { throw XCTSkip("Dynamic webpage parsing requires iOS 17") }
+    let upstreamPort = try XCTUnwrap(NWEndpoint.Port(rawValue: server.port))
+    let web = tempDir.appendingPathComponent("web")
+    try """
+      <!doctype html><script>window.addEventListener('load', () => {
+        const video = document.createElement('video');
+        video.preload = 'none'; video.src = 'https://media.example.org/clip.mp4'; document.body.append(video);
+      });</script>
+      """.write(to: web.appendingPathComponent("fixture.html"), atomically: true, encoding: .utf8)
+    let publicAddress = NWEndpoint.Host.ipv4(try XCTUnwrap(IPv4Address("8.8.8.8")))
+    let relay = PublicRouteProxy(resolver: { _ in [publicAddress] }, connector: { _, _ in
+      NWConnection(host: .ipv4(.loopback), port: upstreamPort, using: .tcp)
+    })
+    let parserServer = LocalProxyServer(webRoot: web, storageRoot: tempDir.appendingPathComponent("parser"),
+      platformName: "ios", appVersion: "1.2.1", sessionSecret: testKey, publicRoutes: relay)
+    _ = try parserServer.start()
+    defer { parserServer.stop() }
+
+    var request = URLRequest(url: try XCTUnwrap(URL(string: "\(parserServer.origin)/__panda/spider/sniff")))
+    request.httpMethod = "POST"
+    request.setValue(testKey, forHTTPHeaderField: "X-Panda-Token")
+    request.httpBody = try JSONSerialization.data(withJSONObject: ["url": "http://parser.example.org/fixture.html"])
+    let (data, response) = try await URLSession.shared.data(for: request)
+    XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+    let reply = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: String])
+    let text = try XCTUnwrap(reply["text"])
+    let media = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+    XCTAssertEqual(media["url"] as? String, "https://media.example.org/clip.mp4")
+    XCTAssertEqual(media["type"] as? String, "mp4")
+  }
+#endif
+
   func testUnauthorizedRequestsAreRejected() throws {
     var req = URLRequest(url: URL(string: "\(server.origin)/__panda/storage/user-state")!)
     req.httpMethod = "GET"

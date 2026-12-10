@@ -4,6 +4,7 @@ import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color
 import android.net.Uri
 import androidx.core.content.FileProvider
 import app.panda.tv.R
@@ -27,6 +28,7 @@ import app.panda.tv.model.Constants
 import app.panda.tv.model.Copy
 import app.panda.tv.model.Rules
 import app.panda.tv.model.StateAction
+import app.panda.tv.model.TvFontSize
 import java.io.File
 
 class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
@@ -103,13 +105,16 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         head.addView(backBtn)
         col.addView(head)
 
+        col.addView(sectionLabel(Copy.SettingsCopy.DISPLAY))
+        firstRow = fontSizeRow(s.fontSize)
+        col.addView(firstRow)
+
         col.addView(sectionLabel(Copy.SettingsCopy.PLAYBACK))
 
         autoNextSwitch = SwitchView(ctx, s.autoNext)
-        firstRow = rowShell(Copy.SettingsCopy.AUTO_NEXT, trailing = autoNextSwitch) {
+        col.addView(rowShell(Copy.SettingsCopy.AUTO_NEXT, trailing = autoNextSwitch) {
             nav.saveUser({ StateAction.UpdateSettings(autoNext = !it.settings.autoNext) }) { syncValues() }
-        }
-        col.addView(firstRow)
+        })
 
         skipIntroSwitch = SwitchView(ctx, s.skipIntro)
         col.addView(rowShell(Copy.SettingsCopy.SKIP_INTRO, trailing = skipIntroSwitch) {
@@ -253,6 +258,65 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = Theme.dp(ctx, 20)
                 bottomMargin = Theme.dp(ctx, 10)
+            }
+        }
+    }
+
+    private fun fontSizeRow(size: TvFontSize): LinearLayout {
+        val sizes = TvFontSize.entries
+        val smaller = sizes.getOrNull(size.ordinal - 1)
+        val larger = sizes.getOrNull(size.ordinal + 1)
+        val value = Theme.label(ctx, Copy.SettingsCopy.fontSizeLabel(size), sp = 14f, bold = true, maxLines = 1).apply {
+            gravity = Gravity.CENTER
+            minWidth = Theme.sp(ctx, 90f)
+        }
+        val arrows = LinearLayout(ctx).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            val iconSize = Theme.dp(ctx, 22)
+            val leftTint = if (smaller != null) Theme.BAMBOO_400 else Theme.PAPER_32
+            val rightTint = if (larger != null) Theme.BAMBOO_400 else Theme.PAPER_32
+            addView(TvIconView(ctx, TvIcon.CHEVRON_LEFT, leftTint), iconSize, iconSize)
+            addView(value)
+            addView(TvIconView(ctx, TvIcon.CHEVRON_RIGHT, rightTint), iconSize, iconSize)
+        }
+        val dots = LinearLayout(ctx).apply {
+            val diameter = Theme.dp(ctx, 7)
+            val gap = Theme.dp(ctx, 4)
+            for (option in sizes) {
+                val selected = option == size
+                val dot = View(ctx).apply {
+                    background = Theme.box(
+                        if (selected) Theme.BAMBOO_400 else Color.TRANSPARENT,
+                        stroke = if (selected) Color.TRANSPARENT else Theme.PAPER_52,
+                        radiusDp = 99,
+                        ctx = ctx,
+                    )
+                }
+                addView(dot, LinearLayout.LayoutParams(diameter, diameter).apply {
+                    setMargins(gap, 0, gap, 0)
+                })
+            }
+        }
+        val control = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+            addView(arrows, LinearLayout.LayoutParams(wrap, wrap))
+            addView(dots, LinearLayout.LayoutParams(wrap, wrap).apply { topMargin = Theme.dp(ctx, 5) })
+        }
+        return rowShell(Copy.SettingsCopy.FONT_SIZE, trailing = control, onClick = {
+            nav.updateFontSize(larger ?: sizes.first())
+        }).apply {
+            setOnKeyListener { _, keyCode, event ->
+                val target = when (keyCode) {
+                    KeyEvent.KEYCODE_DPAD_LEFT -> smaller
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> larger
+                    else -> return@setOnKeyListener false
+                }
+                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    target?.let(nav::updateFontSize)
+                }
+                true
             }
         }
     }

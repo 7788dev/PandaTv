@@ -113,7 +113,7 @@
   },
   {
     "name": "boolbase",
-    "version": "1.0.0",
+    "version": "2.0.0",
     "license": "ISC",
     "files": [
       "licenses/boolbase/LICENSE"
@@ -129,26 +129,66 @@
   },
   {
     "name": "css-select",
-    "version": "5.2.2",
+    "version": "7.0.0",
     "license": "BSD-2-Clause",
     "files": [
       "licenses/css-select/LICENSE"
     ]
   },
   {
+    "name": "dom-serializer",
+    "version": "3.2.0",
+    "license": "MIT",
+    "files": [
+      "licenses/dom-serializer/LICENSE"
+    ]
+  },
+  {
+    "name": "domelementtype",
+    "version": "3.0.0",
+    "license": "BSD-2-Clause",
+    "files": [
+      "licenses/domelementtype/LICENSE"
+    ]
+  },
+  {
+    "name": "domhandler",
+    "version": "6.0.1",
+    "license": "BSD-2-Clause",
+    "files": [
+      "licenses/domhandler/LICENSE"
+    ]
+  },
+  {
+    "name": "domutils",
+    "version": "4.1.2",
+    "license": "BSD-2-Clause",
+    "files": [
+      "licenses/domutils/LICENSE"
+    ]
+  },
+  {
+    "name": "entities",
+    "version": "9.0.0",
+    "license": "BSD-2-Clause",
+    "files": [
+      "licenses/entities/LICENSE"
+    ]
+  },
+  {
     "name": "css-what",
-    "version": "6.2.2",
+    "version": "8.1.0",
     "license": "BSD-2-Clause",
     "files": [
       "licenses/css-what/LICENSE"
     ]
   },
   {
-    "name": "cssom",
-    "version": "0.5.0",
-    "license": "MIT",
+    "name": "cssomnom",
+    "version": "0.1.12",
+    "license": "Apache-2.0",
     "files": [
-      "licenses/cssom/LICENSE.txt"
+      "licenses/cssomnom/LICENSE"
     ]
   },
   {
@@ -233,7 +273,7 @@
   },
   {
     "name": "linkedom",
-    "version": "0.18.12",
+    "version": "0.18.15",
     "license": "ISC",
     "files": [
       "licenses/linkedom/LICENSE"
@@ -241,7 +281,7 @@
   },
   {
     "name": "nth-check",
-    "version": "2.1.1",
+    "version": "3.0.1",
     "license": "BSD-2-Clause",
     "files": [
       "licenses/nth-check/LICENSE"

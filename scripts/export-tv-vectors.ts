@@ -364,6 +364,8 @@ const vectors = {
       { title: '爱情公寓', query: 'AQGY' }, { title: '海绵宝宝 第十二季', query: 'HMBB' },
       { title: '你好，李焕英', query: 'LHY' }, { title: '星际穿越', query: '蜡笔小新' },
       { title: '蜡笔小新', query: 'lxx' }, { title: 'B超', query: 'BC' },
+      { title: 'S/T', query: 'ST' }, { title: '三体', query: 'ST' },
+      { title: 'St. Luke’s', query: 'ST' }, { title: 'Ghost', query: 'ST' },
     ].map(input => ({ ...input, score: Number.isFinite(titleSearchScore(input.title, input.query, initialsDictionary)) ? titleSearchScore(input.title, input.query, initialsDictionary) : null })),
   },
   rules: {

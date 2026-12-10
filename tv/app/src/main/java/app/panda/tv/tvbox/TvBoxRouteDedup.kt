@@ -31,12 +31,13 @@ internal fun uniqueTvBoxSites(
             if (!site.searchable || site.type !in setOf(0, 1, 3, 4)) return@filter true
             val jar = config.jarFor(site)
             val approved = jar?.let { approval(config.pluginScope, it) }
-            if (site.type == 3 && approved == null) return@filter true
+            val javascript = site.isJavaScript()
+            if (site.type == 3 && !javascript && approved == null) return@filter true
             val parserJar = config.parserJar().takeIf { config.parses.any { it.type in setOf(2, 3) } }
             val api = when (site.type) {
                 0, 1 -> canonicalTvBoxUrl(runCatching { TvBoxVodImport.endpoint(site.api) }.getOrDefault(site.api))
                 4 -> canonicalTvBoxUrl(site.api)
-                else -> site.api.removePrefix("csp_").trim()
+                else -> if (javascript) canonicalTvBoxUrl(site.api) else site.api.removePrefix("csp_").trim()
             }
             seen.add(TvBoxSiteIdentity(
                 site.copy(key = "", name = "", api = api, jar = "", headers = site.headers.headerIdentity()),
