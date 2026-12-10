@@ -825,7 +825,7 @@ test('offline metadata becomes an actionable error and retry returns results wit
   await screenshot(page, join(dir, 'search-recovered.png'))
 })
 
-test('search dismissal restores the submitted query and a repeated submission closes suggestions', async () => {
+test('search dismissal restores the submitted query and result navigation reuses one history entry', async () => {
   const { app, page } = desktop
   if (process.platform === 'win32') {
     await resize(app, 720, 480)
@@ -850,6 +850,24 @@ test('search dismissal restores the submitted query and a repeated submission cl
   await expect(panel).not.toHaveAttribute('data-open')
   await expect(input).not.toBeFocused()
   await expect(page.locator('.feature__title')).toHaveText('回归剧集')
+  const entries = await page.evaluate(() => history.length)
+  await input.fill('回归剧集')
+  await input.press('Enter')
+  await expect(page).toHaveURL(/#\/search\?q=/)
+  await expect(input).toHaveValue('回归剧集')
+  expect(await page.evaluate(() => history.length)).toBe(entries)
+  const back = page.locator('.topbar__back')
+  await back.click()
+  await expect(page).toHaveURL(/#\/search$/)
+  await expect(input).toHaveValue('')
+  const home = page.locator('main.search-home')
+  await expect(home.locator('.search__chips a')).toHaveText(['回归剧集', '回归'])
+  await home.getByRole('link', { name: '回归', exact: true }).click()
+  await expect(page.locator('.feature__title')).toHaveText('回归剧集')
+  await back.click()
+  await expect(home.getByText('最近搜索')).toBeVisible()
+  await back.click()
+  await expect(page.locator('.hero__title')).toBeVisible()
 })
 
 test('search suggestions modal cancellation and favorite state use real IPC and persist across reload', async () => {

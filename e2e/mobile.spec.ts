@@ -1492,7 +1492,7 @@ test('phone search suggestions stay above the channel tabs', async ({ page }) =>
   await expect(page.locator('.mobile-watch')).toBeVisible()
 })
 
-test('phone search uses the full screen until the viewer returns to browsing', async ({ page, browserName }) => {
+test('phone search keeps recent terms and returns to the search home after consecutive submissions', async ({ page, browserName }) => {
   await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
   await page.goto(origin + '/#/')
   const navigation = page.locator('.bottom-nav')
@@ -1533,6 +1533,26 @@ test('phone search uses the full screen until the viewer returns to browsing', a
   await expect(panel).not.toHaveAttribute('data-open')
   await expect(input).not.toBeFocused()
   await expect(page.locator('.feature__title')).toHaveText('回归影片')
+  const entries = await page.evaluate(() => history.length)
+  for (const term of ['第二部', '回归']) {
+    await input.tap()
+    await input.fill(term)
+    await input.press('Enter')
+    await expect(page).toHaveURL(`${origin}/#/search?q=${encodeURIComponent(term)}`)
+  }
+  expect(await page.evaluate(() => history.length)).toBe(entries)
+  expect(await page.evaluate(() => window.__pandaHandleBack?.())).toBe('back')
+  const home = page.locator('main.search-home')
+  await expect(page).toHaveURL(`${origin}/#/search`)
+  await expect(input).toHaveValue('')
+  await expect(input).not.toBeFocused()
+  await expect(navigation).toHaveCount(0)
+  await expect(home.locator('.search__chips a')).toHaveText(['回归', '第二部', '回归影片'])
+  await home.getByRole('link', { name: '回归影片', exact: true }).tap()
+  await expect(page.locator('.feature__title')).toHaveText('回归影片')
+  await back.tap()
+  await expect(page).toHaveURL(`${origin}/#/search`)
+  await expect(home.getByText('最近搜索')).toBeVisible()
   await back.tap()
   await expect(page).toHaveURL(/#\/$/)
   await expect(navigation).toBeVisible()

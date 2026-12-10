@@ -1208,6 +1208,10 @@
   }
 
   /* ── Phone Search Tabs ── */
+  .app[data-mobile][data-form-factor='phone'] .page.search-home {
+    padding-inline: max(var(--gutter), var(--sal)) max(var(--gutter), var(--sar));
+  }
+
   .app[data-mobile][data-form-factor='phone'] .m-search-tabs {
     padding: 0 var(--gutter) var(--sp-3);
   }
