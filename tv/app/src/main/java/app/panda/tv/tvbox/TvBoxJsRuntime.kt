@@ -66,7 +66,8 @@ internal class TvBoxJsRuntime(private val context: Context) {
         .callTimeout(15, TimeUnit.SECONDS)
         .dns(object : Dns {
             override fun lookup(hostname: String) = Dns.SYSTEM.lookup(hostname).also { addresses ->
-                if (addresses.isEmpty() || addresses.any { !PublicNetwork.isPublicAddress(it.hostAddress.orEmpty()) }) throw UnknownHostException(PublicNetwork.NOT_PUBLIC)
+                val allowFakeIp = !PublicNetwork.isIpLiteral(hostname)
+                if (addresses.isEmpty() || addresses.any { !PublicNetwork.isPublicAddress(it.hostAddress.orEmpty(), allowFakeIp = allowFakeIp) }) throw UnknownHostException(PublicNetwork.NOT_PUBLIC)
             }
         }).build()
 

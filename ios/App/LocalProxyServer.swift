@@ -462,16 +462,16 @@ final class LocalProxyServer {
       if publicOnly && !Self.isPlaybackHeader(k, v) { continue }
       upstreamReq.setValue(v, forHTTPHeaderField: k)
     }
+    if let bodyString, !bodyString.isEmpty {
+      upstreamReq.httpBody = Data(bodyString.utf8)
+    }
     if publicOnly {
-      guard method == "GET" else {
+      guard method == "GET" || (method == "POST" && (upstreamReq.httpBody?.count ?? 0) <= 2 * 1024 * 1024) else {
         sendResponse(connection, status: 400, headers: [:], body: Data())
         return
       }
       handlePublicFetch(upstreamReq, followRedirects: followRedirects, on: connection)
       return
-    }
-    if let bodyString, !bodyString.isEmpty {
-      upstreamReq.httpBody = Data(bodyString.utf8)
     }
 
     let session = followRedirects ? redirectSession : noRedirectSession

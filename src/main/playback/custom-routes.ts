@@ -13,9 +13,8 @@ export const readRoute: RouteRead = (url, options) => getText(routeUrl(url.href)
   .catch((error: unknown) => { throw error instanceof NetworkHttpError ? new RouteHttpError(error.status) : error })
 
 export function desktopCustomRoutes(path: string) {
-  let routes: CustomRoutes
-  const spiders = desktopSpiders(() => routes.pluginService())
-  routes = new CustomRoutes({
+  const spiders = desktopSpiders()
+  return new CustomRoutes({
     read: async () => {
       try { return await readFile(path, 'utf8') }
       catch (error) {
@@ -25,5 +24,4 @@ export function desktopCustomRoutes(path: string) {
     },
     write: value => atomicWrite(path, value),
   }, readRoute, spiders)
-  return routes
 }

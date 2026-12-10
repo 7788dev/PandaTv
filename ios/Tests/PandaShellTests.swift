@@ -62,6 +62,17 @@ final class PandaShellTests: XCTestCase {
     let (_, response) = try syncRequest(request)
     XCTAssertEqual(response.statusCode, 200)
     XCTAssertEqual(response.value(forHTTPHeaderField: "X-Upstream-Status"), "0")
+
+    XCTAssertFalse(PublicRouteProxy.isAllowedURL(try XCTUnwrap(URL(string: "http://198.18.0.1/api"))))
+    let fakeIp = NWEndpoint.Host.ipv4(try XCTUnwrap(IPv4Address("198.18.0.42")))
+    XCTAssertThrowsError(try PublicRouteProxy.validatedAddresses([fakeIp], allowFakeIp: false))
+    XCTAssertEqual(try PublicRouteProxy.validatedAddresses([fakeIp], allowFakeIp: true), [fakeIp])
+    let privateIp = NWEndpoint.Host.ipv4(try XCTUnwrap(IPv4Address("192.168.1.1")))
+    XCTAssertThrowsError(try PublicRouteProxy.validatedAddresses([privateIp], allowFakeIp: true))
+    let nat64Public = NWEndpoint.Host.ipv6(try XCTUnwrap(IPv6Address("64:ff9b::223.5.5.5")))
+    XCTAssertEqual(try PublicRouteProxy.validatedAddresses([nat64Public], allowFakeIp: false), [nat64Public])
+    let nat64Private = NWEndpoint.Host.ipv6(try XCTUnwrap(IPv6Address("64:ff9b::192.168.1.1")))
+    XCTAssertThrowsError(try PublicRouteProxy.validatedAddresses([nat64Private], allowFakeIp: true))
   }
 
   func testUnauthorizedRequestsAreRejected() throws {

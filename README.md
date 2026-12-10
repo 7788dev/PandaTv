@@ -32,11 +32,9 @@
 - **高可用播放调度**：支持多线路探测、故障自动换线、HLS 广告切片过滤、画质切换和跳过片头片尾。iPhone / iPad 优先使用 WebView 的原生 HLS 能力，Android 使用 `hls.js`。
 - **应用内更新与纯本地持久化**：支持应用内版本检测与 Releases 跳转/下载校验；收藏列表、观看历史、搜索记录与个性化设置全部保存在本机私有存储，无云端账号强制绑定。
 
-各端支持 TVBox 单仓、多仓、Base64 和十六进制加密配置，保留站点扩展参数、播放请求头、VIP flags 与解析器配置。XML/JSON 采集接口（0/1）、HTTP Spider（4）和 JavaScript Spider（3）可在桌面与移动端直接运行；Android TV 和 Android 手机可在本机运行已授权的 Android JAR Spider（3）及根 JAR 的 Json / Mix 解析器（2/3）。相同点播站点在启用多条线路时自动去重。
+各端支持 TVBox 单仓、多仓、Base64 和十六进制加密配置，保留站点扩展参数、播放请求头、VIP flags 与解析器配置，均在本地直接运行，无需依赖外部服务。XML/JSON 采集接口（0/1）、HTTP Spider（4）和 JavaScript Spider（3）在所有平台（Windows / macOS / Linux / iPhone / iPad / Android 手机与平板 / Android TV）原生直接运行；Android 专用的 `spider.jar` 爬虫（3）及根 JAR 的 Json / Mix 解析器（2/3）仅在 **Android 手机 / 平板** 与 **Android TV** 本地原生内置支持，桌面端与 iPhone / iPad 不支持需要 `spider.jar` 的站点（同一线路中的 CMS / HTTP / JS 站点仍可正常使用）。相同点播站点在启用多条线路时自动去重。
 
-Windows、macOS、Linux、iPhone 与 iPad 使用 Android JAR 线路时，在「设置 → 线路」填写电视「线路与直播」页显示的完整插件服务配对链接，由同一局域网内的 Panda TV 执行 JAR。网页解析可嗅探媒体地址，插件生成的本地代理、请求头和 HLS 子资源通过同一服务转发。三组公开配置的导入、目录、解析和持续播放结果与兼容边界见 [TVBox 兼容性验收报告](docs/tvbox-compatibility-20261210.md)。
-
-Android TV 的 TVBox 路线包含 Android JAR 时，扫码进入手机管理页，在对应线路详情里打开「插件授权」，检查来源和文件指纹后确认执行。仅在信任该插件时授权。插件在独立进程中执行，共用 Panda TV 应用权限。网盘凭证同步需要为该插件另外授权。仅在受信任的局域网使用手机凭证推送，电视端网盘扫码登录可直接在网盘 App 中确认。
+Android 手机 / 平板与 Android TV 导入包含 Android JAR 的 TVBox 路线时，需在线路详情的「TVBox 插件」或「插件授权」中检查来源和文件指纹后确认执行（Android TV 可通过局域网扫码在手机管理页确认）。仅在信任该插件时授权。插件在独立进程中执行，共用应用权限。网盘凭证同步需要为该插件另外授权。仅在受信任的局域网使用手机凭证推送，电视端网盘扫码登录可直接在网盘 App 中确认。三组公开配置的导入、目录、解析和持续播放结果与兼容边界见 [TVBox 兼容性验收报告](docs/tvbox-compatibility-20261210.md)。
 
 ---
 

@@ -134,19 +134,6 @@ export async function invokeData(method: string, args: unknown[], services: Serv
     }
     case 'routes.selectChild': return services.routes?.selectChild(string(args[0], 24), string(args[1], 4096)) ?? invalid()
     case 'routes.remove': return services.routes?.remove(string(args[0], 24)) ?? invalid()
-    case 'routes.setPluginService': return services.routes?.setPluginService?.(string(args[0], 4096)) ?? invalid()
-    case 'routes.plugins': return services.routes?.plugins?.(string(args[0], 24)) ?? invalid()
-    case 'routes.approvePlugin': {
-      const review = args[1]
-      if (!review || typeof review !== 'object') return invalid()
-      const item = review as Record<string, unknown>
-      const spec = item.spec as Record<string, unknown> | undefined
-      if (!spec || typeof spec !== 'object' || typeof item.approved !== 'boolean') return invalid()
-      return services.routes?.approvePlugin?.(string(args[0], 24), {
-        scope: string(item.scope, 4096), sha256: string(item.sha256, 64), approved: item.approved,
-        spec: { url: string(spec.url, 4096), md5: string(spec.md5, 32) },
-      }) ?? invalid()
-    }
     case 'data.home': return data.home()
     case 'data.filters': return data.filters(type(args[0]))
     case 'data.channel': return data.channel(type(args[0]), query(args[1]), args[2] === undefined ? undefined : string(args[2], 2000))

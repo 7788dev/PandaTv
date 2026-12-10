@@ -141,14 +141,15 @@ final class PublicRouteProxy {
     }
   }
 
-  static func validatedAddresses(_ addresses: [NWEndpoint.Host]) throws -> [NWEndpoint.Host] {
-    guard !addresses.isEmpty, addresses.allSatisfy(isPublic) else { throw URLError(.badURL) }
+  static func validatedAddresses(_ addresses: [NWEndpoint.Host], allowFakeIp: Bool = false) throws -> [NWEndpoint.Host] {
+    guard !addresses.isEmpty, addresses.allSatisfy({ isPublic($0, allowFakeIp: allowFakeIp) }) else { throw URLError(.badURL) }
     var seen = Set<NWEndpoint.Host>()
     return addresses.filter { seen.insert($0).inserted }
   }
 
   static func resolveHost(_ rawHost: String) throws -> [NWEndpoint.Host] {
     let host = rawHost.trimmingCharacters(in: CharacterSet(charactersIn: "[]."))
+    let allowFakeIp = IPv4Address(host) == nil && IPv6Address(host) == nil
     var hints = addrinfo()
     hints.ai_family = AF_UNSPEC
     hints.ai_socktype = SOCK_STREAM
@@ -174,16 +175,18 @@ final class PublicRouteProxy {
       }
       current = record.pointee.ai_next
     }
-    return try validatedAddresses(addresses)
+    return try validatedAddresses(addresses, allowFakeIp: allowFakeIp)
   }
 
-  private static func isPublic(_ host: NWEndpoint.Host) -> Bool {
+  private static func isPublic(_ host: NWEndpoint.Host, allowFakeIp: Bool = false) -> Bool {
     switch host {
-    case .ipv4(let address): return publicIPv4(Array(address.rawValue))
+    case .ipv4(let address): return publicIPv4(Array(address.rawValue), allowFakeIp: allowFakeIp)
     case .ipv6(let address):
       let bytes = Array(address.rawValue)
-      if bytes.prefix(10).allSatisfy({ $0 == 0 }) && bytes[10] == 255 && bytes[11] == 255 {
-        return publicIPv4(Array(bytes[12..<16]))
+      let isV4Mapped = bytes.prefix(10).allSatisfy({ $0 == 0 }) && bytes[10] == 255 && bytes[11] == 255
+      let isNat64 = bytes[0] == 0x00 && bytes[1] == 0x64 && bytes[2] == 0xff && bytes[3] == 0x9b && bytes[4..<12].allSatisfy({ $0 == 0 })
+      if isV4Mapped || isNat64 {
+        return publicIPv4(Array(bytes[12..<16]), allowFakeIp: allowFakeIp)
       }
       return (0x20...0x3f).contains(bytes[0]) && !(bytes[0] == 0x20 && bytes[1] == 2) &&
         !(bytes[0] == 0x20 && bytes[1] == 1 && ((bytes[2] == 0x0d && bytes[3] == 0xb8) || (bytes[2] == 0 && bytes[3] == 0)))
@@ -191,11 +194,11 @@ final class PublicRouteProxy {
     }
   }
 
-  private static func publicIPv4(_ bytes: [UInt8]) -> Bool {
+  private static func publicIPv4(_ bytes: [UInt8], allowFakeIp: Bool = false) -> Bool {
     let a = bytes[0], b = bytes[1]
     return (1...223).contains(a) && a != 10 && a != 127 && !(a == 100 && (64...127).contains(b)) &&
       !(a == 169 && b == 254) && !(a == 172 && (16...31).contains(b)) &&
-      !(a == 192 && b == 168) && !(a == 198 && (18...19).contains(b))
+      !(a == 192 && b == 168) && (allowFakeIp || !(a == 198 && (18...19).contains(b)))
   }
 }
 

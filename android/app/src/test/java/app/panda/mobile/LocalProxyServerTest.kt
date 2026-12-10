@@ -1,7 +1,9 @@
 package app.panda.mobile
 
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -86,6 +88,54 @@ class LocalProxyServerTest {
 
         val encoded = Base64.getUrlEncoder().withoutPadding().encodeToString(local.toByteArray())
         assertEquals(502, request("GET", "/__panda/seg/$testKey?u=$encoded&public=1").first)
+    }
+
+    @Test
+    fun publicRoutesAllowResolvedFakeIpWhileBlockingLiteralAndPrivateAddresses() {
+        assertFalse(LocalProxyServer.isPublicRouteUrl("http://198.18.0.1/api".toHttpUrl()))
+        assertFalse(LocalProxyServer.isPublicRouteUrl("http://127.0.0.1/api".toHttpUrl()))
+        assertFalse(LocalProxyServer.isPublicRouteUrl("http://192.168.1.1/api".toHttpUrl()))
+        assertTrue(LocalProxyServer.isPublicRouteUrl("https://cj.lzcaiji.com/api.php/provide/vod/".toHttpUrl()))
+
+        assertFalse(LocalProxyServer.isIpLiteral("cj.lzcaiji.com"))
+        assertTrue(LocalProxyServer.isIpLiteral("198.18.0.1"))
+        assertTrue(LocalProxyServer.isIpLiteral("[2001:db8::1]"))
+
+        val fakeIp = InetAddress.getByName("198.18.0.42")
+        assertFalse(LocalProxyServer.isPublicAddress(fakeIp, allowFakeIp = false))
+        assertTrue(LocalProxyServer.isPublicAddress(fakeIp, allowFakeIp = true))
+        assertTrue(LocalProxyServer.isPublicAddress(InetAddress.getByName("198.19.255.254"), allowFakeIp = true))
+
+        for (blocked in listOf("127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1", "169.254.1.1", "100.64.0.1", "::1", "fc00::1", "fe80::1", "64:ff9b::127.0.0.1", "64:ff9b::192.168.1.1")) {
+            assertFalse("expected $blocked to stay blocked", LocalProxyServer.isPublicAddress(InetAddress.getByName(blocked), allowFakeIp = true))
+        }
+        assertTrue(LocalProxyServer.isPublicAddress(InetAddress.getByName("223.5.5.5"), allowFakeIp = false))
+        assertTrue(LocalProxyServer.isPublicAddress(InetAddress.getByName("64:ff9b::223.5.5.5"), allowFakeIp = false))
+
+        // Public POST requests (e.g. TVBox JS spiders) are allowed past method validation, while PUT/DELETE stay rejected.
+        val local = server.origin + "/index.html"
+        val postLocal = URL(server.origin + "/__panda/fetch").openConnection() as HttpURLConnection
+        try {
+            postLocal.requestMethod = "POST"
+            postLocal.doOutput = true
+            postLocal.setRequestProperty("X-Panda-Token", testKey)
+            postLocal.outputStream.use { it.write("""{"url":"$local","method":"POST","body":"a=1","publicOnly":true}""".toByteArray()) }
+            assertEquals(200, postLocal.responseCode)
+            assertEquals("0", postLocal.getHeaderField("X-Upstream-Status"))
+        } finally {
+            postLocal.disconnect()
+        }
+
+        val deletePublic = URL(server.origin + "/__panda/fetch").openConnection() as HttpURLConnection
+        try {
+            deletePublic.requestMethod = "POST"
+            deletePublic.doOutput = true
+            deletePublic.setRequestProperty("X-Panda-Token", testKey)
+            deletePublic.outputStream.use { it.write("""{"url":"https://cj.lzcaiji.com/","method":"DELETE","publicOnly":true}""".toByteArray()) }
+            assertEquals(400, deletePublic.responseCode)
+        } finally {
+            deletePublic.disconnect()
+        }
     }
 
     @Test

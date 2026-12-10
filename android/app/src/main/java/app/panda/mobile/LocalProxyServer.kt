@@ -23,7 +23,6 @@ import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.OutputStream
 import java.net.InetAddress
-import java.net.Proxy
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
@@ -82,11 +81,11 @@ class LocalProxyServer(
         .followSslRedirects(true)
         .build()
     private val publicClient = httpClient.newBuilder()
-        .proxy(Proxy.NO_PROXY)
         .dns(object : Dns {
             override fun lookup(hostname: String): List<InetAddress> {
+                val allowFakeIp = !isIpLiteral(hostname)
                 return Dns.SYSTEM.lookup(hostname).also { addresses ->
-                    if (addresses.isEmpty() || addresses.any { !isPublicAddress(it) }) {
+                    if (addresses.isEmpty() || addresses.any { !isPublicAddress(it, allowFakeIp) }) {
                         throw UnknownHostException("Non-public upstream address")
                     }
                 }
@@ -394,7 +393,11 @@ class LocalProxyServer(
         val bodyStr = if (json.has("body") && !json.get("body").isJsonNull) json.get("body").asString else null
 
         val reqBuilder = Request.Builder().url(url)
-        if (publicOnly && method != "GET") {
+        if (publicOnly && method != "GET" && method != "POST") {
+            writeResponse(output, 400, emptyMap(), ByteArray(0))
+            return
+        }
+        if (publicOnly && method == "POST" && bodyStr != null && bodyStr.toByteArray(StandardCharsets.UTF_8).size > MAX_ROUTE_BYTES) {
             writeResponse(output, 400, emptyMap(), ByteArray(0))
             return
         }
@@ -704,7 +707,14 @@ class LocalProxyServer(
             if (!followRedirects || response.code !in REDIRECTS || location == null) return response
             response.close()
             val next = request.url.resolve(location) ?: throw IOException("Invalid upstream redirect")
-            request = request.newBuilder().url(next).build()
+            val nextBuilder = request.newBuilder().url(next)
+            if (next.scheme != request.url.scheme || next.host != request.url.host || next.port != request.url.port) {
+                nextBuilder.removeHeader("Cookie").removeHeader("Authorization")
+            }
+            if (response.code == 303 || (response.code in setOf(301, 302) && request.method == "POST")) {
+                nextBuilder.get()
+            }
+            request = nextBuilder.build()
         }
         throw IOException("Too many upstream redirects")
     }
@@ -941,17 +951,22 @@ class LocalProxyServer(
         private val REDIRECTS = setOf(301, 302, 303, 307, 308)
         private const val MAX_ROUTE_BYTES = 2 * 1024 * 1024
 
-        private fun isPublicRouteUrl(url: HttpUrl): Boolean {
+        internal fun isIpLiteral(raw: String): Boolean {
+            val host = raw.trimEnd('.').trimStart('[').trimEnd(']')
+            return ':' in host || (host.isNotEmpty() && host.all { it.isDigit() || it == '.' })
+        }
+
+        internal fun isPublicRouteUrl(url: HttpUrl): Boolean {
             val host = url.host.trimEnd('.')
             if (url.username.isNotEmpty() || url.password.isNotEmpty() || url.toString().length > 4096 ||
                 LOCAL_SUFFIX.containsMatchIn(host) || ('.' !in host && ':' !in host)) return false
-            if (':' in host || host.all { it.isDigit() || it == '.' }) {
-                return isPublicAddress(InetAddress.getByName(host))
+            if (isIpLiteral(host)) {
+                return isPublicAddress(InetAddress.getByName(host), allowFakeIp = false)
             }
             return true
         }
 
-        private fun isPublicAddress(address: InetAddress): Boolean {
+        internal fun isPublicAddress(address: InetAddress, allowFakeIp: Boolean = false): Boolean {
             val bytes = address.address
             val a = bytes[0].toInt() and 0xff
             val b = bytes[1].toInt() and 0xff
@@ -960,7 +975,15 @@ class LocalProxyServer(
             if (bytes.size == 4) {
                 return a in 1..223 && a != 10 && a != 127 && !(a == 100 && b in 64..127) &&
                     !(a == 169 && b == 254) && !(a == 172 && b in 16..31) &&
-                    !(a == 192 && b == 168) && !(a == 198 && b in 18..19)
+                    !(a == 192 && b == 168) && (allowFakeIp || !(a == 198 && b in 18..19))
+            }
+            if (bytes.size == 16) {
+                val isV4Mapped = (0..9).all { bytes[it].toInt() == 0 } &&
+                    (bytes[10].toInt() and 0xff) == 0xff && (bytes[11].toInt() and 0xff) == 0xff
+                val isNat64 = a == 0x00 && b == 0x64 && c == 0xff && d == 0x9b && (4..11).all { bytes[it].toInt() == 0 }
+                if (isV4Mapped || isNat64) {
+                    return isPublicAddress(InetAddress.getByAddress(bytes.copyOfRange(12, 16)), allowFakeIp)
+                }
             }
             return a in 0x20..0x3f && !(a == 0x20 && b == 2) &&
                 !(a == 0x20 && b == 1 && ((c == 0x0d && d == 0xb8) || (c == 0 && d == 0)))

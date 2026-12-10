@@ -56,9 +56,10 @@ export async function installMobileBridge(): Promise<PandaBridge> {
       setEnabled: (id, enabled) => routes.setEnabled(id, enabled),
       selectChild: (id, childUrl) => routes.selectChild(id, childUrl),
       remove: id => routes.remove(id),
-      setPluginService: address => routes.setPluginService(address),
-      plugins: id => routes.plugins(id),
-      approvePlugin: (id, review) => routes.approvePlugin(id, review),
+      ...(cfg.platform === 'android' ? {
+        plugins: (id: string) => routes.plugins(id),
+        approvePlugin: (id: string, review: Parameters<typeof routes.approvePlugin>[1]) => routes.approvePlugin(id, review),
+      } : {}),
     },
     data: {
       home: () => douban.home(),

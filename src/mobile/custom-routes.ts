@@ -17,8 +17,6 @@ export const readRoute: RouteRead = async (url, options) => {
 
 export function mobileCustomRoutes() {
   const key = 'custom-routes'
-  let routes: CustomRoutes
-  const spiders = mobileSpiders(() => routes.pluginService())
-  routes = new CustomRoutes({ read: () => storageRead(key), write: value => storageWrite(key, value) }, readRoute, spiders)
-  return routes
+  const spiders = mobileSpiders()
+  return new CustomRoutes({ read: () => storageRead(key), write: value => storageWrite(key, value) }, readRoute, spiders)
 }

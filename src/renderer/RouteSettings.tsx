@@ -8,7 +8,7 @@ import { registerBackHandler } from './router'
 import { errorText, useRemote } from './state'
 
 type RouteView =
-  | { kind: 'list' | 'builtIn' | 'add' | 'service' }
+  | { kind: 'list' | 'builtIn' | 'add' }
   | { kind: 'detail' | 'edit' | 'remove' | 'plugins'; id: string }
 
 const titles = {
@@ -18,7 +18,6 @@ const titles = {
   add: extra.customRouteAddTitle,
   edit: extra.customRouteEditTitle,
   remove: extra.customRouteRemove,
-  service: extra.tvBoxService,
   plugins: extra.tvBoxPlugins,
 }
 
@@ -131,10 +130,6 @@ export function RouteSettings() {
               {snapshot && <>
                 {routeRow(null, extra.customRouteBuiltIn, snapshot.builtInEnabled)}
                 {snapshot.routes.map(route => routeRow(route.id, route.name, route.enabled))}
-                {routes.setPluginService && <div className="setrow">
-                  <span className="setrow__label">{extra.tvBoxService}</span>
-                  <button type="button" className="btn btn--sm" disabled={busy} onClick={() => navigate({ kind: 'service' })}>{extra.customRouteView}</button>
-                </div>}
               </>}
               {feedback}
             </>}
@@ -168,8 +163,6 @@ export function RouteSettings() {
             </div>}
             {view.kind === 'add' && <RouteForm action={extra.customRouteAdd} busy={busy} feedback={feedback} cancel={back}
               save={(name, input) => void change(() => routes.add(name, input), { kind: 'list' }, extra.customRouteImporting)} />}
-            {view.kind === 'service' && <PluginServiceForm initial={snapshot?.pluginService ?? ''} busy={busy} feedback={feedback} cancel={back}
-              save={address => void change(() => routes.setPluginService!(address), { kind: 'list' })} />}
             {view.kind === 'plugins' && selected && <PluginApprovals id={selected.id} />}
             {view.kind === 'edit' && selected && !config.loading && config.data !== undefined &&
               <RouteForm action={extra.customRouteSave} busy={busy} feedback={feedback} cancel={back}
@@ -199,24 +192,6 @@ function BuiltInSources() {
   return <ul className="route-settings__sources">
     {sources.data.map((name, index) => <li className="setrow" key={index}><span className="setrow__label">{name}</span></li>)}
   </ul>
-}
-
-function PluginServiceForm({ initial, busy, feedback, save, cancel }: {
-  initial: string; busy: boolean; feedback: ReactNode; save: (address: string) => void; cancel: () => void;
-}) {
-  const [address, setAddress] = useState(initial)
-  return <form className="route-settings__form" onSubmit={event => { event.preventDefault(); save(address) }}>
-    <Dialog.Description className="dialog__desc">{extra.tvBoxServiceHelp}</Dialog.Description>
-    <label>{extra.tvBoxServiceAddress}
-      <input className="route-settings__input" value={address} onChange={event => setAddress(event.target.value)}
-        placeholder={extra.tvBoxServicePlaceholder} spellCheck={false} autoComplete="off" disabled={busy} maxLength={4096} />
-    </label>
-    {feedback}
-    <div className="dialog__actions">
-      <button type="button" className="btn btn--ghost" onClick={cancel} disabled={busy}>{t.action.cancel}</button>
-      <button type="submit" className="btn btn--primary" disabled={busy}>{extra.customRouteSave}</button>
-    </div>
-  </form>
 }
 
 function PluginApprovals({ id }: { id: string }) {

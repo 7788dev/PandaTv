@@ -57,7 +57,8 @@ internal class TvBoxSpiderRuntime(
         .followSslRedirects(false)
         .dns(object : Dns {
             override fun lookup(hostname: String) = client.dns.lookup(hostname).also { addresses ->
-                if (addresses.isEmpty() || addresses.any { !PublicNetwork.isPublicAddress(it.hostAddress.orEmpty()) }) {
+                val allowFakeIp = !PublicNetwork.isIpLiteral(hostname)
+                if (addresses.isEmpty() || addresses.any { !PublicNetwork.isPublicAddress(it.hostAddress.orEmpty(), allowFakeIp = allowFakeIp) }) {
                     throw UnknownHostException("插件地址必须指向公网")
                 }
             }
