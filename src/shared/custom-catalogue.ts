@@ -235,6 +235,9 @@ export async function resolveCustomEpisode(
           })
           const fallback = fallbackReady.then(() => resolvePage(pages[1]!, scope.signal))
           return await Promise.any([preferred, fallback])
+        } catch (error) {
+          if (signal?.aborted) throw error
+          throw new Error(extra.sourceUnavailable)
         } finally {
           clearTimeout(timer)
           abort()

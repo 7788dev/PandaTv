@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { customLines, resolveCustomEpisode } from '../src/shared/custom-catalogue'
 import { parseRoute } from '../src/shared/custom-routes'
 import { deadline } from '../src/shared/request-deadline'
+import { extra } from '../src/copy.extra'
 
 beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
@@ -30,16 +31,20 @@ function wait(ms: number, signal?: AbortSignal) {
   })
 }
 
-function resolvePages(primaryMs: number, primaryWorks: boolean, fallbackMs: number, fallbackWorks: boolean, hedge = true) {
+function resolvePages(primaryMs: number, primaryWorks: boolean, fallbackMs: number, fallbackWorks: boolean, hedge = true, sourceType: 1 | 3 = 1) {
   const bounds = deadline(undefined, 12_000)
   const calls: string[] = []
   const cancelled: string[] = []
   const started = Date.now()
-  const task = resolveCustomEpisode(source!, line!.episodes[0]!, async () => {
+  const target = sourceType === 3 ? { ...source!, custom: { ...source!.custom, type: 3 as const } } : source!
+  const task = resolveCustomEpisode(target, line!.episodes[0]!, async () => {
     throw Error('No JSON parser is configured')
   }, bounds.signal, {
     sniffFallbackDelayMs: hedge ? 3000 : undefined,
-    run: async () => { throw Error('No JAR operation is expected') },
+    run: async () => {
+      if (sourceType !== 3) throw Error('No JAR operation is expected')
+      return { url: new URL(source!.api), text: JSON.stringify({ url: 'https://page.example.org/watch/1', parse: 1 }) }
+    },
     sniff: async (url, _headers, signal) => {
       calls.push(url.hostname)
       const primary = url.hostname === 'parser.example.org'
@@ -113,6 +118,14 @@ test('two unusable pages remain bounded by the existing playback candidate deadl
   await vi.advanceTimersByTimeAsync(12_000)
   await verified
   expect(result.cancelled).toEqual(['parser.example.org', 'page.example.org'])
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+test('two failed parser pages keep the localized unavailable message for JavaScript sources', async () => {
+  const result = resolvePages(1000, false, 1000, false, true, 3)
+  const verified = expect(result.task).rejects.toThrow(extra.sourceUnavailable)
+  await Promise.all([vi.advanceTimersByTimeAsync(3000), verified])
+  expect(result.calls).toEqual(['parser.example.org', 'page.example.org'])
   expect(vi.getTimerCount()).toBe(0)
 })
 
