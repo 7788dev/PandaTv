@@ -28,6 +28,7 @@ export interface SpiderReview {
   approved: boolean
 }
 export interface LocalSpiders {
+  readonly sniffFallbackDelayMs?: number
   configure?(sources: CustomSource[], signal?: AbortSignal): Promise<void>
   run(source: CustomSource, call: SpiderCall, signal?: AbortSignal): Promise<SpiderResponse>
   review?(scope: string, spec: SpiderJarSpec): Promise<SpiderReview>

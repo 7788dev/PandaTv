@@ -210,13 +210,40 @@ export async function resolveCustomEpisode(
         return { address, headers: apiHeaders({ ...headersForTarget(page, address, headers), ...parser.headers }) }
       })
       pages.push({ address: page, headers })
+      const sniff = spiders.sniff.bind(spiders)
+      const resolvePage = async ({ address, headers: pageHeaders }: typeof pages[number], pageSignal?: AbortSignal) => {
+        if (pageSignal?.aborted) throw new DOMException('Playback cancelled', 'AbortError')
+        const response = await sniff(address, pageHeaders, pageSignal)
+        const payload = configRow(JSON.parse(response.text))
+        const direct = extract(payload, response.url.href)
+        if (!direct) throw new Error(extra.sourceUnavailable)
+        return { ...episode, ...direct,
+          headers: apiHeaders({ ...headersForTarget(address, direct.url, pageHeaders), ...payloadHeaders(payload) }) }
+      }
+      if (pages.length === 2 && spiders.sniffFallbackDelayMs !== undefined) {
+        const scope = new AbortController()
+        let startFallback!: () => void
+        const fallbackReady = new Promise<void>(resolve => { startFallback = resolve })
+        const abort = () => { scope.abort(); startFallback() }
+        signal?.addEventListener('abort', abort, { once: true })
+        if (signal?.aborted) abort()
+        const timer = setTimeout(startFallback, spiders.sniffFallbackDelayMs)
+        try {
+          const preferred = resolvePage(pages[0]!, scope.signal).catch(error => {
+            startFallback()
+            throw error
+          })
+          const fallback = fallbackReady.then(() => resolvePage(pages[1]!, scope.signal))
+          return await Promise.any([preferred, fallback])
+        } finally {
+          clearTimeout(timer)
+          abort()
+          signal?.removeEventListener('abort', abort)
+        }
+      }
       for (const { address, headers: pageHeaders } of pages) {
         try {
-          const response = await spiders.sniff(address, pageHeaders, signal)
-          const payload = configRow(JSON.parse(response.text))
-          const direct = extract(payload, response.url.href)
-          if (direct) return { ...episode, ...direct,
-            headers: apiHeaders({ ...headersForTarget(address, direct.url, pageHeaders), ...payloadHeaders(payload) }) }
+          return await resolvePage({ address, headers: pageHeaders }, signal)
         } catch (error) { if (signal?.aborted) throw error }
       }
     }

@@ -892,6 +892,73 @@ for (const dynamic of [false, true]) {
   })
 }
 
+for (const dynamic of [false, true]) {
+  test(`iOS plays the original TVBox page when its parser stalls (${dynamic ? 'dynamic WebKit' : 'static markup'})`, async ({ page, browserName }) => {
+    test.skip(browserName !== 'webkit', 'iOS TVBox web parser')
+    const host = await videoHost()
+    const origin = host.origin
+    page.once('close', host.close)
+    await mobileFixture(page, 'ios', origin)
+    await page.route(`${origin}/__panda/seg/test-token?*`, route => route.continue())
+    const stalled = gate()
+    let nativeCalls = 0
+    let cancellations = 0
+    let parserRequestId: string | undefined
+    await page.route(origin + '/__panda/spider/sniff', async route => {
+      nativeCalls++
+      const payload = route.request().postDataJSON() as { url: string; requestId: string }
+      if (new URL(payload.url).hostname === 'parser.example.org') {
+        parserRequestId = payload.requestId
+        expect(parserRequestId).toBeTruthy()
+        await stalled.wait
+        return route.fulfill({ status: 502, json: { error: 'No playable media' } }).catch(() => undefined)
+      }
+      expect(new URL(payload.url).hostname).toBe('page.example.org')
+      return route.fulfill({ json: { text: JSON.stringify({ url: 'https://media.example.org/clip.mp4', type: 'mp4' }) } })
+    })
+    await page.route(origin + '/__panda/spider/cancel', route => {
+      expect(route.request().headers()['x-panda-token']).toBe('test-token')
+      expect(route.request().postDataJSON()).toEqual({ requestId: parserRequestId })
+      cancellations++
+      stalled.open()
+      return route.fulfill({ status: 204 })
+    })
+    await page.route(origin + '/__panda/fetch', route => {
+      const payload = route.request().postDataJSON() as { url: string; publicOnly?: boolean }
+      const address = new URL(payload.url)
+      if (address.hostname === 'cms.example.org') {
+        return route.fulfill({ json: { list: [{ vod_id: '1', vod_name: '回归影片', vod_year: '2023', type_name: '电影',
+          vod_play_from: 'web', vod_play_url: '正片$https://page.example.org/watch/1' }] } })
+      }
+      if (['parser.example.org', 'page.example.org'].includes(address.hostname)) {
+        expect(payload.publicOnly).toBe(true)
+        const playable = address.hostname === 'page.example.org' && !dynamic
+        return route.fulfill({ body: playable ? '<video src="https://media.example.org/clip.mp4"></video>' : '<html><body></body></html>' })
+      }
+      return route.fallback()
+    })
+    try {
+      await page.goto(origin + '/#/settings')
+      await expectSettingsReady(page)
+      await page.evaluate(async id => {
+        const config = { parses: [{ type: 0, url: 'https://parser.example.org/play' }],
+          sites: [{ key: 'web', name: 'Web', type: 1, api: 'https://cms.example.org/api.php/provide/vod/' }] }
+        const added = await window.panda.routes.add('Web', JSON.stringify(config))
+        await window.panda.routes.setEnabled(added.routes[0]!.id, true)
+        await window.panda.routes.setEnabled(null, false)
+        location.hash = '#/detail/' + id
+      }, work)
+      await page.locator('.mobile-watch__preview').getByRole('button', { name: '播放', exact: true }).tap()
+      await expect.poll(() => page.locator('video').evaluate((video: HTMLVideoElement) => video.currentTime), { timeout: 12_000 }).toBeGreaterThan(0)
+      await expect(page.locator('.player__error')).toBeHidden()
+      await expect.poll(() => cancellations).toBe(1)
+      expect(nativeCalls).toBe(dynamic ? 2 : 1)
+    } finally {
+      stalled.open()
+    }
+  })
+}
+
 test('mobile startup gives a playable higher quality source time to match the requested quality', async ({ page, browserName }) => {
   const { playlist } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
   const media = 'https://media.fixture.example.org'
