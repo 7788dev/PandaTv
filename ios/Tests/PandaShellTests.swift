@@ -307,7 +307,7 @@ final class PandaShellTests: XCTestCase {
       outErr = error
       exp.fulfill()
     }.resume()
-    wait(for: [exp], timeout: 5)
+    wait(for: [exp], timeout: 10)
     if let outErr { throw outErr }
     return (outData, try XCTUnwrap(outResp))
   }

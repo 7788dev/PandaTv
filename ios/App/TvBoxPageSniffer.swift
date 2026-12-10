@@ -46,7 +46,7 @@ final class TvBoxPageSniffer: NSObject, WKNavigationDelegate, WKScriptMessageHan
     await withCheckedContinuation { continuation in
       self.continuation = continuation
       timeout = Task { [weak self] in
-        try? await Task.sleep(nanoseconds: 6_000_000_000)
+        try? await Task.sleep(nanoseconds: 12_000_000_000)
         if !Task.isCancelled { self?.finish(nil) }
       }
       var request = URLRequest(url: page)
@@ -139,7 +139,7 @@ final class TvBoxPageSniffer: NSObject, WKNavigationDelegate, WKScriptMessageHan
       };
       scan();
       const time = setInterval(scan, 250);
-      setTimeout(() => clearInterval(time), 6000);
+      setTimeout(() => clearInterval(time), 12000);
     })();
     """
 }
