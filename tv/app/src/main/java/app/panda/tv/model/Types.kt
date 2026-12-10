@@ -160,6 +160,18 @@ data class HistoryEntry(
     val episodeKey: String? = null,
 )
 
+enum class TvFontSize(val wire: String, val percent: Int) {
+    STANDARD("standard", 100),
+    LARGE("large", 120),
+    EXTRA_LARGE("extra-large", 135);
+
+    val scale: Float get() = percent / 100f
+
+    companion object {
+        fun fromWire(value: String?): TvFontSize? = entries.firstOrNull { it.wire == value }
+    }
+}
+
 data class Settings(
     val autoNext: Boolean = true,
     val skipIntro: Boolean = true,
@@ -167,6 +179,7 @@ data class Settings(
     val speed: Double = 1.0,
     val volume: Double = 0.8,
     val muted: Boolean = false,
+    val fontSize: TvFontSize = TvFontSize.STANDARD,
 )
 
 data class UserState(
@@ -210,6 +223,7 @@ sealed class StateAction {
         val speed: Double? = null,
         val volume: Double? = null,
         val muted: Boolean? = null,
+        val fontSize: TvFontSize? = null,
     ) : StateAction()
 }
 

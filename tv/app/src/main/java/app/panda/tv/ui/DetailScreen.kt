@@ -514,7 +514,7 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
                 override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
                     val tv = TextView(ctx).apply {
                         Theme.applyTypeface(this)
-                        setTextSize(TypedValue.COMPLEX_UNIT_PX, 12.5f * Theme.unit(ctx))
+                        setTextSize(TypedValue.COMPLEX_UNIT_PX, Theme.textPx(ctx, 12.5f))
                         maxLines = 1
                         isFocusable = true
                         isFocusableInTouchMode = true
@@ -718,7 +718,7 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
             val tv = TextView(ctx).apply {
                 Theme.applyTypeface(this)
-                setTextSize(TypedValue.COMPLEX_UNIT_PX, 13.5f * Theme.unit(ctx))
+                setTextSize(TypedValue.COMPLEX_UNIT_PX, Theme.textPx(ctx, 13.5f))
                 gravity = Gravity.CENTER
                 minWidth = Theme.dp(ctx, 54)
                 maxWidth = Theme.dp(ctx, 220)

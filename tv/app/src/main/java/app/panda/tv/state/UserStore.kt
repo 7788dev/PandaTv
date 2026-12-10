@@ -6,6 +6,7 @@ import app.panda.tv.model.Json
 import app.panda.tv.model.Quality
 import app.panda.tv.model.Settings
 import app.panda.tv.model.StateAction
+import app.panda.tv.model.TvFontSize
 import app.panda.tv.model.UserState
 import app.panda.tv.storage.writeAtomic
 import java.io.File
@@ -138,6 +139,7 @@ class UserStore(private val file: File) {
                         speed = speed,
                         volume = vol,
                         muted = action.muted ?: cur.muted,
+                        fontSize = action.fontSize ?: cur.fontSize,
                     )
                 )
             }
@@ -180,7 +182,8 @@ class UserStore(private val file: File) {
             val speed = (m["speed"] as? Number)?.toDouble()?.takeIf { it in Constants.SPEEDS } ?: d.speed
             val volume = (m["volume"] as? Number)?.toDouble()?.takeIf { it.isFinite() && it in 0.0..1.0 } ?: d.volume
             val muted = (m["muted"] as? Boolean) ?: d.muted
-            return Settings(autoNext, skipIntro, quality, speed, volume, muted)
+            val fontSize = TvFontSize.fromWire(m["fontSize"] as? String) ?: d.fontSize
+            return Settings(autoNext, skipIntro, quality, speed, volume, muted, fontSize)
         }
 
         fun serialize(state: UserState): String {
@@ -203,6 +206,7 @@ class UserStore(private val file: File) {
                     "speed" to state.settings.speed,
                     "volume" to state.settings.volume,
                     "muted" to state.settings.muted,
+                    "fontSize" to state.settings.fontSize.wire,
                 ),
             )
             return Json.stringify(root)

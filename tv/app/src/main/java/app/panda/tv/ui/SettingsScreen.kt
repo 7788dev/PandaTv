@@ -103,13 +103,17 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         head.addView(backBtn)
         col.addView(head)
 
+        col.addView(sectionLabel(Copy.SettingsCopy.DISPLAY))
+        val sizeValue = Theme.label(ctx, Copy.SettingsCopy.fontSizeLabel(s.fontSize), sp = 14f, color = Theme.PAPER_70, bold = true)
+        firstRow = rowShell(Copy.SettingsCopy.FONT_SIZE, trailing = sizeValue) { nav.cycleFontSize() }
+        col.addView(firstRow)
+
         col.addView(sectionLabel(Copy.SettingsCopy.PLAYBACK))
 
         autoNextSwitch = SwitchView(ctx, s.autoNext)
-        firstRow = rowShell(Copy.SettingsCopy.AUTO_NEXT, trailing = autoNextSwitch) {
+        col.addView(rowShell(Copy.SettingsCopy.AUTO_NEXT, trailing = autoNextSwitch) {
             nav.saveUser({ StateAction.UpdateSettings(autoNext = !it.settings.autoNext) }) { syncValues() }
-        }
-        col.addView(firstRow)
+        })
 
         skipIntroSwitch = SwitchView(ctx, s.skipIntro)
         col.addView(rowShell(Copy.SettingsCopy.SKIP_INTRO, trailing = skipIntroSwitch) {

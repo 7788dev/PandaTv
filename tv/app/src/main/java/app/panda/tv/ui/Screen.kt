@@ -19,6 +19,7 @@ interface Navigator {
     fun openMe()
     fun openSearch(initialQuery: String? = null)
     fun openSettings()
+    fun cycleFontSize()
     fun openAboutDocument(document: AboutDocument)
     fun openTvBoxConfig()
     fun openCloudDrives()

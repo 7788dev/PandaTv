@@ -596,7 +596,7 @@ class PlayerScreen(
         val timelineRow = LinearLayout(ctx).apply {
             gravity = Gravity.CENTER_VERTICAL
             addView(seekBar, LinearLayout.LayoutParams(0, Theme.dp(ctx, 36), 1f))
-            addView(timeTv, LinearLayout.LayoutParams(Theme.dp(ctx, 149), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            addView(timeTv, LinearLayout.LayoutParams(Theme.sp(ctx, 149f), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 leftMargin = Theme.dp(ctx, 10)
             })
         }
@@ -1808,7 +1808,7 @@ class PlayerScreen(
 
     private fun panelRowView(): TextView = TextView(ctx).apply {
         Theme.applyTypeface(this)
-        setTextSize(TypedValue.COMPLEX_UNIT_PX, 14f * Theme.unit(ctx))
+        setTextSize(TypedValue.COMPLEX_UNIT_PX, Theme.textPx(ctx, 14f))
         maxLines = 1
         ellipsize = android.text.TextUtils.TruncateAt.END
         isFocusable = true
