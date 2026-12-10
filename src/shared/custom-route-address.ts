@@ -58,6 +58,14 @@ export function apiHeaders(value: unknown): Record<string, string> {
   return Object.fromEntries(Object.entries(result).sort(([a], [b]) => a.localeCompare(b)))
 }
 
+export function headersForTarget(from: string | URL, target: string | URL, headers: Record<string, string>): Record<string, string> {
+  try {
+    const origin = new URL(from).origin
+    if (origin !== 'null' && origin === new URL(target).origin) return headers
+  } catch { /* An address without an origin cannot scope credentials. */ }
+  return Object.fromEntries(Object.entries(headers).filter(([name]) => !/^(?:cookie|authorization)$/i.test(name)))
+}
+
 export function looksLikeRouteAddress(input: string): boolean {
   return /^https?:\/\//i.test(input) || /^(?:[\p{L}\p{N}-]+\.)+[\p{L}\p{N}-]+\.?(?=[:/?#]|$)/u.test(input)
 }

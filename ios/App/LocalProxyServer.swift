@@ -323,6 +323,16 @@ final class LocalProxyServer {
       handleProxyFetch(req, on: connection)
       return
     }
+#if os(iOS)
+    if req.path == "/__panda/spider/sniff" && req.method == "POST" {
+      guard isAuthorizedHeader(req) else {
+        sendResponse(connection, status: 401, headers: [:], body: Data())
+        return
+      }
+      handleWebParser(req, on: connection)
+      return
+    }
+#endif
     if req.path.hasPrefix("/__panda/img/") && req.method == "GET" {
       let tokenPart = String(req.path.dropFirst("/__panda/img/".count))
       guard tokenPart == sessionSecret else {
@@ -494,17 +504,6 @@ final class LocalProxyServer {
       let status = httpResp?.statusCode ?? 200
       let finalUrl = httpResp?.url?.absoluteString ?? urlString
 
-      var lowerHeaders: [String: String] = [:]
-      if let all = httpResp?.allHeaderFields {
-        for (rawKey, rawVal) in all {
-          let k = String(describing: rawKey).lowercased()
-          let v = String(describing: rawVal)
-          lowerHeaders[k] = v
-        }
-      }
-      let headersJsonData = (try? JSONSerialization.data(withJSONObject: lowerHeaders)) ?? Data("{}".utf8)
-      let headersJson = String(data: headersJsonData, encoding: .utf8) ?? "{}"
-
       var payload = data ?? Data()
       if decompress == "br", !payload.isEmpty {
         if let decoded = Self.decompressBrotli(payload), !decoded.isEmpty {
@@ -516,7 +515,7 @@ final class LocalProxyServer {
         "Content-Type": "application/octet-stream",
         "X-Upstream-Status": String(status),
         "X-Upstream-Url": finalUrl,
-        "X-Upstream-Headers": headersJson,
+        "X-Upstream-Headers": Self.upstreamHeaders(httpResp),
         "Cache-Control": "no-store",
       ], body: payload)
     }
@@ -539,6 +538,7 @@ final class LocalProxyServer {
           "Content-Type": "application/octet-stream",
           "X-Upstream-Status": String(response.statusCode),
           "X-Upstream-Url": response.url?.absoluteString ?? request.url?.absoluteString ?? "",
+          "X-Upstream-Headers": Self.upstreamHeaders(response),
           "Cache-Control": "no-store",
         ], body: body)
       } catch {
@@ -546,6 +546,39 @@ final class LocalProxyServer {
           body: Data("Upstream request failed".utf8))
       }
     }
+  }
+
+#if os(iOS)
+  private func handleWebParser(_ req: ParsedHTTPRequest, on connection: NWConnection) {
+    guard #available(iOS 17.0, *), let proxy = publicRoutes.webKitProxy() else {
+      let body = Data("{\"error\":\"动态 TVBox 网页解析需要 iOS 17 或更高版本\"}".utf8)
+      sendResponse(connection, status: 400, headers: ["Content-Type": "application/json"], body: body)
+      return
+    }
+    guard req.body.count <= 128 * 1024,
+          let payload = (try? JSONSerialization.jsonObject(with: req.body)) as? [String: Any],
+          let raw = payload["url"] as? String, let url = URL(string: raw), PublicRouteProxy.isAllowedURL(url) else {
+      sendResponse(connection, status: 400, headers: [:], body: Data())
+      return
+    }
+    let headers = payload["headers"] as? [String: String] ?? [:]
+    Task { @MainActor in
+      let result = await TvBoxPageSniffer.sniff(url, headers: headers, proxy: proxy)
+      let reply = result.map { ["text": $0] } ?? ["error": "TVBox 网页没有返回可播放的媒体"]
+      let body = (try? JSONSerialization.data(withJSONObject: reply)) ?? Data()
+      sendResponse(connection, status: result == nil ? 502 : 200,
+        headers: ["Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store"], body: body)
+    }
+  }
+#endif
+
+  static func upstreamHeaders(_ response: HTTPURLResponse?) -> String {
+    var fields: [String: String] = [:]
+    for (name, value) in response?.allHeaderFields ?? [:] {
+      fields[String(describing: name).lowercased()] = String(describing: value)
+    }
+    guard let data = try? JSONSerialization.data(withJSONObject: fields) else { return "{}" }
+    return String(decoding: data, as: UTF8.self)
   }
 
   private func publicResponse(

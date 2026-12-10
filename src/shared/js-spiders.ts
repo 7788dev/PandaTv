@@ -1,7 +1,8 @@
 import { newQuickJSAsyncWASMModuleFromVariant, type ContextEvalOptions, type QuickJSAsyncContext, type QuickJSContext, type QuickJSHandle } from 'quickjs-emscripten-core'
 import RELEASE_ASYNC from '@jitl/quickjs-wasmfile-release-asyncify'
 import type { CustomSource, RouteRead } from './custom-routes'
-import { routeUrl } from './custom-route-address'
+import { headersForTarget, routeUrl } from './custom-route-address'
+import { deadline } from './request-deadline'
 import type { LocalSpiders, SpiderCall, SpiderResponse } from './local-spiders'
 import { CHEERIO_MODULE, tvBoxDom } from './tvbox-dom'
 import { TVBOX_CATVOD_MODULE, TVBOX_CRYPTO_MODULE, TVBOX_CRYPTO_SOURCE } from './tvbox-js-assets'
@@ -197,10 +198,10 @@ export class JsSpiders implements LocalSpiders {
     const requestOptions = (target: QuickJSHandle, options: QuickJSHandle) => {
       const address = routeUrl(context.getString(target), api)
       const value = JSON.parse(context.getString(options)) as Record<string, unknown>
-      const headers = { ...source.custom.headers, ...this.headers(value.headers) }
+      const headers = { ...headersForTarget(api, address, source.custom.headers), ...this.headers(value.headers) }
       const method: 'GET' | 'POST' = String(value.method ?? 'GET').toUpperCase() === 'POST' ? 'POST' : 'GET'
       const body = typeof value.body === 'string' ? value.body : undefined
-      return { address, options: { headers, method, body, signal: instance.signal ?? AbortSignal.timeout(Math.max(1, instance.deadline - Date.now())) } }
+      return { address, options: { headers, method, body, signal: instance.signal } }
     }
     const responseText = (response: Awaited<ReturnType<RouteRead>>) => {
       if (response.text.length > MAX_SCRIPT_BYTES) throw new Error('TVBox 网络响应超出限制')
@@ -222,7 +223,11 @@ export class JsSpiders implements LocalSpiders {
       return script
     }
     const normalize = (base: string, name: string) => name.startsWith('assets://') || name === 'catvod' ? name : routeUrl(name, base.startsWith('http') ? base : api).href
-    const moduleOptions = () => ({ signal: instance.signal ?? AbortSignal.timeout(Math.max(1, instance.deadline - Date.now())) })
+    const readForCall: RouteRead = async (address, options) => {
+      const bounds = deadline(instance.signal, Math.max(1, instance.deadline - Date.now()))
+      try { return await this.read(address, { ...options, signal: bounds.signal }) }
+      finally { bounds.dispose() }
+    }
     const readSync = this.readSync
     if (readSync) {
       // Native TV networking already has a synchronous Java bridge. Avoid Asyncify's
@@ -233,11 +238,11 @@ export class JsSpiders implements LocalSpiders {
       }
       assign('__pandaRequest', context.newFunction('request', request))
       assign('__pandaRequestAsync', context.newFunction('requestAsync', request))
-      context.runtime.setModuleLoader(name => knownScript(name) ?? cacheScript(name, readSync(routeUrl(name), moduleOptions())), normalize)
+      context.runtime.setModuleLoader(name => knownScript(name) ?? cacheScript(name, readSync(routeUrl(name), { signal: instance.signal })), normalize)
     } else if (isAsyncContext(context)) {
       const request = (target: QuickJSHandle, options: QuickJSHandle) => {
         const value = requestOptions(target, options)
-        return this.read(value.address, value.options).then(responseText)
+        return readForCall(value.address, value.options).then(responseText)
       }
       assign('__pandaRequest', context.newAsyncifiedFunction('request', async (target, options) => context.newString(await request(target, options))))
       assign('__pandaRequestAsync', context.newFunction('requestAsync', (target, options) => {
@@ -250,7 +255,7 @@ export class JsSpiders implements LocalSpiders {
         instance.hostJobs.add(settling)
         return deferred.handle.dup()
       }))
-      context.runtime.setModuleLoader(async name => knownScript(name) ?? cacheScript(name, await this.read(routeUrl(name), moduleOptions())), normalize)
+      context.runtime.setModuleLoader(async name => knownScript(name) ?? cacheScript(name, await readForCall(routeUrl(name))), normalize)
     }
     try {
       context.unwrapResult(await evaluate(context, `globalThis.window = globalThis; globalThis.global = globalThis;

@@ -4,7 +4,7 @@ import dns from 'node:dns'
 import { isIP } from 'node:net'
 import { watchHandshake } from '../handshake'
 import { directEgress } from '../egress'
-import { validatePublicPort } from '../../shared/custom-route-address'
+import { headersForTarget, validatePublicPort } from '../../shared/custom-route-address'
 import { isRegisteredTvBoxMedia } from './tvbox-media'
 
 export { allowedPort } from '../../shared/custom-route-address'
@@ -154,8 +154,7 @@ export async function openPublic(raw: string | URL, options: NetworkOptions = {}
   if (options.followRedirects !== false && [301, 302, 303, 307, 308].includes(response.statusCode ?? 0) && response.headers.location) {
     response.destroy()
     const next = new URL(response.headers.location, url)
-    const headers = next.origin === url.origin ? options.headers : Object.fromEntries(Object.entries(options.headers ?? {})
-      .filter(([key]) => !/^(?:authorization|cookie)$/i.test(key)))
+    const headers = headersForTarget(url, next, options.headers ?? {})
     const reset = response.statusCode === 303 || ([301, 302].includes(response.statusCode ?? 0) && options.method === 'POST')
     return openPublic(next, reset ? { ...options, headers, method: 'GET', body: undefined } : { ...options, headers }, depth + 1)
   }

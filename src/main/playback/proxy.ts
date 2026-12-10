@@ -9,10 +9,11 @@ import type { PlaySource, SourceRules } from '../../shared/playback-rules'
 import { EMPTY_SOURCE_RULES } from '../../shared/source-rules'
 import { ImageCache } from './image-cache'
 import { customMediaScope, isCustomSource } from '../../shared/custom-routes'
+import { headersForTarget } from '../../shared/custom-route-address'
 
 const mediaKey = (url: string, scope?: string) => scope ? `${scope}\n${url}` : url
 
-interface Capability { url: string; kind: 'image' | 'media'; source?: PlaySource; rules?: SourceRules; preserveTimeline: boolean; usedAt: number }
+interface Capability { url: string; kind: 'image' | 'media'; source?: PlaySource; headerOrigin?: string; rules?: SourceRules; preserveTimeline: boolean; usedAt: number }
 export interface ProxyOptions {
   rules?: SourceRules
   onDiagnostic?: (source: string, result: Omit<FilterResult, 'text'>) => void
@@ -254,10 +255,10 @@ export class MediaProxy {
    * `fresh` mints a new address even for a URL that was registered before. The native media
    * stack can keep a failed read of an address it has seen, so a retried file needs a new one.
    */
-  registerMedia(raw: string, source: PlaySource, { preserveTimeline = false, fresh = false, rules = this.rules }:
-    { preserveTimeline?: boolean; fresh?: boolean; rules?: SourceRules } = {}): string {
+  registerMedia(raw: string, source: PlaySource, { preserveTimeline = false, fresh = false, rules = this.rules, headerOrigin }:
+    { preserveTimeline?: boolean; fresh?: boolean; rules?: SourceRules; headerOrigin?: string } = {}): string {
     const url = validateMediaUrl(raw)
-    return this.register({ url: url.href, source, rules, kind: 'media', preserveTimeline, usedAt: Date.now() }, fresh)
+    return this.register({ url: url.href, source, rules, kind: 'media', preserveTimeline, headerOrigin: isCustomSource(source) ? headerOrigin ?? url.origin : undefined, usedAt: Date.now() }, fresh)
   }
 
   private register(cap: Capability, fresh = false): string {
@@ -267,7 +268,7 @@ export class MediaProxy {
       ruleId = this.nextRuleId++
       this.ruleIds.set(cap.rules, ruleId)
     }
-    const identity = `${cap.kind}|${cap.source ? customMediaScope(cap.source) ?? cap.source.key : ''}|${ruleId ?? ''}|${cap.preserveTimeline}|${cap.url}`
+    const identity = `${cap.kind}|${cap.source ? customMediaScope(cap.source, cap.headerOrigin) ?? cap.source.key : ''}|${ruleId ?? ''}|${cap.preserveTimeline}|${cap.url}`
     let token = fresh ? undefined : this.byTarget.get(identity)
     if (token && this.capabilities.has(token)) { this.capabilities.get(token)!.usedAt = Date.now(); return `${this.origin}/asset/${token}` }
     // Bound opaque capabilities. A long movie needs thousands of segment entries.
@@ -290,13 +291,15 @@ export class MediaProxy {
       const result = filterPlaylist(text, url, cap.source!, cap.rules ?? this.rules, preserve)
       const { text: filtered, ...diagnostic } = result
       this.diagnostics.set(cap.source!.key, diagnostic); this.options.onDiagnostic?.(cap.source!.key, diagnostic)
-      const body = Buffer.from(rewritePlaylist(filtered, url, upstream => this.registerMedia(upstream.href, cap.source!, { preserveTimeline: preserve, rules: cap.rules })))
+      const body = Buffer.from(rewritePlaylist(filtered, url, upstream => this.registerMedia(upstream.href, cap.source!, {
+        preserveTimeline: preserve, rules: cap.rules, headerOrigin: cap.headerOrigin,
+      })))
       client.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl', 'Content-Length': body.length }); client.end(body)
     }
     const isPlaylist = (url: URL, type: string) => /\.m3u8(?:$|\?)/i.test(url.pathname) || /mpegurl/i.test(type)
     // What choosing the source already read answers the player's first requests.
     const custom = cap.source && isCustomSource(cap.source) ? cap.source : undefined
-    const key = mediaKey(cap.url, custom && customMediaScope(custom))
+    const key = mediaKey(cap.url, custom && customMediaScope(custom, cap.headerOrigin))
     const kept = head || range ? undefined : this.kept(key)
     if (kept) {
       if (isPlaylist(kept.url, kept.type)) return playlistBody(kept.body.toString('utf8'), kept.url)
@@ -304,7 +307,7 @@ export class MediaProxy {
     }
     const flow = head || range ? undefined : this.flows.get(key)
     if (flow) return this.join(flow, client, signal)
-    const headers: Record<string, string> = { ...custom?.custom.headers }
+    const headers: Record<string, string> = custom ? { ...headersForTarget(cap.headerOrigin ?? cap.url, cap.url, custom.custom.headers) } : {}
     if (range) headers.Range = normalizeRange(range)!
     const { response, url } = await openPublic(cap.url, { method: head ? 'HEAD' : 'GET', headers, timeoutMs: 20000, signal })
     const status = response.statusCode ?? 502

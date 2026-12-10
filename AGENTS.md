@@ -21,7 +21,7 @@ Use Node.js 24 and npm; Android/TV builds use JDK 21 and Android SDK/build-tools
 - `npm run dist -- --publish never`: create a Windows x64 NSIS installer in `release/`.
 - `npm run test:e2e:fixture` / `npm run test:e2e`: offline fixture / live network desktop UI tests (build first; generate offline media once with `npm run test:media`).
 - From `android/` (after copying `dist-mobile/` to `android/app/src/main/assets/web/`), run `.\gradlew.bat testDebugUnitTest lintRelease assembleRelease`.
-- From `tv/`, run `.\gradlew.bat testDebugUnitTest lintRelease assembleRelease`.
+- Run `npm run build:tvbox` from the repository root, then run `.\gradlew.bat testDebugUnitTest lintRelease assembleRelease` from `tv/`.
 
 ## Coding Style & Naming Conventions
 

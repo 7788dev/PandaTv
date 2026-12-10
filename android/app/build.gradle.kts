@@ -32,13 +32,7 @@ abstract class CopyTvBoxRuntime : DefaultTask() {
 
 val tvBoxRuntime = tasks.register<CopyTvBoxRuntime>("copyTvBoxRuntime") {
     val runtimeRoot = rootProject.file("../tv/app/src/main/java")
-    val runtimeFiles = listOf(
-        "app/panda/tv/model/Json.kt", "app/panda/tv/net/PublicNetwork.kt", "app/panda/tv/net/TlsCompat.kt", "app/panda/tv/storage/AtomicFile.kt",
-        "com/github/catvod/Proxy.java", "com/github/catvod/crawler/Spider.java", "com/github/catvod/crawler/SpiderDebug.java",
-        "com/github/catvod/debug/MainActivity.java",
-    ) + listOf("TvBoxModels", "LiveModels", "TvBoxConfigParser", "TvBoxVodImport", "TvBoxSpiderRuntime", "TvBoxPluginProcess",
-        "TvBoxRouteDedup", "SpiderContext", "SpiderCloudFiles", "SpiderJarTrust", "CloudDriveStore", "TvBoxNativeHost", "TvBoxSniffer", "TvBoxJsRuntime")
-        .map { "app/panda/tv/tvbox/$it.kt" }
+    val runtimeFiles = (JsonSlurper().parse(rootProject.file("tvbox-runtime-sources.json")) as List<*>).map { it as String }
     sourceRoot.set(runtimeRoot)
     patterns.set(runtimeFiles)
     sources.from(fileTree(runtimeRoot) { include(runtimeFiles) })

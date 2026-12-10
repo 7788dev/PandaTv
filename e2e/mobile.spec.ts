@@ -797,13 +797,17 @@ test('mobile explicit retry reloads a catalogue after its upstream recovers', as
 
 test('Android recovers an imported JAR line when its first native media probe fails', async ({ page, browserName }) => {
   test.skip(browserName !== 'chromium', 'Android native JAR transport')
+  await page.addInitScript(() => { Reflect.deleteProperty(AbortSignal, 'timeout') })
   const host = await videoHost()
   page.once('close', host.close)
   const origin = host.origin
   await mobileFixture(page, 'android', origin)
   let players = 0
   let probes = 0
+  const fingerprint = 'a'.repeat(64)
   await page.route(origin + '/__panda/spider/*', route => {
+    if (route.request().url().endsWith('/review')) return route.fulfill({ json: { sha256: fingerprint, approved: false } })
+    if (route.request().url().endsWith('/approve')) return route.fulfill({ json: {} })
     const { call } = route.request().postDataJSON() as { call?: { action: string } }
     if (!call) return route.fulfill({ json: {} })
     const player = call.action === 'player'
@@ -820,18 +824,60 @@ test('Android recovers an imported JAR line when its first native media probe fa
   })
   await page.goto(origin + '/#/settings')
   await expectSettingsReady(page)
-  await page.evaluate(async () => {
+  const reviewed = await page.evaluate(async () => {
     const result = await window.panda.routes.add('Native', JSON.stringify({ spider: 'https://box.fixture.example.org/plugin.jar',
       sites: [{ key: 'native', name: 'Native', type: 3, api: 'csp_Native' }] }))
-    await window.panda.routes.setEnabled(result.routes[0]!.id, true)
+    const id = result.routes[0]!.id
+    const [plugin] = await window.panda.routes.plugins!(id)
+    await window.panda.routes.approvePlugin!(id, plugin!)
+    await window.panda.routes.setEnabled(id, true)
     await window.panda.routes.setEnabled(null, false)
     location.hash = '#/detail/db-1001'
+    return plugin?.sha256
   })
+  expect(reviewed).toBe(fingerprint)
   await expect.poll(() => page.locator('video').evaluate((video: HTMLVideoElement) => video.currentTime), { timeout: 12_000 }).toBeGreaterThan(0)
   expect(players).toBeGreaterThan(1)
   expect(probes).toBeGreaterThan(1)
   await expect(page.locator('.player__error')).toBeHidden()
 })
+
+for (const dynamic of [false, true]) {
+  test(`iOS resolves a TVBox type-zero webpage with ${dynamic ? 'dynamic WebKit' : 'static markup'}`, async ({ page, browserName }) => {
+    test.skip(browserName !== 'webkit', 'iOS TVBox web parser')
+    await mobileFixture(page, 'ios')
+    let nativeCalls = 0
+    await page.route(origin + '/__panda/spider/sniff', route => {
+      nativeCalls++
+      return route.fulfill({ json: { text: JSON.stringify({ url: 'https://media.example.org/clip.mp4', type: 'mp4' }) } })
+    })
+    await page.route(origin + '/__panda/fetch', route => {
+      const payload = route.request().postDataJSON() as { url: string; publicOnly?: boolean }
+      const address = new URL(payload.url)
+      if (address.hostname === 'cms.example.org') {
+        return route.fulfill({ json: { list: [{ vod_id: '1', vod_name: '回归影片', vod_year: '2023', type_name: '电影',
+          vod_play_from: 'web', vod_play_url: '正片$https://page.example.org/watch/1' }] } })
+      }
+      if (address.hostname === 'parser.example.org') {
+        expect(payload.publicOnly).toBe(true)
+        expect(address.searchParams.get('url')).toBe('https://page.example.org/watch/1')
+        return route.fulfill({ body: dynamic ? '<html><body></body></html>' : '<video src="https://media.example.org/clip.mp4"></video>' })
+      }
+      return route.fallback()
+    })
+    await openSettings(page)
+    const playback = await page.evaluate(async id => {
+      const config = { parses: [{ type: 0, url: 'https://parser.example.org/play' }],
+        sites: [{ key: 'web', name: 'Web', type: 1, api: 'https://cms.example.org/api.php/provide/vod/' }] }
+      const added = await window.panda.routes.add('Web', JSON.stringify(config))
+      await window.panda.routes.setEnabled(added.routes[0]!.id, true)
+      await window.panda.routes.setEnabled(null, false)
+      return window.panda.data.playback(id, 1)
+    }, work)
+    expect(playback.format).toBe('mp4')
+    expect(nativeCalls).toBe(dynamic ? 1 : 0)
+  })
+}
 
 test('mobile startup gives a playable higher quality source time to match the requested quality', async ({ page, browserName }) => {
   const { playlist } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')

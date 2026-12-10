@@ -22,7 +22,11 @@ function requiredPositiveInteger(value, label) {
 }
 
 export function readVersions(directory = root) {
-  const raw = JSON.parse(readFileSync(join(directory, configName), 'utf8'))
+  return parseVersions(readFileSync(join(directory, configName), 'utf8'))
+}
+
+export function parseVersions(text) {
+  const raw = JSON.parse(text)
   const desktop = requiredObject(raw.desktop, 'desktop')
   const android = requiredObject(raw.android, 'android')
   const tv = requiredObject(raw.tv, 'tv')

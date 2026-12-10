@@ -1384,15 +1384,20 @@ class PlaybackService(
                     customRoutes.play(site, episode.tvBoxPlayFlag.orEmpty(), episode.tvBoxRawId ?: episode.url)
                 }
                 val resolvedUrl = result.url.trim()
-                if (!resolvedUrl.startsWith("http://", ignoreCase = true) && !resolvedUrl.startsWith("https://", ignoreCase = true)) {
-                    throw IllegalStateException("自定义线路未返回有效播放地址")
-                }
+                val public = runCatching { PublicNetwork.validatePublicUrl(resolvedUrl) }.isSuccess
+                val localProxy = if (public) false else runCatching {
+                    val uri = URI(resolvedUrl)
+                    uri.scheme == "http" && uri.host == "127.0.0.1" && uri.path == "/proxy" && uri.port > 0
+                }.getOrDefault(false)
+                check(public || localProxy) { "自定义线路未返回有效播放地址" }
                 Reached(
                     Playback(
                         url = resolvedUrl,
                         format = result.format.takeIf { it in setOf("hls", "mp4") } ?: PlaybackMatchers.tvBoxStreamFormat(resolvedUrl, episode.tvBoxPlayFlag),
                         sourceKey = source.key,
                         headers = result.headers,
+                        publicMedia = public,
+                        mediaHeaderAddress = resolvedUrl,
                     ),
                     CompletableDeferred(Unit),
                     shown = null,
@@ -1400,7 +1405,7 @@ class PlaybackService(
                 )
             }
         }
-        val scope = source.mediaHeaders?.let { PublicMediaScope(source.key, it) }
+        val scope = source.mediaHeaders?.let { PublicMediaScope(source.key, it, episode.url) }
         val headers = scope?.headers.orEmpty()
         if (episode.format == "mp4") {
             val rangeHeaders = headers + ("Range" to "bytes=0-16383")
@@ -1441,15 +1446,18 @@ class PlaybackService(
             return@withTimeout Reached(
                 Playback(url = episode.url, format = "mp4", sourceKey = source.key, duration = duration.seconds,
                     durationSource = duration.source, intro = chapters.intro, outro = chapters.outro,
-                    headers = headers, publicMedia = scope != null),
+                    headers = headers, publicMedia = scope != null, mediaHeaderAddress = scope?.address),
                 CompletableDeferred(Unit),
                 shown = null,
                 received = { head.size.toLong() },
             )
         }
 
-        suspend fun manifest(url: String): Pair<String, String> = mediaFetcher?.text(url, headers) ?: withContext(Dispatchers.IO) {
-            PublicNetwork.getText(url, headers, connectTimeoutMs = 8000, readTimeoutMs = 9000, onConnection = cancellation::trackConnection)
+        suspend fun manifest(url: String): Pair<String, String> {
+            val requestHeaders = scope?.headersFor(url).orEmpty()
+            return mediaFetcher?.text(url, requestHeaders) ?: withContext(Dispatchers.IO) {
+                PublicNetwork.getText(url, requestHeaders, connectTimeoutMs = 8000, readTimeoutMs = 9000, onConnection = cancellation::trackConnection)
+            }
         }
 
         var current = episode.url
@@ -1503,7 +1511,8 @@ class PlaybackService(
 
             val segmentStarted = System.currentTimeMillis()
             val range = first.range
-            val requestHeaders = if (range == null) headers else headers + ("Range" to range.header)
+            val segmentHeaders = scope?.headersFor(first.url).orEmpty()
+            val requestHeaders = if (range == null) segmentHeaders else segmentHeaders + ("Range" to range.header)
             val resp = mediaFetcher?.open(first.url, requestHeaders) ?: withContext(Dispatchers.IO) {
                 PublicNetwork.openPublic(first.url, headers = requestHeaders, connectTimeoutMs = 8000, readTimeoutMs = 15000,
                     onConnection = cancellation::trackConnection)
@@ -1654,6 +1663,7 @@ class PlaybackService(
                 outro = chapters.outro,
                 headers = headers,
                 publicMedia = scope != null,
+                mediaHeaderAddress = scope?.address,
             )
             return@withTimeout Reached(playback, whole, shown ?: selectedQuality, margin = {
                 DeliverySpeed.playbackMargin(first.seconds, expectedLength.takeIf { it > 0L }, size.get(),
@@ -1664,7 +1674,7 @@ class PlaybackService(
     }
 
     private suspend fun fetchKey(url: String, cancellation: MediaRequestCancellation, scope: PublicMediaScope?): ByteArray = withContext(Dispatchers.IO) {
-        val headers = scope?.headers.orEmpty()
+        val headers = scope?.headersFor(url).orEmpty()
         val resp = mediaFetcher?.open(url, headers) ?: PublicNetwork.openPublic(url, headers = headers, connectTimeoutMs = 8000,
             readTimeoutMs = 9000, onConnection = cancellation::trackConnection)
         try {

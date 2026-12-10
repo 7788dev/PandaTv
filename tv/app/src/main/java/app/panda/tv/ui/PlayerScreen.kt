@@ -1053,8 +1053,8 @@ class PlayerScreen(
             if (pb.format == "hls") HlsMediaSource.Factory(httpFactory).createMediaSource(m3Item)
             else DefaultMediaSourceFactory(httpFactory).createMediaSource(m3Item)
         } else {
-            val scope = pb.sourceKey?.takeIf { pb.publicMedia }?.let { PublicMediaScope(it, pb.headers) }
-            val dsFactory = PandaMediaDataSource.Factory(nav.app.warmCache, scope)
+            val scope = pb.sourceKey?.takeIf { pb.publicMedia }?.let { PublicMediaScope(it, pb.headers, pb.mediaHeaderAddress ?: pb.url) }
+            val dsFactory = PandaMediaDataSource.Factory(nav.app.warmCache, scope, progressive = pb.format != "hls")
             if (pb.format == "hls") {
                 HlsMediaSource.Factory(dsFactory).createMediaSource(m3Item)
             } else {

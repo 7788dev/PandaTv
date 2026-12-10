@@ -148,6 +148,7 @@ data class Playback(
     val chapterSeriesKey: String? = null,
     val publicMedia: Boolean = false,
     val builtIn: Boolean = false,
+    val mediaHeaderAddress: String? = null,
 )
 
 data class HistoryEntry(

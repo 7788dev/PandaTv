@@ -3,6 +3,7 @@ import { episodeToPlay } from '../contract/rules'
 import { extra } from '../copy.extra'
 import type { Availability, PlaybackRuntimeRules, PlaySources } from '../shared/api'
 import { customLines, needsCustomDetail, readCustomCatalogue, readCustomDetail, resolveCustomEpisode } from '../shared/custom-catalogue'
+import { headersForTarget } from '../shared/custom-route-address'
 import { checkRoutePool, enabledSources, isCustomSource, routeUrl, type CustomRoutes, type RoutePool } from '../shared/custom-routes'
 import { hlsChapters } from '../shared/playback-chapters'
 import { hlsAttributes, hlsFirstByteRange, hlsRangeOffset } from '../shared/hls'
@@ -119,7 +120,8 @@ function needsNativePlugin(source: PlaySource) {
 }
 
 function candidateProbeMs(source: PlaySource) {
-  return needsNativePlugin(source) ? NATIVE_CANDIDATE_PROBE_MS : CANDIDATE_PROBE_MS
+  const webParser = isCustomSource(source) && source.custom.parses?.some(parser => parser.type === 0)
+  return needsNativePlugin(source) || webParser ? NATIVE_CANDIDATE_PROBE_MS : CANDIDATE_PROBE_MS
 }
 
 function numberedLine(line: Line) {
@@ -627,7 +629,8 @@ export class MobilePlaybackService {
       ? nativeMediaUrl(new URL(raw, base ?? nativeBase).href, nativeBase) : routeUrl(raw, base)
     const referer = headers?.referer ?? new URL(custom?.custom.type === 3 ? target.url : opt.source.api).origin + '/'
     const requestHeaders = { accept: PLAYBACK_HEADERS.Accept, 'user-agent': PLAYBACK_HEADERS['User-Agent'], referer, ...headers }
-    const wrapMedia = (url: URL) => proxyMediaUrl(mediaAddress(url.href).href, referer, requestHeaders, nativeBase)
+    const scopedHeaders = (address: URL | string) => headersForTarget(target.url, address, requestHeaders)
+    const wrapMedia = (url: URL) => proxyMediaUrl(mediaAddress(url.href).href, referer, scopedHeaders(url), nativeBase)
     if (target.format === 'mp4') {
       const url = wrapMedia(new URL(target.url))
       return {
@@ -640,7 +643,7 @@ export class MobilePlaybackService {
     const readManifest = async (address: string, requestSignal = signal) => {
       const url = mediaAddress(address).href
       const res = await proxyFetch(url, {
-        headers: requestHeaders,
+        headers: scopedHeaders(url),
         timeoutMs: 9000,
         signal: requestSignal,
         publicOnly: !nativeBase,
@@ -786,7 +789,7 @@ export class MobilePlaybackService {
   }
 
   private async probeStartup(options: ResolvedOption[], quality: Quality, pool: RoutePool, signal: AbortSignal): Promise<Playback | undefined> {
-    const budget = deadline(signal, options.some(option => needsNativePlugin(option.source)) ? NATIVE_STARTUP_PROBE_MS : STARTUP_PROBE_MS)
+    const budget = deadline(signal, options.some(option => candidateProbeMs(option.source) > CANDIDATE_PROBE_MS) ? NATIVE_STARTUP_PROBE_MS : STARTUP_PROBE_MS)
     let betterPicture: ReturnType<typeof setTimeout> | undefined
     let signalReady: (() => void) | undefined
     const ready: Array<{ source: PlaySource; prepared: PreparedOption; score: DeliveryScore; elapsed: number }> = []
@@ -931,7 +934,7 @@ export class MobilePlaybackService {
     const failed = new Set(options.failedCandidates ?? [])
     const tried = new Set<string>()
     const probe = !from && getNativeConfigSync().token
-    const budget = deadline(pool.signal, pool.sources.some(needsNativePlugin) ? NATIVE_STARTUP_PROBE_MS : STARTUP_PROBE_MS)
+    const budget = deadline(pool.signal, pool.sources.some(source => candidateProbeMs(source) > CANDIDATE_PROBE_MS) ? NATIVE_STARTUP_PROBE_MS : STARTUP_PROBE_MS)
 
     let lastError: unknown
     const tryOptions = async (list: ResolvedOption[]) => {

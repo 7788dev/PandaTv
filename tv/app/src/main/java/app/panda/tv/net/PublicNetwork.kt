@@ -7,6 +7,7 @@ import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.URI
 import java.net.URL
+import java.net.UnknownHostException
 import java.util.Locale
 import javax.net.ssl.HttpsURLConnection
 
@@ -69,7 +70,6 @@ object PublicNetwork {
 
     fun isPublicAddress(raw: String, allowFakeIp: Boolean = false): Boolean {
         val ip = raw.lowercase(Locale.US).trimStart('[').trimEnd(']')
-        if (ip.startsWith("::ffff:")) return isPublicAddress(ip.substring(7), allowFakeIp)
         val v4 = parseIpv4(ip)
         if (v4 != null) {
             val a = v4[0]
@@ -84,15 +84,22 @@ object PublicNetwork {
         }
         if (!ip.contains(':')) return false
         val words = parseIpv6(ip) ?: return false
-        val isZero = words.all { it == 0 }
-        val isLoopback = words.dropLast(1).all { it == 0 } && words.last() == 1
-        if (isZero || isLoopback) return false
         val first = words[0]
-        if ((first and 0xfe00) == 0xfc00) return false // fc00::/7
-        if ((first and 0xffc0) == 0xfe80) return false // fe80::/10
-        if ((first and 0xff00) == 0xff00) return false // ff00::/8
-        if (first == 0x2001 && words[1] == 0x0db8) return false // 2001:db8::/32
-        return true
+        val mapped = (0..4).all { words[it] == 0 } && words[5] == 0xffff
+        val nat64 = first == 0x64 && words[1] == 0xff9b && (2..5).all { words[it] == 0 }
+        if (mapped || nat64) {
+            val embedded = listOf(words[6] shr 8, words[6] and 255, words[7] shr 8, words[7] and 255).joinToString(".")
+            return isPublicAddress(embedded, allowFakeIp)
+        }
+        return first in 0x2000..0x3fff && first != 0x2002 && !(first == 0x2001 && words[1] in setOf(0, 0x0db8))
+    }
+
+    fun checkedAddresses(host: String, addresses: List<InetAddress>): List<InetAddress> {
+        val allowFakeIp = !isIpLiteral(host)
+        if (addresses.isEmpty() || addresses.any { !isPublicAddress(it.hostAddress.orEmpty(), allowFakeIp) }) {
+            throw UnknownHostException(NOT_PUBLIC)
+        }
+        return addresses
     }
 
     fun validatePublicUrl(raw: String): URI {
@@ -135,13 +142,15 @@ object PublicNetwork {
     }
 
     fun headersForRedirect(from: String, to: String, headers: Map<String, String>): Map<String, String> {
-        fun origin(raw: String): Triple<String, String, Int> {
-            val uri = URI(raw)
+        fun origin(raw: String): Triple<String, String, Int>? {
+            val uri = runCatching { URI(raw) }.getOrNull() ?: return null
             val scheme = uri.scheme.orEmpty().lowercase(Locale.US)
-            return Triple(scheme, uri.host.orEmpty().lowercase(Locale.US),
+            val host = uri.host?.lowercase(Locale.US) ?: return null
+            return Triple(scheme, host,
                 if (uri.port != -1) uri.port else if (scheme == "https") 443 else 80)
         }
-        if (origin(from) == origin(to)) return headers
+        val source = origin(from)
+        if (source != null && source == origin(to)) return headers
         return headers.filterKeys { !it.equals("Cookie", true) && !it.equals("Authorization", true) }
     }
 

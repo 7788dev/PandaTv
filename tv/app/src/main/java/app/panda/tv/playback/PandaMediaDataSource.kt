@@ -19,13 +19,15 @@ import java.util.Locale
 class PandaMediaDataSource(
     private val cache: WarmMediaCache,
     private val scope: PublicMediaScope? = null,
+    private val progressive: Boolean = false,
 ) : BaseDataSource(true) {
 
     class Factory(
         private val cache: WarmMediaCache,
         private val scope: PublicMediaScope? = null,
+        private val progressive: Boolean = false,
     ) : DataSource.Factory {
-        override fun createDataSource(): DataSource = PandaMediaDataSource(cache, scope)
+        override fun createDataSource(): DataSource = PandaMediaDataSource(cache, scope, progressive)
     }
 
     private var activeUri: Uri? = null
@@ -74,7 +76,7 @@ class PandaMediaDataSource(
             }
         }
 
-        val reqHeaders = HashMap(scope?.headers.orEmpty())
+        val reqHeaders = HashMap(scope?.headersFor(url).orEmpty())
         if (dataSpec.position > 0L || dataSpec.length != C.LENGTH_UNSET.toLong()) {
             val end = if (dataSpec.length != C.LENGTH_UNSET.toLong()) (dataSpec.position + dataSpec.length - 1L).toString() else ""
             reqHeaders["Range"] = "bytes=${dataSpec.position}-$end"
@@ -118,7 +120,7 @@ class PandaMediaDataSource(
         }
         val path = try { URI(resp.finalUrl).rawPath ?: "" } catch (_: Exception) { "" }
         val requestedMp4 = dataSpec.uri.path?.endsWith(".mp4", ignoreCase = true) == true
-        maxSegmentCap = if (requestedMp4 || path.endsWith(".mp4", ignoreCase = true)) Long.MAX_VALUE else SharedSegmentFlow.SEGMENT_BYTES
+        maxSegmentCap = if (progressive || requestedMp4 || path.endsWith(".mp4", ignoreCase = true)) Long.MAX_VALUE else SharedSegmentFlow.SEGMENT_BYTES
         streamBytesLeft = if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
             dataSpec.length
         } else if (resp.contentLength > 0L) {

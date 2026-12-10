@@ -1,6 +1,6 @@
 import { extra } from '../copy.extra'
 import type { MediaItem } from '../contract/types'
-import { apiHeaders, cmsEndpoint, configRow, routeUrl } from './custom-route-address'
+import { apiHeaders, cmsEndpoint, configRow, headersForTarget, routeUrl } from './custom-route-address'
 import type { CustomSource, RouteRead } from './custom-routes'
 import type { LocalSpiders } from './local-spiders'
 import { nativeMediaUrl } from './tvbox-service'
@@ -131,7 +131,8 @@ export function customLines(source: CustomSource, row: CustomVod) {
 export async function resolveCustomEpisode(
   source: CustomSource, episode: Episode, read: RouteRead, signal?: AbortSignal, spiders?: LocalSpiders,
 ): Promise<Episode & { headers: Record<string, string>; nativeMedia?: boolean }> {
-  if (!episode.routePlay) return { ...episode, headers: source.custom.headers }
+  const siteHeaders = (target: string | URL) => headersForTarget(source.api, target, source.custom.headers)
+  if (!episode.routePlay) return { ...episode, headers: siteHeaders(episode.url) }
   const payloadHeaders = (payload: Record<string, unknown>) => {
     let value = payload.header ?? payload.headers
     if (typeof value === 'string') { try { value = JSON.parse(value) } catch { value = {} } }
@@ -160,17 +161,18 @@ export async function resolveCustomEpisode(
         })()
         : { text: JSON.stringify({ url: episode.routePlay.entry, parse: 1 }), url: routeUrl(source.api) }
     const result = configRow(JSON.parse(response.text))
-    const headers = apiHeaders({ ...source.custom.headers, ...payloadHeaders(result) })
+    const resultHeaders = (target: string | URL) => apiHeaders({ ...siteHeaders(target), ...payloadHeaders(result) })
     const direct = extract(result, response.url.href, 'nativeMedia' in response && response.nativeMedia === true)
-    if (direct) return { ...episode, ...direct, headers, ...('nativeMedia' in response && response.nativeMedia ? { nativeMedia: true } : {}) }
+    if (direct) return { ...episode, ...direct, headers: resultHeaders(direct.url), ...('nativeMedia' in response && response.nativeMedia ? { nativeMedia: true } : {}) }
     const shouldParse = [1, '1', true].includes(result.parse as string | number | boolean) || [1, '1', true].includes(result.jx as string | number | boolean)
     if (!shouldParse && typeof result.url === 'string' && !('nativeMedia' in response && response.nativeMedia)) {
       const address = routeUrl(result.url.replace(/^Ksvideo-/, ''), response.url.href)
+      const headers = resultHeaders(address)
       try {
         const media = await read(address, { signal, headers: { ...headers, Range: 'bytes=0-2047' } })
         const type = Object.entries(media.headers ?? {}).find(([key]) => key.toLowerCase() === 'content-type')?.[1]
         const format = tvBoxMediaFormat(media.url, type, media.text.slice(0, 2048))
-        if (format) return { ...episode, url: media.url.href, format, headers }
+        if (format) return { ...episode, url: media.url.href, format, headers: headersForTarget(address, media.url, headers) }
       } catch (error) { if (signal?.aborted) throw error }
     }
     if (shouldParse && typeof result.url === 'string' && source.custom.parses?.length) {
@@ -191,7 +193,9 @@ export async function resolveCustomEpisode(
           const playback = configRow(JSON.parse(resolved.text))
           const nativeMedia = 'nativeMedia' in resolved && resolved.nativeMedia === true
           const media = extract(playback, resolved.url.href, nativeMedia)
-          if (media) return { ...episode, ...media, headers: apiHeaders({ ...headers, ...payloadHeaders(playback) }), ...(nativeMedia ? { nativeMedia: true } : {}) }
+          if (media) return { ...episode, ...media,
+            headers: apiHeaders({ ...headersForTarget(page, media.url, resultHeaders(page)), ...payloadHeaders(playback) }),
+            ...(nativeMedia ? { nativeMedia: true } : {}) }
         } catch (error) {
           if (signal?.aborted) throw error
         }
@@ -199,10 +203,11 @@ export async function resolveCustomEpisode(
     }
     if (typeof result.url === 'string' && spiders?.sniff) {
       const page = routeUrl(result.url.replace(/^webview:\/\//, ''), response.url.href)
+      const headers = resultHeaders(page)
       const parsers = shouldParse ? source.custom.parses?.filter(parser => parser.type === 0).slice(0, 1) ?? [] : []
       const pages = parsers.map(parser => {
         const address = routeUrl(parser.url); address.searchParams.set('url', page.href)
-        return { address, headers: apiHeaders({ ...headers, ...parser.headers }) }
+        return { address, headers: apiHeaders({ ...headersForTarget(page, address, headers), ...parser.headers }) }
       })
       pages.push({ address: page, headers })
       for (const { address, headers: pageHeaders } of pages) {
@@ -210,7 +215,8 @@ export async function resolveCustomEpisode(
           const response = await spiders.sniff(address, pageHeaders, signal)
           const payload = configRow(JSON.parse(response.text))
           const direct = extract(payload, response.url.href)
-          if (direct) return { ...episode, ...direct, headers: apiHeaders({ ...pageHeaders, ...payloadHeaders(payload) }) }
+          if (direct) return { ...episode, ...direct,
+            headers: apiHeaders({ ...headersForTarget(address, direct.url, pageHeaders), ...payloadHeaders(payload) }) }
         } catch (error) { if (signal?.aborted) throw error }
       }
     }
@@ -221,5 +227,5 @@ export async function resolveCustomEpisode(
   }
   const direct = directMedia(episode.url)
   if (!direct) throw new Error(extra.sourceUnavailable)
-  return { ...episode, ...direct, headers: source.custom.headers }
+  return { ...episode, ...direct, headers: siteHeaders(direct.url) }
 }

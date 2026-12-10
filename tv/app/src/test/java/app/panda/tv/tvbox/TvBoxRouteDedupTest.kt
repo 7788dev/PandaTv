@@ -43,6 +43,16 @@ class TvBoxRouteDedupTest {
     }
 
     @Test
+    fun `the first enabled route owns the same JavaScript site without jar approval`() {
+        val first = TvBoxSite("one", "First", 3, "https://SCRIPT.example.org:443/vod.js", ext = "same", crawlerKey = "vod")
+        val duplicate = first.copy(key = "two", name = "Second", api = "https://script.example.org/vod.js")
+        val distinct = duplicate.copy(key = "other", ext = "different")
+        val configs = listOf(TvBoxConfig("https://one.example.org/config", sites = listOf(first)),
+            TvBoxConfig("https://two.example.org/config", sites = listOf(duplicate, distinct)))
+        assertEquals(listOf("one", "other"), uniqueTvBoxSites(configs) { _, _ -> null }.flatMap { it.sites.map(TvBoxSite::key) })
+    }
+
+    @Test
     fun `parser names root jars and VIP flags keep distinct routes searchable`() {
         val first = TvBoxConfig("https://one.example.org/tv.json", spider = "https://repo.example.org/parse.jar",
             sites = listOf(TvBoxSite("one", "One", 1, "https://cms.example.org/api.php/provide/vod/")),
