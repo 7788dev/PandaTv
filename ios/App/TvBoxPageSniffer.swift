@@ -6,6 +6,8 @@ import WebKit
 @MainActor
 final class TvBoxPageSniffer: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
   private static var running = 0
+  private static var requests: [String: TvBoxPageSniffer] = [:]
+  private static var cancelled: Set<String> = []
   private static let channel = "pandaTvBoxMedia"
   private let page: URL
   private let headers: [String: String]
@@ -14,11 +16,26 @@ final class TvBoxPageSniffer: NSObject, WKNavigationDelegate, WKScriptMessageHan
   private var timeout: Task<Void, Never>?
   private var readingCookies = false
 
-  static func sniff(_ page: URL, headers: [String: String], proxy: ProxyConfiguration) async -> String? {
-    guard running < 2 else { return nil }
+  static func sniff(_ page: URL, headers: [String: String], proxy: ProxyConfiguration, requestID: String? = nil) async -> String? {
+    if let requestID, cancelled.remove(requestID) != nil { return nil }
+    guard running < 2, requestID.map({ requests[$0] == nil }) ?? true else { return nil }
     running += 1
-    defer { running -= 1 }
-    return await TvBoxPageSniffer(page, headers: headers, proxy: proxy).run()
+    let request = TvBoxPageSniffer(page, headers: headers, proxy: proxy)
+    if let requestID { requests[requestID] = request }
+    defer {
+      running -= 1
+      if let requestID { requests[requestID] = nil }
+    }
+    return await request.run()
+  }
+
+  static func cancel(_ requestID: String) {
+    if let request = requests[requestID] {
+      request.finish(nil)
+    } else {
+      if cancelled.count >= 64 { cancelled.removeAll(keepingCapacity: true) }
+      cancelled.insert(requestID)
+    }
   }
 
   private init(_ page: URL, headers: [String: String], proxy: ProxyConfiguration) {
@@ -46,7 +63,7 @@ final class TvBoxPageSniffer: NSObject, WKNavigationDelegate, WKScriptMessageHan
     await withCheckedContinuation { continuation in
       self.continuation = continuation
       timeout = Task { [weak self] in
-        try? await Task.sleep(nanoseconds: 6_000_000_000)
+        try? await Task.sleep(nanoseconds: 12_000_000_000)
         if !Task.isCancelled { self?.finish(nil) }
       }
       var request = URLRequest(url: page)
@@ -139,7 +156,7 @@ final class TvBoxPageSniffer: NSObject, WKNavigationDelegate, WKScriptMessageHan
       };
       scan();
       const time = setInterval(scan, 250);
-      setTimeout(() => clearInterval(time), 6000);
+      setTimeout(() => clearInterval(time), 12000);
     })();
     """
 }

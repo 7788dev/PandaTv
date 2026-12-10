@@ -60,7 +60,7 @@ export class RemoteSpiders implements LocalSpiders {
 }
 
 export class CombinedSpiders implements LocalSpiders {
-  constructor(private readonly js: LocalSpiders, private readonly native: RemoteSpiders, private readonly pageSniffer?: NonNullable<LocalSpiders['sniff']>) {}
+  constructor(private readonly js: LocalSpiders, private readonly native: RemoteSpiders, private readonly pageSniffer?: NonNullable<LocalSpiders['sniff']>, readonly sniffFallbackDelayMs?: number) {}
   configure(sources: CustomSource[], signal?: AbortSignal) { return this.native.configure(sources, signal) }
   run(source: CustomSource, call: SpiderCall, signal?: AbortSignal) {
     return (source.custom.plugin?.kind === 'js' ? this.js : this.native).run(source, call, signal)

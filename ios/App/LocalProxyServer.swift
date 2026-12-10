@@ -324,12 +324,13 @@ final class LocalProxyServer {
       return
     }
 #if os(iOS)
-    if req.path == "/__panda/spider/sniff" && req.method == "POST" {
+    if ["/__panda/spider/sniff", "/__panda/spider/cancel"].contains(req.path) && req.method == "POST" {
       guard isAuthorizedHeader(req) else {
         sendResponse(connection, status: 401, headers: [:], body: Data())
         return
       }
-      handleWebParser(req, on: connection)
+      if req.path == "/__panda/spider/cancel" { handleWebParserCancellation(req, on: connection) }
+      else { handleWebParser(req, on: connection) }
       return
     }
 #endif
@@ -562,12 +563,30 @@ final class LocalProxyServer {
       return
     }
     let headers = payload["headers"] as? [String: String] ?? [:]
+    let requestID = payload["requestId"] as? String
+    if let requestID, requestID.isEmpty || requestID.utf8.count > 64 {
+      sendResponse(connection, status: 400, headers: [:], body: Data())
+      return
+    }
     Task { @MainActor in
-      let result = await TvBoxPageSniffer.sniff(url, headers: headers, proxy: proxy)
+      let result = await TvBoxPageSniffer.sniff(url, headers: headers, proxy: proxy, requestID: requestID)
       let reply = result.map { ["text": $0] } ?? ["error": "TVBox 网页没有返回可播放的媒体"]
       let body = (try? JSONSerialization.data(withJSONObject: reply)) ?? Data()
       sendResponse(connection, status: result == nil ? 502 : 200,
         headers: ["Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store"], body: body)
+    }
+  }
+
+  private func handleWebParserCancellation(_ req: ParsedHTTPRequest, on connection: NWConnection) {
+    guard #available(iOS 17.0, *), req.body.count <= 1024,
+          let payload = (try? JSONSerialization.jsonObject(with: req.body)) as? [String: Any],
+          let requestID = payload["requestId"] as? String, !requestID.isEmpty, requestID.utf8.count <= 64 else {
+      sendResponse(connection, status: 400, headers: [:], body: Data())
+      return
+    }
+    Task { @MainActor in
+      TvBoxPageSniffer.cancel(requestID)
+      sendResponse(connection, status: 204, headers: [:], body: Data())
     }
   }
 #endif

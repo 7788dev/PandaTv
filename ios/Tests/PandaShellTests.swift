@@ -89,27 +89,15 @@ final class PandaShellTests: XCTestCase {
 #if os(iOS)
   func testWebParserRunsInAnEphemeralWebViewThroughThePublicProxy() async throws {
     guard #available(iOS 17.0, *) else { throw XCTSkip("Dynamic webpage parsing requires iOS 17") }
-    let upstreamPort = try XCTUnwrap(NWEndpoint.Port(rawValue: server.port))
-    let web = tempDir.appendingPathComponent("web")
-    try """
+    let parserServer = try webParserFixture(html: """
       <!doctype html><script>window.addEventListener('load', () => {
         const video = document.createElement('video');
         video.preload = 'none'; video.src = 'https://media.example.org/clip.mp4'; document.body.append(video);
       });</script>
-      """.write(to: web.appendingPathComponent("fixture.html"), atomically: true, encoding: .utf8)
-    let publicAddress = NWEndpoint.Host.ipv4(try XCTUnwrap(IPv4Address("8.8.8.8")))
-    let relay = PublicRouteProxy(resolver: { _ in [publicAddress] }, connector: { _, _ in
-      NWConnection(host: .ipv4(.loopback), port: upstreamPort, using: .tcp)
-    })
-    let parserServer = LocalProxyServer(webRoot: web, storageRoot: tempDir.appendingPathComponent("parser"),
-      platformName: "ios", appVersion: "1.2.1", sessionSecret: testKey, publicRoutes: relay)
-    _ = try parserServer.start()
+      """)
     defer { parserServer.stop() }
 
-    var request = URLRequest(url: try XCTUnwrap(URL(string: "\(parserServer.origin)/__panda/spider/sniff")))
-    request.httpMethod = "POST"
-    request.setValue(testKey, forHTTPHeaderField: "X-Panda-Token")
-    request.httpBody = try JSONSerialization.data(withJSONObject: ["url": "http://parser.example.org/fixture.html"])
+    let request = try webParserRequest(parserServer)
     let (data, response) = try await URLSession.shared.data(for: request)
     XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
     let reply = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: String])
@@ -117,6 +105,77 @@ final class PandaShellTests: XCTestCase {
     let media = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
     XCTAssertEqual(media["url"] as? String, "https://media.example.org/clip.mp4")
     XCTAssertEqual(media["type"] as? String, "mp4")
+  }
+
+  func testWebParserCancellationFinishesAnActiveRequest() throws {
+    guard #available(iOS 17.0, *) else { throw XCTSkip("Dynamic webpage parsing requires iOS 17") }
+    let loaded = expectation(description: "Parser reached its public upstream")
+    let finished = expectation(description: "Cancelled parser responded")
+    let parserServer = try webParserFixture(html: "<!doctype html><body>No media</body>", onConnect: { loaded.fulfill() })
+    defer { parserServer.stop() }
+    let requestID = UUID().uuidString
+    var status: Int?
+    var requestError: Error?
+    let task = URLSession.shared.dataTask(with: try webParserRequest(parserServer, requestID: requestID)) { _, response, error in
+      status = (response as? HTTPURLResponse)?.statusCode
+      requestError = error
+      finished.fulfill()
+    }
+    task.resume()
+    defer { task.cancel() }
+    wait(for: [loaded], timeout: 10)
+    XCTAssertEqual(try syncRequest(webParserCancellation(parserServer, requestID: requestID)).1.statusCode, 204)
+    wait(for: [finished], timeout: 5)
+    XCTAssertNil(requestError)
+    XCTAssertEqual(status, 502)
+  }
+
+  func testWebParserCancellationBeforeStartupAndAuthorization() throws {
+    guard #available(iOS 17.0, *) else { throw XCTSkip("Dynamic webpage parsing requires iOS 17") }
+    let parserServer = try webParserFixture(html: "<!doctype html><body>No media</body>")
+    defer { parserServer.stop() }
+    let requestID = UUID().uuidString
+    var cancellation = try webParserCancellation(parserServer, requestID: requestID)
+    cancellation.setValue(nil, forHTTPHeaderField: "X-Panda-Token")
+    XCTAssertEqual(try syncRequest(cancellation).1.statusCode, 401)
+    cancellation.setValue(testKey, forHTTPHeaderField: "X-Panda-Token")
+    XCTAssertEqual(try syncRequest(cancellation).1.statusCode, 204)
+    var request = try webParserRequest(parserServer, requestID: requestID)
+    request.timeoutInterval = 5
+    XCTAssertEqual(try syncRequest(request).1.statusCode, 502)
+  }
+
+  private func webParserFixture(html: String, onConnect: (() -> Void)? = nil) throws -> LocalProxyServer {
+    let upstreamPort = try XCTUnwrap(NWEndpoint.Port(rawValue: server.port))
+    let web = tempDir.appendingPathComponent("web")
+    try html.write(to: web.appendingPathComponent("fixture.html"), atomically: true, encoding: .utf8)
+    let publicAddress = NWEndpoint.Host.ipv4(try XCTUnwrap(IPv4Address("8.8.8.8")))
+    let relay = PublicRouteProxy(resolver: { _ in [publicAddress] }, connector: { _, _ in
+      onConnect?()
+      return NWConnection(host: .ipv4(.loopback), port: upstreamPort, using: .tcp)
+    })
+    let parserServer = LocalProxyServer(webRoot: web, storageRoot: tempDir.appendingPathComponent("parser"),
+      platformName: "ios", appVersion: "1.2.1", sessionSecret: testKey, publicRoutes: relay)
+    _ = try parserServer.start()
+    return parserServer
+  }
+
+  private func webParserRequest(_ parserServer: LocalProxyServer, requestID: String? = nil) throws -> URLRequest {
+    var request = URLRequest(url: try XCTUnwrap(URL(string: "\(parserServer.origin)/__panda/spider/sniff")))
+    request.httpMethod = "POST"
+    request.setValue(testKey, forHTTPHeaderField: "X-Panda-Token")
+    var payload = ["url": "http://parser.example.org/fixture.html"]
+    if let requestID { payload["requestId"] = requestID }
+    request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+    return request
+  }
+
+  private func webParserCancellation(_ parserServer: LocalProxyServer, requestID: String) throws -> URLRequest {
+    var request = URLRequest(url: try XCTUnwrap(URL(string: "\(parserServer.origin)/__panda/spider/cancel")))
+    request.httpMethod = "POST"
+    request.setValue(testKey, forHTTPHeaderField: "X-Panda-Token")
+    request.httpBody = try JSONSerialization.data(withJSONObject: ["requestId": requestID])
+    return request
   }
 #endif
 
@@ -307,7 +366,7 @@ final class PandaShellTests: XCTestCase {
       outErr = error
       exp.fulfill()
     }.resume()
-    wait(for: [exp], timeout: 5)
+    wait(for: [exp], timeout: 10)
     if let outErr { throw outErr }
     return (outData, try XCTUnwrap(outResp))
   }
