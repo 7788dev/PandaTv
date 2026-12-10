@@ -10,6 +10,7 @@ import androidx.leanback.widget.BaseGridView
 import app.panda.tv.PandaTvApp
 import app.panda.tv.model.MediaType
 import app.panda.tv.model.StateAction
+import app.panda.tv.model.TvFontSize
 import app.panda.tv.model.UserState
 
 interface Navigator {
@@ -19,7 +20,7 @@ interface Navigator {
     fun openMe()
     fun openSearch(initialQuery: String? = null)
     fun openSettings()
-    fun cycleFontSize()
+    fun updateFontSize(size: TvFontSize)
     fun openAboutDocument(document: AboutDocument)
     fun openTvBoxConfig()
     fun openCloudDrives()

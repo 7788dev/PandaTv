@@ -512,13 +512,10 @@ class MainActivity : Activity(), Navigator {
         pushScreen(SettingsScreen(this, this))
     }
 
-    override fun cycleFontSize() {
-        if (fontSizeChangePending) return
+    override fun updateFontSize(size: TvFontSize) {
+        if (fontSizeChangePending || size == fontSize) return
         fontSizeChangePending = true
-        app.userWriter.dispatch({ state ->
-            val sizes = TvFontSize.entries
-            StateAction.UpdateSettings(fontSize = sizes[(state.settings.fontSize.ordinal + 1) % sizes.size])
-        }) { result ->
+        app.userWriter.dispatch({ StateAction.UpdateSettings(fontSize = size) }) { result ->
             if (isFinishing || isDestroyed) return@dispatch
             result.fold(onSuccess = { recreate() }, onFailure = {
                 fontSizeChangePending = false
