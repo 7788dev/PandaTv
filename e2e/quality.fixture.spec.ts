@@ -816,12 +816,40 @@ test('offline metadata becomes an actionable error and retry returns results wit
   await page.getByRole('combobox').fill('回归')
   await page.keyboard.press('Enter')
   await page.getByRole('button', { name: '重试', exact: true }).waitFor({ timeout: 45000 })
+  await expect(page.getByRole('alert')).toContainText(extra.searchIncomplete)
   await expect(page.getByText('没有找到相关内容', { exact: true })).toHaveCount(0)
   await screenshot(page, join(dir, 'offline-search.png'))
   network.state.metadataOffline = false
   await page.getByRole('button', { name: '重试', exact: true }).click()
   await page.locator('a[href="#/detail/db-2001"]').first().waitFor({ timeout: 30000 })
   await screenshot(page, join(dir, 'search-recovered.png'))
+})
+
+test('search dismissal restores the submitted query and a repeated submission closes suggestions', async () => {
+  const { app, page } = desktop
+  if (process.platform === 'win32') {
+    await resize(app, 720, 480)
+    await expect.poll(() => page.evaluate(() => innerWidth)).toBe(720)
+    expect(await page.locator('.winctl').evaluate(el => el.getBoundingClientRect().right)).toBeLessThanOrEqual(720)
+  }
+  const input = page.getByRole('combobox')
+  const panel = page.locator('.search__panel')
+  await page.keyboard.press('Control+k')
+  await input.fill('回归')
+  await input.press('Enter')
+  await expect(page.locator('.feature__title')).toHaveText('回归剧集')
+  await input.fill('新的关键词')
+  await expect(panel).toHaveAttribute('data-open', '')
+  await input.press('Escape')
+  await expect(input).toHaveValue('回归')
+  await expect(panel).not.toHaveAttribute('data-open')
+  await expect(page.locator('.feature__title')).toHaveText('回归剧集')
+  await input.click()
+  await expect(panel).toHaveAttribute('data-open', '')
+  await input.press('Enter')
+  await expect(panel).not.toHaveAttribute('data-open')
+  await expect(input).not.toBeFocused()
+  await expect(page.locator('.feature__title')).toHaveText('回归剧集')
 })
 
 test('search suggestions modal cancellation and favorite state use real IPC and persist across reload', async () => {

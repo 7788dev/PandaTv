@@ -722,7 +722,14 @@ export class DoubanDataSource implements Omit<DataSource, 'playback'> {
     const vocabulary = await this.searchTitles.load().catch(error => { this.diagnostic('search:initials', error); return undefined; });
     if (!vocabulary) return this.searchRows(q, suggestions ? 8 : count, !suggestions);
     await this.store.ready;
-    const score = (value: Normalized) => Math.min(...[value.item.title, value.item.originalTitle, ...(value.aliases ?? [])].filter((title): title is string => Boolean(title)).map(title => vocabulary.score(title, q)));
+    const scores = new Map<Normalized, number>();
+    const score = (value: Normalized) => {
+      const known = scores.get(value);
+      if (known !== undefined) return known;
+      const next = vocabulary.scoreTitles([value.item.title, value.item.originalTitle, ...(value.aliases ?? [])], q);
+      scores.set(value, next);
+      return next;
+    };
     const saved = this.store.values().filter(value => Number.isFinite(score(value)));
     const terms = vocabulary.terms(q, suggestions ? 4 : 6);
     this.options.onSearchDiagnostic?.({ stage: 'initials', vocabulary: vocabulary.size, candidates: terms.length });

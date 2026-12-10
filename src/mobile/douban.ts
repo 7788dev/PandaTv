@@ -717,11 +717,8 @@ export class MobileDoubanService {
   async searchResults(query: string): Promise<SearchResults> {
     const q = query.trim().slice(0, 100)
     if (!q) return { items: [] }
-    let terms = [q]
-    if (initialQuery(q)) {
-      const index = await this.loadTitleIndex().catch(() => undefined)
-      if (index) terms = [q, ...index.terms(q, 5)]
-    }
+    const index = initialQuery(q) ? await this.loadTitleIndex().catch(() => undefined) : undefined
+    const terms = [q, ...(index?.terms(q, 5) ?? [])]
     const settled = await Promise.allSettled(terms.map(term => this.searchRows(term, 30)))
     const seen = new Set<string>()
     const merged: Normalized[] = []
@@ -737,12 +734,14 @@ export class MobileDoubanService {
         merged.push(item)
       }
     }
-    const items = this.keep(merged).map(it => this.present(it))
+    const ordered = index ? merged.map(value => ({ value, score: index.scoreTitles([value.item.title, value.item.originalTitle, ...(value.aliases ?? [])], q) }))
+      .sort((a, b) => a.score - b.score).map(entry => entry.value) : merged
+    const items = this.keep(ordered).map(it => this.present(it))
     if (successful && problem === undefined) return { items }
     const code = problem instanceof DataError ? problem.code : 'UPSTREAM'
     const message = code === 'NETWORK' ? t.state.offline : code === 'RATE_LIMITED' ? extra.rateLimited
       : code === 'TIMEOUT' ? extra.timeout : extra.unavailable
-    if (!successful) throw new DataError(code, message, true)
+    if (!items.length) throw new DataError(code, message, true)
     return { items, warning: { code, message } }
   }
 

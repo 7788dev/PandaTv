@@ -1,4 +1,4 @@
-import { Component, lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, useState, type ErrorInfo, type ReactNode } from 'react'
+import { Component, lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ErrorInfo, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { MediaItem, MediaType } from '../contract/types'
 import { SCROLLED_PX } from '../contract/constants'
@@ -43,8 +43,13 @@ function SearchBox({ currentQuery, routeKey, onOpenChange, phoneRootTab }: { cur
   const { state, dispatch } = useUser()
   const notify = useNotify()
   const query = value.trim()
-  const close = () => { setActive(-1); setOpen(false) }
-  const dismiss = () => { close(); input.current?.blur() }
+  const cancel = useCallback(() => {
+    setValue(currentQuery)
+    setActive(-1)
+    setOpen(false)
+  }, [currentQuery])
+  const dismiss = useCallback(() => { cancel(); input.current?.blur() }, [cancel])
+  const submit = (path: string) => { dismiss(); go(path) }
   useLayoutEffect(() => {
     onOpenChange?.(open)
     return () => onOpenChange?.(false)
@@ -55,16 +60,16 @@ function SearchBox({ currentQuery, routeKey, onOpenChange, phoneRootTab }: { cur
     if (/^[a-z0-9\s]+$/i.test(debounced)) return { titles: await window.panda.data.titleHints(debounced) }
     return debounced ? { suggestions: await window.panda.data.suggest(debounced) } : { hot: await window.panda.data.hotSearches() }
   }, [open, debounced, online], false, JSON.stringify([open, debounced, online]))
-  useEffect(() => { setValue(currentQuery); close(); input.current?.blur() }, [routeKey])
+  useEffect(dismiss, [routeKey, dismiss])
   useEffect(() => {
     if (!open) return
     return registerBackHandler(() => {
       dismiss()
       return true
     })
-  }, [open])
+  }, [open, dismiss])
   useEffect(() => {
-    const pointer = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) close() }
+    const pointer = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) cancel() }
     const keyboard = (event: KeyboardEvent) => {
       if (event.defaultPrevented || document.querySelector('[role="dialog"],[role="menu"]')) return
       const typing = (event.target as HTMLElement)?.matches('input,textarea,[contenteditable=true]')
@@ -77,7 +82,7 @@ function SearchBox({ currentQuery, routeKey, onOpenChange, phoneRootTab }: { cur
     document.addEventListener('keydown', keyboard)
     addEventListener('online', network); addEventListener('offline', network)
     return () => { document.removeEventListener('pointerdown', pointer); document.removeEventListener('keydown', keyboard); removeEventListener('online', network); removeEventListener('offline', network) }
-  }, [])
+  }, [cancel])
   const waiting = results.loading || debounced !== query
   const suggestions = results.data?.suggestions ?? []
   const titles = results.data?.titles ?? []
@@ -88,9 +93,9 @@ function SearchBox({ currentQuery, routeKey, onOpenChange, phoneRootTab }: { cur
   const choose = (index: number) => {
     if (query && suggestions[index]) void dispatch({ type: 'search:add', query: suggestions[index].title }).catch(error => notify(errorText(error)))
     if (query && titles[index]) void dispatch({ type: 'search:add', query: titles[index] }).catch(error => notify(errorText(error)))
-    if (targets[index]) go(targets[index])
+    if (targets[index]) submit(targets[index])
   }
-  return <div className="search" role="search" ref={root} data-open={dataAttr(open)} onBlur={event => { if (!root.current?.contains(event.relatedTarget as Node)) close() }}>
+  return <div className="search" role="search" ref={root} data-open={dataAttr(open)} onBlur={event => { if (!root.current?.contains(event.relatedTarget as Node)) cancel() }}>
     {phoneRootTab !== undefined && (phoneRootTab && !open
       ? <a className="topbar__logo" href="#/" aria-label={t.nav.home}><img src={logo} alt="" /></a>
       : <IconButton name="arrow-left" label={t.action.back} className="topbar__back" onClick={open ? dismiss : () => back()} />)}
@@ -107,15 +112,25 @@ function SearchBox({ currentQuery, routeKey, onOpenChange, phoneRootTab }: { cur
             const next = active < 0 ? step > 0 ? 0 : targets.length - 1 : (active + step + targets.length) % targets.length
             setActive(next)
             panel.current?.querySelectorAll<HTMLElement>('.suggest__item,.hotlist__item')[next]?.scrollIntoView({ block: 'nearest' })
-          } else if (event.key === 'Enter') { event.preventDefault(); if (open && targets[active]) choose(active); else if (query) go(`/search?q=${encodeURIComponent(query)}`) }
-          else if (event.key === 'Escape' && open) { event.preventDefault(); close() }
+          } else if (event.key === 'Enter') {
+            event.preventDefault()
+            if (open && targets[active]) choose(active)
+            else if (query) submit(`/search?q=${encodeURIComponent(query)}`)
+          } else if (event.key === 'Escape' && open) {
+            event.preventDefault()
+            if (isMobilePlatform(window.panda?.app.platform)) dismiss()
+            else cancel()
+          }
         }} />
       {!isMobilePlatform(window.panda?.app.platform) && <kbd className="kbd field__hint">{window.panda?.app.platform === 'darwin' ? '⌘ K' : 'Ctrl K'}</kbd>}<button className="field__clear" type="button" aria-label={t.action.clearInput} tabIndex={-1} onClick={() => { setActive(-1); setValue(''); input.current?.focus(); setOpen(true) }}><Icon name="close" size="sm" /></button>
     </label>
     <div id="search-suggestions" className="search__panel" ref={panel} role={query && !waiting && !results.error && (titles.length > 0 || suggestions.length > 0) ? 'listbox' : undefined} aria-label={query ? t.search.label : undefined} inert={!open || !hasPanel} data-open={dataAttr(open && hasPanel)} onMouseDown={event => event.preventDefault()} onPointerMove={event => { if (event.movementX || event.movementY) setActive(-1) }}>
-      {query ? waiting ? <Spinner /> : results.error ? <ErrorState error={results.error} retry={results.reload} /> : titles.length > 0 ? titles.map((title, index) => <a className="suggest__item" role="option" aria-selected={active === index} id={`search-item-${index}`} key={title} href={`#/search?q=${encodeURIComponent(title)}`} data-highlighted={dataAttr(active === index)} onClick={() => { void dispatch({ type: 'search:add', query: title }).catch(error => notify(errorText(error))) }}><Icon name="search" size="sm" /><span className="suggest__text">{title}</span></a>) : suggestions.length > 0 ? suggestions.map((item, index) => <a className="suggest__item" role="option" aria-selected={active === index} id={`search-item-${index}`} key={item.id} href={`#/detail/${item.id}`} data-highlighted={dataAttr(active === index)} onClick={() => { void dispatch({ type: 'search:add', query: item.title }).catch(error => notify(errorText(error))) }}><Icon name="search" size="sm" /><span className="suggest__text"><Highlight title={item.title} query={query} /></span><span className="suggest__type">{t.nav[item.type]}</span></a>) : open ? <EmptyState icon="search-x" text={t.search.empty} /> : null : <>
-        {state.searches.length > 0 && <div className="search__group"><div className="search__head"><span className="search__label">{t.search.recent}</span><button className="text-btn" onClick={() => { void dispatch({ type: 'search:clear' }).catch(error => notify(errorText(error))) }}>{t.action.clear}</button></div><div className="search__chips">{state.searches.map(word => <a className="chip chip--solid" key={word} href={`#/search?q=${encodeURIComponent(word)}`}>{word}</a>)}</div></div>}
-        <div className="search__group"><div className="search__head"><span className="search__label">{t.search.hot}</span></div>{waiting ? <Spinner /> : results.error ? <ErrorState error={results.error} retry={results.reload} /> : <div className="hotlist" role="listbox" aria-label={extra.hotSearchSource}>{hot.map((word, index) => <a className="hotlist__item" role="option" aria-selected={index === active} id={`search-item-${index}`} href={`#/search?q=${encodeURIComponent(word)}`} key={word} data-highlighted={dataAttr(index === active)}><span className="hotlist__rank">{index + 1}</span><span className="hotlist__title">{word}</span></a>)}</div>}</div>
+      {query ? waiting ? <Spinner /> : results.error ? <ErrorState error={results.error} retry={results.reload} /> : titles.length > 0 ? titles.map((title, index) => <a className="suggest__item" role="option" aria-selected={active === index} id={`search-item-${index}`} key={title} href={`#/search?q=${encodeURIComponent(title)}`} data-highlighted={dataAttr(active === index)} onClick={dismiss}><Icon name="search" size="sm" /><span className="suggest__text">{title}</span></a>) : suggestions.length > 0 ? suggestions.map((item, index) => <a className="suggest__item" role="option" aria-selected={active === index} id={`search-item-${index}`} key={item.id} href={`#/detail/${item.id}`} data-highlighted={dataAttr(active === index)} onClick={() => {
+        dismiss()
+        void dispatch({ type: 'search:add', query: item.title }).catch(error => notify(errorText(error)))
+      }}><Icon name="search" size="sm" /><span className="suggest__text"><Highlight title={item.title} query={query} /></span><span className="suggest__type">{t.nav[item.type]}{item.year ? ` · ${item.year}` : ''}</span></a>) : open ? <EmptyState icon="search-x" text={t.search.empty} /> : null : <>
+        {state.searches.length > 0 && <div className="search__group"><div className="search__head"><span className="search__label">{t.search.recent}</span><button className="text-btn" onClick={() => { void dispatch({ type: 'search:clear' }).catch(error => notify(errorText(error))) }}>{t.action.clear}</button></div><div className="search__chips">{state.searches.map(word => <a className="chip chip--solid" key={word} href={`#/search?q=${encodeURIComponent(word)}`} onClick={dismiss}>{word}</a>)}</div></div>}
+        <div className="search__group"><div className="search__head"><span className="search__label">{t.search.hot}</span></div>{waiting ? <Spinner /> : results.error ? <ErrorState error={results.error} retry={results.reload} /> : <div className="hotlist" role="listbox" aria-label={extra.hotSearchSource}>{hot.map((word, index) => <a className="hotlist__item" role="option" aria-selected={index === active} id={`search-item-${index}`} href={`#/search?q=${encodeURIComponent(word)}`} key={word} data-highlighted={dataAttr(index === active)} onClick={dismiss}><span className="hotlist__rank">{index + 1}</span><span className="hotlist__title">{word}</span></a>)}</div>}</div>
       </>}
     </div>
   </div>
@@ -356,7 +371,7 @@ function AppContent() {
     const watchId = playing ? playing[1] : detailing![1]
     const watchEpisode = playing ? (Number(playing[2]) || 0) : 0
     const watchKey = playing ? (route.query.get('issue') ?? undefined) : undefined
-    page = <MobileWatchPage key={watchId} id={watchId} initialEpisode={watchEpisode} initialKey={watchKey} startFullscreen={Boolean(playing)} />
+    page = <MobileWatchPage key={`${playing ? 'play' : 'detail'}:${watchId}`} id={watchId} initialEpisode={watchEpisode} initialKey={watchKey} startFullscreen={Boolean(playing)} />
   }
   else if (playing) page = <Suspense fallback={<main className="player" aria-busy="true" data-waiting="">
     <header className="player__top"><IconButton name="arrow-left" className="icon-btn--lg" label={t.action.back} onClick={() => back('/detail/' + playing[1])} /></header>

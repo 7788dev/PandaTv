@@ -67,9 +67,10 @@ export function EmptyState({ icon = 'film', text, children, alert = false }: { i
   return <div className="empty" role={alert ? 'alert' : undefined}><Icon name={icon} size="xl" /><p className="empty__text">{text}</p>{children}</div>
 }
 
-export function ErrorState({ error, retry }: { error: unknown; retry?: () => void }) {
-  const offline = !navigator.onLine || errorText(error) === t.state.offline
-  return <EmptyState icon={offline ? 'wifi-off' : 'cloud-off'} text={errorText(error)} alert>{retry && <button className="btn" onClick={retry}>{t.action.retry}</button>}</EmptyState>
+export function ErrorState({ error, retry, context }: { error: unknown; retry?: () => void; context?: string }) {
+  const message = errorText(error)
+  const offline = !navigator.onLine || message === t.state.offline
+  return <EmptyState icon={offline ? 'wifi-off' : 'cloud-off'} text={context ? `${context} · ${message}` : message} alert>{retry && <button className="btn" onClick={retry}>{t.action.retry}</button>}</EmptyState>
 }
 
 export function SkeletonCard({ wide = false }: { wide?: boolean }) {

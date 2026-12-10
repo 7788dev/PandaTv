@@ -132,6 +132,7 @@ export const extra = {
   rateLimited: '请求较多，请稍后重试',
   partialMetadata: '部分信息加载失败',
   partialSearch: '部分搜索结果未能加载',
+  searchIncomplete: '搜索未完成',
   removeFavorite: '取消收藏',
   cachedMetadata: '正在显示已保存的信息',
   hotSearchSource: '百度影视热搜',

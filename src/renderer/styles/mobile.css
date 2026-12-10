@@ -1095,6 +1095,10 @@
     font-size: var(--fs-12);
   }
 
+  .app[data-mobile][data-form-factor='phone'] .search-warning {
+    padding-inline: var(--gutter);
+  }
+
   .app[data-mobile][data-form-factor='phone'] .feature__tagline {
     margin-top: 6px;
     font-size: var(--fs-12);
@@ -1375,6 +1379,29 @@
 
   .app[data-mobile] .mobile-watch__body {
     overflow-x: hidden;
+  }
+
+  .app[data-mobile] .mobile-watch__preview {
+    position: absolute;
+    inset: 0;
+    isolation: isolate;
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    background: #000;
+  }
+
+  .app[data-mobile] .mobile-watch__art {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    opacity: 0.65;
+  }
+
+  .app[data-mobile] .mobile-watch__preview > .btn {
+    position: relative;
   }
 
   .app[data-mobile] .watch-head {
