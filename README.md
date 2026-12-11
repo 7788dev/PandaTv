@@ -13,7 +13,7 @@
 [![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20iOS%20%26%20iPadOS%20%7C%20Android%20TV-1f6feb?style=flat-square)](#下载与安装)
 [![CI](https://img.shields.io/github/actions/workflow/status/7788dev/PandaTv/ci.yml?style=flat-square&label=CI)](https://github.com/7788dev/PandaTv/actions/workflows/ci.yml)
 
-[下载安装](#下载与安装) · [核心特性](#核心特性) · [界面预览](#界面预览) · [支持本项目](#支持本项目) · [从源码构建](#从源码构建) · [反馈与建议](https://github.com/7788dev/PandaTv/issues/new/choose) · [免责声明](#免责声明)
+[下载安装](#下载与安装) · [核心特性](#核心特性) · [界面预览](#界面预览) · [从源码构建](#从源码构建) · [反馈与建议](https://github.com/7788dev/PandaTv/issues/new/choose) · [免责声明](#免责声明)
 
 </div>
 
@@ -103,22 +103,6 @@ Android 手机 / 平板与 Android TV 导入包含 Android JAR 的 TVBox 路线�
 | 大屏播放控制栏 |
 | :---: |
 | [![电视端播放器展示播放进度、暂停、下一集、选集、线路、画质、倍速与片头片尾设置](docs/screenshots/tv-player-fcb788ee07.webp)](docs/screenshots/tv-player-fcb788ee07.webp) |
-
----
-
-## 支持本项目
-
-PandaTv 的日常功能迭代、跨平台适配与问题排查，依托 **[AgentRouter](https://agentrouter.org/register?aff=7Oga)** 公益站提供的 AI 算力持续维护。
-
-**[AgentRouter](https://agentrouter.org/register?aff=7Oga)** 是一家**纯免费的大模型 API 公益站，全站无任何充值与付费入口**，面向开发者零门槛开放：
-
-- **纯免费零套路**：平台不设任何充值入口，无隐藏付费门槛
-- **持续免费额度**：注册即领 `$50` 体验额度，每日签到再送 `$25` 额度
-- **主流前沿模型**：支持免费使用 GPT、Claude 等主流顶尖模型
-
-> 立即体验：**[前往 AgentRouter 免费注册领取额度 →](https://agentrouter.org/register?aff=7Oga)**
-
-通过上方入口注册无需任何费用，您可零成本获取稳定的大模型 API 额度，同时也能为 PandaTv 补充持续开发与维护所需的公益算力。衷心感谢每一位使用、反馈、Star 与支持本项目的朋友！
 
 ---
 
@@ -224,7 +208,6 @@ cd tv
 
 ## 友情链接
 
-- [AgentRouter](https://agentrouter.org/register?aff=7Oga)
 - [LINUX DO](https://linux.do/)
 
 ## Star History
