@@ -33,8 +33,9 @@ import { filterPlaylist, rewritePlaylist } from '../main/playback/filter'
 import { compareDelivery, playbackMargin, PLAYBACK_HEADROOM, type DeliveryScore } from '../main/playback/delivery'
 import { isMp4Head } from '../main/playback/media-head'
 import { align } from '../shared/rules/switch-alignment'
-import type { AlignInput, AlignmentResult, SourceHealthGlobalView, SourceHealthSnapshot } from '../shared/rules/types'
-import type { AlignmentConfig, BudgetConfig, BufferConfig } from '../shared/rules/config'
+import type { AlignInput, AlignmentResult, FailureKind, SourceHealthSnapshot } from '../shared/rules/types'
+import { resolveAlignmentConfig, resolveBudgetConfig, resolveBufferConfig, resolveHealthConfig,
+  type AlignmentConfig, type BudgetConfig, type BufferConfig, type HealthConfig } from '../shared/rules/config'
 import { getNativeConfigSync, proxyFetch, proxyMediaUrl, registerPlaylist } from './native-bridge'
 import { nativeMediaUrl } from '../shared/tvbox-service'
 import { readRoute } from './custom-routes'
@@ -44,6 +45,8 @@ import { runPool } from './danmu-http'
 import { checkAbort, consume, deadline } from './cancellation'
 import { jsonBytes, MemoryCache } from './memory-cache'
 import type { MobileDoubanService } from './douban'
+import { MobilePlaybackState, type MobilePlaybackCalibration } from './playback-state'
+import { beginPlaybackMetric } from '../shared/playback-metrics'
 
 interface Candidate {
   source: PlaySource
@@ -95,6 +98,7 @@ interface CalibrationFile {
   alignment: AlignmentConfig
   buffer: BufferConfig
   budget: BudgetConfig
+  health: HealthConfig
 }
 
 const CATALOGUE_TTL = 5 * 60_000
@@ -177,6 +181,10 @@ function orderMixedEpisodes(line: Line): Line {
 
 const HLS_RENDITION_TYPES = ['AUDIO', 'SUBTITLES', 'CLOSED-CAPTIONS', 'VIDEO']
 
+class TransientMediaProbeError extends Error {
+  constructor() { super(extra.sourceUnavailable) }
+}
+
 async function probeMedia(option: PreparedOption, signal: AbortSignal) {
   const limit = option.format === 'mp4' ? 16 * 1024 : 128 * 1024
   const started = performance.now()
@@ -187,10 +195,14 @@ async function probeMedia(option: PreparedOption, signal: AbortSignal) {
   let received = 0
   let complete = false
   try {
-    if (!response.ok || !reader) throw new Error(extra.sourceUnavailable)
+    if (!response.ok || !reader) {
+      if (response.status === 408 || response.status === 429 || response.status >= 500) throw new TransientMediaProbeError()
+      throw new Error(extra.sourceUnavailable)
+    }
     const length = response.headers.has('Content-Encoding') ? NaN : Number(response.headers.get('Content-Length') ?? NaN)
     let skip = range ? hlsRangeOffset(range, response.status, response.headers.get('Content-Range'), length) : 0
-    const wanted = Math.min(limit, range?.length ?? limit)
+    const bodyLength = Number.isFinite(length) && length >= 0 ? length : limit
+    const wanted = Math.min(limit, range?.length ?? bodyLength)
     while (received < wanted) {
       const chunk = await reader.read()
       if (chunk.done) {
@@ -204,6 +216,7 @@ async function probeMedia(option: PreparedOption, signal: AbortSignal) {
       if (received < head.length) head.set(chunk.value.subarray(start, start + Math.min(count, head.length - received)), received)
       received += count
     }
+    complete ||= response.status === 200 && Number.isFinite(length) && received >= length
   } finally { void reader?.cancel().catch(() => {}) }
   const prefix = head.subarray(0, received)
   const invalid = option.format === 'mp4' ? !isMp4Head(prefix) : received < 16 ||
@@ -240,14 +253,16 @@ function selectedMaster(manifest: { text: string; url: URL }, picked: { url: str
 
 export class MobilePlaybackService {
   private readonly sourceRules = mobileSourceRules(() => this.clearCatalogues())
-  private runtimeRulesFlight?: Promise<PlaybackRuntimeRules>
+  private runtimeRulesFlight?: Promise<MobilePlaybackCalibration>
+  private stateFlight?: Promise<MobilePlaybackState>
+  private playbackState?: MobilePlaybackState
+  private closed = false
   private readonly catalogues = new MemoryCache<Catalogue>(48, 8 * 1024 * 1024)
   private readonly catalogueFlights = new Map<string, Promise<Catalogue>>()
   private readonly playbacks = new MemoryCache<{ playback: Playback; playlistRevision?: number }>(48, 512 * 1024)
   private readonly playbackFlights = new Map<string, Promise<Playback>>()
   private readonly selectedSource = new MemoryCache<string>(512, 128 * 1024)
   private readonly pendingSelections = new Map<string, { id: number; sourceKey: string | undefined }>()
-  private readonly sourceStats = new Map<string, { ok: number; fail: number; play: number; stall: number }>()
   private readonly catalogueListeners = new Set<(id: string) => void>()
   private poolSignal?: AbortSignal
   private nextSelectionId = 1
@@ -285,54 +300,40 @@ export class MobilePlaybackService {
     return enabledSources((await this.sourceRules.load()).sources).map(source => source.name)
   }
 
-  async playbackRules(): Promise<PlaybackRuntimeRules> {
-    if (!this.runtimeRulesFlight) {
-      this.runtimeRulesFlight = fetch('./resources/rule-calibration.json')
-        .then(res => res.json() as Promise<CalibrationFile>)
-        .then(raw => ({
-          alignment: {
-            basisVersion: raw.alignment.basisVersion,
-            ratioTolerance: raw.alignment.ratioTolerance!,
-            absoluteToleranceSec: raw.alignment.absoluteToleranceSec!,
-            historyConsistencyRatio: raw.alignment.historyConsistencyRatio!,
-            workSpreadFactor: raw.alignment.workSpreadFactor!,
-            windowSeconds: raw.alignment.windowSeconds!,
-            sampleLimit: raw.alignment.sampleLimit!,
-            frameBudgetMs: raw.alignment.frameBudgetMs!,
-            similarityThreshold: raw.alignment.similarityThreshold!,
-            offsetTtlDays: raw.alignment.offsetTtlDays!,
-            takeoverHeadroomFactor: raw.alignment.takeoverHeadroomFactor!,
-          },
-          buffer: {
-            startupTargetSec: raw.buffer.startupTargetSec!,
-            startupWindowSec: raw.buffer.startupWindowSec!,
-            playingLowSec: raw.buffer.playingLowSec!,
-            playingRiseWindowSec: raw.buffer.playingRiseWindowSec!,
-            seekLowSec: raw.buffer.seekLowSec!,
-            stallPositionSec: raw.buffer.stallPositionSec!,
-          },
-          budget: {
-            maxSwitchesPerEpisode: raw.budget.maxSwitchesPerEpisode!,
-            minIntervalSec: raw.budget.minIntervalSec!,
-            failedSourceCooldownSec: raw.budget.failedSourceCooldownSec!,
-          },
-        }))
-    }
+  private calibration(): Promise<MobilePlaybackCalibration> {
+    this.runtimeRulesFlight ??= fetch('./resources/rule-calibration.json').then(async response => {
+      if (!response.ok) throw new Error(extra.sourceUnavailable)
+      const raw = await response.json() as CalibrationFile
+      return { health: resolveHealthConfig(raw.health), alignment: resolveAlignmentConfig(raw.alignment),
+        buffer: resolveBufferConfig(raw.buffer), budget: resolveBudgetConfig(raw.budget) }
+    }).catch(error => {
+      this.runtimeRulesFlight = undefined
+      throw error
+    })
     return this.runtimeRulesFlight
   }
 
-  private scoreSource(source: PlaySource, mixed: boolean): number {
-    const stat = this.sourceStats.get(source.key)
+  private loadState(): Promise<MobilePlaybackState> {
+    this.stateFlight ??= this.calibration().then(calibration => MobilePlaybackState.load(calibration)).then(state => {
+      this.playbackState = state
+      return state
+    }).catch(error => { this.stateFlight = undefined; throw error })
+    return this.stateFlight
+  }
+
+  async playbackRules(): Promise<PlaybackRuntimeRules> {
+    const { alignment, buffer, budget } = await this.calibration()
+    return { alignment, buffer, budget }
+  }
+
+  private scoreSource(source: PlaySource, mixed: boolean, workId: string): number {
     // Built-in priorities and imported site order use different scales.
     const base = mixed ? 100 : 100 + source.priority * (isCustomSource(source) ? 3 : -3)
-    if (!stat) return base
-    const total = stat.ok + stat.fail
-    const reliability = total > 0 ? (stat.ok / total) * 40 : 20
-    const penalty = stat.stall > 5 ? Math.min(25, stat.stall * 0.5) : 0
-    return base + reliability - penalty
+    return base + (this.playbackState?.health.rankFor(source.key, workId).rank ?? 0.5) * 40
   }
 
   private async querySource(source: PlaySource, rules: SourceRules, item: MediaItem, hints: WorkHints, term: string, signal: AbortSignal) {
+    const finish = beginPlaybackMetric('catalogue', { workId: item.id, sourceKey: source.key })
     const excluded = new Set(source.excludedRecordIds ?? [])
     const matched: Candidate[] = []
     const seenVod = new Set<string>()
@@ -377,6 +378,8 @@ export class MobilePlaybackService {
     } catch {
       failed = true
     }
+    finish(signal.aborted ? 'cancelled' : failed ? 'failed' : matched.length ? 'ready' : 'rejected',
+      { reason: failed ? 'catalogue-unavailable' : matched.length ? undefined : 'no-match' })
     return { items: matched, failed: failed || signal.aborted }
   }
 
@@ -390,6 +393,7 @@ export class MobilePlaybackService {
     const signal = budget?.signal ?? pool.signal
     const queue = sources.map(source => ({ source, term: 0 }))
     const found = new Map<PlaySource, Candidate[]>()
+    const catalogueFailures = new Set<PlaySource>()
     let next = 0, failed = false
     const worker = async () => {
       while (next < queue.length && !signal.aborted) {
@@ -402,6 +406,7 @@ export class MobilePlaybackService {
         try {
           const result = await this.querySource(source, rules, item, hints, terms[term]!, slice?.signal ?? signal)
           failed ||= result.failed
+          if (result.failed && !signal.aborted) catalogueFailures.add(source)
           if (result.items.length) {
             found.set(source, result.items)
             onAnswer(result.items)
@@ -413,6 +418,10 @@ export class MobilePlaybackService {
     }
     try {
       await Promise.all(Array.from({ length: Math.min(sources.length, CATALOGUE_CONCURRENCY) }, worker))
+      // A failed detail or an earlier alias does not invalidate this source's matched records.
+      if (!signal.aborted && !this.closed) for (const source of catalogueFailures) {
+        if (!found.has(source)) this.playbackState?.health.recordFailure(source.key, 'catalogue', item.id, 1)
+      }
       return { items: sources.flatMap(source => found.get(source) ?? []), failed: signal.aborted || failed }
     } finally {
       budget?.dispose()
@@ -420,6 +429,7 @@ export class MobilePlaybackService {
   }
 
   private async catalogue(id: string, pool: RoutePool, retry = false): Promise<Catalogue> {
+    await this.loadState()
     checkRoutePool(pool)
     if (!pool.builtInEnabled && !pool.sources.length) throw new Error(extra.customRouteNoneEnabled)
     const cached = this.catalogues.get(id)
@@ -445,7 +455,7 @@ export class MobilePlaybackService {
       }
       checkRoutePool(pool)
       const mixed = pool.builtInEnabled && pool.sources.length > 0
-      const compareSource = (a: PlaySource, b: PlaySource) => this.scoreSource(b, mixed) - this.scoreSource(a, mixed)
+      const compareSource = (a: PlaySource, b: PlaySource) => Number(this.playbackState?.health.rankFor(a.key, id).cooled) - Number(this.playbackState?.health.rankFor(b.key, id).cooled) || this.scoreSource(b, mixed, id) - this.scoreSource(a, mixed, id)
       const rank = (items: Candidate[]) => items.sort((a, b) =>
         Number(a.weak) - Number(b.weak) || Number(a.dubbed) - Number(b.dubbed) || compareSource(a.source, b.source))
       const got: Candidate[] = []
@@ -766,11 +776,16 @@ export class MobilePlaybackService {
     }
   }
 
-  private recordResult(sourceKey: string, ok: boolean): void {
-    const stat = this.sourceStats.get(sourceKey) ?? { ok: 0, fail: 0, play: 0, stall: 0 }
-    if (ok) stat.ok++
-    else stat.fail++
-    this.sourceStats.set(sourceKey, stat)
+  private recordResult(sourceKey: string, ok: boolean, workId: string, episode: number,
+    playback?: Playback, startupMs?: number, kind: FailureKind = 'probe'): void {
+    if (this.closed) return
+    const health = this.playbackState?.health
+    if (!ok) health?.recordFailure(sourceKey, kind, workId, episode)
+    else {
+      health?.recordSuccess(sourceKey, workId, episode, undefined,
+        startupMs === undefined ? undefined : startupMs / 1000, playback?.quality)
+      if (playback?.duration !== undefined) health?.observeDuration(workId, episode, sourceKey, playback.duration)
+    }
   }
 
   private publishOption(option: PreparedOption, signal: AbortSignal): Promise<Playback> {
@@ -788,7 +803,8 @@ export class MobilePlaybackService {
     return consume(task, signal)
   }
 
-  private async probeStartup(options: ResolvedOption[], quality: Quality, pool: RoutePool, signal: AbortSignal): Promise<Playback | undefined> {
+  private async probeStartup(options: ResolvedOption[], quality: Quality, pool: RoutePool, signal: AbortSignal,
+    workId: string, episode: number): Promise<Playback | undefined> {
     const budget = deadline(signal, options.some(option => candidateProbeMs(option.source) > CANDIDATE_PROBE_MS) ? NATIVE_STARTUP_PROBE_MS : STARTUP_PROBE_MS)
     let betterPicture: ReturnType<typeof setTimeout> | undefined
     let signalReady: (() => void) | undefined
@@ -798,14 +814,33 @@ export class MobilePlaybackService {
       const attempt = deadline(budget.signal, candidateProbeMs(candidate.source))
       const started = performance.now()
       try {
-        const prepared = await this.prepareOption(candidate, quality, pool, attempt.signal)
-        const margin = await probeMedia(prepared, attempt.signal)
-        checkAbort(attempt.signal)
-        const picture = prepared.shown ? Math.min(qualityRank[prepared.shown], enough) : 1.5
-        ready.push({ source: candidate.source, prepared, score: { picture, margin }, elapsed: performance.now() - started })
-        signalReady?.()
-      } catch {
-        if (!budget.signal.aborted) this.recordResult(candidate.source.key, false)
+        for (let trial = 0; trial < 2; trial++) {
+          const finishProbe = beginPlaybackMetric('probe', { workId, episode, sourceKey: candidate.source.key })
+          let finishSegment: ReturnType<typeof beginPlaybackMetric> | undefined
+          let failureKind: FailureKind = 'probe'
+          try {
+            checkAbort(attempt.signal)
+            const prepared = await this.prepareOption(candidate, quality, pool, attempt.signal)
+            finishProbe('ready', { format: prepared.format })
+            finishSegment = beginPlaybackMetric('first-segment', { workId, episode, sourceKey: candidate.source.key, format: prepared.format })
+            failureKind = 'first-segment'
+            const margin = await probeMedia(prepared, attempt.signal)
+            finishSegment('ready')
+            checkAbort(attempt.signal)
+            const picture = prepared.shown ? Math.min(qualityRank[prepared.shown], enough) : 1.5
+            ready.push({ source: candidate.source, prepared, score: { picture, margin }, elapsed: performance.now() - started })
+            signalReady?.()
+            break
+          } catch (error) {
+            const outcome = budget.signal.aborted ? 'cancelled' : 'failed'
+            finishProbe(outcome)
+            finishSegment?.(outcome)
+            if (!budget.signal.aborted) this.recordResult(candidate.source.key, false, workId, episode, undefined, undefined, failureKind)
+            // A native capability can expire while its first segment is requested. Resolve it
+            // once more within this same deadline before cooling the line for later requests.
+            if (trial > 0 || attempt.signal.aborted || !needsNativePlugin(candidate.source) || !(error instanceof TransientMediaProbeError)) break
+          }
+        }
       } finally {
         attempt.dispose()
       }
@@ -821,15 +856,15 @@ export class MobilePlaybackService {
       while (ready.length) {
         checkRoutePool(pool)
         ready.sort((a, b) => compareDelivery(b.score, a.score) || a.elapsed - b.elapsed)
-        const { source, prepared } = ready.shift()!
+        const { source, prepared, elapsed } = ready.shift()!
         try {
           const playback = await this.publishOption(prepared, budget.signal)
           checkRoutePool(pool)
-          this.recordResult(source.key, true)
+          this.recordResult(source.key, true, workId, episode, playback, elapsed)
           return playback
         } catch (error) {
           checkRoutePool(pool)
-          this.recordResult(source.key, false)
+          this.recordResult(source.key, false, workId, episode)
           lastError = error
         }
         if (!ready.length) await consume(waitForReady(), budget.signal)
@@ -847,8 +882,8 @@ export class MobilePlaybackService {
     return this.selectEpisode(id, episode, { quality, episodeKey })
   }
 
-  async retryPlayback(id: string, episode: number, quality: Quality = '1080P'): Promise<Playback> {
-    return this.selectEpisode(id, episode, { quality, retry: true, userRetry: true })
+  async retryPlayback(id: string, episode: number, quality: Quality = '1080P', failure?: 'probe' | 'stall'): Promise<Playback> {
+    return this.selectEpisode(id, episode, { quality, retry: true, userRetry: true, failure })
   }
 
   async playbackFrom(id: string, episode: number, source: string, quality: Quality = '1080P'): Promise<Playback> {
@@ -869,18 +904,25 @@ export class MobilePlaybackService {
     options: ResolveOptions,
   ): Promise<Playback & { selectionId: number }> {
     const pool = await this.updateSourcePool()
+    const state = await this.loadState()
+    checkRoutePool(pool)
     const selectionId = this.nextSelectionId++
+    const finish = beginPlaybackMetric('resolve', { workId: id, episode })
     const key = selectionKey(id, episode, options.episodeKey)
+    const previous = this.selectedSource.get(key)
+    if (options.retry && previous) state.health.recordFailure(previous, options.failure ?? 'probe', id, episode)
     this.pendingSelections.delete(key)
     this.pendingSelections.set(key, { id: selectionId, sourceKey: undefined })
     while (this.pendingSelections.size > 512) this.pendingSelections.delete(this.pendingSelections.keys().next().value!)
     try {
       const result = await this.resolveCachedEpisode(id, episode, options, pool)
+      finish('ready', { sourceKey: result.sourceKey, format: result.format })
       checkRoutePool(pool)
       const current = this.pendingSelections.get(key)
       if (current?.id === selectionId) current.sourceKey = result.sourceKey
       return { ...result, selectionId }
     } catch (error) {
+      finish('failed')
       if (this.pendingSelections.get(key)?.id === selectionId) this.pendingSelections.delete(key)
       throw error
     }
@@ -937,12 +979,13 @@ export class MobilePlaybackService {
     const budget = deadline(pool.signal, pool.sources.some(source => candidateProbeMs(source) > CANDIDATE_PROBE_MS) ? NATIVE_STARTUP_PROBE_MS : STARTUP_PROBE_MS)
 
     let lastError: unknown
-    const tryOptions = async (list: ResolvedOption[]) => {
-      const eligible = list.filter(opt => !tried.has(opt.candidateId) && (from || !failed.has(opt.candidateId)))
+    const tryOptions = async (list: ResolvedOption[], allowCooled = false) => {
+      const eligible = list.filter(opt => !tried.has(opt.candidateId) && (from || !failed.has(opt.candidateId)) &&
+        (from || options.userRetry || allowCooled || !this.playbackState?.health.rankFor(opt.source.key, id).cooled))
       if (!eligible.length) return
       if (probe) {
         for (const opt of eligible) tried.add(opt.candidateId)
-        try { return await this.probeStartup(eligible, quality, pool, budget.signal) }
+        try { return await this.probeStartup(eligible, quality, pool, budget.signal, id, episode) }
         catch (error) {
           checkRoutePool(pool)
           if (!budget.signal.aborted) lastError = error
@@ -953,15 +996,16 @@ export class MobilePlaybackService {
         if (budget.signal.aborted) break
         tried.add(opt.candidateId)
         const attempt = deadline(budget.signal, candidateProbeMs(opt.source))
+        const started = performance.now()
         try {
           const prepared = await this.prepareOption(opt, quality, pool, attempt.signal)
           const playback = await this.publishOption(prepared, attempt.signal)
           checkRoutePool(pool)
-          this.recordResult(opt.source.key, true)
+          this.recordResult(opt.source.key, true, id, episode, playback, performance.now() - started)
           return playback
         } catch (error) {
           checkRoutePool(pool)
-          this.recordResult(opt.source.key, false)
+          this.recordResult(opt.source.key, false, id, episode)
           if (!attempt.signal.aborted) lastError = error
         } finally {
           attempt.dispose()
@@ -982,6 +1026,12 @@ export class MobilePlaybackService {
           const late = await tryOptions(list)
           if (late) return late
         }
+      }
+      // A failed player address does not rule out the provider's other mirrors.
+      // Recovery reaches untried cooled addresses after the healthier alternatives.
+      if (failed.size && !budget.signal.aborted) {
+        const recovered = await tryOptions(list, true)
+        if (recovered) return recovered
       }
       checkRoutePool(pool)
       if (!tried.size) {
@@ -1005,47 +1055,30 @@ export class MobilePlaybackService {
   }
 
   async align(input: AlignInput): Promise<AlignmentResult> {
-    const rules = await this.playbackRules()
-    return align({ ...input, history: { sourceSamples: [], workRatios: [] } }, { config: rules.alignment })
+    const state = await this.loadState(), rules = await this.playbackRules()
+    const result = align({ ...input, history: state.health.durationHistory(input.workId, input.episode,
+      input.from.sourceKey, input.to.sourceKey) }, { config: rules.alignment, offsets: state.offsets })
+    if (result.layer === 'rejected') state.health.recordFailure(input.to.sourceKey, 'alignment', input.workId, input.episode)
+    if (result.verified) {
+      if (input.from.duration !== undefined) state.health.observeDuration(input.workId, input.episode, input.from.sourceKey, input.from.duration)
+      if (input.to.duration !== undefined) state.health.observeDuration(input.workId, input.episode, input.to.sourceKey, input.to.duration)
+    }
+    return result
   }
 
-  async health(): Promise<SourceHealthSnapshot> {
-    const rules = await this.playbackRules()
-    const globals: SourceHealthGlobalView[] = []
-    for (const [sourceKey, stat] of this.sourceStats.entries()) {
-      const total = stat.ok + stat.fail
-      const score = total > 0 ? Math.round((stat.ok / total) * 100) / 100 : 0.5
-      globals.push({
-        sourceKey,
-        score,
-        cooled: false,
-        success: stat.ok,
-        failure: { catalogue: 0, probe: stat.fail, firstSegment: 0, stall: 0, alignment: 0 },
-        playSeconds: stat.play,
-        stallSeconds: stat.stall,
-        startupMedian: null,
-        shownQuality: null,
-        lastFailureKind: stat.fail > 0 ? 'probe' : null,
-      })
-    }
-    return {
-      generatedAt: Date.now(),
-      config: {
-        basisVersion: rules.alignment.basisVersion,
-        decayVersion: '1',
-        maxSwitchesPerEpisode: rules.budget.maxSwitchesPerEpisode,
-        minIntervalSec: rules.budget.minIntervalSec,
-        failedSourceCooldownSec: rules.budget.failedSourceCooldownSec,
-      },
-      globals,
-      works: [],
-    }
+  async health(workId?: string): Promise<SourceHealthSnapshot> {
+    return (await this.loadState()).health.snapshot(workId)
   }
 
   async observe(sourceKey: string, playSeconds: number, stallSeconds: number): Promise<void> {
-    const stat = this.sourceStats.get(sourceKey) ?? { ok: 0, fail: 0, play: 0, stall: 0 }
-    stat.play += Math.max(0, playSeconds)
-    stat.stall += Math.max(0, stallSeconds)
-    this.sourceStats.set(sourceKey, stat)
+    if (!this.closed) (await this.loadState()).health.updateLive(sourceKey, { playSeconds, stallSeconds })
+  }
+
+  async flush(): Promise<void> { await this.stateFlight?.then(state => state.flush()) }
+
+  async close(): Promise<void> {
+    this.closed = true
+    await this.stateFlight?.then(state => state.close())
+    this.spiders?.dispose?.()
   }
 }

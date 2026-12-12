@@ -3,6 +3,7 @@ import type { Playback } from '../contract/types'
 import { similarity } from '../shared/rules/alignment'
 import type { FrameSample, ScoredSample } from '../shared/rules/types'
 import { abortReason, checkAbort } from './abort'
+import { beginPlaybackMetric } from '../shared/playback-metrics'
 
 function luminance(pixels: Uint8ClampedArray, i: number): number {
   return pixels[i]! * 0.299 + pixels[i + 1]! * 0.587 + pixels[i + 2]! * 0.114
@@ -31,8 +32,9 @@ export function frameSample(pixels: Uint8ClampedArray): FrameSample {
   return max - min >= 4 ? { valid: true, hash } : { valid: false, hash: '' }
 }
 
-export function videoFrameSample(video: HTMLVideoElement): FrameSample {
+export function videoFrameSample(video: HTMLVideoElement, unavailable?: (reason: string) => void): FrameSample {
   if (video.seeking || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || video.videoWidth < 1 || video.videoHeight < 1) {
+    unavailable?.(video.seeking ? 'seeking' : 'media-not-ready')
     return { valid: false, hash: '' }
   }
   try {
@@ -40,11 +42,14 @@ export function videoFrameSample(video: HTMLVideoElement): FrameSample {
     canvas.width = 9
     canvas.height = 8
     const context = canvas.getContext('2d', { willReadFrequently: true })
-    if (!context) return { valid: false, hash: '' }
+    if (!context) { unavailable?.('canvas-unavailable'); return { valid: false, hash: '' } }
     context.imageSmoothingQuality = 'high'
     context.drawImage(video, 0, 0, canvas.width, canvas.height)
-    return frameSample(context.getImageData(0, 0, canvas.width, canvas.height).data)
-  } catch {
+    const frame = frameSample(context.getImageData(0, 0, canvas.width, canvas.height).data)
+    if (!frame.valid) unavailable?.('empty-frame')
+    return frame
+  } catch (error) {
+    unavailable?.(error instanceof DOMException && error.name === 'SecurityError' ? 'canvas-security' : 'canvas-unavailable')
     return { valid: false, hash: '' }
   }
 }
@@ -67,12 +72,24 @@ export function waitForSeek(video: HTMLVideoElement, signal: AbortSignal): Promi
   return waitForMedia(video, 'seeked', signal)
 }
 
+function waitForDecodedFrame(video: HTMLVideoElement, signal: AbortSignal): Promise<void> {
+  if (!video.requestVideoFrameCallback) {
+    return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+  }
+  return new Promise((resolve, reject) => {
+    checkAbort(signal)
+    const stop = () => { video.cancelVideoFrameCallback(handle); signal.removeEventListener('abort', stop); reject(abortReason(signal)) }
+    const handle = video.requestVideoFrameCallback(() => { signal.removeEventListener('abort', stop); resolve() })
+    signal.addEventListener('abort', stop, { once: true })
+  })
+}
+
 /** The same abort signal covers attachment, metadata, play(), seeking and decoded frames. */
 export async function scorePlaybackOffsets(
   playback: Playback, position: number, offsets: readonly number[], reference: FrameSample,
-  budgetMs: number, parent?: AbortSignal, preferNativeHls = false,
-): Promise<ScoredSample[]> {
-  if (!reference.valid || !offsets.length || budgetMs <= 0) return []
+  budgetMs: number, prepareBudgetMs: number, parent?: AbortSignal, preferNativeHls = false,
+): Promise<{ samples: ScoredSample[]; elapsedMs: number }> {
+  if (!reference.valid || !offsets.length || budgetMs <= 0) return { samples: [], elapsedMs: 0 }
   if (parent) checkAbort(parent)
   const controller = new AbortController()
   const signal = controller.signal
@@ -82,7 +99,9 @@ export async function scorePlaybackOffsets(
     failure = reason
     controller.abort()
   }
-  const timeout = setTimeout(() => abort(new Error('alignment-budget-exceeded')), budgetMs)
+  let timeout = setTimeout(() => abort(new Error('alignment-prepare-timeout')), prepareBudgetMs)
+  const finishPrepare = beginPlaybackMetric('alignment-prepare', { sourceKey: playback.sourceKey, format: playback.format })
+  let finishSampling: ReturnType<typeof beginPlaybackMetric> | undefined
   const cancel = () => abort(parent && abortReason(parent))
   parent?.addEventListener('abort', cancel, { once: true })
   const video = document.createElement('video')
@@ -90,6 +109,11 @@ export async function scorePlaybackOffsets(
   video.muted = true
   video.playsInline = true
   video.preload = 'auto'
+  // WebKit does not reliably expose decoded pixels from an unattached video.
+  video.setAttribute('aria-hidden', 'true')
+  video.tabIndex = -1
+  Object.assign(video.style, { position: 'fixed', top: '0', left: '0', width: '160px', height: '90px', opacity: '0', pointerEvents: 'none' })
+  document.body.appendChild(video)
   const mediaError = () => abort(new Error('alignment-media-unavailable'))
   video.addEventListener('error', mediaError)
   let hls: Hls | undefined
@@ -108,29 +132,54 @@ export async function scorePlaybackOffsets(
       video.src = playback.url
     }
     if (video.readyState < HTMLMediaElement.HAVE_METADATA) await waitForMedia(video, 'loadedmetadata', signal)
-    await video.play()
+    video.style.width = video.videoWidth + 'px'
+    video.style.height = video.videoHeight + 'px'
+    const initialTarget = offsets.map(offset => position + offset).find(target => target >= 0 && target < video.duration)
+    if (initialTarget !== undefined && Math.abs(video.currentTime - initialTarget) > 0.001) {
+      video.currentTime = initialTarget
+      await waitForMedia(video, 'seeked', signal)
+    }
+    await Promise.all([waitForDecodedFrame(video, signal), video.play()])
     checkAbort(signal)
-    // Freeze the sampling clock: seeked supplies the requested frame, whereas
-    // waiting for the next presentation callback compares a later frame.
+    // Freeze the sampling clock once the decoder has supplied a usable frame.
     video.pause()
+    clearTimeout(timeout)
+    finishPrepare('ready')
+    const samplingStart = performance.now()
+    finishSampling = beginPlaybackMetric('alignment', { sourceKey: playback.sourceKey, format: playback.format })
+    timeout = setTimeout(() => abort(new Error('alignment-budget-exceeded')), budgetMs)
     const scored: ScoredSample[] = []
+    let unavailableReason: string | undefined
     for (const offsetSeconds of offsets) {
       const duration = Number.isFinite(video.duration) ? video.duration : playback.duration ?? Infinity
       const target = position + offsetSeconds
       if (target < 0 || target >= duration) continue
       if (Math.abs(video.currentTime - target) > 0.001) {
+        // A paused seek can present its only frame before seeked fires. Register
+        // the frame callback first, and keep the clock paused at the sample target.
+        const decoded = typeof video.requestVideoFrameCallback === 'function' ? waitForDecodedFrame(video, signal) : undefined
+        const seeked = waitForMedia(video, 'seeked', signal)
         video.currentTime = target
-        await waitForMedia(video, 'seeked', signal)
+        if (decoded) await Promise.all([seeked, decoded])
+        else { await seeked; await waitForDecodedFrame(video, signal) }
       }
       checkAbort(signal)
-      const frame = videoFrameSample(video)
+      const frame = videoFrameSample(video, reason => { unavailableReason = reason })
       scored.push({ offsetSeconds, similarity: similarity(reference, frame), valid: frame.valid })
     }
-    return scored
+    const elapsedMs = performance.now() - samplingStart
+    finishSampling('ready', { similarity: Math.max(...scored.filter(row => row.valid).map(row => row.similarity), 0), reason: unavailableReason })
+    return { samples: scored, elapsedMs }
   }
   try {
     const aborted = new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(failure ?? abortReason(signal)), { once: true }))
     return await Promise.race([aborted, sample()])
+  } catch (error) {
+    const outcome = parent?.aborted ? 'cancelled' : 'failed'
+    const reason = error instanceof Error ? error.message : undefined
+    finishPrepare(outcome, { reason })
+    finishSampling?.(outcome, { reason })
+    throw error
   } finally {
     clearTimeout(timeout)
     parent?.removeEventListener('abort', cancel)
@@ -139,5 +188,6 @@ export async function scorePlaybackOffsets(
     hls?.destroy()
     video.removeAttribute('src')
     video.load()
+    video.remove()
   }
 }

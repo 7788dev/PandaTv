@@ -3,6 +3,7 @@ import type { AlignInput, AlignmentResult, SourceHealthSnapshot } from './rules/
 import type { ResolvedAlignmentConfig, ResolvedBudgetConfig, ResolvedBufferConfig } from './rules/config'
 import type { DanmuCandidateSummary, DanmuFetchResult, DanmuPlatform, DanmuTuple } from '../main/danmu/types'
 import type { CustomRoutesApi } from './custom-routes'
+import type { PlaybackMetric } from './playback-metrics'
 
 export type { DanmuCandidateSummary, DanmuFetchResult, DanmuPlatform, DanmuTuple }
 export type DesktopPlatform = 'win32' | 'darwin' | 'linux'
@@ -95,6 +96,7 @@ export interface PandaBridge {
   sources: {
     /** Read-only source health snapshot; no addresses, cookies or samples. */
     health(workId?: string): Promise<SourceHealthSnapshot>
+    metrics(workId?: string): Promise<{ generatedAt: number; events: PlaybackMetric[] }>
     observe(sourceKey: string, playSeconds: number, stallSeconds: number): Promise<void>
   }
   danmu: {

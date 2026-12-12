@@ -256,9 +256,9 @@ test('an advancing HLS playhead with a short buffer keeps its original source', 
   // Each segment supplies two seconds of moving AV. Keep the forward buffer small.
   network.state.segmentDelayMs = 1700
   await openFixturePlayer(page)
-  const original = await page.locator('video').evaluate(v => (v as HTMLVideoElement).currentSrc)
+  const original = await page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).currentSrc)
   await playing(page, 8, 18000)
-  expect(await page.locator('video').evaluate(v => (v as HTMLVideoElement).currentSrc)).toBe(original)
+  expect(await page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).currentSrc)).toBe(original)
   await expect(page.locator('.player[data-error]')).toHaveCount(0)
 })
 
@@ -268,7 +268,7 @@ test('HLS fills the forward buffer during playback after a seek and rides out a 
   let endOutage: (() => void) | undefined
   try {
     await openFixturePlayer(page)
-    const video = page.locator('video')
+    const video = page.locator('.player__video')
     const original = await video.evaluate(v => (v as HTMLVideoElement).currentSrc)
     await expect(page.locator('.player__top').getByText('预缓冲', { exact: true })).toHaveCount(0)
     await page.locator('.seek').press('PageUp')
@@ -302,7 +302,7 @@ test('a preventive probe that returns the current HLS address retains its buffer
   const release = network.holdSegmentsAfterFirst()
   try {
     await openFixturePlayer(page)
-    const video = page.locator('video')
+    const video = page.locator('.player__video')
     const attached = await video.evaluate(v => (v as HTMLVideoElement).currentSrc)
     const probes = () => network.calls.filter(call => call.host.startsWith('c.media.') && call.path === '/episode-1.m3u8').length
     const before = probes()
@@ -322,12 +322,12 @@ test('chapter metadata crosses the bridge and only skips the HLS credits when en
   const playback = await page.evaluate(() => window.panda.data.playback('db-2001', 1))
   expect(playback.intro).toEqual({ start: 0, end: 4 })
   expect(playback.outro).toBe(8)
-  await expect.poll(() => page.locator('video').evaluate(v => (v as HTMLVideoElement).ended), { timeout: 10000 }).toBe(true)
+  await expect.poll(() => page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).ended), { timeout: 10000 }).toBe(true)
   expect(await page.evaluate(() => location.hash)).toContain('/play/db-2001')
   await page.evaluate(() => window.panda.user.dispatch({ type: 'settings', patch: { skipIntro: false } }))
   await clickPlayerLocator(page, page.locator('.player__bar').getByRole('button', { name: t.player.play, exact: true }))
   await playing(page, 8.5, 18000)
-  expect(await page.locator('video').evaluate(v => (v as HTMLVideoElement).ended)).toBe(false)
+  expect(await page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).ended)).toBe(false)
 })
 
 test('a late catalogue extends the open detail without moving focus or rejecting a pending episode', async () => {
@@ -356,12 +356,12 @@ test('the player adds late lines and episodes while the current video keeps play
   try {
     await openFixturePlayer(page)
     await expect(page.getByRole('button', { name: extra.line, exact: true })).toHaveCount(0)
-    const original = await page.locator('video').evaluate(v => (v as HTMLVideoElement).currentSrc)
+    const original = await page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).currentSrc)
     a(); c()
     await expect(page.getByRole('button', { name: extra.line, exact: true })).toHaveCount(1)
     await clickPlayerControl(page, '选集')
     await expect(page.locator('a.ep[href="#/play/db-2001/5"]')).toBeVisible()
-    expect(await page.locator('video').evaluate(v => (v as HTMLVideoElement).currentSrc)).toBe(original)
+    expect(await page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).currentSrc)).toBe(original)
   } finally { a(); c() }
 })
 
@@ -376,12 +376,12 @@ test('sparse episode numbers drive the detail, drawer, history and automatic nex
   await clickPlayerControl(page, '选集')
   await expect(page.locator('.player__panel a.ep')).toHaveText(['1', '3'])
   await page.keyboard.press('Escape')
-  const finish = () => page.locator('video').evaluate(element => {
+  const finish = () => page.locator('.player__video').evaluate(element => {
     const video = element as HTMLVideoElement
     video.currentTime = video.duration - 0.6
   })
   await finish()
-  await expect.poll(() => page.locator('video').evaluate(v => (v as HTMLVideoElement).ended)).toBe(true)
+  await expect.poll(() => page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).ended)).toBe(true)
   await clickPlayerControl(page, '返回')
   await expect.poll(() => page.evaluate(() => window.panda.user.get().then(s => s.history[0]?.episode))).toBe(3)
   await page.evaluate(() => window.panda.user.dispatch({ type: 'settings', patch: { autoNext: true } }))
@@ -400,7 +400,7 @@ test('a saved missing episode resumes at the next playable number without copyin
     entry: { id: 'db-2001', episode: 2, position: 61, duration: 120, at: Date.now() } }))
   await openFixturePlayer(page)
   await expect(page.locator('.player__top')).toContainText('第3集')
-  expect(await page.locator('video').evaluate(v => (v as HTMLVideoElement).currentTime)).toBeLessThan(15)
+  expect(await page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).currentTime)).toBeLessThan(15)
   expect(network.calls.some(call => call.path === '/episode-3.m3u8')).toBe(true)
 })
 
@@ -487,7 +487,7 @@ test('a viewer can choose another listed source after the first playback attempt
   network.state.sources = { a: 'empty', b: 'empty', c: 'empty' }
   await page.evaluate(() => { location.hash = '#/play/db-1001/1' })
   await expect(page.locator('.player__error button')).toBeVisible()
-  await expect(page.locator('video')).toHaveJSProperty('videoWidth', 0)
+  await expect(page.locator('.player__video')).toHaveJSProperty('videoWidth', 0)
 
   const lines = page.getByRole('button', { name: extra.line, exact: true })
   await expect(lines).toBeVisible()
@@ -540,10 +540,10 @@ test('HLS recovery resumes at the requested position and can reuse a repaired li
   await seek.hover()
   network.state.sources[alternate] = 'offline'
   await seek.press('Home')
-  await expect.poll(() => page.locator('video').evaluate(video => (video as HTMLVideoElement).currentTime)).toBeLessThan(3)
+  await expect.poll(() => page.locator('.player__video').evaluate(video => (video as HTMLVideoElement).currentTime)).toBeLessThan(3)
   await expect.poll(current, { timeout: 30000 }).toBe(original)
   await playing(page, 4)
-  expect(await page.locator('video').evaluate(video => (video as HTMLVideoElement).currentTime)).toBeLessThan(15)
+  expect(await page.locator('.player__video').evaluate(video => (video as HTMLVideoElement).currentTime)).toBeLessThan(15)
   await expect(page.locator('.player__error button')).toBeHidden()
 })
 
@@ -710,18 +710,18 @@ test('focused seek arrows and page keys seek without consuming global volume sho
   await clickPlayerLocator(page, page.locator('.player__play'))
   const slider = page.locator('.seek')
   await slider.focus()
-  const before = await page.locator('video').evaluate(v => ({ at: (v as HTMLVideoElement).currentTime, volume: (v as HTMLVideoElement).volume }))
+  const before = await page.locator('.player__video').evaluate(v => ({ at: (v as HTMLVideoElement).currentTime, volume: (v as HTMLVideoElement).volume }))
   await page.keyboard.press('ArrowUp')
-  await expect.poll(() => page.locator('video').evaluate(v => (v as HTMLVideoElement).currentTime)).toBeGreaterThan(before.at + 8)
-  expect(await page.locator('video').evaluate(v => (v as HTMLVideoElement).volume)).toBe(before.volume)
+  await expect.poll(() => page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).currentTime)).toBeGreaterThan(before.at + 8)
+  expect(await page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).volume)).toBe(before.volume)
   await page.keyboard.press('PageUp')
-  await expect.poll(() => page.locator('video').evaluate(v => (v as HTMLVideoElement).currentTime)).toBeGreaterThan(before.at + 65)
+  await expect.poll(() => page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).currentTime)).toBeGreaterThan(before.at + 65)
   await page.keyboard.press('Home')
-  await expect.poll(() => page.locator('video').evaluate(v => (v as HTMLVideoElement).currentTime)).toBeLessThan(.5)
+  await expect.poll(() => page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).currentTime)).toBeLessThan(.5)
   await screenshot(page, join(dir, 'seek-focused.png'))
   await page.locator('.player__play').focus()
   await page.keyboard.press('ArrowUp')
-  await expect.poll(() => page.locator('video').evaluate(v => (v as HTMLVideoElement).volume)).toBeGreaterThan(before.volume)
+  await expect.poll(() => page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).volume)).toBeGreaterThan(before.volume)
 })
 
 test('a pause before the first video frame survives the startup deadline and resumes normally', async () => {
@@ -733,7 +733,7 @@ test('a pause before the first video frame survives the startup deadline and res
   await pause.waitFor({ timeout: 30000 })
   await expect(pause).toBeEnabled()
   await clickPlayerLocator(page, pause)
-  await expect.poll(() => page.locator('video').evaluate(v => (v as HTMLVideoElement).paused)).toBe(true)
+  await expect.poll(() => page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).paused)).toBe(true)
   const probes = network.calls.filter(call => call.range === 'bytes=0-16383').length
   await page.waitForTimeout(17000)
   expect(network.calls.filter(call => call.range === 'bytes=0-16383').length).toBe(probes)
@@ -750,7 +750,7 @@ test('loading icon controls have native disabled state and become usable after m
   network.state.holdPlayback = true
   await page.evaluate(() => { location.hash = '#/detail/db-1001' })
   await page.locator('.detail__actions a[href^="#/play/db-1001"]').click()
-  await page.locator('video').waitFor({ state: 'attached' })
+  await page.locator('.player__video').waitFor({ state: 'attached' })
   const play = page.locator('.player__play')
   await expect(play).toBeEnabled()
   await expect(page.getByRole('button', { name: '画中画', exact: true })).toBeDisabled()
@@ -761,7 +761,7 @@ test('loading icon controls have native disabled state and become usable after m
   await playing(page)
   await expect(play).toBeEnabled()
   await clickPlayerLocator(page, play)
-  await expect.poll(() => page.locator('video').evaluate(v => (v as HTMLVideoElement).paused)).toBe(true)
+  await expect.poll(() => page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).paused)).toBe(true)
 })
 
 test('failed manual source falls back while preserving playback position and correct source selection', async () => {
@@ -769,13 +769,13 @@ test('failed manual source falls back while preserving playback position and cor
   await openFixturePlayer(page, 'db-1001')
   await page.locator('.seek').focus(); await page.keyboard.press('PageUp')
   await playing(page, 60)
-  const before = await page.locator('video').evaluate(v => (v as HTMLVideoElement).currentTime)
+  const before = await page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).currentTime)
   await choose(page, '线路', '线路甲')
   await playing(page, before - 1)
   await expect.poll(() => page.evaluate(() => window.panda.data.sources('db-1001', 1).then(value => value.current)), { timeout: 20000 }).toMatch(/^[bc]$/)
   await expect(page.locator('.player')).not.toHaveAttribute('data-error', '')
   await screenshot(page, join(dir, 'source-fallback.png'))
-  writeFileSync(join(dir, 'source-fallback.json'), JSON.stringify({ before, after: await page.locator('video').evaluate(v => (v as HTMLVideoElement).currentTime), source: await page.evaluate(() => window.panda.data.sources('db-1001', 1)), probes: network.calls.filter(call => call.range === 'bytes=0-16383') }, null, 2))
+  writeFileSync(join(dir, 'source-fallback.json'), JSON.stringify({ before, after: await page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).currentTime), source: await page.evaluate(() => window.panda.data.sources('db-1001', 1)), probes: network.calls.filter(call => call.range === 'bytes=0-16383') }, null, 2))
 })
 
 test('real HLS decoding completes episode source seek exit and resume transitions', async () => {
@@ -783,13 +783,13 @@ test('real HLS decoding completes episode source seek exit and resume transition
   await openFixturePlayer(page)
   expect((await page.evaluate(() => window.panda.data.availability('db-2001'))).episodes).toBe(3)
   expect(network.calls.some(call => /bonus|episode-9/.test(call.path))).toBe(false)
-  expect(await page.locator('video').evaluate(v => (v as HTMLVideoElement).videoWidth)).toBe(1920)
+  expect(await page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).videoWidth)).toBe(1920)
   await clickPlayerControl(page, '下一集')
   await playing(page)
   await expect.poll(() => page.evaluate(() => location.hash)).toBe('#/play/db-2001/2')
   await choose(page, '线路', '线路乙')
   await playing(page)
-  await expect.poll(() => page.locator('video').evaluate(v => (v as HTMLVideoElement).videoWidth)).toBe(1280)
+  await expect.poll(() => page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).videoWidth)).toBe(1280)
   await page.locator('.seek').focus(); await page.keyboard.press('PageUp')
   await playing(page, 60)
   if (process.env.PANDA_E2E_HIDE_WINDOW !== '1') {
@@ -805,8 +805,8 @@ test('real HLS decoding completes episode source seek exit and resume transition
   expect(history?.episode).toBe(2); expect(history!.position).toBeGreaterThanOrEqual(59)
   await page.locator('.detail__actions a[href^="#/play/db-2001"]').click()
   await playing(page, 59)
-  expect(await page.locator('video').evaluate(v => (v as HTMLVideoElement).videoWidth)).toBe(1280)
-  writeFileSync(join(dir, 'playback-cycle.json'), JSON.stringify({ history, quality: await page.locator('video').evaluate(v => ({ frames: (v as HTMLVideoElement).getVideoPlaybackQuality().totalVideoFrames, dropped: (v as HTMLVideoElement).getVideoPlaybackQuality().droppedVideoFrames })) }, null, 2))
+  expect(await page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).videoWidth)).toBe(1280)
+  writeFileSync(join(dir, 'playback-cycle.json'), JSON.stringify({ history, quality: await page.locator('.player__video').evaluate(v => ({ frames: (v as HTMLVideoElement).getVideoPlaybackQuality().totalVideoFrames, dropped: (v as HTMLVideoElement).getVideoPlaybackQuality().droppedVideoFrames })) }, null, 2))
 })
 
 test('offline metadata becomes an actionable error and retry returns results with keyboard focus', async () => {
@@ -911,7 +911,7 @@ test('repeated actual playback exits release video nodes and keep document and w
   const exit = async () => {
     await clickPlayerControl(page, '返回')
     await page.locator('.detail__actions').waitFor()
-    expect(await page.locator('video').count()).toBe(0)
+    expect(await page.locator('.player__video').count()).toBe(0)
     await page.locator('a[href="#/settings"]').click()
     await page.getByRole('heading', { name: '设置', exact: true }).waitFor()
     await page.evaluate(() => { location.hash = '#/detail/db-2001' })
@@ -930,7 +930,7 @@ test('repeated actual playback exits release video nodes and keep document and w
       await page.evaluate(() => {
         const observer = window as unknown as { qualityDetachedNodes?: WeakRef<Element>[] }
         observer.qualityDetachedNodes ??= []
-        for (const node of [document.querySelector('video'), document.querySelector('.player')]) {
+        for (const node of [document.querySelector<HTMLVideoElement>('.player__video'), document.querySelector('.player')]) {
           if (node) observer.qualityDetachedNodes.push(new WeakRef(node))
         }
       })

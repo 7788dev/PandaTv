@@ -136,15 +136,16 @@ npm run dist:linux -- --publish never  # Linux x64 (.AppImage + .deb)
 环境要求：**Node.js 24+**、**JDK 21**、**Android SDK Platform 37** 与 **Build Tools 37.0.0**。
 
 ```powershell
-# 1. 构建共享移动端前端包并复制到 Android assets
+# 1. 构建共享移动端前端包（生成输入摘要和完整资产清单）
 npm run build:mobile
-Remove-Item -Recurse -Force android\app\src\main\assets\web -ErrorAction SilentlyContinue
-New-Item -ItemType Directory -Force android\app\src\main\assets\web | Out-Null
-Copy-Item -Recurse -Force dist-mobile\* android\app\src\main\assets\web\
 
-# 2. 运行单测、兼容性 lint 与 APK 构建
+# 2. Gradle 自动校验并同步当前 Web 包，再运行原生检查和 APK 构建
 cd android
 .\gradlew.bat testDebugUnitTest lintRelease assembleRelease
+
+# 3. 返回仓库根目录，核对 APK 中的全部 Web 资产
+cd ..
+node scripts/mobile-bundle.mjs verify-apk android/app/build/outputs/apk/release/app-release-unsigned.apk
 ```
 
 ### iPhone & iPad 通用 IPA（iOS / iPadOS 15.0+）
@@ -154,7 +155,7 @@ cd android
 ```bash
 # 1. 构建共享移动端前端包并复制到 iOS 资源目录
 npm run build:mobile
-rm -rf ios/App/WebBundle && cp -R dist-mobile ios/App/WebBundle
+npm run sync:mobile:ios
 
 # 2. 生成 Xcode 工程并打包未签名通用 arm64 IPA
 xcodegen generate --spec ios/project.yml

@@ -38,3 +38,9 @@ Follow `type(scope): summary` (e.g. `feat(mobile): unify phone and tablet client
 ## Architecture & Configuration
 
 Keep Electron requests, credentials, normalization, and playback resolution in `src/main/`; mobile shells keep a token-authenticated `127.0.0.1` proxy + app-private storage so `src/renderer/` always talks to `window.panda` without branching on platform internals. Keep desktop CSS untouched by scoping mobile/tablet adaptations under `.app[data-mobile]`. Preserve desktop/TV rule parity, Android API 24+ (mobile) / API 22+ (TV), and iOS/iPadOS 15.0+ compatibility. Exclude signing keys, cookies, `.env`, and machine-specific `local.properties` / `keystore.properties` from Git. Consult Context7 before using library-specific APIs.
+
+## Project Memory
+
+Before changes, use the [memory index](.agents/notes/README.md) to retrieve relevant decisions, verified lessons, and workflows, then check them against the current implementation. Queries, reviews, and check-only tasks are read-only; report conflicts or broken links without changing memory.
+
+At the end of related development work or after a known commit, check the task's decisions, verified lessons, and evidence of reuse against the [maintenance guide](.agents/notes/MAINTENANCE.md). Maintain memory incrementally only when its retention criteria are met. With no qualifying changes, do not write files or refresh dates; leave any post-commit additions in the working tree.

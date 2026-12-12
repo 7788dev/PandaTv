@@ -15,6 +15,12 @@ val keystoreProps = Properties().apply {
 val versionConfig = JsonSlurper().parseText(rootProject.file("../versions.json").readText()) as Map<*, *>
 val androidVersion = versionConfig["android"] as Map<*, *>
 
+val syncMobileWeb = tasks.register<Exec>("syncMobileWeb") {
+    workingDir(rootProject.projectDir.parentFile)
+    commandLine("node", "scripts/mobile-bundle.mjs", "sync", "android")
+}
+tasks.named("preBuild") { dependsOn(syncMobileWeb) }
+
 abstract class CopyTvBoxRuntime : DefaultTask() {
     @get:Inject abstract val fileSystemOperations: FileSystemOperations
     @get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE) abstract val sources: ConfigurableFileCollection

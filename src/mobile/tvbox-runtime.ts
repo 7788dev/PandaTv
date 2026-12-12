@@ -1,12 +1,8 @@
-import wasmUrl from '@jitl/quickjs-wasmfile-release-asyncify/wasm?url'
-import { newQuickJSAsyncWASMModuleFromVariant, newVariant } from 'quickjs-emscripten-core'
-import RELEASE_ASYNC from '@jitl/quickjs-wasmfile-release-asyncify'
-import { JsSpiders } from '../shared/js-spiders'
+import type { LocalSpiders } from '../shared/local-spiders'
 import { CombinedSpiders, RemoteSpiders, type SpiderEndpoint } from '../shared/remote-spiders'
 import { deadline } from '../shared/request-deadline'
 import { readRoute } from './custom-routes'
 import { getNativeConfigSync, loadNativeConfig, type NativeHostConfig } from './native-bridge'
-import { readTvBoxPage } from './tvbox-page'
 
 let nextSniffRequest = 0
 
@@ -39,20 +35,36 @@ function nativeEndpoint(config: NativeHostConfig): SpiderEndpoint {
 }
 
 export function mobileSpiders() {
-  const js = new JsSpiders(readRoute, async () => {
-    const module = await newQuickJSAsyncWASMModuleFromVariant(newVariant(RELEASE_ASYNC, { wasmLocation: wasmUrl }))
-    return module.newContext()
-  })
+  let js: LocalSpiders | undefined
+  let loading: Promise<LocalSpiders> | undefined
+  let disposed = false
+  const lazyJs: LocalSpiders = {
+    run: async (source, call, signal) => {
+      if (disposed || signal?.aborted) throw new Error('TVBox 请求已取消')
+      loading ??= import('./js-spider').then(({ createMobileJsSpiders }) => js = createMobileJsSpiders(readRoute)).catch(error => {
+        loading = undefined
+        throw error
+      })
+      const engine = await loading
+      if (disposed) engine.dispose?.()
+      if (disposed || signal?.aborted) throw new Error('TVBox 请求已取消')
+      return engine.run(source, call, signal)
+    },
+    dispose: () => { disposed = true; js?.dispose?.() },
+  }
   const native = new RemoteSpiders(async () => {
     const config = await loadNativeConfig()
     if (config.platform === 'android' && config.token) return nativeEndpoint(config)
     throw new Error('此站点使用 Android 专用 JAR 插件，仅 Android 手机/平板与 Android TV 支持')
   })
-  return new CombinedSpiders(js, native, async (url, headers, signal) => {
+  return new CombinedSpiders(lazyJs, native, async (url, headers, signal) => {
     const config = await loadNativeConfig()
     if (config.platform === 'android' && config.token) return native.sniff(url, headers, signal)
     const staticPage = deadline(signal, 3000)
-    try { return await readTvBoxPage(url, headers, readRoute, staticPage.signal) }
+    try {
+      const { readTvBoxPage } = await import('./tvbox-page')
+      return await readTvBoxPage(url, headers, readRoute, staticPage.signal)
+    }
     catch (error) {
       if (!config.token || signal?.aborted) throw error
       const response = await nativeEndpoint(config).request('sniff', { url: url.href, headers }, signal)

@@ -19,5 +19,5 @@ export default defineConfig({
       row.name + ' ' + row.version + ' · ' + row.license + '\n\n' + row.files.map(file =>
         readFileSync(resolve(root, 'resources', file), 'utf8').trim()).join('\n\n')).join('\n\n────────────\n\n'))
   } }],
-  build: { outDir, emptyOutDir: true, target: 'chrome87', assetsInlineLimit: 0 },
+  build: { outDir, emptyOutDir: true, target: 'chrome87', assetsInlineLimit: 0, manifest: 'bundle-manifest.json' },
 })

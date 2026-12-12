@@ -90,7 +90,12 @@ final class PublicRouteProxy {
     ]
     config.timeoutIntervalForResource = resourceTimeout
     config.httpAdditionalHeaders = ["Accept-Encoding": "identity"]
-    return URLSession(configuration: config)
+    let delegate = PublicRouteTaskDelegate(password: password, port: port, followRedirects: true)
+    return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+  }
+
+  func authenticationResponse(_ challenge: URLAuthenticationChallenge) -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+    PublicProxyAuthentication(password: password, port: port).response(challenge)
   }
 
 #if os(iOS)
@@ -225,15 +230,29 @@ final class PublicRouteProxy {
   }
 }
 
+private struct PublicProxyAuthentication {
+  let password: String
+  let port: UInt16
+
+  func response(_ challenge: URLAuthenticationChallenge) -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+    let space = challenge.protectionSpace
+    guard space.isProxy() else { return (.performDefaultHandling, nil) }
+    // Internal credentials belong only to this listener; other proxy challenges end the request.
+    guard port != 0, ["127.0.0.1", "localhost"].contains(space.host.lowercased()), space.port == Int(port),
+          space.authenticationMethod == NSURLAuthenticationMethodHTTPBasic, challenge.previousFailureCount == 0 else {
+      return (.cancelAuthenticationChallenge, nil)
+    }
+    return (.useCredential, URLCredential(user: "panda", password: password, persistence: .forSession))
+  }
+}
+
 private final class PublicRouteTaskDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-  private let password: String
-  private let port: UInt16
+  private let authentication: PublicProxyAuthentication
   private let followRedirects: Bool
   private var remaining = 5
 
   init(password: String, port: UInt16, followRedirects: Bool) {
-    self.password = password
-    self.port = port
+    self.authentication = PublicProxyAuthentication(password: password, port: port)
     self.followRedirects = followRedirects
   }
 
@@ -241,14 +260,16 @@ private final class PublicRouteTaskDelegate: NSObject, URLSessionTaskDelegate, @
     _ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
   ) {
-    let space = challenge.protectionSpace
-    guard space.isProxy(), space.host == "127.0.0.1", space.port == Int(port),
-          space.authenticationMethod == NSURLAuthenticationMethodHTTPBasic else {
-      completionHandler(.performDefaultHandling, nil)
-      return
-    }
-    guard challenge.previousFailureCount == 0 else { completionHandler(.cancelAuthenticationChallenge, nil); return }
-    completionHandler(.useCredential, URLCredential(user: "panda", password: password, persistence: .forSession))
+    let (disposition, credential) = authentication.response(challenge)
+    completionHandler(disposition, credential)
+  }
+
+  func urlSession(
+    _ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+  ) {
+    let (disposition, credential) = authentication.response(challenge)
+    completionHandler(disposition, credential)
   }
 
   func urlSession(

@@ -1,7 +1,8 @@
 import { afterEach, expect, test } from 'vitest'
 import { readFile } from 'node:fs/promises'
-import { newQuickJSWASMModuleFromVariant } from 'quickjs-emscripten-core'
+import { newQuickJSWASMModuleFromVariant, newQuickJSAsyncWASMModuleFromVariant } from 'quickjs-emscripten-core'
 import RELEASE_SYNC from '@jitl/quickjs-wasmfile-release-sync'
+import RELEASE_ASYNC from '@jitl/quickjs-wasmfile-release-asyncify'
 import { parseRoute, CustomRoutes, type RouteRead } from '../src/shared/custom-routes'
 import { customLines, readCustomCatalogue, readCustomDetail, resolveCustomEpisode } from '../src/shared/custom-catalogue'
 import { JsSpiders } from '../src/shared/js-spiders'
@@ -15,6 +16,7 @@ import { readTvBoxPage } from '../src/mobile/tvbox-page'
 const base = 'https://box.example.org/config/index.json'
 const jar = 'https://box.example.org/spider.jar'
 const engines: JsSpiders[] = []
+const asyncContext = async () => (await newQuickJSAsyncWASMModuleFromVariant(RELEASE_ASYNC)).newContext()
 afterEach(() => engines.splice(0).forEach(engine => engine.dispose()))
 
 test('recognizes TVBox file episode numbers without treating years, sizes or resolution as episodes', () => {
@@ -105,7 +107,7 @@ test('executes imported JS modules with synchronous TVBox HTTP, HTML parsing and
     return { text: url.pathname.endsWith('.js') ? script : '<a data-id="movie-1">测试影片</a>', url, status: 200 }
   }
   const [source] = parseRoute(JSON.stringify({ sites: [{ key: 'js', type: 3, api: './spider.js', ext: { host: 'https://vod.example.org' } }] }), 'js', base).sources
-  const engine = new JsSpiders(read); engines.push(engine)
+  const engine = new JsSpiders(read, asyncContext); engines.push(engine)
   const catalogue = await readCustomCatalogue(source!, read, { wd: '测试影片', pg: '1' }, undefined, engine)
   const detail = await readCustomDetail(source!, read, catalogue.list[0]!, undefined, engine)
   const [line] = customLines(source!, detail!)
@@ -135,7 +137,7 @@ test('awaits class-based spider initialization and HTTP continuations with Crypt
     }`
   const read: RouteRead = async url => ({ text: url.pathname.endsWith('.js') ? script : url.pathname.slice(1), url })
   const [source] = parseRoute(JSON.stringify({ sites: [{ type: 3, api: './class.js' }] }), 'class', base).sources
-  const engine = new JsSpiders(read); engines.push(engine)
+  const engine = new JsSpiders(read, asyncContext); engines.push(engine)
   expect((await readCustomCatalogue(source!, read, { wd: '三体', pg: '1' }, undefined, engine)).list[0]!.vod_name).toBe('三体')
 })
 
@@ -150,7 +152,7 @@ for (const sync of [false, true]) test(`runs the class fixture from cold ${sync 
     return { url, text, status: 200 }
   }
   const read: RouteRead = async url => readSync(url)
-  const contextFactory = sync ? async () => (await newQuickJSWASMModuleFromVariant(RELEASE_SYNC)).newContext() : undefined
+  const contextFactory = sync ? async () => (await newQuickJSWASMModuleFromVariant(RELEASE_SYNC)).newContext() : asyncContext
   const engine = new JsSpiders(read, contextFactory, {}, sync ? readSync : undefined); engines.push(engine)
   for (let index = 0; index < 6; index++) {
     const [source] = parseRoute(JSON.stringify({ sites: [{ key: 'cold-' + index, type: 3,
@@ -186,7 +188,7 @@ test('executes legacy global JS spiders that have no ES module exports', async (
     search(keyword) { return {list: [{vod_id: 'legacy', vod_name: keyword}]}; }
   };`, url })
   const [source] = parseRoute(JSON.stringify({ sites: [{ type: 3, api: './legacy.js' }] }), 'legacy', base).sources
-  const engine = new JsSpiders(read); engines.push(engine)
+  const engine = new JsSpiders(read, asyncContext); engines.push(engine)
   expect((await readCustomCatalogue(source!, read, { wd: '测试', pg: '1' }, undefined, engine)).list[0]!.vod_id).toBe('legacy')
 })
 

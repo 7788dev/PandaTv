@@ -73,6 +73,7 @@ export default defineConfig({
   },
   build: {
     outDir,
+    manifest: 'bundle-manifest.json',
     emptyOutDir: true,
     target: ['safari15', 'chrome87'],
     minify: 'esbuild',

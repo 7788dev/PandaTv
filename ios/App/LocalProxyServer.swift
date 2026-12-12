@@ -569,7 +569,8 @@ final class LocalProxyServer {
       return
     }
     Task { @MainActor in
-      let result = await TvBoxPageSniffer.sniff(url, headers: headers, proxy: proxy, requestID: requestID)
+      let result = await TvBoxPageSniffer.sniff(url, headers: headers, proxy: proxy,
+        authenticate: self.publicRoutes.authenticationResponse, requestID: requestID)
       let reply = result.map { ["text": $0] } ?? ["error": "TVBox 网页没有返回可播放的媒体"]
       let body = (try? JSONSerialization.data(withJSONObject: reply)) ?? Data()
       sendResponse(connection, status: result == nil ? 502 : 200,

@@ -24,6 +24,7 @@ import { bufferedRanges, playbackBuffer, playbackHistory, playbackProgress, qual
 import { createFrameRateState, sampleFrameRate } from './playback-adaptation'
 import { playbackPreferences as sessionPreferences } from './playback-preferences'
 import { StartupWatchdog } from './startup-watchdog'
+import { beginPlaybackMetric, recordPlaybackMetric } from '../shared/playback-metrics'
 import { scorePlaybackOffsets, videoFrameSample, waitForSeek } from './playback-alignment'
 import { isAppleMobile, isMobilePlatform } from './device'
 import { checkAbort } from './abort'
@@ -162,7 +163,7 @@ function PlayerMedia({
   const switchEvents = useRef<SwitchEvent[]>([])
   const bufferSamples = useRef<BufferSample[]>([])
   const detachMedia = useRef<(() => void) | undefined>(undefined)
-  const installed = useRef<{ source: Playback; offset: number } | undefined>(undefined)
+  const installed = useRef<{ source: Playback; offset: number; targetPosition: number; positionTries: number } | undefined>(undefined)
   /** Addresses rejected during the current recovery, until a replacement plays steadily. */
   const failedCandidates = useRef(new Set<string>())
   /** The last frame a healthy source showed, for aligning a switch away from a dead one. */
@@ -204,12 +205,17 @@ function PlayerMedia({
     from?: string
     failedCandidates?: string[]
   }>({ revision: 0, retry: false })
+  const requestMetric = useRef<ReturnType<typeof beginPlaybackMetric> | undefined>(undefined)
+  const seekMetric = useRef<ReturnType<typeof beginPlaybackMetric> | undefined>(undefined)
   const playback = useRemote(() => {
-    if (installed.current || request.revision > 0) return window.panda.data.prepareSwitch(item.id, requested, {
+    requestMetric.current?.('cancelled')
+    const finish = beginPlaybackMetric(installed.current ? 'switch' : 'startup', { workId: item.id, episode: requested })
+    requestMetric.current = finish
+    const result = installed.current || request.revision > 0 ? window.panda.data.prepareSwitch(item.id, requested, {
       quality, episodeKey, from: request.from, retry: request.retry, userRetry: request.retry && request.userRetry, failure: request.retry ? request.retryFailure : undefined,
       failedCandidates: request.failedCandidates,
-    })
-    return window.panda.data.playback(item.id, requested, quality, episodeKey)
+    }) : window.panda.data.playback(item.id, requested, quality, episodeKey)
+    return result.catch(error => { finish('failed'); throw error })
   }, [item.id, requested, episodeKey, quality, request.revision], true, request.revision)
   const [lines, setLines] = useState<PlaySources>()
   const [resolveTries, setResolveTries] = useState(0)
@@ -358,12 +364,16 @@ function PlayerMedia({
     if (!v || !Number.isFinite(v.duration) || v.duration <= 0) return
     captureFrame(v)
     seekRevision.current++
-    v.currentTime = clamp(seconds, 0, v.duration)
+    seekMetric.current?.('cancelled')
+    seekMetric.current = beginPlaybackMetric('seek', { workId: item.id, episode, sourceKey: activeSource.current?.sourceKey })
     // A seek can arrive after metadata but before the candidate has shown its first frame.
+    const position = clamp(seconds, 0, v.duration)
     const media = installed.current
+    if (media) { media.targetPosition = position; media.positionTries = 0 }
+    v.currentTime = position
     const offset = media && media.source !== activeSource.current ? media.offset : 0
-    retryPosition.current = Math.max(0, v.currentTime - offset)
-    setTime(value => ({ ...value, position: v.currentTime }))
+    retryPosition.current = Math.max(0, position - offset)
+    setTime(value => ({ ...value, position }))
     autoAdvanced.current = false
     wake()
   }
@@ -711,7 +721,6 @@ function PlayerMedia({
           const anchor = !sourceHealthy.current && lastFrame.current?.source === origin ? lastFrame.current : undefined
           const revision = seekRevision.current
           const position = anchor?.position ?? (originAttached ? v.currentTime : retryPosition.current ?? 0)
-          const startedAt = performance.now()
           const input = {
             workId: item.id, episode, position,
             from: { sourceKey: fromKey, duration: origin.duration, durationSource: origin.durationSource, fingerprint: origin.manifestFingerprint },
@@ -726,15 +735,17 @@ function PlayerMedia({
             const frame = anchor?.frame ?? (originAttached ? videoFrameSample(v) : undefined)
             if (!frame?.valid) throw new Error('frames-unavailable')
             const samplePosition = anchor?.position ?? v.currentTime
-            const remaining = rules.alignment.frameBudgetMs - (performance.now() - startedAt)
-            if (remaining <= 0) throw new Error('over-budget')
-            const samples = await scorePlaybackOffsets(source, samplePosition, verdict.candidateOffsets.slice(0, rules.alignment.sampleLimit), frame, remaining, signal, nativeHls)
+            const { samples, elapsedMs } = await scorePlaybackOffsets(source, samplePosition,
+              verdict.candidateOffsets.slice(0, rules.alignment.sampleLimit), frame, rules.alignment.frameBudgetMs, START_MS, signal, nativeHls)
             checkAbort(signal)
             if (revision !== seekRevision.current) continue
-            verdict = await window.panda.data.align({ ...input, position: samplePosition, samples, elapsedMs: performance.now() - startedAt })
+            verdict = await window.panda.data.align({ ...input, position: samplePosition, samples, elapsedMs })
           }
           checkAbort(signal)
           if (revision !== seekRevision.current) continue
+          recordPlaybackMetric({ stage: 'alignment', outcome: verdict.verified || verdict.layer === 'offset-cache' ? 'ready' : 'rejected',
+            at: Date.now(), elapsedMs: verdict.elapsedMs, workId: item.id, episode, sourceKey: source.sourceKey,
+            reason: verdict.reason, offsetSeconds: verdict.offsetSeconds, fromDuration: origin.duration, toDuration: source.duration })
           if (verdict.offsetSeconds === undefined || (verdict.layer !== 'offset-cache' && !verdict.verified)) throw new Error(verdict.reason ?? 'no-match')
           offset = verdict.offsetSeconds
           break
@@ -757,7 +768,11 @@ function PlayerMedia({
         : Math.max(0, position + offset)
       retryPosition.current ??= startAt
       detachMedia.current?.()
-      installed.current = { source, offset }
+      const media = { source, offset, targetPosition: startAt, positionTries: 0 }
+      installed.current = media
+      const finishRequest = requestMetric.current
+      const finishFrame = beginPlaybackMetric('first-frame', { workId: item.id, episode, sourceKey: source.sourceKey, format: source.format })
+      let finishStall: ReturnType<typeof beginPlaybackMetric> | undefined
       setCurrentMedia(source)
       if (!source.builtIn) setSourceNotice(undefined)
       started.current = false
@@ -811,6 +826,8 @@ function PlayerMedia({
           return
         }
         failed = true
+        finishRequest?.('failed', { sourceKey: source.sourceKey, format: source.format })
+        finishFrame('failed')
         setSourceNotice(undefined)
         captureFrame(v)
         keepPosition()
@@ -840,7 +857,8 @@ function PlayerMedia({
         } else if (!positioned) {
           positioned = true
           // hls.js has already started there; a file is moved to it here.
-          if (startAt > 0 && Math.abs(v.currentTime - startAt) > 1) v.currentTime = clamp(startAt, 0, Math.max(0, v.duration - 0.1))
+          const target = clamp(media.targetPosition, 0, Math.max(0, v.duration - 0.1))
+          if (target > 0 && Math.abs(v.currentTime - target) > 1) v.currentTime = target
         }
         if (address !== source.url) {
           clearTimeout(airPlayTimeout)
@@ -855,7 +873,17 @@ function PlayerMedia({
         startup.setEnabled(playRequested.current); setPaused(false); wake()
       })
       const takeOver = () => {
-        if (failed) return
+        if (!active || failed || !positioned || v.seeking || v.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return false
+        const target = clamp(media.targetPosition, 0, Math.max(0, v.duration - 0.1))
+        if (!sourceStarted && Math.abs(v.currentTime - target) > 1) {
+          // WebKit can emit seeked with the old clock while loading a paused replacement.
+          // Confirm its timeline before releasing the last source's frame or reporting success.
+          if (++media.positionTries > 3) fail()
+          else v.currentTime = target
+          return false
+        }
+        finishFrame('ready')
+        finishRequest?.('ready', { sourceKey: source.sourceKey, format: source.format })
         startup.finish()
         sourceStarted = true; started.current = true; activeSource.current = source; sourceHealthy.current = true
         captureFrame(v)
@@ -867,9 +895,12 @@ function PlayerMedia({
           clearTimeout(handoffTimer.current)
           handoffTimer.current = setTimeout(() => { if (!handoff.current?.hasAttribute('data-visible')) handoff.current?.removeAttribute('src') }, 240)
         }
+        return true
       }
       on('playing', () => {
-        takeOver(); alive()
+        finishStall?.('ready'); finishStall = undefined
+        if (!takeOver()) return
+        alive()
         if (!failed && source.builtIn && lastNotice.current !== noticeKey) {
           lastNotice.current = noticeKey
           setSourceNotice(noticeKey)
@@ -887,6 +918,7 @@ function PlayerMedia({
         startup.setEnabled(false); frameState = createFrameRateState(); setPaused(true); setWaiting(false); setIdle(false); void save()
       })
       on('waiting', () => {
+        finishStall ??= beginPlaybackMetric('stall', { workId: item.id, episode, sourceKey: source.sourceKey })
         recoveryProgressFrom = undefined
         frameState = createFrameRateState(); buffering = true; if (!v.paused) setWaiting(true)
       })
@@ -894,10 +926,16 @@ function PlayerMedia({
         recoveryProgressFrom = undefined
         seekRevision.current++; frameState = createFrameRateState(); bufferSamples.current = []; alive(); setWaiting(!v.paused); refresh()
       })
-      on('seeked', () => { frameState = createFrameRateState(); buffering = false; bufferScene.current = 'seek'; setWaiting(false); refresh(); void save() })
+      on('seeked', () => {
+        seekMetric.current?.('ready'); seekMetric.current = undefined
+        // A playing event can arrive during the initial seek; finish takeover once it settles.
+        if (!sourceStarted) takeOver()
+        frameState = createFrameRateState(); buffering = false; bufferScene.current = 'seek'; setWaiting(false); refresh(); void save()
+      })
       on('canplay', () => {
         frameState = createFrameRateState(); setWaiting(false); refresh()
-        if (!playRequested.current && !v.seeking) { takeOver(); setPaused(true) }
+        if (!sourceStarted) takeOver()
+        if (!playRequested.current && !v.seeking) setPaused(true)
       })
       on('timeupdate', () => {
         refresh()
@@ -1044,6 +1082,7 @@ function PlayerMedia({
         } catch { frameState = createFrameRateState() }
       }, 2000)
       detachMedia.current = () => {
+        finishFrame('cancelled'); finishStall?.('cancelled')
         active = false; startup.finish(); clearInterval(watchdog); clearInterval(frameMonitor)
         clearTimeout(airPlayTimeout)
         if (changeAirPlayAddress.current === changeAddress) changeAirPlayAddress.current = undefined
@@ -1073,7 +1112,9 @@ function PlayerMedia({
     void initialize().catch(error => {
       if (signal.aborted) return
       const reason = error instanceof Error ? error.message : ''
+      requestMetric.current?.('rejected', { sourceKey: source.sourceKey, format: source.format, reason })
       if (source.sourceKey && ['frames-unavailable', 'alignment-media-unavailable', 'alignment-budget-exceeded',
+        'alignment-prepare-timeout',
         'duration-suspect', 'history-inconsistent', 'no-match', 'over-budget'].includes(reason)) {
         console.info('[alignment]', source.sourceKey, reason)
       }

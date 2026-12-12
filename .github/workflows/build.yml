@@ -92,6 +92,44 @@ jobs:
       - run: npm test
       - run: npm run test:release
 
+  legacy-webkit:
+    if: inputs.run-ios
+    name: Legacy WebKit startup and phone / iPad layout
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            /*
+            !/docs/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund --prefer-offline
+      - run: npm run build:mobile
+      - name: Run the production bundle in the legacy WebKit engine
+        shell: pwsh
+        run: |
+          $legacyTools = Join-Path $env:RUNNER_TEMP 'panda-legacy-webkit'
+          npm install --prefix $legacyTools --ignore-scripts --no-audit --no-fund playwright@1.14.1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $legacyPackage = Join-Path $legacyTools 'node_modules/playwright'
+          node (Join-Path $legacyPackage 'cli.js') install webkit
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/verify-legacy-webkit.mjs $legacyPackage
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: legacy-webkit-results
+          path: .tmp/legacy-webkit/
+          if-no-files-found: warn
+          retention-days: 7
+
   windows:
     if: inputs.run-desktop
     name: Windows x64
@@ -313,8 +351,7 @@ jobs:
         if: inputs.run-ios
         run: |
           npm run build:mobile
-          rm -rf ios/App/WebBundle
-          cp -R dist-mobile ios/App/WebBundle
+          npm run sync:mobile:ios
       - name: '[iOS] Install verified XcodeGen binary'
         if: inputs.run-ios
         run: bash scripts/install-xcodegen.sh
@@ -337,27 +374,45 @@ jobs:
       - name: '[iOS] Build and verify unsigned universal arm64 IPA (iPhone + iPad, iOS 15.0+)'
         if: inputs.run-ios
         run: bash ios/ci/package.sh "$RUNNER_TEMP/ios-dist"
-      - name: '[iOS] Select an available iPhone simulator'
+      - name: '[iOS] Record the environment and select phone and iPad simulators'
         if: inputs.run-ios && format('{0}', inputs.ios-test-mode) == 'simulator'
         run: |
-          device=$(xcrun simctl list devices available -j | jq -er '
-            ([.devices | to_entries[] | select(.key | contains("SimRuntime.iOS")) | .value[] | select(.name | startswith("iPhone"))][0].udid)
-            // ([.devices | to_entries[] | select(.key | contains("SimRuntime.iOS")) | .value[]][0].udid)
-          ')
-          echo "Using preinstalled iOS simulator: $device"
-          echo "IOS_SIMULATOR=$device" >> "$GITHUB_ENV"
-      - name: '[iOS] Run native iOS simulator unit tests (PandaTests)'
+          mkdir -p "$RUNNER_TEMP/ios-results"
+          xcodebuild -version | tee "$RUNNER_TEMP/ios-results/xcode.txt"
+          xcodebuild -showsdks > "$RUNNER_TEMP/ios-results/sdks.txt"
+          xcrun simctl list runtimes -j > "$RUNNER_TEMP/ios-results/runtimes.json"
+          xcrun simctl list devices available -j > "$RUNNER_TEMP/ios-results/devices.json"
+          node scripts/ios-simulators.mjs --json < "$RUNNER_TEMP/ios-results/devices.json" | tee "$RUNNER_TEMP/ios-results/targets.json"
+          node scripts/ios-simulators.mjs < "$RUNNER_TEMP/ios-results/devices.json" > "$RUNNER_TEMP/ios-results/targets.tsv"
+      - name: '[iOS] Run native proxy, startup, and layout tests on phones and iPads'
         if: inputs.run-ios && format('{0}', inputs.ios-test-mode) == 'simulator'
         run: |
-          xcodebuild test \
-            -project ios/Panda.xcodeproj \
-            -scheme Panda \
-            -configuration Debug \
-            -destination "platform=iOS Simulator,id=$IOS_SIMULATOR" \
-            -derivedDataPath "$RUNNER_TEMP/ios-sim-build" \
-            -parallel-testing-enabled NO \
-            -only-testing:PandaTests \
-            COMPILER_INDEX_STORE_ENABLE=NO
+          status=0
+          while IFS=$'\t' read -r runtime kind device; do
+            echo "Testing $runtime on $kind ($device)"
+            if ! xcodebuild test \
+              -project ios/Panda.xcodeproj \
+              -scheme Panda \
+              -configuration Debug \
+              -destination "platform=iOS Simulator,id=$device" \
+              -derivedDataPath "$RUNNER_TEMP/ios-sim-build" \
+              -resultBundlePath "$RUNNER_TEMP/ios-results/$runtime-$kind.xcresult" \
+              -parallel-testing-enabled NO \
+              -only-testing:PandaTests \
+              COMPILER_INDEX_STORE_ENABLE=NO; then
+              status=1
+            fi
+            xcrun simctl shutdown "$device" || true
+          done < "$RUNNER_TEMP/ios-results/targets.tsv"
+          exit "$status"
+      - name: '[iOS] Upload environment, results, and layout screenshots'
+        if: always() && inputs.run-ios && format('{0}', inputs.ios-test-mode) == 'simulator'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-test-results
+          path: ${{ runner.temp }}/ios-results/
+          if-no-files-found: warn
+          retention-days: 7
       - name: '[iOS] Upload verified universal device IPA'
         if: inputs.run-ios
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -573,9 +628,7 @@ jobs:
       - name: Build shared mobile web bundle into Android assets
         run: |
           npm run build:mobile
-          rm -rf android/app/src/main/assets/web
-          mkdir -p android/app/src/main/assets/web
-          cp -R dist-mobile/. android/app/src/main/assets/web/
+          npm run sync:mobile:android
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -607,9 +660,7 @@ jobs:
         run: |
           apk="android/app/build/outputs/apk/release/$([ "$PANDA_SIGNED_ANDROID" = "true" ] && echo app-release.apk || echo app-release-unsigned.apk)"
           test -f "$apk"
-          entries="$(unzip -Z1 "$apk")"
-          grep -Fx 'assets/web/index.html' <<< "$entries"
-          grep -Fx 'assets/web/resources/play-sources.json' <<< "$entries"
+          node scripts/mobile-bundle.mjs verify-apk "$apk"
           unzip -p "$apk" assets/web/resources/play-sources.json | cmp - resources/play-sources.json
       - name: Verify release signature
         if: inputs.signed-android

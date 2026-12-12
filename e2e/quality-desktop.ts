@@ -69,9 +69,9 @@ export async function resize(app: ElectronApplication, width: number, height: nu
   await app.evaluate(({ BrowserWindow }, values) => { const win = BrowserWindow.getAllWindows()[0]; win.setSize(values.width, values.height); win.webContents.setZoomFactor(values.zoom) }, { width, height, zoom })
 }
 export async function playing(page: Page, minimum = 1, timeout = 45000) {
-  await page.waitForFunction(min => { const v = document.querySelector('video'); return Boolean(v && (v as HTMLVideoElement).videoWidth > 0 && v.readyState >= 2 && !(v as HTMLVideoElement).paused && (v as HTMLVideoElement).currentTime >= min) }, minimum, { timeout })
-  const before = await page.locator('video').evaluate(v => (v as HTMLVideoElement).currentTime)
-  await expect.poll(() => page.locator('video').evaluate(v => (v as HTMLVideoElement).currentTime), { timeout: 10000 }).toBeGreaterThan(before + .2)
+  await page.waitForFunction(min => { const v = document.querySelector<HTMLVideoElement>('.player__video'); return Boolean(v && v.videoWidth > 0 && v.readyState >= 2 && !v.paused && v.currentTime >= min) }, minimum, { timeout })
+  const before = await page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).currentTime)
+  await expect.poll(() => page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).currentTime), { timeout: 10000 }).toBeGreaterThan(before + .2)
 }
 export async function openFixturePlayer(page: Page, id = 'db-2001', episode = 1) {
   await page.evaluate(id => { location.hash = `#/detail/${id}` }, id)

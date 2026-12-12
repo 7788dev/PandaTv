@@ -10,6 +10,7 @@ const origin = 'http://127.0.0.1:29693'
 const work = 'db-1001'
 const primary = 'user-state'
 const backup = 'user-state-backup'
+const mobileBundle = process.env.PANDA_E2E_MOBILE_BUNDLE || 'dist-mobile'
 
 function gate() {
   let open!: () => void
@@ -194,7 +195,7 @@ async function mobileFixture(page: Page, platform: 'android' | 'ios' | 'ipados',
     if (path.startsWith('/__panda/img/')) return route.fulfill({ status: 404 })
     if (path.startsWith('/__panda/seg/')) return route.fulfill({ body: castVideo, contentType: 'video/mp4' })
     const file = path === '/' ? 'index.html' : path.substring(1)
-    return route.fulfill({ path: join('dist-mobile', file) })
+    return route.fulfill({ path: join(mobileBundle, file) })
   })
   return { files, failures, writes, playlist, subject, requests, sources, customCatalogue }
 }
@@ -202,19 +203,25 @@ async function mobileFixture(page: Page, platform: 'android' | 'ios' | 'ipados',
 // A generated, silent 30-second clip for exercising real media loads and seeks.
 const castVideo = readFileSync(join('e2e', 'fixtures', 'cast.mp4'))
 
-async function videoHost() {
-  const server = createServer((request, response) => {
+async function videoHost(media = castVideo, beforeResponse?: (url: URL) => Promise<boolean>) {
+  const server = createServer(async (request, response) => {
+    // Match the native shells' per-request connection lifecycle.
+    const headers = { Connection: 'close', 'Access-Control-Allow-Origin': '*' }
     if (request.method === 'OPTIONS') {
-      response.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Range' }).end()
+      response.writeHead(204, { ...headers, 'Access-Control-Allow-Headers': 'Range' }).end()
+      return
+    }
+    if (beforeResponse && !await beforeResponse(new URL(request.url!, 'http://127.0.0.1'))) {
+      response.writeHead(503, headers).end()
       return
     }
     const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers.range ?? '')
     const start = range ? Number(range[1]) : 0
-    const end = range?.[2] ? Math.min(Number(range[2]), castVideo.length - 1) : castVideo.length - 1
+    const end = range?.[2] ? Math.min(Number(range[2]), media.length - 1) : media.length - 1
     response.writeHead(range ? 206 : 200, {
-      'Content-Type': 'video/mp4', 'Content-Length': end - start + 1, 'Accept-Ranges': 'bytes', 'Access-Control-Allow-Origin': '*',
-      ...(range ? { 'Content-Range': `bytes ${start}-${end}/${castVideo.length}` } : {}),
-    }).end(castVideo.subarray(start, end + 1))
+      ...headers, 'Content-Type': 'video/mp4', 'Content-Length': end - start + 1, 'Accept-Ranges': 'bytes',
+      ...(range ? { 'Content-Range': `bytes ${start}-${end}/${media.length}` } : {}),
+    }).end(media.subarray(start, end + 1))
   })
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
   const address = server.address()
@@ -226,6 +233,202 @@ async function openInlinePlayer(page: Page, base = origin) {
   await page.goto(`${base}/#/detail/${work}`)
   await page.locator('.mobile-watch__preview').getByRole('button', { name: '播放', exact: true }).tap()
 }
+
+for (const pause of [false, true]) test(`mobile startup preserves a user seek before its first frame (${pause ? 'paused' : 'playing'})`, async ({ page, browserName }, info) => {
+  const host = await videoHost(readFileSync(join('e2e', 'fixtures', 'alignment.mp4')))
+  page.once('close', host.close)
+  const { files, sources } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android', host.origin)
+  sources.splice(1)
+  await page.route(`${host.origin}/__panda/seg/test-token?*`, route => route.continue())
+  const user = initialUserState()
+  user.settings.skipIntro = false
+  user.settings.muted = true
+  user.history = [{ id: work, episode: 1, position: 5, duration: 30, at: Date.now() }]
+  files.set(primary, JSON.stringify(user))
+  // Send input through the player's real keyboard handler while its initial seek is pending.
+  await page.addInitScript(({ pause }) => {
+    const probe = window as typeof window & {
+      pandaStartupSeek?: { before: number; target: number; paused?: boolean }
+      pandaStartupEvents?: { type: string; time: number; seeking: boolean; paused: boolean; readyState: number }[]
+    }
+    probe.pandaStartupEvents = []
+    for (const type of ['loadedmetadata', 'loadeddata', 'seeking', 'seeked', 'canplay', 'play', 'playing', 'pause', 'timeupdate']) {
+      document.addEventListener(type, event => {
+        const video = event.target as HTMLVideoElement
+        if (video.classList?.contains('player__video')) probe.pandaStartupEvents!.push({
+          type, time: video.currentTime, seeking: video.seeking, paused: video.paused, readyState: video.readyState,
+        })
+      }, true)
+    }
+    document.addEventListener('seeking', event => {
+      const video = event.target as HTMLVideoElement
+      if (!video.classList?.contains('player__video') || probe.pandaStartupSeek) return
+      const before = video.currentTime
+      probe.pandaStartupSeek = { before, target: Math.min(before + 10, video.duration) }
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+      if (pause) {
+        probe.pandaStartupSeek.paused = true
+        if (!video.paused) document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', bubbles: true }))
+      }
+    }, true)
+  }, { pause })
+  await page.goto(`${host.origin}/#/detail/${work}`)
+  await page.locator('.mobile-watch__preview').getByRole('button', { name: /^(?:播放|继续播放)$/ }).tap()
+  const video = page.locator('.player__video')
+  await expect.poll(() => page.evaluate(async () => (await window.panda.sources.metrics()).events.some(event =>
+    event.stage === 'startup' && event.outcome === 'ready')), { timeout: 12000 }).toBe(true).catch(async error => {
+    await info.attach('startup-state', { contentType: 'application/json', body: JSON.stringify(await page.evaluate(() => ({
+      seek: (window as typeof window & { pandaStartupSeek?: unknown }).pandaStartupSeek,
+      events: (window as typeof window & { pandaStartupEvents?: unknown }).pandaStartupEvents,
+    }))) })
+    throw error
+  })
+  const target = await page.evaluate(() => (window as typeof window & { pandaStartupSeek?: { target: number } }).pandaStartupSeek?.target)
+  expect(target).toBeGreaterThanOrEqual(10)
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(target! - 0.5)
+  await expect(video).toHaveJSProperty('paused', pause)
+  if (pause) expect(await video.evaluate((v: HTMLVideoElement, target) => Math.abs(v.currentTime - target), target!)).toBeLessThan(0.5)
+  await expect(page.locator('.player')).not.toHaveAttribute('data-error', '')
+})
+
+test('mobile playback keeps a valid catalogue record when another detail fails', async ({ page, browserName }) => {
+  await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
+  let detailFailures = 0
+  await page.route(`${origin}/__panda/fetch`, async route => {
+    const upstream = new URL((route.request().postDataJSON() as { url: string }).url)
+    if (upstream.hostname !== 'partial.fixture.example.org') return route.fallback()
+    if (upstream.searchParams.has('ids')) { detailFailures++; return route.fulfill({ status: 503 }) }
+    return route.fulfill({ json: { list: [
+      { vod_id: 'good', vod_name: '回归影片', vod_year: '2023', type_name: '电影',
+        vod_play_from: 'main', vod_play_url: '正片$https://media.fixture.example.org/a.mp4' },
+      { vod_id: 'needs-detail', vod_name: '回归影片', vod_year: '2023', type_name: '电影' },
+    ] } })
+  })
+  await page.goto(`${origin}/#/settings`)
+  await expect(page.locator('.app')).toBeVisible()
+  const result = await page.evaluate(async id => {
+    const { routes: [route] } = await window.panda.routes.add('partial', JSON.stringify({ sites: [
+      { key: 'partial', type: 4, api: 'https://partial.fixture.example.org/vod' },
+    ] }))
+    await window.panda.routes.setEnabled(route!.id, true)
+    await window.panda.routes.setEnabled(null, false)
+    const playback = await window.panda.data.playback(id, 1)
+    return { playback, health: await window.panda.sources.health(id) }
+  }, work)
+  expect(result.playback.format).toBe('mp4')
+  expect(detailFailures).toBe(1)
+  expect(result.health.globals.find(row => row.sourceKey === result.playback.sourceKey))
+    .toMatchObject({ cooled: false, success: 1, failure: { catalogue: 0 } })
+})
+
+test('mobile home defers playback and spider capabilities until they are requested', async ({ page, browserName }) => {
+  await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
+  const manifest = JSON.parse(readFileSync(join(mobileBundle, 'bundle-manifest.json'), 'utf8')) as Record<string, { file: string }>
+  const requests: string[] = []
+  page.on('request', request => { requests.push(new URL(request.url()).pathname.substring(1)) })
+  await page.goto(origin)
+  await expect(page.locator('.app')).toBeVisible()
+  const deferred = Object.entries(manifest).filter(([key]) => /(?:playback\.ts|js-spider|tvbox-page\.ts)/.test(key)).map(([, chunk]) => chunk.file)
+  expect(deferred.length).toBeGreaterThanOrEqual(3)
+  expect(requests.filter(path => deferred.includes(path))).toEqual([])
+  await page.goto(`${origin}/#/detail/${work}`)
+  await expect(page.locator('.mobile-watch__preview')).toBeVisible()
+  await expect.poll(() => requests.some(path => path === Object.entries(manifest).find(([key]) => /(?:^|\/)playback\.ts$/.test(key))![1].file)).toBe(true)
+})
+
+test('mobile health and verified offsets survive reload and an explicit retry can bypass cooldown', async ({ page, browserName }) => {
+  const { files } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
+  await openSettings(page)
+  const first = await page.evaluate(async workId => {
+    const input = { workId, episode: 1, position: 10, capability: 'frames' as const, elapsedMs: 20,
+      from: { sourceKey: 'a', duration: 1200, durationSource: 'hls-extinf' as const },
+      to: { sourceKey: 'b', duration: 1200, durationSource: 'hls-extinf' as const, fingerprint: 'same-cut' },
+      samples: [{ offsetSeconds: 0, valid: true, similarity: 1 }] }
+    const verdict = await window.panda.data.align(input)
+    await window.panda.sources.observe('a', 30, 5)
+    await window.panda.data.align({ ...input, to: { ...input.to, sourceKey: 'c', duration: 2400 } })
+    dispatchEvent(new Event('pagehide'))
+    return verdict.verified
+  }, work)
+  expect(first).toBe(true)
+  await expect.poll(() => files.has('source-health-v1') && files.has('align-offsets-v1')).toBe(true)
+  await page.reload()
+  await expect(page.locator('.app')).toBeVisible()
+  const restored = await page.evaluate(async workId => ({
+    verdict: await window.panda.data.align({ workId, episode: 1, position: 10, capability: 'no-frames', elapsedMs: 0,
+      from: { sourceKey: 'a', duration: 1200, durationSource: 'hls-extinf' },
+      to: { sourceKey: 'b', duration: 1200, durationSource: 'hls-extinf', fingerprint: 'same-cut' } }),
+    health: await window.panda.sources.health(workId),
+    manual: (await window.panda.data.playbackFrom(workId, 1, 'c')).sourceKey,
+  }), work)
+  expect(restored.verdict).toMatchObject({ layer: 'offset-cache', offsetSeconds: 0, verified: true })
+  expect(restored.health.globals.find(row => row.sourceKey === 'a')).toMatchObject({ playSeconds: 30, stallSeconds: 5 })
+  expect(restored.health.globals.find(row => row.sourceKey === 'c')).toMatchObject({ cooled: true, lastFailureKind: 'alignment' })
+  expect(restored.manual).toBe('c')
+})
+
+test('mobile frame alignment allows bounded metadata preparation beyond the sampling budget', async ({ page, browserName }) => {
+  let delayed = false, switching = false
+  const host = await videoHost(readFileSync(join('e2e', 'fixtures', 'alignment.mp4')), async url => {
+    const encoded = url.searchParams.get('u')
+    const upstream = encoded ? Buffer.from(encoded, 'base64url').toString() : ''
+    if (upstream.endsWith('/c.mp4')) {
+      if (!switching) return false
+      if (!delayed) { delayed = true; await new Promise(resolve => setTimeout(resolve, 1600)) }
+    }
+    return true
+  })
+  page.once('close', host.close)
+  const { sources } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android', host.origin)
+  sources.splice(1, 1)
+  await page.route(`${host.origin}/__panda/seg/test-token?*`, route => route.continue())
+  // Warm the production playback cache so this scenario isolates candidate frame preparation.
+  await page.goto(`${host.origin}/#/settings`)
+  await expect(page.locator('.app')).toBeVisible()
+  await page.evaluate(id => window.panda.data.playback(id, 1), work)
+  await openInlinePlayer(page, host.origin)
+  const video = page.locator('.player__video')
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.readyState), { timeout: 15000 }).toBeGreaterThanOrEqual(2)
+  if (await video.evaluate((v: HTMLVideoElement) => v.paused)) await page.locator('.player__bigplay').tap()
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime > 0.5 && !v.paused)).toBe(true)
+  switching = true
+  await video.evaluate((v: HTMLVideoElement) => { v.currentTime = 8 })
+  await expect(video).toHaveJSProperty('seeking', false)
+  await page.locator('.player__play').tap()
+  await expect(video).toHaveJSProperty('paused', true)
+  await page.getByRole('button', { name: extra.line, exact: true }).tap()
+  await page.getByRole('menuitemradio', { name: 'c', exact: true }).tap()
+  await expect.poll(() => page.evaluate(async id => (await window.panda.data.sources(id, 1)).current, work), { timeout: 12000 }).toBe('c')
+  await expect.poll(() => page.evaluate(async () => (await window.panda.sources.metrics()).events.some(event =>
+    event.stage === 'switch' && event.outcome === 'ready' && event.sourceKey === 'c'))).toBe(true)
+  await expect(video).toHaveJSProperty('paused', true)
+  expect(await video.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(7)
+  expect(delayed).toBe(true)
+  const events = await page.evaluate(async () => (await window.panda.sources.metrics()).events)
+  expect(events.some(event => event.stage === 'alignment-prepare' && event.outcome === 'ready' && event.elapsedMs > 1200)).toBe(true)
+  expect(events.some(event => event.stage === 'alignment' && event.outcome === 'ready' && event.elapsedMs <= 1200)).toBe(true)
+  expect(events.filter(event => event.outcome === 'rejected')).toEqual([])
+})
+
+test.afterEach(async ({ page, browserName }, info) => {
+  const metrics = await page.evaluate(async () => {
+    if (!window.panda?.sources?.metrics) return undefined
+    return { context: { platform: window.panda.app.platform, device: navigator.userAgent, network: 'offline-fixture', mode: 'fixture' },
+      events: (await window.panda.sources.metrics()).events }
+  }).catch(() => undefined)
+  if (metrics) {
+    const name = info.title.replace(/[^a-z0-9]/gi, '-').slice(0, 100)
+    const path = join('.tmp', 'playback-samples', browserName,
+      `${name}-repeat-${info.repeatEachIndex}-retry-${info.retry}-${Date.now()}.json`)
+    const { mkdirSync, writeFileSync } = await import('node:fs')
+    const { dirname } = await import('node:path')
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, JSON.stringify({ ...metrics, test: {
+      title: info.title, project: info.project.name, repeat: info.repeatEachIndex, retry: info.retry, status: info.status,
+    } }, null, 2))
+    await info.attach('playback-metrics', { path, contentType: 'application/json' })
+  }
+})
 
 test('mobile details wait for play and the embedded player can resume a paused clip near its end', async ({ page, browserName }) => {
   const host = await videoHost()
@@ -376,6 +579,9 @@ for (const device of fullscreenDevices) {
       const watch = page.locator('.mobile-watch')
       const video = watch.locator('.player__video')
       await expect(app).toHaveAttribute('data-form-factor', device.formFactor)
+      // Resolve and decode have their own production budgets. Measure clock progress
+      // only after the real video has decoded data, before testing the rotation.
+      await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.readyState), { timeout: 15_000 }).toBeGreaterThanOrEqual(2)
       await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.currentTime)).toBeGreaterThan(0)
       const original = await video.elementHandle()
       const startTime = await video.evaluate((element: HTMLVideoElement) => element.currentTime)
@@ -500,6 +706,7 @@ test('iPad keeps AirPlay across rotation and returns to the local route on disco
   const cast = page.getByRole('button', { name: extra.cast, exact: true })
   const label = cast.getByText(extra.cast, { exact: true })
   await expect(app).toHaveAttribute('data-form-factor', 'tablet')
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.readyState), { timeout: 15000 }).toBeGreaterThanOrEqual(2)
   await expect(cast).toBeEnabled()
   await expect(label).toBeVisible()
   await cast.click()
@@ -1218,6 +1425,38 @@ test('mobile custom routes coexist with built-in sources and keep independent se
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(1024)
 })
 
+test('iPadOS 15.3 starts the production app without newer browser APIs', async ({ page }, info) => {
+  await page.setViewportSize({ width: 1024, height: 768 })
+  await mobileFixture(page, 'ipados')
+  await page.addInitScript(() => {
+    Reflect.deleteProperty(Object, 'hasOwn')
+    Reflect.deleteProperty(window, 'structuredClone')
+    Reflect.deleteProperty(Array.prototype, 'at')
+    Reflect.deleteProperty(Array.prototype, 'findLast')
+    Reflect.deleteProperty(Crypto.prototype, 'randomUUID')
+    Reflect.deleteProperty(AbortSignal.prototype, 'throwIfAborted')
+    const nativeRegExp = RegExp
+    const check = (args: unknown[]) => {
+      if (/\(\?<([=!])/.test(String(args[0]))) throw new SyntaxError('RegExp lookbehind is unavailable in iPadOS 15.3')
+    }
+    window.RegExp = new Proxy(nativeRegExp, {
+      construct(target, args, newTarget) { check(args); return Reflect.construct(target, args, newTarget) },
+      apply(target, thisArg, args) { check(args); return Reflect.apply(target, thisArg, args) },
+    })
+  })
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  await page.goto(origin)
+  await expect(page.locator('.app')).toBeVisible().catch(async error => {
+    await info.attach('startup-errors', { contentType: 'application/json', body: JSON.stringify(errors) })
+    throw error
+  })
+  await expect(page.locator('.app')).toHaveAttribute('data-form-factor', 'tablet')
+  await page.goto(origin + '/#/settings')
+  await expect(page.locator('.page__title')).toHaveText('设置')
+  expect(errors).toEqual([])
+})
+
 test('the production mobile build opens and lays out settings without newer browser APIs', async ({ page, browserName }) => {
   await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
   const errors: string[] = []
@@ -1225,12 +1464,21 @@ test('the production mobile build opens and lays out settings without newer brow
   await page.addInitScript(() => {
     Reflect.deleteProperty(window, 'structuredClone')
     Reflect.deleteProperty(Array.prototype, 'at')
+    Reflect.deleteProperty(Array.prototype, 'findLast')
     Reflect.deleteProperty(Crypto.prototype, 'randomUUID')
     Reflect.deleteProperty(AbortSignal.prototype, 'throwIfAborted')
   })
   await openSettings(page)
   await expect(page.locator('.page__title')).toHaveCSS('font-size', '20px')
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
+  const verified = await page.evaluate(async id => {
+    const input = { workId: id, episode: 1, position: 10, capability: 'frames' as const, elapsedMs: 20,
+      from: { sourceKey: 'a', duration: 1200, durationSource: 'hls-extinf' as const },
+      to: { sourceKey: 'b', duration: 1200, durationSource: 'hls-extinf' as const, fingerprint: 'legacy-cut' },
+      samples: [{ offsetSeconds: 0, valid: true, similarity: 1 }] }
+    return (await window.panda.data.align(input)).verified && (await window.panda.data.align(input)).verified
+  }, work)
+  expect(verified).toBe(true)
   expect(errors).toEqual([])
 })
 

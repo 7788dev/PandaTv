@@ -45,6 +45,7 @@ const bridge: PandaBridge = {
   },
   sources: {
     health: workId => call('sources.health', workId),
+    metrics: workId => call('sources.metrics', workId),
     observe: (sourceKey, playSeconds, stallSeconds) => call('sources.observe', sourceKey, playSeconds, stallSeconds),
   },
   danmu: {

@@ -16,6 +16,7 @@ import { align } from './playback/alignment-engine'
 import type { ResolvedAlignmentConfig, ResolvedBudgetConfig, ResolvedBufferConfig } from '../shared/rules/config'
 import type { AlignEndpoint, DurationSource, ScoredSample } from '../shared/rules/types'
 import { MAX_ROUTE_BYTES, MAX_ROUTE_NAME, type CustomRoutesApi } from '../shared/custom-routes'
+import { beginPlaybackMetric, playbackMetrics, type PlaybackStage } from '../shared/playback-metrics'
 
 const types = ['tv', 'movie', 'variety', 'anime', 'doc']
 const danmuPlatforms: DanmuPlatform[] = ['tencent', 'iqiyi', 'youku', 'mango', 'bilibili']
@@ -120,6 +121,20 @@ function hints(data: DoubanDataSource, itemId: string): WorkHints {
   return { single: record?.kind === 'movie', aliases: record?.aliases, totalEpisodes: record?.totalEpisodes }
 }
 export async function invokeData(method: string, args: unknown[], services: Services): Promise<unknown> {
+  const stage: PlaybackStage | undefined = method === 'data.availability' || method === 'data.sources' ? 'catalogue'
+    : ['data.playback', 'data.playbackFrom', 'data.retryPlayback', 'playback.prepareSwitch'].includes(method) ? 'resolve' : undefined
+  const finish = stage && beginPlaybackMetric(stage, { workId: typeof args[0] === 'string' ? args[0] : undefined,
+    episode: typeof args[1] === 'number' ? args[1] : undefined })
+  try {
+    const result = await invokeDataImpl(method, args, services)
+    finish && finish('ready')
+    return result
+  } catch (error) {
+    finish && finish('failed')
+    throw error
+  }
+}
+async function invokeDataImpl(method: string, args: unknown[], services: Services): Promise<unknown> {
   const { data, playback } = services
   switch (method) {
     case 'routes.get': return services.routes?.get() ?? invalid()
@@ -224,6 +239,7 @@ export async function invokeData(method: string, args: unknown[], services: Serv
       if (typeof selection !== 'number' || !Number.isSafeInteger(selection) || selection < 1) return invalid()
       return playback.acceptSwitch(id(args[0]), number(args[1]), selection, episodeKey(args[3]))
     }
+    case 'sources.metrics': return playbackMetrics(args[0] === undefined ? undefined : id(args[0]))
     case 'sources.observe': {
       const sourceKey = string(args[0], 40)
       if (!/^[\w-]+$/.test(sourceKey)) return invalid()

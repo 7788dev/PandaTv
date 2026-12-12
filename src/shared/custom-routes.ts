@@ -5,8 +5,10 @@ import { sha256Hex } from './hash'
 import type { LocalSpiders, SpiderJarSpec, SpiderReview, TvBoxPlugin } from './local-spiders'
 import { parseTvBoxService } from './tvbox-service'
 import type { PlaySource } from './playback-rules'
+import { MAX_ROUTE_BYTES, MAX_ROUTE_NAME } from './custom-route-constants'
 
 export { routeUrl } from './custom-route-address'
+export { MAX_ROUTE_BYTES, MAX_ROUTE_NAME } from './custom-route-constants'
 
 export interface CustomSource extends PlaySource {
   custom: { type: 0 | 1 | 3 | 4; headers: Record<string, string>; parses?: CustomParse[]; plugin?: TvBoxPlugin; flags?: string[]; parserJar?: { scope: string; spec: SpiderJarSpec } }
@@ -46,8 +48,6 @@ export interface CustomRoutesApi {
   approvePlugin?(id: string, review: SpiderReview): Promise<void>
 }
 
-export const MAX_ROUTE_BYTES = 2 * 1024 * 1024
-export const MAX_ROUTE_NAME = 80
 const MAX_SAVED_BYTES = 16 * 1024 * 1024
 const MAX_ROUTES = 20
 const MAX_CHILDREN = 50

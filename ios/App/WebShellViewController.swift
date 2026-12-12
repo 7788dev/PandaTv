@@ -5,6 +5,17 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
   private var webView: WKWebView!
   private var proxyServer: LocalProxyServer?
   private var isFullscreen = false
+  private let configureWebView: (WKWebViewConfiguration) -> Void
+
+  init(configureWebView: @escaping (WKWebViewConfiguration) -> Void = { _ in }) {
+    self.configureWebView = configureWebView
+    super.init(nibName: nil, bundle: nil)
+  }
+
+  required init?(coder: NSCoder) {
+    self.configureWebView = { _ in }
+    super.init(coder: coder)
+  }
 
   static var browsingOrientations: UIInterfaceOrientationMask {
     UIDevice.current.userInterfaceIdiom == .pad ? .all : .portrait
@@ -64,6 +75,7 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
     config.mediaTypesRequiringUserActionForPlayback = []
     config.allowsPictureInPictureMediaPlayback = true
     config.allowsAirPlayForMediaPlayback = true
+    configureWebView(config)
 
     let bootstrapPayload: [String: Any] = [
       "token": server.sessionSecret,
@@ -174,6 +186,18 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
   }
 
   // MARK: - WKNavigationDelegate
+
+  func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+    if (error as NSError).code != NSURLErrorCancelled { showBootError(error.localizedDescription) }
+  }
+
+  func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+    if (error as NSError).code != NSURLErrorCancelled { showBootError(error.localizedDescription) }
+  }
+
+  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+    showBootError("页面进程已停止，请重新打开应用。")
+  }
 
   func webView(
     _ webView: WKWebView,

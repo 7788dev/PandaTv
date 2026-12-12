@@ -14,12 +14,14 @@
     "dev": "npm run versions:sync && electron-vite dev",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:release": "node --test scripts/ci-release.test.mjs",
+    "test:release": "node --test scripts/ci-release.test.mjs scripts/mobile-bundle.test.mjs scripts/packaging.test.mjs scripts/playback-metrics.test.mjs scripts/ios-simulators.test.mjs",
     "test:media": "python scripts/generate-fixture-hls.py",
     "build": "npm run versions:sync && npm run typecheck && electron-vite build",
     "build:bundle": "npm run versions:sync && electron-vite build",
-    "build:mobile": "npm run versions:sync && vite build --config vite.mobile.config.ts",
-    "build:tvbox": "vite build --config vite.tvbox.config.ts",
+    "build:mobile": "npm run versions:sync && node scripts/mobile-bundle.mjs prepare && vite build --config vite.mobile.config.ts && node scripts/mobile-bundle.mjs stamp && node scripts/check-bundles.mjs mobile",
+    "build:tvbox": "vite build --config vite.tvbox.config.ts && node scripts/check-bundles.mjs tv",
+    "sync:mobile:android": "node scripts/mobile-bundle.mjs sync android",
+    "sync:mobile:ios": "node scripts/mobile-bundle.mjs sync ios",
     "preview": "electron-vite preview",
     "pack": "npm run build && electron-builder --dir",
     "dist": "npm run build && electron-builder --win nsis --x64",
@@ -138,10 +140,17 @@
     "react-dom": "19.3.1"
   },
   "overrides": {
+    "@electron/asar": "4.3.4",
+    "glob@^14.0.0": "14.0.6",
+    "minimatch@>=7.0.0 <11.0.8": "11.0.12",
+    "temp@0.9.4": {
+      "rimraf": "$panda-temp-cleanup"
+    },
     "cross-spawn": "7.1.2",
     "tar": "8.1.7"
   },
   "devDependencies": {
+    "panda-temp-cleanup": "file:scripts/packaging/temp-rimraf",
     "@csstools/postcss-cascade-layers": "5.0.2",
     "@playwright/test": "1.65.1",
     "@types/node": "24.19.2",

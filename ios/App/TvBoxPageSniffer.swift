@@ -5,6 +5,7 @@ import WebKit
 @available(iOS 17.0, *)
 @MainActor
 final class TvBoxPageSniffer: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+  typealias AuthenticationHandler = (URLAuthenticationChallenge) -> (URLSession.AuthChallengeDisposition, URLCredential?)
   private static var running = 0
   private static var requests: [String: TvBoxPageSniffer] = [:]
   private static var cancelled: Set<String> = []
@@ -12,15 +13,17 @@ final class TvBoxPageSniffer: NSObject, WKNavigationDelegate, WKScriptMessageHan
   private let page: URL
   private let headers: [String: String]
   private let view: WKWebView
+  private let authenticate: AuthenticationHandler
   private var continuation: CheckedContinuation<String?, Never>?
   private var timeout: Task<Void, Never>?
   private var readingCookies = false
 
-  static func sniff(_ page: URL, headers: [String: String], proxy: ProxyConfiguration, requestID: String? = nil) async -> String? {
+  static func sniff(_ page: URL, headers: [String: String], proxy: ProxyConfiguration,
+                    authenticate: @escaping AuthenticationHandler, requestID: String? = nil) async -> String? {
     if let requestID, cancelled.remove(requestID) != nil { return nil }
     guard running < 2, requestID.map({ requests[$0] == nil }) ?? true else { return nil }
     running += 1
-    let request = TvBoxPageSniffer(page, headers: headers, proxy: proxy)
+    let request = TvBoxPageSniffer(page, headers: headers, proxy: proxy, authenticate: authenticate)
     if let requestID { requests[requestID] = request }
     defer {
       running -= 1
@@ -38,8 +41,9 @@ final class TvBoxPageSniffer: NSObject, WKNavigationDelegate, WKScriptMessageHan
     }
   }
 
-  private init(_ page: URL, headers: [String: String], proxy: ProxyConfiguration) {
+  private init(_ page: URL, headers: [String: String], proxy: ProxyConfiguration, authenticate: @escaping AuthenticationHandler) {
     self.page = page
+    self.authenticate = authenticate
     self.headers = headers.filter { key, value in
       !["cookie", "authorization"].contains(key.lowercased()) && LocalProxyServer.isPlaybackHeader(key, value)
     }
@@ -81,6 +85,12 @@ final class TvBoxPageSniffer: NSObject, WKNavigationDelegate, WKScriptMessageHan
     view.navigationDelegate = nil
     view.configuration.userContentController.removeScriptMessageHandler(forName: Self.channel, contentWorld: .defaultClient)
     continuation.resume(returning: result)
+  }
+
+  func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge,
+               completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+    let (disposition, credential) = authenticate(challenge)
+    completionHandler(disposition, credential)
   }
 
   func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,

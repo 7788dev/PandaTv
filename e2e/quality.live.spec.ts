@@ -34,6 +34,11 @@ test.afterEach(async ({}, info) => {
   if (!app) return
   if (info.status !== info.expectedStatus) await screenshot(page, join(dir, 'failure.png')).catch(() => {})
   writeFileSync(join(dir, 'page-errors.json'), JSON.stringify(errors))
+  const metrics = await page.evaluate(async () => ({ context: { platform: window.panda.app.platform, device: 'desktop-x64', network: 'live', mode: 'live' },
+    events: [...(await window.panda.sources.metrics()).events, ...performance.getEntriesByName('panda.playback').map(entry => (entry as PerformanceMeasure).detail)],
+    health: await window.panda.sources.health(),
+  })).catch(() => undefined)
+  if (metrics) writeFileSync(join(dir, 'playback-metrics.json'), JSON.stringify(metrics, null, 2))
   writeFileSync(join(dir, 'runtime-logs.json'), JSON.stringify(logs.map(value => ({ ...value, message: value.message.replace(/https?:\/\/\S+/g, '<redacted-url>') })), null, 2))
   try { expect(errors).toEqual([]) } finally { await app.close() }
 })
@@ -103,8 +108,8 @@ test('real playback episode source seek exit reentry and media resource release'
   for (const alternative of available.list) {
     const before = await page.evaluate(() => window.panda.data.sources('db-26647087', 2))
     if (alternative.key === before.current) continue
-    const beforePosition = await page.locator('video').evaluate(v => (v as HTMLVideoElement).currentTime)
-    const previousMedia = await page.locator('video').evaluate(v => (v as HTMLVideoElement).currentSrc)
+    const beforePosition = await page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).currentTime)
+    const previousMedia = await page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).currentSrc)
     const switchStarted = Date.now()
     const withheld = () => logs.find(entry => entry.at >= switchStarted && entry.process === 'renderer' &&
       entry.message.startsWith('[alignment] ' + alternative.key + ' '))
@@ -126,7 +131,7 @@ test('real playback episode source seek exit reentry and media resource release'
         continue
       }
       await page.waitForFunction(previous => {
-        const v = document.querySelector('video')
+        const v = document.querySelector<HTMLVideoElement>('.player__video')
         return Boolean(v && v.currentSrc && v.currentSrc !== previous && v.readyState >= 2 && v.videoWidth > 0 && !v.paused)
       }, previousMedia, { timeout: 15000 })
       await playing(page, beforePosition - 1, 15000)
@@ -134,7 +139,7 @@ test('real playback episode source seek exit reentry and media resource release'
       expect(afterSwitch.current).toBe(alternative.key)
       report.switchedSource = afterSwitch
       report.sourceSwitchMs = Date.now() - switchStarted
-      report.switchedMedia = await page.locator('video').evaluate(v => ({ source: (v as HTMLVideoElement).currentSrc, position: (v as HTMLVideoElement).currentTime }))
+      report.switchedMedia = await page.locator('.player__video').evaluate(v => ({ source: (v as HTMLVideoElement).currentSrc, position: (v as HTMLVideoElement).currentTime }))
       attempts.push({ requested: alternative, outcome: 'switched', after: afterSwitch, elapsedMs: report.sourceSwitchMs })
       checkpoint()
       break
@@ -146,7 +151,7 @@ test('real playback episode source seek exit reentry and media resource release'
       expect(after.current).not.toBe(alternative.key)
       await playing(page, beforePosition - 1, 15000)
       await expect(page.locator('.player')).not.toHaveAttribute('data-error', '')
-      const video = await page.locator('video').evaluate(v => ({ source: (v as HTMLVideoElement).currentSrc, position: (v as HTMLVideoElement).currentTime }))
+      const video = await page.locator('.player__video').evaluate(v => ({ source: (v as HTMLVideoElement).currentSrc, position: (v as HTMLVideoElement).currentTime }))
       attempts.push({ requested: alternative, outcome: 'upstream-unavailable; playback fallback remained active', failures,
         after, video, elapsedMs: Date.now() - switchStarted, observerFailure: String(error) })
       await screenshot(page, join(dir, `source-${alternative.key}-fallback.png`))
@@ -154,19 +159,19 @@ test('real playback episode source seek exit reentry and media resource release'
     }
   }
   if (!report.switchedSource) report.sourceSwitchUnavailable = { reason: attempts.length ? 'Alternatives failed probing or alignment; playback stayed active' : 'Only one catalogue was selectable', available, attempts }
-  const seekAt = await page.locator('video').evaluate(v => (v as HTMLVideoElement).currentTime)
+  const seekAt = await page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).currentTime)
   const seekStarted = Date.now()
   await page.locator('.seek').focus(); await page.keyboard.press('PageUp')
   await playing(page, seekAt + 58, 90000)
   report.seekMs = Date.now() - seekStarted
   await screenshot(page, join(dir, 'episode-2-seek-live.png'))
   await clickPlayerControl(page, '暂停')
-  const paused = await page.locator('video').evaluate(v => ({ currentTime: (v as HTMLVideoElement).currentTime, paused: (v as HTMLVideoElement).paused, frames: (v as HTMLVideoElement).getVideoPlaybackQuality().totalVideoFrames, dropped: (v as HTMLVideoElement).getVideoPlaybackQuality().droppedVideoFrames }))
+  const paused = await page.locator('.player__video').evaluate(v => ({ currentTime: (v as HTMLVideoElement).currentTime, paused: (v as HTMLVideoElement).paused, frames: (v as HTMLVideoElement).getVideoPlaybackQuality().totalVideoFrames, dropped: (v as HTMLVideoElement).getVideoPlaybackQuality().droppedVideoFrames }))
   expect(paused.paused).toBe(true); expect(paused.frames).toBeGreaterThan(0)
   report.decoding = paused
   await clickPlayerControl(page, '返回')
   await page.locator('.detail__actions').waitFor()
-  expect(await page.locator('video').count()).toBe(0)
+  expect(await page.locator('.player__video').count()).toBe(0)
   const history = await page.evaluate(() => window.panda.user.get().then(user => user.history.find(entry => entry.id === 'db-26647087')))
   expect(history?.episode).toBe(2); expect(history!.position).toBeGreaterThan(55)
   report.history = history
@@ -174,6 +179,6 @@ test('real playback episode source seek exit reentry and media resource release'
   await playing(page, history!.position - 2, 90000)
   await screenshot(page, join(dir, 'resume-live.png'))
   report.resumedSource = await page.evaluate(() => window.panda.data.sources('db-26647087', 2))
-  report.resumedAt = await page.locator('video').evaluate(v => (v as HTMLVideoElement).currentTime)
+  report.resumedAt = await page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).currentTime)
   writeFileSync(join(dir, 'playback-live.json'), JSON.stringify(report, null, 2))
 })

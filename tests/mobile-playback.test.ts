@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
 import type { MediaItem } from '../src/contract/types'
 import { SOURCE_RULES_URL } from '../src/shared/source-rules'
 import { CustomRoutes } from '../src/shared/custom-routes'
@@ -20,6 +21,21 @@ vi.mock('../src/mobile/native-bridge', () => ({
 }))
 
 import { MobilePlaybackService } from '../src/mobile/playback'
+
+const calibration = readFileSync('resources/rule-calibration.json', 'utf8')
+const services: MobilePlaybackService[] = []
+function trackService(douban: never, routes: CustomRoutes) {
+  const service = new MobilePlaybackService(douban, routes)
+  services.push(service)
+  return service
+}
+function stubFetch(media?: (url: string, options?: RequestInit) => Promise<Response>) {
+  vi.stubGlobal('fetch', async (input: string, options?: RequestInit) => {
+    if (input === './resources/rule-calibration.json') return new Response(calibration)
+    if (media) return media(input, options)
+    throw new Error('Unexpected fetch: ' + input)
+  })
+}
 
 const rulesManifest = JSON.stringify({
   version: 8,
@@ -57,7 +73,7 @@ function makeService(aliases: string[] = []) {
       signal,
     })),
   } as unknown as CustomRoutes
-  return new MobilePlaybackService(douban as never, routes)
+  return trackService(douban as never, routes)
 }
 
 function vodResponse(url: string, entries: string[]) {
@@ -69,6 +85,75 @@ function vodResponse(url: string, entries: string[]) {
 describe('MobilePlaybackService regressions', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    stubFetch()
+  })
+  afterEach(async () => {
+    await Promise.all(services.splice(0).map(service => service.close()))
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it.each([false, true])('plays a partial catalogue when a failed detail appears before the valid record: %s', async failedFirst => {
+    const routes = new CustomRoutes({ read: () => null, write: () => {} }, async () => { throw Error('Unexpected import request') })
+    const { routes: [route] } = await routes.add('partial', JSON.stringify({ sites: [
+      { key: 'partial', type: 4, api: 'https://partial.example.org/vod' },
+    ] }))
+    await routes.setEnabled(route!.id, true)
+    await routes.setEnabled(null, false)
+    const good = { vod_id: 'good', vod_name: show.title, vod_year: show.year, type_name: '电视剧',
+      vod_play_from: 'main', vod_play_url: '第1集$https://media.example.org/partial.m3u8' }
+    const incomplete = { vod_id: 'needs-detail', vod_name: show.title, vod_year: show.year, type_name: '电视剧' }
+    let detailFailures = 0
+    mocks.proxyFetch.mockImplementation(async (url: string) => {
+      const request = new URL(url)
+      if (request.searchParams.has('ids')) {
+        detailFailures++
+        return { status: 503, url, text: 'unavailable' }
+      }
+      if (url.endsWith('.m3u8')) return { status: 200, url, text: '#EXTM3U\n#EXTINF:6,\nvideo.ts\n#EXT-X-ENDLIST' }
+      return { status: 200, url, text: JSON.stringify({ list: failedFirst ? [incomplete, good] : [good, incomplete] }) }
+    })
+    stubFetch(async () => new Response(new Uint8Array(188).fill(0x47)))
+    const service = trackService({ subject: async () => show, getMetadata: () => ({ aliases: [] }) } as never, routes)
+    const playback = await service.playback(show.id, 1)
+    expect(playback.format).toBe('hls')
+    expect(detailFailures).toBe(1)
+    expect((await service.health(show.id)).globals.find(row => row.sourceKey === playback.sourceKey))
+      .toMatchObject({ cooled: false, success: 1, failure: { catalogue: 0 } })
+  })
+
+  it('plays an alias match after the same source failed its first catalogue query', async () => {
+    const queries: string[] = []
+    mocks.proxyFetch.mockImplementation(async (url: string) => {
+      if (url === SOURCE_RULES_URL) return { status: 200, url, text: rulesManifest }
+      if (url.endsWith('.m3u8')) return { status: 200, url, text: '#EXTM3U\n#EXTINF:6,\nvideo.ts\n#EXT-X-ENDLIST' }
+      const request = new URL(url)
+      if (request.hostname === 'mixed.example.org') {
+        const term = request.searchParams.get('wd')!
+        queries.push(term)
+        if (term === show.title) return { status: 503, url, text: 'unavailable' }
+        return vodResponse(url, ['第1集$https://media.example.org/alias.m3u8'])
+      }
+      return vodResponse(url, [])
+    })
+    stubFetch(async () => new Response(new Uint8Array(188).fill(0x47)))
+    const service = makeService(['别名'])
+    expect((await service.playback(show.id, 1)).sourceKey).toBe('mixed')
+    expect(queries).toEqual([show.title, '别名'])
+    expect((await service.health(show.id)).globals.find(row => row.sourceKey === 'mixed'))
+      .toMatchObject({ cooled: false, success: 1, failure: { catalogue: 0 } })
+  })
+
+  it('still cools a failed source when all of its catalogue queries return no usable records', async () => {
+    mocks.proxyFetch.mockImplementation(async (url: string) => {
+      if (url === SOURCE_RULES_URL) return { status: 200, url, text: rulesManifest }
+      if (new URL(url).hostname === 'mixed.example.org') return { status: 503, url, text: 'unavailable' }
+      return vodResponse(url, [])
+    })
+    const service = makeService(['别名'])
+    await expect(service.playback(show.id, 1)).rejects.toThrow()
+    expect((await service.health(show.id)).globals.find(row => row.sourceKey === 'mixed'))
+      .toMatchObject({ cooled: true, failure: { catalogue: 1 } })
   })
 
   it.each([0, 4_000])('plays an Android JAR HLS capability with a %i ms proxy response through the production mobile paths', async proxyDelay => {
@@ -98,16 +183,97 @@ describe('MobilePlaybackService regressions', () => {
       if (url === SOURCE_RULES_URL) return { status: 200, url, text: rulesManifest }
       throw Error('Unexpected media request')
     })
-    vi.stubGlobal('fetch', async () => new Response(new Uint8Array(188).fill(0x47)))
+    stubFetch(async () => new Response(new Uint8Array(188).fill(0x47)))
     try {
       const douban = { subject: async () => show, getMetadata: () => ({ aliases: [] }) }
-      const service = new MobilePlaybackService(douban as never, routes)
+      const service = trackService(douban as never, routes)
       const playback = await service.playback(show.id, 1)
       expect(playback.format).toBe('hls')
       expect(mocks.registerPlaylist.mock.calls.some(([text]) => text.includes(encodeURIComponent(origin + segmentPath)))).toBe(true)
       expect(spiders.run.mock.calls.map(([, call]) => call.action)).toContain('player')
     } finally { vi.unstubAllGlobals() }
   }, 10_000)
+
+  it.each([
+    { label: 'recovers a transient native segment failure', status: 502, recover: true, probes: 2 },
+    { label: 'bounds repeated native segment failures', status: 502, recover: false, probes: 2 },
+    { label: 'cools a permanent native segment failure without retrying', status: 403, recover: false, probes: 1 },
+    { label: 'rejects invalid native media without retrying', status: 200, recover: false, probes: 1 },
+  ])('$label', async ({ status, recover, probes }) => {
+    const origin = 'http://127.0.0.1:9876'
+    const path = '/__panda/spider/media/12345678-1234-1234-1234-123456789abc'
+    const spiders = { run: vi.fn(async (_source, call) => ({
+      url: new URL(origin), nativeMedia: call.action === 'player', text: JSON.stringify(call.action === 'player'
+        ? { url: path, type: 'hls', parse: 0 }
+        : { list: [{ vod_id: 'native-id', vod_name: show.title, vod_year: show.year, type_name: '电视剧',
+          ...(call.action === 'detail' ? { vod_play_from: 'native', vod_play_url: '第1集$opaque-1' } : {}) }] }),
+    })) }
+    const routes = new CustomRoutes({ read: () => null, write: () => {} }, async () => { throw Error('Unexpected CMS HTTP') }, spiders)
+    const { routes: [route] } = await routes.add('JAR', JSON.stringify({ spider: 'https://box.example.org/plugin.jar',
+      sites: [{ key: 'jar', type: 3, api: 'csp_Example' }] }))
+    await routes.setEnabled(route!.id, true)
+    await routes.setEnabled(null, false)
+    mocks.proxyFetch.mockImplementation(async (url: string) => ({ status: 200, url,
+      text: '#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\n' + path + '\n#EXT-X-ENDLIST' }))
+    let requested = 0
+    stubFetch(async () => {
+      requested++
+      if (recover && requested > 1) return new Response(new Uint8Array(188).fill(0x47))
+      return new Response('invalid media', { status })
+    })
+    const service = trackService({ subject: async () => show, getMetadata: () => ({ aliases: [] }) } as never, routes)
+    if (recover) expect((await service.playback(show.id, 1)).format).toBe('hls')
+    else await expect(service.playback(show.id, 1)).rejects.toThrow()
+    expect(requested).toBe(probes)
+    expect(spiders.run.mock.calls.filter(([, call]) => call.action === 'player')).toHaveLength(probes)
+    const health = (await service.health(show.id)).globals[0]!
+    expect(health.failure.firstSegment).toBe(recover ? 1 : probes)
+    expect(health.cooled).toBe(!recover)
+    if (!recover) {
+      await expect(service.playback(show.id, 1)).rejects.toThrow()
+      expect(requested).toBe(probes)
+    }
+  })
+
+  it('recovers through another cooled provider address while keeping the failed address excluded', async () => {
+    mocks.proxyFetch.mockImplementation(async (url: string) => {
+      if (url === SOURCE_RULES_URL) return { status: 200, url, text: rulesManifest }
+      if (url.endsWith('.m3u8')) return { status: 200, url, text: '#EXTM3U\n#EXTINF:6,\nvideo.ts\n#EXT-X-ENDLIST' }
+      return { status: 200, url, text: JSON.stringify({ list: url.includes('mixed.example') ? [{
+        vod_id: 1, vod_name: show.title, vod_year: show.year, type_name: '电视剧', vod_play_from: 'one$$$two',
+        vod_play_url: '第1集$https://media.example.org/one.m3u8$$$第1集$https://media.example.org/two.m3u8',
+      }] : [] }) }
+    })
+    let probes = 0
+    stubFetch(async () => { probes++; return new Response(new Uint8Array(188).fill(0x47)) })
+    const service = makeService()
+    const first = await service.playback(show.id, 1)
+    const recovered = await service.prepareSwitch(show.id, 1, { quality: '1080P', retry: true, failedCandidates: [first.candidateId!] })
+    expect(recovered.sourceKey).toBe(first.sourceKey)
+    expect(recovered.candidateId).not.toBe(first.candidateId)
+    const before = probes
+    await expect(service.prepareSwitch(show.id, 1, { quality: '1080P', retry: true,
+      failedCandidates: [first.candidateId!, recovered.candidateId!] })).rejects.toThrow()
+    expect(probes).toBe(before)
+  })
+
+  it('finishes a small MP4 probe when its declared body arrives without waiting for stream closure', async () => {
+    mocks.proxyFetch.mockImplementation(async (url: string) => {
+      if (url === SOURCE_RULES_URL) return { status: 200, url, text: rulesManifest }
+      return vodResponse(url, url.includes('mixed.example') ? ['第1集$https://media.example.org/short.mp4'] : [])
+    })
+    const bytes = new Uint8Array([0, 0, 0, 16, 102, 116, 121, 112, 105, 115, 111, 109, 0, 0, 0, 0])
+    const response = new Response(bytes, { headers: { 'Content-Length': String(bytes.length) } })
+    const reader = response.body!.getReader()
+    const read = vi.spyOn(reader, 'read').mockResolvedValueOnce({ done: false, value: bytes })
+      .mockImplementation(() => new Promise(() => {}))
+    vi.spyOn(response.body!, 'getReader').mockReturnValue(reader)
+    const cancel = vi.spyOn(reader, 'cancel')
+    stubFetch(async () => response)
+    expect((await makeService().playback(show.id, 1)).format).toBe('mp4')
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(cancel).toHaveBeenCalledTimes(1)
+  })
 
   it('waits for verified TVBox metadata and keeps longer cloud file catalogues from replacing it', async () => {
     const spiders = { run: vi.fn(async (source, call) => {
@@ -127,7 +293,7 @@ describe('MobilePlaybackService regressions', () => {
     await routes.setEnabled(route!.id, true)
     await routes.setEnabled(null, false)
     const douban = { subject: async () => show, getMetadata: () => ({ aliases: [] }) }
-    const service = new MobilePlaybackService(douban as never, routes)
+    const service = trackService(douban as never, routes)
     expect(await service.availability(show.id)).toEqual({ episodes: 30 })
     expect((await service.sources(show.id, 1)).list.some(source => source.name === 'Verified')).toBe(true)
   })
@@ -180,7 +346,7 @@ describe('MobilePlaybackService regressions', () => {
     })
     try {
       const douban = { subject: async () => show, getMetadata: () => ({ aliases: [] }) }
-      const result = new MobilePlaybackService(douban as never, routes).sources(show.id, 1)
+      const result = trackService(douban as never, routes).sources(show.id, 1)
       const assertion = expect(result).resolves.toMatchObject({ list: [{ name: 's12' }] })
       await vi.advanceTimersByTimeAsync(18100)
       await assertion
@@ -215,8 +381,7 @@ describe('MobilePlaybackService regressions', () => {
     })
     const full = new Uint8Array(256).fill(0x47)
     full.set(new TextEncoder().encode('<html>prefix</html>'))
-    vi.stubGlobal('fetch', async (url: string, options?: RequestInit) => {
-      if (url.startsWith('./resources/')) return new Response(null, { status: 404 })
+    stubFetch(async (url: string, options?: RequestInit) => {
       expect(new Headers(options?.headers).get('Range')).toBe('bytes=32-219')
       if (mode === 'wrong offset') return new Response(full.slice(32, 220), { status: 206, headers: { 'Content-Range': 'bytes 0-187/256' } })
       return new Response(mode === 'short' ? full.slice(0, 48) : full)

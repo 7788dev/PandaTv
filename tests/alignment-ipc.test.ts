@@ -74,7 +74,7 @@ describe('alignment IPC timing contract', () => {
       alignment: resolved.alignment, buffer: resolved.buffer, budget: resolved.budget,
     })
     await expect(invokeData('sources.observe', ['a', 30, 5], client)).resolves.toBeUndefined()
-    expect(client.health!.snapshot().globals).toEqual([])
+    expect(client.health!.snapshot().globals[0]).toMatchObject({ sourceKey: 'a', playSeconds: 30, stallSeconds: 5, success: 0 })
     client.health!.recordSuccess('a', 'db-1', 1)
     expect(client.health!.snapshot().globals[0]).toMatchObject({ playSeconds: 30, stallSeconds: 5 })
     await expect(invokeData('sources.observe', ['a', -1, 0], client)).rejects.toMatchObject({ code: 'INVALID_INPUT' })
