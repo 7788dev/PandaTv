@@ -50,6 +50,7 @@ final class PandaShellTests: XCTestCase {
     let (htmlData, htmlResp) = try syncRequest(URLRequest(url: indexURL))
     XCTAssertEqual(htmlResp.statusCode, 200)
     XCTAssertTrue(String(data: htmlData, encoding: .utf8)?.contains("<title>Panda</title>") == true)
+    XCTAssertEqual(LocalProxyServer.mimeType(for: "wasm"), "application/wasm")
   }
 
   func testPublicRoutesRejectLocalNetworkDestinations() throws {

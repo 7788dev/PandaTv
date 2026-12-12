@@ -130,6 +130,10 @@ final class LocalProxyServer {
     "http://127.0.0.1:\(port)"
   }
 
+  var publicProxyPort: UInt16 {
+    publicRoutes.port
+  }
+
   init(
     webRoot: URL,
     storageRoot: URL,
@@ -1257,6 +1261,7 @@ final class LocalProxyServer {
     case "jpg", "jpeg": return "image/jpeg"
     case "webp": return "image/webp"
     case "woff2": return "font/woff2"
+    case "wasm": return "application/wasm"
     case "tsv": return "text/tab-separated-values; charset=utf-8"
     case "m3u8": return "application/vnd.apple.mpegurl; charset=utf-8"
     default: return "application/octet-stream"

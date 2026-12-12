@@ -49,11 +49,42 @@ final class PandaWebStartupTests: XCTestCase {
     let form = UIDevice.current.userInterfaceIdiom == .pad ? "tablet" : "phone"
     XCTAssertEqual(geometry["form"] as? String, form)
     XCTAssertLessThanOrEqual((geometry["page"] as? Double) ?? .infinity, ((geometry["viewport"] as? Double) ?? 0) + 1)
+    let compatReady = (try? await webView.evaluateJavaScript("""
+      Object.hasOwn({ok: 1}, 'ok') && [10, 20, 30].at(-1) === 30 && 'abc'.at(-1) === 'c' &&
+      [1, 2, 3, 2].findLast(v => v === 2) === 2 && [1, 2, 3, 2].findLastIndex(v => v === 2) === 3
+      """)) as? Bool ?? false
+    XCTAssertTrue(compatReady, "Safari 15 compatibility polyfills must be installed")
     let snapshot = try await webView.takeSnapshot(with: nil)
     let attachment = XCTAttachment(image: try XCTUnwrap(snapshot))
     attachment.name = "startup-\(form)-\(profile)"
     attachment.lifetime = .keepAlways
     add(attachment)
+
+    for (routeName, hash, readyExpr) in [
+      ("channel", "#/channel/movie", "document.querySelector('.filters') !== null"),
+      ("settings", "#/settings", "document.querySelector('.page__title')?.textContent === '设置'"),
+    ] {
+      _ = try? await webView.evaluateJavaScript("location.hash = '\(hash)'")
+      let routeDeadline = Date().addingTimeInterval(10)
+      var routeReady = false
+      while Date() < routeDeadline {
+        routeReady = (try? await webView.evaluateJavaScript(readyExpr)) as? Bool ?? false
+        if routeReady { break }
+        try await Task.sleep(nanoseconds: 100_000_000)
+      }
+      XCTAssertTrue(routeReady, "Route \(routeName) did not render for \(form)-\(profile)")
+      let routeGeometry = try XCTUnwrap((try await webView.evaluateJavaScript("""
+        ({viewport: innerWidth, page: document.documentElement.scrollWidth,
+          form: document.querySelector('.app')?.getAttribute('data-form-factor')})
+        """)) as? [String: Any])
+      XCTAssertEqual(routeGeometry["form"] as? String, form)
+      XCTAssertLessThanOrEqual((routeGeometry["page"] as? Double) ?? .infinity, ((routeGeometry["viewport"] as? Double) ?? 0) + 1)
+      let routeShot = try await webView.takeSnapshot(with: nil)
+      let routeAttachment = XCTAttachment(image: try XCTUnwrap(routeShot))
+      routeAttachment.name = "\(routeName)-\(form)-\(profile)"
+      routeAttachment.lifetime = .keepAlways
+      add(routeAttachment)
+    }
   }
 
   private static let ios15Capabilities = """
@@ -61,7 +92,9 @@ final class PandaWebStartupTests: XCTestCase {
       Reflect.deleteProperty(Object, 'hasOwn');
       Reflect.deleteProperty(window, 'structuredClone');
       Reflect.deleteProperty(Array.prototype, 'at');
+      Reflect.deleteProperty(String.prototype, 'at');
       Reflect.deleteProperty(Array.prototype, 'findLast');
+      Reflect.deleteProperty(Array.prototype, 'findLastIndex');
       Reflect.deleteProperty(Crypto.prototype, 'randomUUID');
       Reflect.deleteProperty(AbortSignal.prototype, 'throwIfAborted');
       const original = RegExp;

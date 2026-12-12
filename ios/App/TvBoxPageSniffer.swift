@@ -82,26 +82,31 @@ final class TvBoxPageSniffer: NSObject, WKNavigationDelegate, WKScriptMessageHan
     timeout?.cancel()
     timeout = nil
     view.stopLoading()
-    view.navigationDelegate = nil
+    // Keep a teardown delegate so late 407 proxy challenges from aborting loads never surface a system prompt.
+    view.navigationDelegate = TeardownProxyAuthDelegate.shared
     view.configuration.userContentController.removeScriptMessageHandler(forName: Self.channel, contentWorld: .defaultClient)
     continuation.resume(returning: result)
   }
 
   func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge,
                completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+    if continuation == nil {
+      completionHandler(challenge.protectionSpace.isProxy() ? .cancelAuthenticationChallenge : .performDefaultHandling, nil)
+      return
+    }
     let (disposition, credential) = authenticate(challenge)
     completionHandler(disposition, credential)
   }
 
   func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-    let allowed = action.targetFrame != nil && action.request.url.map(PublicRouteProxy.isAllowedURL) == true
+    let allowed = continuation != nil && action.targetFrame != nil && action.request.url.map(PublicRouteProxy.isAllowedURL) == true
     decisionHandler(allowed ? .allow : .cancel)
   }
 
   func webView(_ webView: WKWebView, decidePolicyFor navigation: WKNavigationResponse,
     decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
-    guard let url = navigation.response.url, PublicRouteProxy.isAllowedURL(url) else {
+    guard continuation != nil, let url = navigation.response.url, PublicRouteProxy.isAllowedURL(url) else {
       decisionHandler(.cancel)
       return
     }
@@ -169,4 +174,24 @@ final class TvBoxPageSniffer: NSObject, WKNavigationDelegate, WKScriptMessageHan
       setTimeout(() => clearInterval(time), 12000);
     })();
     """
+}
+
+@available(iOS 17.0, *)
+final class TeardownProxyAuthDelegate: NSObject, WKNavigationDelegate {
+  static let shared = TeardownProxyAuthDelegate()
+
+  func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge,
+               completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+    completionHandler(challenge.protectionSpace.isProxy() ? .cancelAuthenticationChallenge : .performDefaultHandling, nil)
+  }
+
+  func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+               decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+    decisionHandler(.cancel)
+  }
+
+  func webView(_ webView: WKWebView, decidePolicyFor navigation: WKNavigationResponse,
+               decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+    decisionHandler(.cancel)
+  }
 }

@@ -1322,7 +1322,7 @@ function PlayerMedia({
           {lines && lines.list.length > 1 && <SelectMenu className="btn btn--ghost" label={extra.line} side="top" value={lines.current ?? ''} items={lines.list.map(entry => ({ value: entry.key, label: entry.name }))} onChange={changeLine}>{extra.line}</SelectMenu>}
         </div>}
         <div className="player__danmu-wrap">
-          <IconButton name="subtitles" className={`player__danmu-btn${danmuEnabled ? ' player__danmu-btn--on' : ''}`} label={danmuEnabled ? extra.danmuOff : extra.danmuOn} shortcut="D" onClick={toggleDanmu} side="top" />
+          <IconButton name="subtitles" className={`player__danmu-btn${danmuEnabled ? ' player__danmu-btn--on' : ''}`} label={danmuEnabled ? extra.danmuDisable : extra.danmuEnable} shortcut="D" onClick={toggleDanmu} side="top" />
           <button type="button" className="btn btn--ghost player__danmu-cfg" aria-label={extra.danmuSettings} aria-expanded={danmuOpen} onClick={() => setDanmuOpen(v => !v)}>{extra.danmu}</button>
           {!embedded && danmuPanel}
         </div>

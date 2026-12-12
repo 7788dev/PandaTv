@@ -99,6 +99,8 @@ export const extra = {
   danmu: '弹幕',
   danmuOn: '弹幕已开启',
   danmuOff: '弹幕已关闭',
+  danmuEnable: '开启弹幕',
+  danmuDisable: '关闭弹幕',
   danmuLoading: '正在匹配弹幕…',
   danmuEmpty: '暂未找到匹配弹幕',
   danmuCount: '{n} 条弹幕',

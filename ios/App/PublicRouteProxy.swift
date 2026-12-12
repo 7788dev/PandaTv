@@ -16,6 +16,8 @@ final class PublicRouteProxy {
   private var listener: NWListener?
   private var relays: [ObjectIdentifier: PublicRouteRelay] = [:]
   private var closed = true
+  private var legacyLeaseEnabled = false
+  private var activeTargets: [String: Int] = [:]
   private(set) var port: UInt16 = 0
 
   init(
@@ -69,25 +71,34 @@ final class PublicRouteProxy {
     port = 0
     let remaining = Array(relays.values)
     relays.removeAll()
+    legacyLeaseEnabled = false
+    activeTargets.removeAll()
     lock.unlock()
     listener?.stateUpdateHandler = nil
     listener?.cancel()
     remaining.forEach { $0.cancel() }
   }
 
-  func makeSession(resourceTimeout: TimeInterval) -> URLSession {
+  func makeSession(resourceTimeout: TimeInterval, preferLegacyProxyDictionary: Bool = false) -> URLSession {
     let config = URLSessionConfiguration.ephemeral
     config.httpShouldSetCookies = false
     config.httpCookieAcceptPolicy = .never
     config.urlCredentialStorage = nil
     config.urlCache = nil
     config.requestCachePolicy = .reloadIgnoringLocalCacheData
-    config.connectionProxyDictionary = [
-      "HTTPEnable": 1, "HTTPProxy": "127.0.0.1", "HTTPPort": Int(port),
-      "HTTPSEnable": 1, "HTTPSProxy": "127.0.0.1", "HTTPSPort": Int(port),
-      "ProxyAutoConfigEnable": 0, "ProxyAutoDiscoveryEnable": 0,
-      "ExceptionsList": [String](), "ExcludeSimpleHostnames": 0,
-    ]
+    if #available(iOS 17.0, macOS 14.0, *), !preferLegacyProxyDictionary, let proxy = networkProxyConfiguration() {
+      config.proxyConfigurations = [proxy]
+    } else {
+      lock.lock()
+      legacyLeaseEnabled = true
+      lock.unlock()
+      config.connectionProxyDictionary = [
+        "HTTPEnable": 1, "HTTPProxy": "127.0.0.1", "HTTPPort": Int(port),
+        "HTTPSEnable": 1, "HTTPSProxy": "127.0.0.1", "HTTPSPort": Int(port),
+        "ProxyAutoConfigEnable": 0, "ProxyAutoDiscoveryEnable": 0,
+        "ExceptionsList": [String](), "ExcludeSimpleHostnames": 0,
+      ]
+    }
     config.timeoutIntervalForResource = resourceTimeout
     config.httpAdditionalHeaders = ["Accept-Encoding": "identity"]
     let delegate = PublicRouteTaskDelegate(password: password, port: port, followRedirects: true)
@@ -98,14 +109,19 @@ final class PublicRouteProxy {
     PublicProxyAuthentication(password: password, port: port).response(challenge)
   }
 
-#if os(iOS)
-  @available(iOS 17.0, *)
-  func webKitProxy() -> ProxyConfiguration? {
+  @available(iOS 17.0, macOS 14.0, *)
+  private func networkProxyConfiguration() -> ProxyConfiguration? {
     guard let endpointPort = NWEndpoint.Port(rawValue: port), port != 0 else { return nil }
     var configuration = ProxyConfiguration(httpCONNECTProxy: .hostPort(host: .ipv4(.loopback), port: endpointPort))
     configuration.applyCredential(username: "panda", password: password)
     configuration.allowFailover = false
     return configuration
+  }
+
+#if os(iOS)
+  @available(iOS 17.0, *)
+  func webKitProxy() -> ProxyConfiguration? {
+    networkProxyConfiguration()
   }
 #endif
 
@@ -113,7 +129,10 @@ final class PublicRouteProxy {
     _ request: URLRequest, session: URLSession, followRedirects: Bool
   ) async throws -> (URLSession.AsyncBytes, HTTPURLResponse) {
     guard let url = request.url, Self.isAllowedURL(url) else { throw URLError(.badURL) }
-    let delegate = PublicRouteTaskDelegate(password: password, port: port, followRedirects: followRedirects)
+    let lease = TargetLease(proxy: self)
+    lease.acquire(url: url)
+    defer { lease.releaseAll() }
+    let delegate = PublicRouteTaskDelegate(password: password, port: port, followRedirects: followRedirects, lease: lease)
     let (bytes, response) = try await session.bytes(for: request, delegate: delegate)
     guard let response = response as? HTTPURLResponse else {
       bytes.task.cancel()
@@ -122,9 +141,41 @@ final class PublicRouteProxy {
     return (bytes, response)
   }
 
+  fileprivate static func targetKey(host: String, port: UInt16) -> String {
+    let normalized = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]."))
+    return "\(normalized):\(port)"
+  }
+
+  fileprivate func acquireTarget(_ key: String) {
+    lock.lock()
+    if !closed { activeTargets[key, default: 0] += 1 }
+    lock.unlock()
+  }
+
+  fileprivate func releaseTarget(_ key: String) {
+    lock.lock()
+    if let count = activeTargets[key] {
+      if count <= 1 { activeTargets.removeValue(forKey: key) } else { activeTargets[key] = count - 1 }
+    }
+    lock.unlock()
+  }
+
+  private func isLegacyTargetAuthorized(host: String, port: UInt16) -> Bool {
+    let key = Self.targetKey(host: host, port: port)
+    lock.lock()
+    let allowed = !closed && legacyLeaseEnabled && (activeTargets[key] ?? 0) > 0
+    lock.unlock()
+    return allowed
+  }
+
   private func accept(_ connection: NWConnection) {
     let key = ObjectIdentifier(connection)
-    let relay = PublicRouteRelay(connection: connection, password: password, resolver: resolver, connector: connector) { [weak self] in
+    let relay = PublicRouteRelay(
+      connection: connection, password: password, resolver: resolver, connector: connector,
+      isLegacyTargetAuthorized: { [weak self] host, port in
+        self?.isLegacyTargetAuthorized(host: host, port: port) ?? false
+      }
+    ) { [weak self] in
       guard let self else { return }
       self.lock.lock()
       self.relays[key] = nil
@@ -239,21 +290,55 @@ private struct PublicProxyAuthentication {
     guard space.isProxy() else { return (.performDefaultHandling, nil) }
     // Internal credentials belong only to this listener; other proxy challenges end the request.
     guard port != 0, ["127.0.0.1", "localhost"].contains(space.host.lowercased()), space.port == Int(port),
-          space.authenticationMethod == NSURLAuthenticationMethodHTTPBasic, challenge.previousFailureCount == 0 else {
+          [NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodDefault].contains(space.authenticationMethod),
+          challenge.previousFailureCount == 0 else {
       return (.cancelAuthenticationChallenge, nil)
     }
     return (.useCredential, URLCredential(user: "panda", password: password, persistence: .forSession))
   }
 }
 
+private final class TargetLease: @unchecked Sendable {
+  private weak var proxy: PublicRouteProxy?
+  private let lock = NSLock()
+  private var keys: [String] = []
+
+  init(proxy: PublicRouteProxy) {
+    self.proxy = proxy
+  }
+
+  func acquire(url: URL) {
+    guard let host = url.host else { return }
+    let defaultPort = url.scheme?.lowercased() == "https" ? 443 : 80
+    let resolvedPort = UInt16(clamping: url.port ?? defaultPort)
+    guard resolvedPort != 0 else { return }
+    let key = PublicRouteProxy.targetKey(host: host, port: resolvedPort)
+    lock.lock()
+    keys.append(key)
+    lock.unlock()
+    proxy?.acquireTarget(key)
+  }
+
+  func releaseAll() {
+    lock.lock()
+    let owned = keys
+    keys.removeAll()
+    lock.unlock()
+    guard let proxy else { return }
+    for key in owned { proxy.releaseTarget(key) }
+  }
+}
+
 private final class PublicRouteTaskDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
   private let authentication: PublicProxyAuthentication
   private let followRedirects: Bool
+  private let lease: TargetLease?
   private var remaining = 5
 
-  init(password: String, port: UInt16, followRedirects: Bool) {
+  init(password: String, port: UInt16, followRedirects: Bool, lease: TargetLease? = nil) {
     self.authentication = PublicProxyAuthentication(password: password, port: port)
     self.followRedirects = followRedirects
+    self.lease = lease
   }
 
   func urlSession(
@@ -286,6 +371,7 @@ private final class PublicRouteTaskDelegate: NSObject, URLSessionTaskDelegate, @
       scoped.setValue(nil, forHTTPHeaderField: "Cookie")
       scoped.setValue(nil, forHTTPHeaderField: "Authorization")
     }
+    lease?.acquire(url: url)
     completionHandler(scoped)
   }
 }
@@ -295,6 +381,7 @@ private final class PublicRouteRelay {
   private let authorization: String
   private let resolver: PublicRouteProxy.Resolver
   private let connector: PublicRouteProxy.Connector
+  private let isLegacyTargetAuthorized: (String, UInt16) -> Bool
   private let onFinish: () -> Void
   private let queue = DispatchQueue(label: "app.panda.ios.public-relay", qos: .userInitiated)
   private var upstream: NWConnection?
@@ -307,12 +394,14 @@ private final class PublicRouteRelay {
 
   init(
     connection: NWConnection, password: String, resolver: @escaping PublicRouteProxy.Resolver,
-    connector: @escaping PublicRouteProxy.Connector, onFinish: @escaping () -> Void
+    connector: @escaping PublicRouteProxy.Connector,
+    isLegacyTargetAuthorized: @escaping (String, UInt16) -> Bool, onFinish: @escaping () -> Void
   ) {
     client = connection
     authorization = "Basic " + Data("panda:\(password)".utf8).base64EncodedString()
     self.resolver = resolver
     self.connector = connector
+    self.isLegacyTargetAuthorized = isLegacyTargetAuthorized
     self.onFinish = onFinish
   }
 
@@ -343,8 +432,9 @@ private final class PublicRouteRelay {
   }
 
   private func reject(_ status: Int) {
-    let challenge = status == 407 ? "Proxy-Authenticate: Basic realm=\"Panda public routes\"\r\n" : ""
-    let response = "HTTP/1.1 \(status) Proxy request rejected\r\n\(challenge)Content-Length: 0\r\nConnection: close\r\n\r\n"
+    // Never emit 407 / Proxy-Authenticate: iOS CFNetwork surfaces a system Settings password alert for 407.
+    let code = status == 407 ? 403 : status
+    let response = "HTTP/1.1 \(code) Proxy request rejected\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     client.send(content: Data(response.utf8), completion: .contentProcessed { [weak self] _ in self?.finish() })
   }
 
@@ -378,7 +468,6 @@ private final class PublicRouteRelay {
             !value.unicodeScalars.contains(where: { $0.value < 32 || $0.value == 127 }), headers[name] == nil else { reject(400); return }
       headers[name] = value
     }
-    guard headers["proxy-authorization"] == authorization else { reject(407); return }
     guard headers["transfer-encoding"] == nil, headers["content-length"] == nil || headers["content-length"] == "0" else { reject(400); return }
     let method = String(parts[0])
     tunnel = method == "CONNECT"
@@ -388,6 +477,9 @@ private final class PublicRouteRelay {
           let url = components.url, PublicRouteProxy.isAllowedURL(url), let host = components.host,
           (tunnel ? (components.port != nil && components.percentEncodedPath.isEmpty && components.query == nil) : components.scheme == "http"),
           let port = NWEndpoint.Port(rawValue: UInt16(components.port ?? (tunnel ? 443 : 80))) else { reject(403); return }
+    guard headers["proxy-authorization"] == authorization || isLegacyTargetAuthorized(host, port.rawValue) else {
+      reject(403); return
+    }
     destinationPort = port
     if tunnel { initial = remainder }
     else {

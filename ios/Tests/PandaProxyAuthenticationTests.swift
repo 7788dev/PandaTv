@@ -19,6 +19,10 @@ final class PandaProxyAuthenticationTests: XCTestCase {
     XCTAssertEqual(credential?.user, "panda")
     XCTAssertFalse(credential?.password?.isEmpty ?? true)
 
+    let defaultMethod = URLProtectionSpace(proxyHost: "127.0.0.1", port: Int(proxy.port),
+      type: NSURLProtectionSpaceHTTPProxy, realm: "Panda public routes", authenticationMethod: NSURLAuthenticationMethodDefault)
+    XCTAssertEqual(proxy.authenticationResponse(challenge(defaultMethod)).0, .useCredential)
+
     XCTAssertEqual(proxy.authenticationResponse(challenge(space, failures: 1)).0, .cancelAuthenticationChallenge)
     let other = URLProtectionSpace(proxyHost: "proxy.example.org", port: Int(proxy.port),
       type: NSURLProtectionSpaceHTTPProxy, realm: "Other", authenticationMethod: NSURLAuthenticationMethodHTTPBasic)
@@ -42,24 +46,84 @@ final class PandaProxyAuthenticationTests: XCTestCase {
     XCTAssertNil(result.1)
   }
 
+  func testUnauthorizedProxyRequestReceives403WithoutProxyAuthenticateHeader() async throws {
+    let proxy = PublicRouteProxy()
+    try proxy.start()
+    defer { proxy.stop() }
+
+    let rawResponse = try await sendRawProxyRequest(
+      port: proxy.port,
+      payload: "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n"
+    )
+    XCTAssertTrue(rawResponse.hasPrefix("HTTP/1.1 403 "), "Unexpected proxy rejection: \(rawResponse)")
+    XCTAssertFalse(rawResponse.lowercased().contains("proxy-authenticate"))
+    XCTAssertFalse(rawResponse.contains(" 407 "))
+  }
+
   // Exercise the real CONNECT/TLS path, including URLSession's session delegate.
   func testHTTPSConnectAuthenticatesWithoutAPerTaskDelegate() async throws {
     let proxy = PublicRouteProxy()
     try proxy.start()
     defer { proxy.stop() }
-    let session = proxy.makeSession(resourceTimeout: 20)
-    defer { session.invalidateAndCancel() }
-    let request = URLRequest(url: try XCTUnwrap(URL(string: "https://example.com/")))
-    let (data, response) = try await session.data(for: request)
-    XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
-    XCTAssertFalse(data.isEmpty)
+    let httpsRequest = URLRequest(url: try XCTUnwrap(URL(string: "https://example.com/")))
+    let httpRequest = URLRequest(url: try XCTUnwrap(URL(string: "http://example.com/")))
 
-    let (bytes, scopedResponse) = try await proxy.response(request, session: session, followRedirects: false)
-    defer { bytes.task.cancel() }
-    XCTAssertEqual(scopedResponse.statusCode, 200)
+    // Modern iOS 17+ / macOS 14+ path authenticates preemptively via ProxyConfiguration without 407.
+    do {
+      let session = proxy.makeSession(resourceTimeout: 20, preferLegacyProxyDictionary: false)
+      defer { session.invalidateAndCancel() }
+      for req in [httpsRequest, httpRequest] {
+        let (data, response) = try await session.data(for: req)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200, "Modern session failed for \(req.url!.absoluteString)")
+        XCTAssertFalse(data.isEmpty)
+      }
+      let (bytes, scopedResponse) = try await proxy.response(httpsRequest, session: session, followRedirects: false)
+      defer { bytes.task.cancel() }
+      XCTAssertEqual(scopedResponse.statusCode, 200)
+    }
+
+    // Legacy iOS 15-16 path uses scoped target leases without ever sending 407.
+    do {
+      let legacySession = proxy.makeSession(resourceTimeout: 20, preferLegacyProxyDictionary: true)
+      defer { legacySession.invalidateAndCancel() }
+      for req in [httpsRequest, httpRequest] {
+        let (bytes, scopedResponse) = try await proxy.response(req, session: legacySession, followRedirects: true)
+        defer { bytes.task.cancel() }
+        XCTAssertEqual(scopedResponse.statusCode, 200, "Legacy scoped bytes failed for \(req.url!.absoluteString)")
+      }
+      // Once response() returns, the lease is released and raw unauthenticated CONNECT is rejected with 403.
+      let afterLease = try await sendRawProxyRequest(
+        port: proxy.port,
+        payload: "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n"
+      )
+      XCTAssertTrue(afterLease.hasPrefix("HTTP/1.1 403 "), "Lease was not released: \(afterLease)")
+    }
   }
 
 #if os(iOS)
+  @MainActor
+  func testTeardownProxyDelegateCancelsLateProxyChallenges() {
+    guard #available(iOS 17.0, *) else { return }
+    let webView = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+    let proxySpace = URLProtectionSpace(proxyHost: "127.0.0.1", port: 50807,
+      type: NSURLProtectionSpaceHTTPProxy, realm: "Panda public routes", authenticationMethod: NSURLAuthenticationMethodHTTPBasic)
+    var proxyDisposition: URLSession.AuthChallengeDisposition?
+    TeardownProxyAuthDelegate.shared.webView(webView, didReceive: challenge(proxySpace)) { disposition, credential in
+      proxyDisposition = disposition
+      XCTAssertNil(credential)
+    }
+    XCTAssertEqual(proxyDisposition, .cancelAuthenticationChallenge)
+
+    let tlsSpace = URLProtectionSpace(host: "example.com", port: 443, protocol: "https", realm: nil,
+      authenticationMethod: NSURLAuthenticationMethodServerTrust)
+    var tlsDisposition: URLSession.AuthChallengeDisposition?
+    TeardownProxyAuthDelegate.shared.webView(webView, didReceive: challenge(tlsSpace)) { disposition, credential in
+      tlsDisposition = disposition
+      XCTAssertNil(credential)
+    }
+    XCTAssertEqual(tlsDisposition, .performDefaultHandling)
+  }
+
   @MainActor
   func testWebKitDecodesMediaThroughTheAuthenticatedProxy() async throws {
     guard #available(iOS 17.0, *) else { throw XCTSkip("WebKit proxy configuration requires iOS 17") }
@@ -150,6 +214,42 @@ final class PandaProxyAuthenticationTests: XCTestCase {
   private func challenge(_ space: URLProtectionSpace, failures: Int = 0) -> URLAuthenticationChallenge {
     URLAuthenticationChallenge(protectionSpace: space, proposedCredential: nil, previousFailureCount: failures,
       failureResponse: nil, error: nil, sender: IgnoringChallengeSender())
+  }
+
+  private func sendRawProxyRequest(port: UInt16, payload: String) async throws -> String {
+    let endpointPort = try XCTUnwrap(NWEndpoint.Port(rawValue: port))
+    let connection = NWConnection(host: .ipv4(.loopback), port: endpointPort, using: .tcp)
+    let queue = DispatchQueue(label: "app.panda.ios.proxy-auth-test")
+    return try await withCheckedThrowingContinuation { continuation in
+      var resumed = false
+      func finish(_ result: Result<String, Error>) {
+        guard !resumed else { return }
+        resumed = true
+        connection.stateUpdateHandler = nil
+        connection.cancel()
+        continuation.resume(with: result)
+      }
+      connection.stateUpdateHandler = { state in
+        switch state {
+        case .ready:
+          connection.send(content: Data(payload.utf8), completion: .contentProcessed { error in
+            if let error { finish(.failure(error)); return }
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { data, _, _, error in
+              if let error { finish(.failure(error)); return }
+              finish(.success(String(data: data ?? Data(), encoding: .utf8) ?? ""))
+            }
+          })
+        case .failed(let error):
+          finish(.failure(error))
+        default:
+          break
+        }
+      }
+      connection.start(queue: queue)
+      queue.asyncAfter(deadline: .now() + 5) {
+        finish(.failure(URLError(.timedOut)))
+      }
+    }
   }
 }
 

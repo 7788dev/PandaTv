@@ -1755,6 +1755,7 @@
      ══════════════════════════════════════════════════════════════════ */
   .app[data-mobile] .player {
     /* clip prevents browsers from programmatically scrolling .player off-axis on focus/popover */
+    overflow: hidden;
     overflow: clip;
   }
 

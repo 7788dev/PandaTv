@@ -1062,6 +1062,7 @@ class LocalProxyServer(
             "woff2" -> "font/woff2"
             "tsv" -> "text/tab-separated-values; charset=utf-8"
             "m3u8" -> "application/vnd.apple.mpegurl; charset=utf-8"
+            "wasm" -> "application/wasm"
             else -> "application/octet-stream"
         }
 
