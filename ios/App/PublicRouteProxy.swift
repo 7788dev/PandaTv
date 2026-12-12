@@ -112,7 +112,7 @@ final class PublicRouteProxy {
   @available(iOS 17.0, macOS 14.0, *)
   private func networkProxyConfiguration() -> ProxyConfiguration? {
     guard let endpointPort = NWEndpoint.Port(rawValue: port), port != 0 else { return nil }
-    var configuration = ProxyConfiguration(httpCONNECTProxy: .hostPort(host: .ipv4(.loopback), port: endpointPort))
+    var configuration = ProxyConfiguration(socksv5Proxy: .hostPort(host: .ipv4(.loopback), port: endpointPort))
     configuration.applyCredential(username: "panda", password: password)
     configuration.allowFailover = false
     return configuration
@@ -208,7 +208,7 @@ final class PublicRouteProxy {
     return IPv4Address(host) == nil && IPv6Address(host) == nil
   }
 
-  private static func allowedHost(_ raw: String) -> Bool {
+  fileprivate static func allowedHost(_ raw: String) -> Bool {
     let host = raw.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]."))
     let local = ["localhost", "local", "internal", "home", "lan", "test", "invalid", "onion"]
     guard !host.isEmpty, !host.contains("%"), (host.contains(".") || host.contains(":")),
@@ -257,7 +257,7 @@ final class PublicRouteProxy {
     return try validatedAddresses(addresses, allowFakeIp: allowFakeIp)
   }
 
-  private static func isPublic(_ host: NWEndpoint.Host, allowFakeIp: Bool = false) -> Bool {
+  fileprivate static func isPublic(_ host: NWEndpoint.Host, allowFakeIp: Bool = false) -> Bool {
     switch host {
     case .ipv4(let address): return publicIPv4(Array(address.rawValue), allowFakeIp: allowFakeIp)
     case .ipv6(let address):
@@ -378,6 +378,7 @@ private final class PublicRouteTaskDelegate: NSObject, URLSessionTaskDelegate, @
 
 private final class PublicRouteRelay {
   private let client: NWConnection
+  private let expectedPassword: String
   private let authorization: String
   private let resolver: PublicRouteProxy.Resolver
   private let connector: PublicRouteProxy.Connector
@@ -391,6 +392,7 @@ private final class PublicRouteRelay {
   private var destinationPort = NWEndpoint.Port(rawValue: 443)!
   private var initial = Data()
   private var tunnel = false
+  private var socks5 = false
 
   init(
     connection: NWConnection, password: String, resolver: @escaping PublicRouteProxy.Resolver,
@@ -398,6 +400,7 @@ private final class PublicRouteRelay {
     isLegacyTargetAuthorized: @escaping (String, UInt16) -> Bool, onFinish: @escaping () -> Void
   ) {
     client = connection
+    expectedPassword = password
     authorization = "Basic " + Data("panda:\(password)".utf8).base64EncodedString()
     self.resolver = resolver
     self.connector = connector
@@ -416,7 +419,7 @@ private final class PublicRouteRelay {
     queue.asyncAfter(deadline: .now() + 10) { [weak self] in
       if let self, !self.connected { self.finish() }
     }
-    readHeader(Data())
+    readInitial()
   }
 
   func cancel() { queue.async { self.finish() } }
@@ -438,20 +441,201 @@ private final class PublicRouteRelay {
     client.send(content: Data(response.utf8), completion: .contentProcessed { [weak self] _ in self?.finish() })
   }
 
+  private func sendSocks5AndFinish(_ payload: Data) {
+    client.send(content: payload, completion: .contentProcessed { [weak self] _ in self?.finish() })
+  }
+
+  private func rejectSocks5(_ replyCode: UInt8) {
+    sendSocks5AndFinish(Data([0x05, replyCode, 0x00, 0x01, 0, 0, 0, 0, 0, 0]))
+  }
+
+  private func readInitial() {
+    client.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, complete, error in
+      guard let self, !self.finished else { return }
+      guard error == nil, let data, !data.isEmpty else { self.finish(); return }
+      if data.first == 0x05 {
+        self.socks5 = true
+        self.handleSocks5Greeting(data)
+      } else {
+        self.processHTTPHeaderChunk(data, complete: complete)
+      }
+    }
+  }
+
+  private func readAtLeast(_ count: Int, buffer: Data, completion: @escaping (Data) -> Void) {
+    guard !finished else { return }
+    if buffer.count >= count {
+      completion(buffer)
+      return
+    }
+    guard buffer.count < 65536 else { finish(); return }
+    client.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, complete, error in
+      guard let self, !self.finished else { return }
+      guard error == nil else { self.finish(); return }
+      var next = buffer
+      if let data { next.append(data) }
+      if next.count >= count {
+        completion(next)
+      } else if complete || next.count >= 65536 {
+        self.finish()
+      } else {
+        self.readAtLeast(count, buffer: next, completion: completion)
+      }
+    }
+  }
+
+  private func handleSocks5Greeting(_ buffer: Data) {
+    readAtLeast(2, buffer: buffer) { [weak self] buf in
+      guard let self else { return }
+      let header = Array(buf)
+      let methodCount = Int(header[1])
+      guard header[0] == 0x05, methodCount > 0 else { self.finish(); return }
+      self.readAtLeast(2 + methodCount, buffer: buf) { [weak self] full in
+        guard let self else { return }
+        let bytes = Array(full)
+        let methods = bytes[2..<(2 + methodCount)]
+        let remainder = Data(bytes[(2 + methodCount)...])
+        guard methods.contains(0x02) else {
+          self.sendSocks5AndFinish(Data([0x05, 0xFF]))
+          return
+        }
+        self.client.send(content: Data([0x05, 0x02]), completion: .contentProcessed { [weak self] error in
+          guard let self, !self.finished else { return }
+          if error != nil { self.finish() } else { self.handleSocks5Auth(remainder) }
+        })
+      }
+    }
+  }
+
+  private func handleSocks5Auth(_ buffer: Data) {
+    readAtLeast(2, buffer: buffer) { [weak self] buf in
+      guard let self else { return }
+      let header = Array(buf)
+      guard header[0] == 0x01 else { self.sendSocks5AndFinish(Data([0x01, 0x01])); return }
+      let userLen = Int(header[1])
+      self.readAtLeast(2 + userLen + 1, buffer: buf) { [weak self] withPassLen in
+        guard let self else { return }
+        let partial = Array(withPassLen)
+        let passLen = Int(partial[2 + userLen])
+        let total = 3 + userLen + passLen
+        self.readAtLeast(total, buffer: withPassLen) { [weak self] full in
+          guard let self else { return }
+          let bytes = Array(full)
+          let user = String(bytes: bytes[2..<(2 + userLen)], encoding: .utf8)
+          let pass = String(bytes: bytes[(3 + userLen)..<total], encoding: .utf8)
+          let remainder = Data(bytes[total...])
+          guard user == "panda", pass == self.expectedPassword else {
+            self.sendSocks5AndFinish(Data([0x01, 0x01]))
+            return
+          }
+          self.client.send(content: Data([0x01, 0x00]), completion: .contentProcessed { [weak self] error in
+            guard let self, !self.finished else { return }
+            if error != nil { self.finish() } else { self.handleSocks5Request(remainder) }
+          })
+        }
+      }
+    }
+  }
+
+  private func handleSocks5Request(_ buffer: Data) {
+    readAtLeast(4, buffer: buffer) { [weak self] buf in
+      guard let self else { return }
+      let header = Array(buf)
+      guard header[0] == 0x05, header[2] == 0x00 else { self.finish(); return }
+      guard header[1] == 0x01 else { self.rejectSocks5(0x07); return }
+      switch header[3] {
+      case 0x01:
+        self.readAtLeast(10, buffer: buf) { [weak self] full in
+          guard let self else { return }
+          let bytes = Array(full)
+          let portValue = (UInt16(bytes[8]) << 8) | UInt16(bytes[9])
+          guard let ip = IPv4Address(Data(bytes[4..<8])),
+                PublicRouteProxy.isPublic(.ipv4(ip), allowFakeIp: false),
+                let port = NWEndpoint.Port(rawValue: portValue), portValue != 0 else {
+            self.rejectSocks5(0x02)
+            return
+          }
+          self.destinationPort = port
+          self.initial = Data(bytes[10...])
+          self.addresses = [.ipv4(ip)]
+          self.connectNext()
+        }
+      case 0x04:
+        self.readAtLeast(22, buffer: buf) { [weak self] full in
+          guard let self else { return }
+          let bytes = Array(full)
+          let portValue = (UInt16(bytes[20]) << 8) | UInt16(bytes[21])
+          guard let ip = IPv6Address(Data(bytes[4..<20])),
+                PublicRouteProxy.isPublic(.ipv6(ip), allowFakeIp: false),
+                let port = NWEndpoint.Port(rawValue: portValue), portValue != 0 else {
+            self.rejectSocks5(0x02)
+            return
+          }
+          self.destinationPort = port
+          self.initial = Data(bytes[22...])
+          self.addresses = [.ipv6(ip)]
+          self.connectNext()
+        }
+      case 0x03:
+        self.readAtLeast(5, buffer: buf) { [weak self] withLen in
+          guard let self else { return }
+          let partial = Array(withLen)
+          let hostLen = Int(partial[4])
+          let total = 5 + hostLen + 2
+          self.readAtLeast(total, buffer: withLen) { [weak self] full in
+            guard let self else { return }
+            let bytes = Array(full)
+            let portValue = (UInt16(bytes[5 + hostLen]) << 8) | UInt16(bytes[6 + hostLen])
+            guard hostLen > 0,
+                  let host = String(bytes: bytes[5..<(5 + hostLen)], encoding: .utf8),
+                  PublicRouteProxy.allowedHost(host),
+                  let port = NWEndpoint.Port(rawValue: portValue), portValue != 0 else {
+              self.rejectSocks5(0x02)
+              return
+            }
+            self.destinationPort = port
+            self.initial = Data(bytes[total...])
+            let resolver = self.resolver
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+              let result = Result {
+                try PublicRouteProxy.validatedAddresses(resolver(host), allowFakeIp: PublicRouteProxy.isHostname(host))
+              }
+              self?.queue.async { [weak self] in
+                guard let self, !self.finished else { return }
+                switch result {
+                case .success(let addresses): self.addresses = addresses; self.connectNext()
+                case .failure: self.rejectSocks5(0x02)
+                }
+              }
+            }
+          }
+        }
+      default:
+        self.rejectSocks5(0x08)
+      }
+    }
+  }
+
+  private func processHTTPHeaderChunk(_ buffer: Data, complete: Bool) {
+    if let separator = buffer.range(of: Data("\r\n\r\n".utf8)) {
+      guard separator.upperBound <= 16384, let text = String(data: buffer[..<separator.lowerBound], encoding: .utf8) else {
+        reject(400); return
+      }
+      open(text, remainder: Data(buffer[separator.upperBound...]))
+    } else if buffer.count >= 16384 || complete {
+      reject(400)
+    } else {
+      readHeader(buffer)
+    }
+  }
+
   private func readHeader(_ buffer: Data) {
     client.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, complete, error in
       guard let self, !self.finished else { return }
       guard error == nil else { self.finish(); return }
       var buffer = buffer
       if let data { buffer.append(data) }
-      if let separator = buffer.range(of: Data("\r\n\r\n".utf8)) {
-        guard separator.upperBound <= 16384, let text = String(data: buffer[..<separator.lowerBound], encoding: .utf8) else {
-          self.reject(400); return
-        }
-        self.open(text, remainder: Data(buffer[separator.upperBound...]))
-      } else if buffer.count >= 16384 || complete {
-        self.reject(400)
-      } else { self.readHeader(buffer) }
+      self.processHTTPHeaderChunk(buffer, complete: complete)
     }
   }
 
@@ -513,7 +697,10 @@ private final class PublicRouteRelay {
     guard !finished else { return }
     upstream?.stateUpdateHandler = nil
     upstream?.cancel()
-    guard !addresses.isEmpty else { reject(502); return }
+    guard !addresses.isEmpty else {
+      if socks5 { rejectSocks5(0x05) } else { reject(502) }
+      return
+    }
     let connection = connector(addresses.removeFirst(), destinationPort)
     upstream = connection
     connection.stateUpdateHandler = { [weak self, weak connection] state in
@@ -535,7 +722,12 @@ private final class PublicRouteRelay {
   }
 
   private func begin(_ connection: NWConnection) {
-    if tunnel {
+    if socks5 {
+      client.send(content: Data([0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0]), completion: .contentProcessed { [weak self] error in
+        guard let self, !self.finished else { return }
+        if error != nil { self.finish() } else { self.sendInitial(connection) }
+      })
+    } else if tunnel {
       client.send(content: Data("HTTP/1.1 200 Connection Established\r\n\r\n".utf8), completion: .contentProcessed { [weak self] error in
         guard let self, !self.finished else { return }
         if error != nil { self.finish() } else { self.sendInitial(connection) }
@@ -544,13 +736,19 @@ private final class PublicRouteRelay {
   }
 
   private func sendInitial(_ connection: NWConnection) {
-    connection.send(content: initial, completion: .contentProcessed { [weak self] error in
+    guard !initial.isEmpty else {
+      pipe(client, to: connection)
+      pipe(connection, to: client)
+      return
+    }
+    let pending = initial
+    initial = Data()
+    connection.send(content: pending, completion: .contentProcessed { [weak self] error in
       guard let self, !self.finished else { return }
       if error != nil { self.finish(); return }
       self.pipe(self.client, to: connection)
       self.pipe(connection, to: self.client)
     })
-    initial = Data()
   }
 
   private func pipe(_ source: NWConnection, to destination: NWConnection) {

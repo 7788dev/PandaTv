@@ -58,6 +58,9 @@ final class PandaProxyAuthenticationTests: XCTestCase {
     XCTAssertTrue(rawResponse.hasPrefix("HTTP/1.1 403 "), "Unexpected proxy rejection: \(rawResponse)")
     XCTAssertFalse(rawResponse.lowercased().contains("proxy-authenticate"))
     XCTAssertFalse(rawResponse.contains(" 407 "))
+
+    let socksReply = try await sendRawProxyBytes(port: proxy.port, payload: Data([0x05, 0x01, 0x00]))
+    XCTAssertEqual(Array(socksReply), [0x05, 0xFF], "SOCKS5 without username/password auth must be rejected")
   }
 
   // Exercise the real CONNECT/TLS path, including URLSession's session delegate.
@@ -209,7 +212,7 @@ final class PandaProxyAuthenticationTests: XCTestCase {
     XCTAssertEqual(authenticatedChallenges, 0, "Preemptive sniffer proxy must not emit a 407 challenge")
 
     var unauthenticatedChallenges = 0
-    var unauthenticatedProxy = ProxyConfiguration(httpCONNECTProxy: .hostPort(host: .ipv4(.loopback),
+    var unauthenticatedProxy = ProxyConfiguration(socksv5Proxy: .hostPort(host: .ipv4(.loopback),
       port: try XCTUnwrap(NWEndpoint.Port(rawValue: proxy.port))))
     unauthenticatedProxy.allowFailover = false
     let rejected = await TvBoxPageSniffer.sniff(try XCTUnwrap(URL(string: "http://parser.example.org/fixture.html")),
@@ -217,7 +220,7 @@ final class PandaProxyAuthenticationTests: XCTestCase {
         if challenge.protectionSpace.isProxy() { unauthenticatedChallenges += 1 }
         return proxy.authenticationResponse(challenge)
       })
-    XCTAssertNil(rejected, "Unauthenticated WebKit proxy requests must be rejected with 403")
+    XCTAssertNil(rejected, "Unauthenticated WebKit proxy requests must be rejected")
     XCTAssertEqual(unauthenticatedChallenges, 0, "Rejected WebKit proxy requests must not emit a 407 challenge")
   }
 #endif
@@ -228,12 +231,17 @@ final class PandaProxyAuthenticationTests: XCTestCase {
   }
 
   private func sendRawProxyRequest(port: UInt16, payload: String) async throws -> String {
+    let data = try await sendRawProxyBytes(port: port, payload: Data(payload.utf8))
+    return String(data: data, encoding: .utf8) ?? ""
+  }
+
+  private func sendRawProxyBytes(port: UInt16, payload: Data) async throws -> Data {
     let endpointPort = try XCTUnwrap(NWEndpoint.Port(rawValue: port))
     let connection = NWConnection(host: .ipv4(.loopback), port: endpointPort, using: .tcp)
     let queue = DispatchQueue(label: "app.panda.ios.proxy-auth-test")
     return try await withCheckedThrowingContinuation { continuation in
       var resumed = false
-      func finish(_ result: Result<String, Error>) {
+      func finish(_ result: Result<Data, Error>) {
         guard !resumed else { return }
         resumed = true
         connection.stateUpdateHandler = nil
@@ -243,11 +251,11 @@ final class PandaProxyAuthenticationTests: XCTestCase {
       connection.stateUpdateHandler = { state in
         switch state {
         case .ready:
-          connection.send(content: Data(payload.utf8), completion: .contentProcessed { error in
+          connection.send(content: payload, completion: .contentProcessed { error in
             if let error { finish(.failure(error)); return }
             connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { data, _, _, error in
               if let error { finish(.failure(error)); return }
-              finish(.success(String(data: data ?? Data(), encoding: .utf8) ?? ""))
+              finish(.success(data ?? Data()))
             }
           })
         case .failed(let error):
