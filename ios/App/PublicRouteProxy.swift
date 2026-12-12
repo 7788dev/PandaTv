@@ -393,6 +393,8 @@ private final class PublicRouteRelay {
   private var initial = Data()
   private var tunnel = false
   private var socks5 = false
+  private var clientEOF = false
+  private var upstreamEOF = false
 
   init(
     connection: NWConnection, password: String, resolver: @escaping PublicRouteProxy.Resolver,
@@ -438,15 +440,25 @@ private final class PublicRouteRelay {
     // Never emit 407 / Proxy-Authenticate: iOS CFNetwork surfaces a system Settings password alert for 407.
     let code = status == 407 ? 403 : status
     let response = "HTTP/1.1 \(code) Proxy request rejected\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-    client.send(content: Data(response.utf8), completion: .contentProcessed { [weak self] _ in self?.finish() })
+    sendFinalAndFinish(Data(response.utf8))
   }
 
-  private func sendSocks5AndFinish(_ payload: Data) {
-    client.send(content: payload, completion: .contentProcessed { [weak self] _ in self?.finish() })
+  private func sendFinalAndFinish(_ payload: Data) {
+    client.send(content: payload, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { [weak self] error in
+      guard let self, !self.finished else { return }
+      if error != nil {
+        self.finish()
+        return
+      }
+      self.queue.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.finish() }
+      self.client.receive(minimumIncompleteLength: 1, maximumLength: 1) { [weak self] _, _, _, _ in
+        self?.finish()
+      }
+    })
   }
 
   private func rejectSocks5(_ replyCode: UInt8) {
-    sendSocks5AndFinish(Data([0x05, replyCode, 0x00, 0x01, 0, 0, 0, 0, 0, 0]))
+    sendFinalAndFinish(Data([0x05, replyCode, 0x00, 0x01, 0, 0, 0, 0, 0, 0]))
   }
 
   private func readInitial() {
@@ -496,7 +508,7 @@ private final class PublicRouteRelay {
         let methods = bytes[2..<(2 + methodCount)]
         let remainder = Data(bytes[(2 + methodCount)...])
         guard methods.contains(0x02) else {
-          self.sendSocks5AndFinish(Data([0x05, 0xFF]))
+          self.sendFinalAndFinish(Data([0x05, 0xFF]))
           return
         }
         self.client.send(content: Data([0x05, 0x02]), completion: .contentProcessed { [weak self] error in
@@ -511,7 +523,7 @@ private final class PublicRouteRelay {
     readAtLeast(2, buffer: buffer) { [weak self] buf in
       guard let self else { return }
       let header = Array(buf)
-      guard header[0] == 0x01 else { self.sendSocks5AndFinish(Data([0x01, 0x01])); return }
+      guard header[0] == 0x01 else { self.sendFinalAndFinish(Data([0x01, 0x01])); return }
       let userLen = Int(header[1])
       self.readAtLeast(2 + userLen + 1, buffer: buf) { [weak self] withPassLen in
         guard let self else { return }
@@ -525,7 +537,7 @@ private final class PublicRouteRelay {
           let pass = String(bytes: bytes[(3 + userLen)..<total], encoding: .utf8)
           let remainder = Data(bytes[total...])
           guard user == "panda", pass == self.expectedPassword else {
-            self.sendSocks5AndFinish(Data([0x01, 0x01]))
+            self.sendFinalAndFinish(Data([0x01, 0x01]))
             return
           }
           self.client.send(content: Data([0x01, 0x00]), completion: .contentProcessed { [weak self] error in
@@ -754,13 +766,48 @@ private final class PublicRouteRelay {
   private func pipe(_ source: NWConnection, to destination: NWConnection) {
     source.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, complete, error in
       guard let self, !self.finished else { return }
-      guard error == nil else { self.finish(); return }
-      destination.send(content: data, contentContext: complete ? .finalMessage : .defaultMessage, isComplete: true,
-        completion: .contentProcessed { [weak self] error in
+      let isUpstream = source === self.upstream
+      let hasData = !(data?.isEmpty ?? true)
+      let reachedEnd = complete || error != nil
+      if !hasData && reachedEnd {
+        self.handleEOF(fromUpstream: isUpstream, destination: destination, sendFin: error == nil)
+        return
+      }
+      destination.send(content: data, contentContext: reachedEnd ? .finalMessage : .defaultMessage, isComplete: true,
+        completion: .contentProcessed { [weak self] sendError in
           guard let self, !self.finished else { return }
-          if error != nil || (complete && source === self.upstream) { self.finish() }
-          else if !complete { self.pipe(source, to: destination) }
+          if sendError != nil {
+            self.finish()
+          } else if reachedEnd {
+            self.markEOF(fromUpstream: isUpstream)
+          } else {
+            self.pipe(source, to: destination)
+          }
         })
+    }
+  }
+
+  private func handleEOF(fromUpstream: Bool, destination: NWConnection, sendFin: Bool) {
+    if sendFin {
+      destination.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { [weak self] _ in
+        self?.markEOF(fromUpstream: fromUpstream)
+      })
+    } else {
+      markEOF(fromUpstream: fromUpstream)
+    }
+  }
+
+  private func markEOF(fromUpstream: Bool) {
+    guard !finished else { return }
+    if fromUpstream { upstreamEOF = true } else { clientEOF = true }
+    if upstreamEOF && clientEOF {
+      finish()
+      return
+    }
+    if fromUpstream {
+      queue.asyncAfter(deadline: .now() + 2) { [weak self] in
+        self?.finish()
+      }
     }
   }
 }

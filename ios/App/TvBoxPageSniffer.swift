@@ -14,16 +14,18 @@ final class TvBoxPageSniffer: NSObject, WKNavigationDelegate, WKScriptMessageHan
   private let headers: [String: String]
   private let view: WKWebView
   private let authenticate: AuthenticationHandler
+  private let timeoutSeconds: TimeInterval
   private var continuation: CheckedContinuation<String?, Never>?
   private var timeout: Task<Void, Never>?
   private var readingCookies = false
 
   static func sniff(_ page: URL, headers: [String: String], proxy: ProxyConfiguration,
-                    authenticate: @escaping AuthenticationHandler, requestID: String? = nil) async -> String? {
+                    authenticate: @escaping AuthenticationHandler, requestID: String? = nil,
+                    timeout: TimeInterval = 12) async -> String? {
     if let requestID, cancelled.remove(requestID) != nil { return nil }
     guard running < 2, requestID.map({ requests[$0] == nil }) ?? true else { return nil }
     running += 1
-    let request = TvBoxPageSniffer(page, headers: headers, proxy: proxy, authenticate: authenticate)
+    let request = TvBoxPageSniffer(page, headers: headers, proxy: proxy, authenticate: authenticate, timeoutSeconds: timeout)
     if let requestID { requests[requestID] = request }
     defer {
       running -= 1
@@ -41,9 +43,10 @@ final class TvBoxPageSniffer: NSObject, WKNavigationDelegate, WKScriptMessageHan
     }
   }
 
-  private init(_ page: URL, headers: [String: String], proxy: ProxyConfiguration, authenticate: @escaping AuthenticationHandler) {
+  private init(_ page: URL, headers: [String: String], proxy: ProxyConfiguration, authenticate: @escaping AuthenticationHandler, timeoutSeconds: TimeInterval) {
     self.page = page
     self.authenticate = authenticate
+    self.timeoutSeconds = max(1, timeoutSeconds)
     self.headers = headers.filter { key, value in
       !["cookie", "authorization"].contains(key.lowercased()) && LocalProxyServer.isPlaybackHeader(key, value)
     }
@@ -66,8 +69,9 @@ final class TvBoxPageSniffer: NSObject, WKNavigationDelegate, WKScriptMessageHan
   private func run() async -> String? {
     await withCheckedContinuation { continuation in
       self.continuation = continuation
+      let sleepNanos = UInt64(timeoutSeconds * 1_000_000_000)
       timeout = Task { [weak self] in
-        try? await Task.sleep(nanoseconds: 12_000_000_000)
+        try? await Task.sleep(nanoseconds: sleepNanos)
         if !Task.isCancelled { self?.finish(nil) }
       }
       var request = URLRequest(url: page)
@@ -96,6 +100,13 @@ final class TvBoxPageSniffer: NSObject, WKNavigationDelegate, WKScriptMessageHan
     }
     let (disposition, credential) = authenticate(challenge)
     completionHandler(disposition, credential)
+  }
+
+  func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+    guard continuation != nil, !readingCookies else { return }
+    let nsError = error as NSError
+    if nsError.code == NSURLErrorCancelled || (nsError.domain == "WebKitErrorDomain" && nsError.code == 102) { return }
+    finish(nil)
   }
 
   func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,

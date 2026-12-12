@@ -1019,7 +1019,7 @@ final class LocalProxyServer {
         started = true
         try await sendChunk(Self.responseHeader(status: range == nil ? response.statusCode : 206, headers: headers), on: connection)
         if request.httpMethod == "HEAD" {
-          connection.cancel()
+          finishStream(on: connection)
           return
         }
         var chunk = Data()
@@ -1037,7 +1037,7 @@ final class LocalProxyServer {
           }
         }
         if !chunk.isEmpty { try await sendChunk(chunk, on: connection) }
-        connection.cancel()
+        finishStream(on: connection)
       } catch {
         if started { connection.cancel() }
         else { sendResponse(connection, status: 502, headers: corsHeaders(), body: Data("Upstream segment error".utf8)) }
@@ -1125,11 +1125,18 @@ final class LocalProxyServer {
     }
     let mime = Self.mimeType(for: candidate.pathExtension.lowercased())
     let cache = trimmed.hasPrefix("assets/") ? "public, max-age=31536000, immutable" : "no-cache"
-    let headers: [String: String] = [
+    var headers: [String: String] = [
       "Content-Type": mime,
       "Cache-Control": cache,
+      "Accept-Ranges": "bytes",
     ]
-    sendResponse(connection, status: 200, headers: headers, body: req.method == "HEAD" ? Data() : data)
+    if !data.isEmpty, let range = Self.staticRange(req.headers["range"], total: data.count) {
+      headers["Content-Range"] = "bytes \(range.lowerBound)-\(range.upperBound)/\(data.count)"
+      let slice = data.subdata(in: range.lowerBound..<(range.upperBound + 1))
+      sendResponse(connection, status: 206, headers: headers, body: slice, headOnly: req.method == "HEAD")
+      return
+    }
+    sendResponse(connection, status: 200, headers: headers, body: data, headOnly: req.method == "HEAD")
   }
 
   // MARK: - HTTP Response Writer
@@ -1159,9 +1166,50 @@ final class LocalProxyServer {
       packet.append(body)
     }
 
-    connection.send(content: packet, completion: .contentProcessed { _ in
-      connection.cancel()
+    let closeQueue = queue
+    connection.send(content: packet, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { error in
+      if error != nil {
+        connection.cancel()
+        return
+      }
+      Self.closeGracefully(connection, on: closeQueue)
     })
+  }
+
+  private func finishStream(on connection: NWConnection) {
+    let closeQueue = queue
+    connection.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { error in
+      if error != nil {
+        connection.cancel()
+        return
+      }
+      Self.closeGracefully(connection, on: closeQueue)
+    })
+  }
+
+  private static func closeGracefully(_ connection: NWConnection, on queue: DispatchQueue) {
+    connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { _, _, _, _ in
+      connection.cancel()
+    }
+    queue.asyncAfter(deadline: .now() + 2) {
+      connection.cancel()
+    }
+  }
+
+  private static func staticRange(_ header: String?, total: Int) -> ClosedRange<Int>? {
+    guard total > 0, let header, header.hasPrefix("bytes=") else { return nil }
+    let spec = header.dropFirst(6).split(separator: ",", maxSplits: 1).first.map(String.init) ?? ""
+    let parts = spec.split(separator: "-", omittingEmptySubsequences: false)
+    guard parts.count == 2, let start = Int(parts[0]), start >= 0, start < total else { return nil }
+    let end: Int
+    if parts[1].isEmpty {
+      end = total - 1
+    } else if let parsedEnd = Int(parts[1]), parsedEnd >= start {
+      end = min(parsedEnd, total - 1)
+    } else {
+      return nil
+    }
+    return start...end
   }
 
   // MARK: - Utilities

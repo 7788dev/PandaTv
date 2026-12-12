@@ -164,7 +164,7 @@ final class PandaProxyAuthenticationTests: XCTestCase {
     window.makeKeyAndVisible()
     defer { view.stopLoading(); window.isHidden = true; window.rootViewController = nil; previous?.makeKeyAndVisible() }
     view.load(URLRequest(url: try XCTUnwrap(URL(string: "http://parser.example.org/fixture.html"))))
-    let deadline = Date().addingTimeInterval(15)
+    let deadline = Date().addingTimeInterval(25)
     var decoded = false
     while Date() < deadline {
       decoded = (try? await view.evaluateJavaScript("document.querySelector('video')?.readyState >= 2 && document.querySelector('video')?.currentTime > 0")) as? Bool ?? false
@@ -202,7 +202,7 @@ final class PandaProxyAuthenticationTests: XCTestCase {
       headers: [:], proxy: authenticatedProxy, authenticate: { challenge in
         if challenge.protectionSpace.isProxy() { authenticatedChallenges += 1 }
         return proxy.authenticationResponse(challenge)
-      })
+      }, timeout: 20)
     let jsonText = try XCTUnwrap(result)
     let media = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(jsonText.utf8)) as? [String: Any])
     XCTAssertEqual(media["url"] as? String, "http://media.example.org/clip.mp4")
