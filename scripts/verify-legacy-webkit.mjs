@@ -53,6 +53,7 @@ try {
     await page.screenshot({ path: join(output, device.name + '-home.png') })
     await page.goto(origin + '/#/settings')
     await page.waitForSelector('.page__title', { timeout: 15000 })
+    await page.waitForTimeout(350)
     assert.equal(await page.$eval('.page__title', title => title.textContent), '设置')
     const geometry = await page.evaluate(() => ({ viewport: innerWidth, page: document.documentElement.scrollWidth }))
     assert.ok(geometry.page <= geometry.viewport + 1, JSON.stringify(geometry))
