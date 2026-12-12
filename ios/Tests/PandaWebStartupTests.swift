@@ -54,8 +54,8 @@ final class PandaWebStartupTests: XCTestCase {
       [1, 2, 3, 2].findLast(v => v === 2) === 2 && [1, 2, 3, 2].findLastIndex(v => v === 2) === 3
       """)) as? Bool ?? false
     XCTAssertTrue(compatReady, "Safari 15 compatibility polyfills must be installed")
-    let snapshot = try await webView.takeSnapshot(with: nil)
-    let attachment = XCTAttachment(image: try XCTUnwrap(snapshot))
+    let snapshot = try await captureSnapshot(webView)
+    let attachment = XCTAttachment(image: snapshot)
     attachment.name = "startup-\(form)-\(profile)"
     attachment.lifetime = .keepAlways
     add(attachment)
@@ -79,11 +79,26 @@ final class PandaWebStartupTests: XCTestCase {
         """)) as? [String: Any])
       XCTAssertEqual(routeGeometry["form"] as? String, form)
       XCTAssertLessThanOrEqual((routeGeometry["page"] as? Double) ?? .infinity, ((routeGeometry["viewport"] as? Double) ?? 0) + 1)
-      let routeShot = try await webView.takeSnapshot(with: nil)
-      let routeAttachment = XCTAttachment(image: try XCTUnwrap(routeShot))
+      let routeShot = try await captureSnapshot(webView)
+      let routeAttachment = XCTAttachment(image: routeShot)
       routeAttachment.name = "\(routeName)-\(form)-\(profile)"
       routeAttachment.lifetime = .keepAlways
       add(routeAttachment)
+    }
+  }
+
+  @MainActor
+  private func captureSnapshot(_ webView: WKWebView) async throws -> UIImage {
+    try await withCheckedThrowingContinuation { continuation in
+      webView.takeSnapshot(with: nil) { image, error in
+        if let error {
+          continuation.resume(throwing: error)
+        } else if let image {
+          continuation.resume(returning: image)
+        } else {
+          continuation.resume(throwing: NSError(domain: "PandaWebStartupTests", code: 1))
+        }
+      }
     }
   }
 

@@ -118,7 +118,7 @@ jobs:
           npm install --prefix $legacyTools --ignore-scripts --no-audit --no-fund playwright@1.14.1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $legacyPackage = Join-Path $legacyTools 'node_modules/playwright'
-          node (Join-Path $legacyPackage 'cli.js') install webkit
+          node (Join-Path $legacyPackage 'lib/cli/cli.js') install webkit
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/verify-legacy-webkit.mjs $legacyPackage
           exit $LASTEXITCODE
