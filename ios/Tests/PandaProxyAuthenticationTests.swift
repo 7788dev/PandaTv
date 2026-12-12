@@ -85,7 +85,9 @@ final class PandaProxyAuthenticationTests: XCTestCase {
     defer { proxy.stop() }
     for fallback in [false, true] {
       let endpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: try XCTUnwrap(NWEndpoint.Port(rawValue: proxy.port)))
-      var proxyConfiguration = fallback ? ProxyConfiguration(httpCONNECTProxy: endpoint) : try XCTUnwrap(proxy.webKitProxy())
+      var proxyConfiguration: ProxyConfiguration
+      if fallback { proxyConfiguration = ProxyConfiguration(httpCONNECTProxy: endpoint) }
+      else { proxyConfiguration = try XCTUnwrap(proxy.webKitProxy()) }
       proxyConfiguration.allowFailover = false
       let configuration = WKWebViewConfiguration()
       configuration.websiteDataStore = .nonPersistent()
