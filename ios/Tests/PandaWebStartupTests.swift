@@ -73,10 +73,12 @@ final class PandaWebStartupTests: XCTestCase {
         try await Task.sleep(nanoseconds: 100_000_000)
       }
       XCTAssertTrue(routeReady, "Route \(routeName) did not render for \(form)-\(profile)")
-      let routeGeometry = try XCTUnwrap((try await webView.evaluateJavaScript("""
+      try await Task.sleep(nanoseconds: 350_000_000)
+      let rawRouteGeometry = try await webView.evaluateJavaScript("""
         ({viewport: innerWidth, page: document.documentElement.scrollWidth,
           form: document.querySelector('.app')?.getAttribute('data-form-factor')})
-        """)) as? [String: Any])
+        """)
+      let routeGeometry = try XCTUnwrap(rawRouteGeometry as? [String: Any])
       XCTAssertEqual(routeGeometry["form"] as? String, form)
       XCTAssertLessThanOrEqual((routeGeometry["page"] as? Double) ?? .infinity, ((routeGeometry["viewport"] as? Double) ?? 0) + 1)
       let routeShot = try await captureSnapshot(webView)
