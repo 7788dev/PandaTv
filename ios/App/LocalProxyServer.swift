@@ -191,7 +191,7 @@ final class LocalProxyServer {
     self.listener = nwListener
     nwListener.start(queue: queue)
 
-    if readySem.wait(timeout: .now() + 5) == .timedOut {
+    if readySem.wait(timeout: .now() + 15) == .timedOut {
       nwListener.cancel()
       stop()
       throw NSError(domain: "LocalProxyServer", code: -1, userInfo: [NSLocalizedDescriptionKey: "Timed out starting loopback proxy"])
@@ -743,7 +743,7 @@ final class LocalProxyServer {
     defer { airPlayLock.unlock() }
     guard port != 0 else { throw URLError(.cancelled) }
     listener.start(queue: queue)
-    guard ready.wait(timeout: .now() + 4) == .success, let port = listener.port else {
+    guard ready.wait(timeout: .now() + 15) == .success, let port = listener.port else {
       relay.stop()
       throw URLError(.cannotConnectToHost)
     }

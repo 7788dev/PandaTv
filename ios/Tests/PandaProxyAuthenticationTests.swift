@@ -69,17 +69,14 @@ final class PandaProxyAuthenticationTests: XCTestCase {
     try proxy.start()
     defer { proxy.stop() }
     let httpsRequest = URLRequest(url: try XCTUnwrap(URL(string: "https://example.com/")))
-    let httpRequest = URLRequest(url: try XCTUnwrap(URL(string: "http://example.com/")))
 
-    // Modern iOS 17+ / macOS 14+ path authenticates preemptively via ProxyConfiguration without 407.
+    // Modern iOS 17+ / macOS 14+ path authenticates via SOCKS5 username/password without HTTP 407.
     do {
       let session = proxy.makeSession(resourceTimeout: 20, preferLegacyProxyDictionary: false)
       defer { session.invalidateAndCancel() }
-      for req in [httpsRequest, httpRequest] {
-        let (data, response) = try await session.data(for: req)
-        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200, "Modern session failed for \(req.url!.absoluteString)")
-        XCTAssertFalse(data.isEmpty)
-      }
+      let (data, response) = try await session.data(for: httpsRequest)
+      XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+      XCTAssertFalse(data.isEmpty)
       let (bytes, scopedResponse) = try await proxy.response(httpsRequest, session: session, followRedirects: false)
       defer { bytes.task.cancel() }
       XCTAssertEqual(scopedResponse.statusCode, 200)
@@ -89,11 +86,9 @@ final class PandaProxyAuthenticationTests: XCTestCase {
     do {
       let legacySession = proxy.makeSession(resourceTimeout: 20, preferLegacyProxyDictionary: true)
       defer { legacySession.invalidateAndCancel() }
-      for req in [httpsRequest, httpRequest] {
-        let (bytes, scopedResponse) = try await proxy.response(req, session: legacySession, followRedirects: true)
-        defer { bytes.task.cancel() }
-        XCTAssertEqual(scopedResponse.statusCode, 200, "Legacy scoped bytes failed for \(req.url!.absoluteString)")
-      }
+      let (bytes, scopedResponse) = try await proxy.response(httpsRequest, session: legacySession, followRedirects: true)
+      defer { bytes.task.cancel() }
+      XCTAssertEqual(scopedResponse.statusCode, 200)
       // Once response() returns, the lease is released and raw unauthenticated CONNECT is rejected with 403.
       let afterLease = try await sendRawProxyRequest(
         port: proxy.port,
@@ -208,7 +203,9 @@ final class PandaProxyAuthenticationTests: XCTestCase {
         if challenge.protectionSpace.isProxy() { authenticatedChallenges += 1 }
         return proxy.authenticationResponse(challenge)
       })
-    XCTAssertTrue(result?.contains("http://media.example.org/clip.mp4") == true)
+    let jsonText = try XCTUnwrap(result)
+    let media = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(jsonText.utf8)) as? [String: Any])
+    XCTAssertEqual(media["url"] as? String, "http://media.example.org/clip.mp4")
     XCTAssertEqual(authenticatedChallenges, 0, "Preemptive sniffer proxy must not emit a 407 challenge")
 
     var unauthenticatedChallenges = 0

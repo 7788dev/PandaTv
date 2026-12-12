@@ -57,7 +57,7 @@ final class PublicRouteProxy {
     self.listener = listener
     lock.unlock()
     listener.start(queue: queue)
-    guard ready.wait(timeout: .now() + 5) == .success, startError == nil, port != 0 else {
+    guard ready.wait(timeout: .now() + 15) == .success, startError == nil, port != 0 else {
       stop()
       throw startError ?? URLError(.cannotConnectToHost)
     }
