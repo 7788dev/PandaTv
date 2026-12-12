@@ -147,43 +147,39 @@ final class PandaProxyAuthenticationTests: XCTestCase {
     })
     try proxy.start()
     defer { proxy.stop() }
-    for fallback in [false, true] {
-      let endpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: try XCTUnwrap(NWEndpoint.Port(rawValue: proxy.port)))
-      var proxyConfiguration: ProxyConfiguration
-      if fallback { proxyConfiguration = ProxyConfiguration(httpCONNECTProxy: endpoint) }
-      else { proxyConfiguration = try XCTUnwrap(proxy.webKitProxy()) }
-      proxyConfiguration.allowFailover = false
-      let configuration = WKWebViewConfiguration()
-      configuration.websiteDataStore = .nonPersistent()
-      configuration.websiteDataStore.proxyConfigurations = [proxyConfiguration]
-      configuration.allowsInlineMediaPlayback = true
-      configuration.mediaTypesRequiringUserActionForPlayback = []
-      let view = WKWebView(frame: UIScreen.main.bounds, configuration: configuration)
-      let delegate = ProxyMediaNavigationDelegate(proxy)
-      view.navigationDelegate = delegate
-      let controller = UIViewController()
-      controller.view = view
-      let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
-      let previous = scene?.windows.first(where: { $0.isKeyWindow })
-      let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: UIScreen.main.bounds)
-      window.rootViewController = controller
-      window.makeKeyAndVisible()
-      defer { view.stopLoading(); window.isHidden = true; window.rootViewController = nil; previous?.makeKeyAndVisible() }
-      view.load(URLRequest(url: try XCTUnwrap(URL(string: "http://parser.example.org/fixture.html"))))
-      let deadline = Date().addingTimeInterval(15)
-      var decoded = false
-      while Date() < deadline {
-        decoded = (try? await view.evaluateJavaScript("document.querySelector('video')?.readyState >= 2 && document.querySelector('video')?.currentTime > 0")) as? Bool ?? false
-        if decoded { break }
-        try await Task.sleep(nanoseconds: 100_000_000)
-      }
-      XCTAssertTrue(decoded, "Media must decode with proxy authentication fallback=\(fallback)")
-      withExtendedLifetime(delegate) {}
+    var proxyConfiguration = try XCTUnwrap(proxy.webKitProxy())
+    proxyConfiguration.allowFailover = false
+    let configuration = WKWebViewConfiguration()
+    configuration.websiteDataStore = .nonPersistent()
+    configuration.websiteDataStore.proxyConfigurations = [proxyConfiguration]
+    configuration.allowsInlineMediaPlayback = true
+    configuration.mediaTypesRequiringUserActionForPlayback = []
+    let view = WKWebView(frame: UIScreen.main.bounds, configuration: configuration)
+    let delegate = ProxyMediaNavigationDelegate(proxy)
+    view.navigationDelegate = delegate
+    let controller = UIViewController()
+    controller.view = view
+    let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+    let previous = scene?.windows.first(where: { $0.isKeyWindow })
+    let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: UIScreen.main.bounds)
+    window.rootViewController = controller
+    window.makeKeyAndVisible()
+    defer { view.stopLoading(); window.isHidden = true; window.rootViewController = nil; previous?.makeKeyAndVisible() }
+    view.load(URLRequest(url: try XCTUnwrap(URL(string: "http://parser.example.org/fixture.html"))))
+    let deadline = Date().addingTimeInterval(15)
+    var decoded = false
+    while Date() < deadline {
+      decoded = (try? await view.evaluateJavaScript("document.querySelector('video')?.readyState >= 2 && document.querySelector('video')?.currentTime > 0")) as? Bool ?? false
+      if decoded { break }
+      try await Task.sleep(nanoseconds: 100_000_000)
     }
+    XCTAssertTrue(decoded, "Media must decode through the preemptively authenticated WebKit proxy")
+    XCTAssertEqual(delegate.proxyChallengeCount, 0, "Preemptive WebKit proxy must never trigger a 407 auth challenge")
+    withExtendedLifetime(delegate) {}
   }
 
   @MainActor
-  func testWebKitHandlesAProxyChallengeWithoutPreconfiguredCredentials() async throws {
+  func testWebKitSnifferAuthenticatesPreemptivelyAndNeverChallengesWithoutCredentials() async throws {
     guard #available(iOS 17.0, *) else { throw XCTSkip("WebKit proxy configuration requires iOS 17") }
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("panda-auth-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -202,12 +198,27 @@ final class PandaProxyAuthenticationTests: XCTestCase {
     })
     try proxy.start()
     defer { proxy.stop() }
-    var configuration = ProxyConfiguration(httpCONNECTProxy: .hostPort(host: .ipv4(.loopback),
-      port: try XCTUnwrap(NWEndpoint.Port(rawValue: proxy.port))))
-    configuration.allowFailover = false
+    var authenticatedChallenges = 0
+    let authenticatedProxy = try XCTUnwrap(proxy.webKitProxy())
     let result = await TvBoxPageSniffer.sniff(try XCTUnwrap(URL(string: "http://parser.example.org/fixture.html")),
-      headers: [:], proxy: configuration, authenticate: proxy.authenticationResponse)
+      headers: [:], proxy: authenticatedProxy, authenticate: { challenge in
+        if challenge.protectionSpace.isProxy() { authenticatedChallenges += 1 }
+        return proxy.authenticationResponse(challenge)
+      })
     XCTAssertTrue(result?.contains("http://media.example.org/clip.mp4") == true)
+    XCTAssertEqual(authenticatedChallenges, 0, "Preemptive sniffer proxy must not emit a 407 challenge")
+
+    var unauthenticatedChallenges = 0
+    var unauthenticatedProxy = ProxyConfiguration(httpCONNECTProxy: .hostPort(host: .ipv4(.loopback),
+      port: try XCTUnwrap(NWEndpoint.Port(rawValue: proxy.port))))
+    unauthenticatedProxy.allowFailover = false
+    let rejected = await TvBoxPageSniffer.sniff(try XCTUnwrap(URL(string: "http://parser.example.org/fixture.html")),
+      headers: [:], proxy: unauthenticatedProxy, authenticate: { challenge in
+        if challenge.protectionSpace.isProxy() { unauthenticatedChallenges += 1 }
+        return proxy.authenticationResponse(challenge)
+      })
+    XCTAssertNil(rejected, "Unauthenticated WebKit proxy requests must be rejected with 403")
+    XCTAssertEqual(unauthenticatedChallenges, 0, "Rejected WebKit proxy requests must not emit a 407 challenge")
   }
 #endif
 
@@ -264,9 +275,11 @@ private final class IgnoringChallengeSender: NSObject, URLAuthenticationChalleng
 #if os(iOS)
 private final class ProxyMediaNavigationDelegate: NSObject, WKNavigationDelegate {
   private let proxy: PublicRouteProxy
+  private(set) var proxyChallengeCount = 0
   init(_ proxy: PublicRouteProxy) { self.proxy = proxy }
   func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge,
                completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+    if challenge.protectionSpace.isProxy() { proxyChallengeCount += 1 }
     let response = proxy.authenticationResponse(challenge)
     completionHandler(response.0, response.1)
   }

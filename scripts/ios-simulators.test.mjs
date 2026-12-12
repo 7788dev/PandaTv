@@ -8,6 +8,7 @@ const devices = major => [{ name: 'iPhone test', udid: `phone-${major}`, isAvail
 test('runs phone and iPad checks on every available iOS 15+ runtime', () => {
   const selected = selectIOSSimulators({ devices: {
     'com.apple.CoreSimulator.SimRuntime.iOS-27-2': devices(27),
+    'com.apple.CoreSimulator.SimRuntime.iOS-27-0': devices('27-0'),
     'com.apple.CoreSimulator.SimRuntime.iOS-15-3': devices(15),
     'com.apple.CoreSimulator.SimRuntime.iOS-18-5': devices(18),
     'com.apple.CoreSimulator.SimRuntime.iOS-14-4': devices(14),
