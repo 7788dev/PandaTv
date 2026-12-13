@@ -21,7 +21,7 @@ def main():
     parser.add_argument("--serial", required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--apk", type=Path, required=True)
-    parser.add_argument("--case", choices=["bezel", "channel_memory", "channel_grid_viewport", "detail_return", "channel_eviction",
+    parser.add_argument("--case", choices=["bezel", "channel_memory", "channel_filters", "channel_grid_viewport", "detail_return", "channel_eviction",
                                            "channel_eviction_aux_click", "library_root_memory", "confirmation", "keypad_back"], action="append")
     args = parser.parse_args()
     helper.SERIAL = args.serial
@@ -112,6 +112,29 @@ def main():
         key("enter")
         tree = snap("channel-return")
         assert any(node["selected"] and "最新" in node["childTexts"] for node in tree), "Returning to a root tab reset its sort"
+
+    def channel_filters():
+        move("电影")
+        key("enter")
+        helper.wait_for(device, lambda tree: "最热" in labels(tree))
+        key("dpad_down")
+        move("筛选")
+        key("enter")
+        key("dpad_right")
+        for genre in ("剧情", "喜剧"):
+            move(genre)
+            key("enter")
+        tree = snap("channel-multi-select")
+        assert {"剧情", "喜剧"} <= {n["text"] for n in tree if n["selected"]}
+        assert focused(tree)["text"] == "喜剧" and "电影筛选" in labels(tree)
+        assert not any("✓" in text or "按确定键多选" in text for text in labels(tree))
+        key("enter")
+        tree = nodes()
+        assert not focused(tree)["selected"] and focused(tree)["text"] == "喜剧"
+        key("back")
+        tree = snap("channel-filter-summary")
+        assert "电影筛选" not in labels(tree) and "筛选" in focused(tree)["childTexts"]
+        assert "剧情" in labels(tree) and "剧情、喜剧" not in labels(tree)
 
     def channel_grid_viewport():
         def poster_grid(tree):
@@ -298,7 +321,7 @@ def main():
         helper.run_adb("pull", STATE, str(backup))
         before = helper.run_adb("shell", "sha256sum", STATE).split()[0]
         try:
-            for case in (bezel, channel_memory, channel_grid_viewport, detail_return, channel_eviction,
+            for case in (bezel, channel_memory, channel_filters, channel_grid_viewport, detail_return, channel_eviction,
                          channel_eviction_aux_click, library_root_memory, confirmation, keypad_back):
                 if args.case and case.__name__ not in args.case:
                     continue

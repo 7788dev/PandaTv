@@ -80,10 +80,11 @@ def main():
         tv.focus_search_submit(device)
         tv.key("enter")
         _, tree = tv.wait_for(device, lambda tree: not tv.has_keypad(tree) and any(
-            node["focused"] and "三体" in node["childTexts"] and "8.8" in node["childTexts"] for node in tree), timeout=30)
+            node["focused"] and node["directTexts"][:1] == ["三体"] for node in tree), timeout=30)
         assert "三体" in focus(tree)["childTexts"]
         tv.key("dpad_center")
-        tv.wait_for(device, lambda tree: "演职员" in tv.texts(tree), timeout=35)
+        _, detail = tv.wait_for(device, lambda tree: "演职员" in tv.texts(tree), timeout=35)
+        tv.assert_series_detail(detail)
         for _ in range(14):
             if "于和伟" in focus(tv.dump_nodes(device))["childTexts"]:
                 break
@@ -181,8 +182,10 @@ def main():
         finally:
             restore_network()
         tv.key("dpad_center", wait=.2)
+        # The retry footer disappears when the page is appended. The next
+        # row's titles may be below the viewport until the next Down press.
         _, tree = tv.wait_for(device, lambda tree: "重试" not in tv.texts(tree) and any(
-            card(node) and title(node) not in visited for node in tree), timeout=35)
+            node["focused"] and title(node) == name for node in tree), timeout=35)
         assert "正在加载更多" not in tv.texts(tree), "Pagination exposed a loading footer"
         returned = focus(tree)
         assert title(returned) == name, f"Retry replaced the departure card {name}: {returned}"

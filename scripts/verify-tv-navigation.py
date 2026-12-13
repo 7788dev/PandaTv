@@ -188,14 +188,14 @@ def main():
         for step in range(30):
             ns = h.dump_nodes(d)
             f = h.find_focused(ns)
-            ft = h.focus_child_text(ns, f) if f else ""
-            if f and f["cy"] > 250 and "三体" in ft and "8.8" in ft:
+            if f and f["directTexts"][:1] == ["三体"]:
                 break
             h.key("dpad_right" if step % 6 < 5 else "dpad_down", wait=.25)
         else:
             raise AssertionError("Could not select the real 2023 三体 series")
         h.key("enter", wait=.7)
-        h.wait_for(d, detail_ready, timeout=30)
+        _, detail = h.wait_for(d, detail_ready, timeout=30)
+        h.assert_series_detail(detail)
         for _ in range(12):
             ns = h.dump_nodes(d)
             f = h.find_focused(ns)

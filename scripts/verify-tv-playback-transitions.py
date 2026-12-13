@@ -146,7 +146,7 @@ def main():
                     time.sleep(.4)
         raise TimeoutError(f"Playback did not advance after {retries} retry actions; {last_error}")
 
-    def open_subject(query, rating=None):
+    def open_subject(query):
         h.focus_top_bar(d)
         h.move_focus_to_text(d, "搜索", max_steps=15)
         h.key("enter", wait=.5)
@@ -161,21 +161,21 @@ def main():
         for step in range(36):
             ns = h.dump_nodes(d)
             focus = h.find_focused(ns)
-            text = h.focus_child_text(ns, focus) if focus else ""
-            if focus and query in focus["childTexts"] and (rating is None or rating in text):
+            if focus and focus["directTexts"][:1] == [query]:
                 break
             h.key("dpad_right" if step % 6 < 5 else "dpad_down", wait=.15)
         else:
-            raise AssertionError(f"Real subject not found: {query} {rating}")
-        stage["selectedSubject"] = {"requestedTitle": query, "rating": rating,
+            raise AssertionError(f"Real subject not found: {query}")
+        stage["selectedSubject"] = {"requestedTitle": query,
                                     "focusedLabels": focus["childTexts"], "bounds": focus["bounds"]}
         h.key("enter", wait=.3)
         # The same production control is renamed after a history entry exists.
-        # Identity was checked on the actually focused result before activation.
-        # Focusing Play can scroll the detail title out of the accessibility tree.
-        h.wait_for(d, lambda ns: any(
+        # Verify the metadata before focusing Play scrolls the title out of view.
+        _, detail = h.wait_for(d, lambda ns: any(
             t == "播放" or t.startswith("继续播放") for t in h.texts(ns)
         ) and "演职员" in h.texts(ns), timeout=35)
+        if query == "三体":
+            h.assert_series_detail(detail)
         h.move_focus_to_text(d, "播放", max_steps=6)
         ready = snapshot("detail-primary-" + query)
         assert ready["focus"] and any(
@@ -225,7 +225,7 @@ def main():
 
     def panel_focus():
         restart()
-        open_subject("三体", "8.8")
+        open_subject("三体")
         h.key("dpad_center", wait=.1)
         wait_playing()
         h.key(127, wait=.1)
@@ -307,7 +307,7 @@ def main():
     def next_episode():
         stage["name"] = "episode-switch:initial-playback"
         restart()
-        open_subject("三体", "8.8")
+        open_subject("三体")
         h.key("enter", wait=.4)
         try:
             wait_playing()
@@ -387,7 +387,7 @@ def main():
 
     def player_focus():
         restart()
-        open_subject("三体", "8.8")
+        open_subject("三体")
         h.key("dpad_center", wait=.1)
         h.wait_for(d, lambda ns: "第1集" in h.texts(ns) and any(" / " in t for t in h.texts(ns)), timeout=35)
         initial = snapshot("player-initial-focus")
@@ -404,7 +404,7 @@ def main():
 
     def seek_control():
         restart()
-        open_subject("三体", "8.8")
+        open_subject("三体")
         h.key("dpad_center", wait=.3)
         try:
             source_retries = wait_playing_with_retries(timeout=150)
@@ -466,7 +466,7 @@ def main():
             return next((entry for entry in saved["history"] if entry["id"] == "db-26647087" and entry["episode"] == 1), None)
 
         restart()
-        open_subject("三体", "8.8")
+        open_subject("三体")
         h.key("dpad_center", wait=.3)
         wait_playing()
         before_saved = paused_history()
@@ -519,7 +519,7 @@ def main():
 
     def lifecycle_replay():
         restart()
-        open_subject("三体", "8.8")
+        open_subject("三体")
         process = h.run_adb("shell", "pidof", PACKAGE).strip()
         samples = []
         for number in range(1, 7):
@@ -550,7 +550,7 @@ def main():
 
     def speed_control():
         restart()
-        open_subject("三体", "8.8")
+        open_subject("三体")
         h.key("dpad_center", wait=.4)
         h.wait_for(d, lambda ns: "倍速" in h.texts(ns), timeout=35)
         h.move_focus_to_text(d, "倍速", direction="dpad_right", max_steps=12)
@@ -728,7 +728,7 @@ def main():
     def loaded_detail_return():
         stage["name"] = "loaded-detail-return:await-episodes"
         restart()
-        open_subject("三体", "8.8")
+        open_subject("三体")
         h.wait_for(d, lambda tree: "选集" in h.texts(tree) and sum(
             node["clickable"] and node["focusable"] and bool(re.fullmatch(r"\d+", node["text"])) for node in tree
         ) >= 2, timeout=60)
@@ -750,7 +750,7 @@ def main():
     def playback_error_recovery():
         stage["name"] = "playback-error:initial-playback"
         restart()
-        open_subject("三体", "8.8")
+        open_subject("三体")
         detail = snapshot("error-detail")
         assert detail["focus"] and any(text == "播放" or text.startswith("继续播放") for text in detail["focus"]["labels"]), f"The playback trigger was not focused: {detail}"
         h.key("dpad_center", wait=.1)
@@ -836,7 +836,7 @@ def main():
 
     def complete_cycle():
         restart()
-        open_subject("三体", "8.8")
+        open_subject("三体")
         started = time.monotonic()
         h.key("dpad_center", wait=.15)
         wait_playing(timeout=90)
@@ -923,7 +923,7 @@ def main():
         if args.long_seconds < 300:
             raise ValueError("At least 300 seconds is required for the extended playback sample")
         restart()
-        open_subject("三体", "8.8")
+        open_subject("三体")
         h.key("dpad_center", wait=.15)
         wait_playing(timeout=90)
         pid = h.run_adb("shell", "pidof", PACKAGE).strip()

@@ -168,6 +168,12 @@ def focus_search_submit(device) -> None:
     raise AssertionError("The real search input was not reachable before submission")
 
 
+def assert_series_detail(nodes: list[dict]) -> None:
+    labels = texts(nodes)
+    assert any(text.startswith("2023 · ") for text in labels) and any("于和伟" in text for text in labels), \
+        f"Expected the 2023 三体 series in the live results: {labels[:10]}"
+
+
 def parse_clock(text: str) -> int | None:
     match = re.fullmatch(r"(?:(\d+):)?(\d{2}):(\d{2})", text.strip())
     if not match:
