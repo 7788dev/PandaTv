@@ -42,7 +42,7 @@ try {
         return route.fulfill({ status: 204 })
       }
       if (url.pathname === '/__panda/fetch') return route.fulfill({ status: 200, contentType: 'application/json',
-        body: JSON.stringify({ items: [], total: 0, count: 0, list: [] }) })
+        body: JSON.stringify({ items: [], subject_collection_items: [], total: 0, count: 0, list: [] }) })
       if (url.pathname.startsWith('/__panda/img/')) return route.fulfill({ status: 404 })
       const file = url.pathname === '/' ? 'index.html' : url.pathname.substring(1)
       return route.fulfill({ path: resolve('dist-mobile', file) })
@@ -53,6 +53,7 @@ try {
     await page.screenshot({ path: join(output, device.name + '-home.png') })
     await page.goto(origin + '/#/settings')
     await page.waitForSelector('.page__title', { timeout: 15000 })
+    await page.waitForSelector('.settings__body .switch', { timeout: 15000 })
     await page.waitForTimeout(350)
     assert.equal(await page.$eval('.page__title', title => title.textContent), '设置')
     const geometry = await page.evaluate(() => ({ viewport: innerWidth, page: document.documentElement.scrollWidth }))

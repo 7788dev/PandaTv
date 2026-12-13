@@ -218,7 +218,9 @@ function Topbar({ path, query, routeKey, scrolled, hidden, formFactor, onSearchO
     return <header className="topbar tablet-topbar" inert={hidden} data-scrolled={dataAttr(scrolled)} data-topbar-hidden={dataAttr(hidden)}>
       <div className="tablet-topbar__row">
         {!isRootTab && <IconButton name="arrow-left" label={t.action.back} onClick={() => back()} />}
-        {categories || <span className="tablet-topbar__title">{heading}</span>}
+        {categories || (path === '/settings'
+          ? <h1 className="tablet-topbar__title page__title">{heading}</h1>
+          : <span className="tablet-topbar__title">{heading}</span>)}
         <SearchBox {...searchProps} />
       </div>
     </header>
@@ -440,7 +442,7 @@ function AppContent() {
   else if (/^\/person\/\d+$/.test(route.path)) page = <PersonPage id={route.path.slice(8)} key={route.path} />
   else if (route.path === '/search') page = searchQuery ? <SearchPage query={searchQuery} /> : <SearchHome />
   else if (['/me', '/me/favorites', '/me/history'].includes(route.path)) page = <LibraryPage historyTab={route.path === '/me/history'} />
-  else if (route.path === '/settings') page = <SettingsPage />
+  else if (route.path === '/settings') page = <SettingsPage tablet={formFactor === 'tablet'} />
   else page = <main className="page"><EmptyState text={extra.pageNotFound}><a className="btn" href="#/">{t.nav.home}</a></EmptyState></main>
   const showTabs = mobile && !mobileWatch && (route.path === '/' || route.path.startsWith('/channel/'))
   const hidePhoneTopbar = isPhone && !mobileWatch && ['/me', '/me/favorites', '/me/history', '/settings'].includes(route.path)

@@ -745,7 +745,7 @@ function LibraryResults({ ids, historyTab, history, cacheKey }: { ids: string[];
   </>
 }
 
-export function SettingsPage() {
+export function SettingsPage({ tablet }: { tablet: boolean }) {
   const { state, dispatch } = useUser()
   const confirm = useConfirm()
   const notify = useNotify()
@@ -835,7 +835,9 @@ export function SettingsPage() {
       ? (downloadPercent !== undefined && downloadPercent > 0 ? fmt(extra.updateDownloadingProgress, { percent: downloadPercent }) : extra.updateDownloading)
       : update?.downloaded ? (isAndroid ? extra.updateInstallApk : (isWindows ? extra.updateInstallNow : extra.updateOpenPackage)) : extra.updateDownload
   const mobile = isAndroid || isAppleMobile
-  return <main className="page settings"><header className="page__head"><h1 className="page__title">{t.settings.title}</h1></header><div className="settings__body">
+  return <main className="page settings">
+    {!tablet && <header className="page__head"><h1 className="page__title">{t.settings.title}</h1></header>}
+    <div className="settings__body">
     <section className="setgroup"><h2 className="setgroup__label">{mobile && <Icon name="sliders" size="sm" />}{t.settings.playback}</h2>
       {(['autoNext', 'skipIntro'] as const).map(key => <div className="setrow" key={key}><span className="setrow__label">{t.settings[key]}</span><Switch.Root className="switch" checked={state.settings[key]} onCheckedChange={value => change({ [key]: value })} aria-label={t.settings[key]}><Switch.Thumb className="switch__thumb" /></Switch.Root></div>)}
       <div className="setrow"><span className="setrow__label">{extra.danmuDefaultEnabled}</span><Switch.Root className="switch" checked={state.settings.danmuEnabled ?? DEFAULT_DANMU.enabled} onCheckedChange={value => change({ danmuEnabled: value })} aria-label={extra.danmuDefaultEnabled}><Switch.Thumb className="switch__thumb" /></Switch.Root></div>

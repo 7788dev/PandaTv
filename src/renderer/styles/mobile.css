@@ -1581,10 +1581,6 @@
     transform: translateX(18px);
   }
 
-  .app[data-mobile][data-form-factor='tablet'] .settings > .page__head {
-    display: none;
-  }
-
   @media (min-width: 880px) {
     .app[data-mobile][data-form-factor='tablet'] .settings__body {
       grid-template-columns: repeat(2, minmax(0, 1fr));

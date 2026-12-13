@@ -168,6 +168,7 @@ function PlayerMedia({
   const notify = useNotify()
   const root = useRef<HTMLDivElement>(null)
   const video = useRef<HTMLVideoElement>(null)
+  const inlinePress = useRef(false)
   const handoff = useRef<HTMLImageElement>(null)
   const handoffPending = useRef(false)
   const bridgeActive = useRef(false)
@@ -1204,10 +1205,14 @@ function PlayerMedia({
     video, idle: hideControls, enabled: mobileFullscreen && ready && !casting && !danmuOpen && !panelOpen && !error,
     onToggle: play, onSeek: seekTo, onReveal: wake, onHide: hide,
   })
-  const onVideoClick = () => {
+  const onVideoClick = (event: React.MouseEvent<HTMLVideoElement>) => {
+    // Releasing a fullscreen hold after Back can still synthesize a click on
+    // the same video element, now inline. Only accept a tap begun inline.
+    const inlineTap = inlinePress.current || event.detail === 0
+    inlinePress.current = false
     if (danmuOpen) setDanmuOpen(false)
     else if (!mobile) play()
-    else if (mini && !casting && !busy && !error) {
+    else if (inlineTap && mini && !casting && !busy && !error) {
       if (hideControls) wake()
       else hide()
     }
@@ -1293,6 +1298,7 @@ function PlayerMedia({
     data-choosing-episode={dataAttr(mobile && panelOpen)} data-gesturing={dataAttr(mobile && (gestures.boosting || gestures.preview || dragPosition !== null))}
     onPointerDown={mobile ? undefined : wake} onFocus={wake} onKeyDown={wake}>
     <video className="player__video" ref={video} playsInline preload="auto" crossOrigin="anonymous" poster={embedded ? undefined : (item.backdrop ?? undefined)}
+      onPointerDownCapture={() => { inlinePress.current = mini }}
       {...(mobileFullscreen ? gestures.handlers : {})} onContextMenu={mobile ? event => event.preventDefault() : undefined}
       onClick={onVideoClick} onDoubleClick={mobile ? undefined : toggleFullscreen} />
     <img className="player__handoff" ref={handoff} alt="" aria-hidden="true" />

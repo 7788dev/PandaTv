@@ -56,7 +56,7 @@ if [[ "$mode" == unit ]]; then
   exit 0
 fi
 
-# Compile once for the host architecture; both device families reuse the products.
+# Compile once per runner and reuse the products across its selected runtimes.
 run_with_timeout 600 xcodebuild build-for-testing \
   -project ios/Panda.xcodeproj -scheme Panda -configuration Debug \
   -destination 'generic/platform=iOS Simulator' -derivedDataPath "$build" \
@@ -67,7 +67,9 @@ while IFS=$'\t' read -r runtime kind device; do
   echo "Testing $runtime on $kind ($device)"
   # Explicit readiness bounds cold boots instead of leaving xcodebuild waiting silently.
   run_with_timeout 180 xcrun simctl bootstatus "$device" -b 2>&1 | tee "$results/$runtime-$kind-boot.log"
-  run_with_timeout 30 xcrun simctl keychain "$device" add-root-cert "$fixture/ca.pem"
+  # On a cold simulator the system UI can be ready before the keychain service.
+  echo "Installing the HTTPS test root on $runtime ($kind)"
+  run_with_timeout 120 xcrun simctl keychain "$device" add-root-cert "$fixture/ca.pem" 2>&1 | tee "$results/$runtime-$kind-keychain.log"
   run_with_timeout 480 xcodebuild test-without-building \
     -project ios/Panda.xcodeproj -scheme Panda -configuration Debug \
     -destination "platform=iOS Simulator,id=$device" -destination-timeout 60 \
