@@ -9,8 +9,7 @@ mkdir -p "$results"
 fixture="$PWD/.tmp/ios-test-fixtures"
 fixture_pid=''
 device=''
-fixture_trusted=false
-fixture_sha1=''
+
 run_with_timeout() {
   node scripts/ios-run-command.mjs "$@"
 }
@@ -18,11 +17,6 @@ run_with_timeout() {
 cleanup() {
   if [[ -n "$device" ]]; then run_with_timeout 30 xcrun simctl shutdown "$device" || true; fi
   if [[ -n "$fixture_pid" ]]; then kill "$fixture_pid" 2>/dev/null || true; fi
-  if [[ "$fixture_trusted" == true ]]; then
-    echo 'Removing the temporary HTTPS test certificate'
-    run_with_timeout 15 sudo -n /usr/bin/security remove-trusted-cert -d "$fixture/ca.pem" || true
-    run_with_timeout 15 sudo -n /usr/bin/security delete-certificate -Z "$fixture_sha1" /Library/Keychains/System.keychain || true
-  fi
 }
 trap cleanup EXIT
 
@@ -37,16 +31,13 @@ for attempt in $(seq 1 300); do
 done
 test -s "$fixture/https-fixture.json"
 cp "$fixture/https-fixture.json" "$results/https-fixture.json"
+if [[ "$mode" == unit ]]; then
+  # Only the public anchor belongs in the macOS XCTest bundle.
+  openssl x509 -in "$fixture/ca.pem" -outform DER -out "$fixture/https-fixture-ca.der"
+fi
 run_with_timeout 30 xcodegen generate --spec ios/project.yml
 
 if [[ "$mode" == unit ]]; then
-  # CoreTests run on macOS, so their normal URLSession trust uses the host keychain.
-  echo 'Installing the temporary HTTPS test certificate'
-  fixture_sha1="$(openssl x509 -in "$fixture/ca.pem" -noout -fingerprint -sha1 | cut -d= -f2 | tr -d ':')"
-  [[ "$fixture_sha1" =~ ^[[:xdigit:]]{40}$ ]]
-  fixture_trusted=true
-  run_with_timeout 30 sudo -n /usr/bin/security add-trusted-cert -d -r trustRoot -p ssl \
-    -k /Library/Keychains/System.keychain "$fixture/ca.pem"
   echo 'Building PandaCoreTests'
   run_with_timeout 180 xcodebuild build-for-testing \
     -project ios/Panda.xcodeproj -scheme PandaCoreTests -configuration Debug \

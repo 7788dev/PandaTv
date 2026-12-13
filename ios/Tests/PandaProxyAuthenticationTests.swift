@@ -1,6 +1,25 @@
 import Foundation
 import Network
 import XCTest
+#if PANDA_CORE_TESTS
+import Security
+
+enum PandaFixtureTrust {
+  static func evaluate(_ space: URLProtectionSpace) -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+    // Preserve URLSession's SSL policy, including the original hostname.
+    let bundle = Bundle(for: PandaProxyAuthenticationTests.self)
+    guard let trust = space.serverTrust,
+          let url = bundle.url(forResource: "https-fixture-ca", withExtension: "der"),
+          let data = try? Data(contentsOf: url),
+          let anchor = SecCertificateCreateWithData(nil, data as CFData),
+          SecTrustSetAnchorCertificates(trust, [anchor] as CFArray) == errSecSuccess,
+          SecTrustEvaluateWithError(trust, nil) else {
+      return (.cancelAuthenticationChallenge, nil)
+    }
+    return (.useCredential, URLCredential(trust: trust))
+  }
+}
+#endif
 #if os(iOS)
 import UIKit
 import WebKit

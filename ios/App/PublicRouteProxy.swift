@@ -287,6 +287,11 @@ private struct PublicProxyAuthentication {
 
   func response(_ challenge: URLAuthenticationChallenge) -> (URLSession.AuthChallengeDisposition, URLCredential?) {
     let space = challenge.protectionSpace
+#if PANDA_CORE_TESTS
+    if space.authenticationMethod == NSURLAuthenticationMethodServerTrust && space.host == "panda-ci.example.org" {
+      return PandaFixtureTrust.evaluate(space)
+    }
+#endif
     guard space.isProxy() else { return (.performDefaultHandling, nil) }
     // Internal credentials belong only to this listener; other proxy challenges end the request.
     guard port != 0, ["127.0.0.1", "localhost"].contains(space.host.lowercased()), space.port == Int(port),
