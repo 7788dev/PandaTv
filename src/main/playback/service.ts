@@ -91,6 +91,7 @@ const catalogueLifetime = ({ items, defaultRulesError }: CatalogueResult) => def
 interface ResolveOptions {
   episodeKey?: string
   userRetry?: boolean
+  tryCooledLast?: boolean
   /** Line addresses the player has already handed to its decoder and seen fail for this episode. */
   failedCandidates?: readonly string[]
 }
@@ -896,7 +897,7 @@ export class PlaybackService {
     if (late.length) { try { return await contest(late) } catch { /* Try explicitly requested recovery below. */ } }
     // Automatic recovery reaches the addresses that health ranking has set back, too: a line
     // that actually failed in the player has to be used up before the player is told so.
-    if (options.userRetry || recovering) {
+    if (options.userRetry || options.tryCooledLast || recovering) {
       const cooled = remaining.filter(attempt => !late.includes(attempt))
       if (cooled.length) { try { return await contest(cooled) } catch { /* Report the media failure. */ } }
     }

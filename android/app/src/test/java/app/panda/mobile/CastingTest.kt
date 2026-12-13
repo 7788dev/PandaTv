@@ -50,6 +50,7 @@ class CastingTest {
         var metadata = ""
         var seek = ""
         var state = "PLAYING"
+        var clocks = "<RelTime>00:01:45.5</RelTime>"
         var rejectNextPlay = false
         receiver.createContext("/renderer.xml") { exchange ->
             exchange.reply("""<root xmlns="urn:schemas-upnp-org:device-1-0"><device><deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType><friendlyName>客厅 &amp; TV</friendlyName><serviceList><service><serviceType>$transport</serviceType><controlURL>/control</controlURL></service></serviceList></device></root>""")
@@ -88,7 +89,7 @@ class CastingTest {
                 "Seek" -> seek = request.substringAfter("<Target>").substringBefore("</Target>")
                 "Pause" -> state = "PAUSED_PLAYBACK"
                 "GetTransportInfo" -> result = "<CurrentTransportState>$state</CurrentTransportState>"
-                "GetPositionInfo" -> result = "<RelTime>00:01:45.5</RelTime>"
+                "GetPositionInfo" -> result = clocks
             }
             exchange.reply("<response>$result</response>")
         }
@@ -164,9 +165,26 @@ class CastingTest {
             assertTrue(upstream.contains("/upstream/audio.aac:GET:https://catalogue.example/"))
             val cast = JsonObject().apply { addProperty("id", session["id"].asString) }
             assertTrue(command(proxy, "pause", cast)["paused"].asBoolean)
+            val scrub = cast.deepCopy().apply { addProperty("position", 132.5) }
+            val moved = command(proxy, "seek", scrub)
+            assertEquals("00:02:12", seek)
+            assertEquals(132.0, moved["position"].asDouble, 0.001)
+            assertTrue(moved["paused"].asBoolean)
+            scrub.addProperty("position", -1)
+            assertEquals(502, request(proxy.origin + "/__panda/cast/seek", "POST", scrub.toString(), authorized = true).status)
+            assertEquals("00:02:12", seek)
             assertEquals(105.5, command(proxy, "status", cast)["position"].asDouble, 0.001)
             assertFalse(command(proxy, "play", cast)["paused"].asBoolean)
-            assertTrue(command(proxy, "stop", cast)["stopped"].asBoolean)
+            clocks = "<RelTime>NOT_IMPLEMENTED</RelTime><AbsTime>00:02:03.5</AbsTime>"
+            assertEquals(123.5, command(proxy, "status", cast)["position"].asDouble, 0.001)
+            state = "TRANSITIONING"
+            clocks = "<RelTime>00:00:00</RelTime>"
+            assertEquals(123.5, command(proxy, "status", cast)["position"].asDouble, 0.001)
+            state = "STOPPED"
+            assertFalse(command(proxy, "status", cast)["stopped"].asBoolean)
+            val stopped = command(proxy, "stop", cast)
+            assertTrue(stopped["stopped"].asBoolean)
+            assertEquals(123.5, stopped["position"].asDouble, 0.001)
             assertTrue(runCatching { request(videoUrl) }.isFailure)
 
             input.addProperty("format", "mp4")
@@ -175,14 +193,20 @@ class CastingTest {
             assertEquals(502, request(proxy.origin + "/__panda/cast/start", "POST", input.toString(), authorized = true).status)
             assertTrue(runCatching { request(videoUrl) }.isFailure)
             rejectNextPlay = false
+            input.addProperty("id", "pending-cast")
             val mp4 = command(proxy, "start", input)
+            assertEquals("pending-cast", mp4["id"].asString)
             val range = request(videoUrl, range = "bytes=0-1")
             assertEquals(206, range.status)
             assertEquals("bytes 0-1/4", range.contentRange)
             assertEquals("da", range.body)
             assertEquals(4, request(videoUrl, "HEAD").length)
             cast.addProperty("id", mp4["id"].asString)
-            command(proxy, "stop", cast)
+            state = ""
+            clocks = "<RelTime>NOT_IMPLEMENTED</RelTime>"
+            assertFalse(command(proxy, "status", cast)["stopped"].asBoolean)
+            assertTrue(command(proxy, "status", cast)["stopped"].asBoolean)
+            assertTrue(runCatching { request(videoUrl) }.isFailure)
             assertEquals(listOf("SetAVTransportURI", "Play", "Seek"), calls.take(3))
         } finally {
             proxy.stop()

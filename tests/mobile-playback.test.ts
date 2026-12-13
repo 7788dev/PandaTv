@@ -156,6 +156,71 @@ describe('MobilePlaybackService regressions', () => {
       .toMatchObject({ cooled: true, failure: { catalogue: 1 } })
   })
 
+  it('lets a manually selected episode try a cooled source after healthy candidates are exhausted', async () => {
+    let firstManifestRequests = 0
+    let secondManifestRequests = 0
+    mocks.proxyFetch.mockImplementation(async (url: string) => {
+      if (url === SOURCE_RULES_URL) return { status: 200, url, text: rulesManifest }
+      if (url.endsWith('/first.m3u8')) {
+        firstManifestRequests++
+        return { status: 503, url, text: 'temporarily unavailable' }
+      }
+      if (url.endsWith('/second.m3u8')) secondManifestRequests++
+      if (url.endsWith('.m3u8')) return { status: 200, url, text: '#EXTM3U\n#EXTINF:6,\nvideo.ts\n#EXT-X-ENDLIST' }
+      if (new URL(url).hostname === 'mixed.example.org') return vodResponse(url, [
+        '第1集$https://media.example.org/first.m3u8',
+        '第2集$https://media.example.org/second.m3u8',
+      ])
+      return vodResponse(url, [])
+    })
+    let mediaRequests = 0
+    stubFetch(async () => { mediaRequests++; return new Response(new Uint8Array(188).fill(0x47)) })
+    const service = makeService()
+
+    await expect(service.playback(show.id, 1)).rejects.toThrow()
+    expect((await service.health(show.id)).globals.find(row => row.sourceKey === 'mixed')?.cooled).toBe(true)
+    const mediaRequestsBeforeCooldown = mediaRequests
+    await expect(service.playback(show.id, 2)).rejects.toThrow()
+    expect(firstManifestRequests).toBe(1)
+    expect(secondManifestRequests).toBe(0)
+    expect(mediaRequests).toBe(mediaRequestsBeforeCooldown)
+
+    await expect(service.prepareSwitch(show.id, 2, { quality: '1080P', tryCooledLast: true }))
+      .resolves.toMatchObject({ sourceKey: 'mixed', format: 'hls' })
+    expect(secondManifestRequests).toBe(1)
+    expect(mediaRequests).toBeGreaterThan(mediaRequestsBeforeCooldown)
+  })
+
+  it('recovers when a viewer selects an episode while its automatic prefetch is failing', async () => {
+    mocks.proxyFetch.mockImplementation(async (url: string) => {
+      if (url === SOURCE_RULES_URL) return { status: 200, url, text: rulesManifest }
+      return vodResponse(url, new URL(url).hostname === 'mixed.example.org' ? [
+        '第1集$https://media.example.org/first.mp4', '第2集$https://media.example.org/second.mp4',
+      ] : [])
+    })
+    let release!: () => void
+    const held = new Promise<void>(resolve => { release = resolve })
+    let requests = 0
+    stubFetch(async url => {
+      if (url === './resources/play-sources.json') return new Response(rulesManifest)
+      if (++requests === 1) {
+        await held
+        return new Response(null, { status: 503 })
+      }
+      return new Response(new Uint8Array([0, 0, 0, 16, 102, 116, 121, 112, 105, 115, 111, 109, 0, 0, 0, 0]))
+    })
+    const service = makeService()
+    const prefetch = expect(service.playback(show.id, 2)).rejects.toThrow()
+    await vi.waitFor(() => expect(requests).toBe(1))
+    const selection = service.prepareSwitch(show.id, 2, { quality: '1080P', tryCooledLast: true })
+    release()
+    await prefetch
+    const selected = await selection
+    expect(selected.sourceKey).toBe('mixed')
+    expect(requests).toBe(2)
+    expect(await service.acceptSwitch(show.id, 2, selected.selectionId)).toBe(true)
+  })
+
   it.each(['none', 'same', 'other'] as const)('chooses an exact catalogue before a nearby-year adaptation: %s', async exact => {
     const item: MediaItem = { ...show, title: '三体', year: 2023, region: '中国大陆', episodes: 30 }
     const record = (vod_id: string, vod_year: number, vod_area: string, type_name: string) => ({

@@ -18,8 +18,27 @@ export function mobileCast(cfg: NativeHostConfig): MobileCast | undefined {
   if (cfg.platform === 'android') return {
     kind: 'dlna',
     discover: async () => (await request<{ devices: CastDevice[] }>('discover', {})).devices,
-    start: input => request<CastSession>('start', input),
-    control: (id, action) => request<CastSession>(action, { id }, action === 'stop'),
+    async start(input, signal) {
+      if (signal?.aborted) throw new Error('Cast cancelled')
+      // The native controller serializes start and stop. Queue a keepalive stop
+      // even if the WebView is leaving before start can deliver its response.
+      const id = crypto.getRandomValues(new Uint32Array(4)).join('-')
+      let stopping: Promise<boolean> | undefined
+      const cancel = () => {
+        stopping = request('stop', { id }, true).then(() => true, () => false)
+      }
+      signal?.addEventListener('abort', cancel)
+      try {
+        const session = await request<CastSession>('start', { ...input, id })
+        if (signal?.aborted && (session.id !== id || !await stopping)) {
+          await request('stop', { id: session.id }, true).catch(() => {})
+        }
+        return session
+      } finally {
+        signal?.removeEventListener('abort', cancel)
+      }
+    },
+    control: (id, action, position) => request<CastSession>(action, { id, position }, action === 'stop'),
   }
 
   return {

@@ -11,7 +11,6 @@ import type { Credit } from '../shared/api'
 import { errorText, useNotify, useUser } from './state'
 import { episodePath, go, registerBackHandler } from './router'
 import { extra } from '../copy.extra'
-export { pagedEpisodeRanges } from './episode-ranges'
 
 export const dataAttr = (on: unknown) => on ? '' : undefined
 
@@ -136,7 +135,7 @@ export function FavoriteButton({ id, compact = false }: { id: string; compact?: 
     catch (error) { notify(errorText(error)) }
     finally { setPending(false) }
   }
-  return <button className={compact ? 'btn btn--glass btn--sm watch-fav' : 'btn btn--glass btn--lg'} aria-pressed={on} data-favorited={dataAttr(on)} disabled={pending} onClick={() => void change()}><Icon name={on ? 'check' : 'plus'} size={compact ? 'sm' : ''} /><span>{on ? t.action.favorited : t.action.favorite}</span></button>
+  return <button className={compact ? 'btn btn--glass btn--sm watch-fav' : 'btn btn--glass btn--lg'} aria-pressed={on} data-favorited={dataAttr(on)} disabled={pending} onClick={() => void change()}><Icon name={on ? 'check' : compact ? 'bookmark' : 'plus'} size={compact ? 'sm' : ''} /><span>{on ? t.action.favorited : t.action.favorite}</span></button>
 }
 
 export function Shelf({ title, more, wide = false, children }: { title: string; more?: string; wide?: boolean; children: ReactNode }) {
@@ -168,13 +167,13 @@ export function Shelf({ title, more, wide = false, children }: { title: string; 
   return <section className={`section shelf${wide ? ' shelf--wide' : ''}`} data-at-start={dataAttr(edge.start)} data-at-end={dataAttr(edge.end)}>
     <header className="section__head"><h2 className="section__title">{title}</h2>{more && <a className="text-btn" href={`#${more}`}>{t.action.more}<Icon name="chevron-right" /></a>}</header>
     <div className="shelf__body"><div className="shelf__track" ref={track}>{children}</div>
-      <button className="shelf__nav shelf__nav--prev" aria-label={t.action.prev} tabIndex={edge.start ? -1 : 0} onClick={() => page(-1)}><Icon name="chevron-left" /></button>
-      <button className="shelf__nav shelf__nav--next" aria-label={t.action.next} tabIndex={edge.end ? -1 : 0} onClick={() => page(1)}><Icon name="chevron-right" /></button>
+      <button className="shelf__nav shelf__nav--prev" aria-label={t.action.prev} disabled={edge.start} onClick={() => page(-1)}><Icon name="chevron-left" /></button>
+      <button className="shelf__nav shelf__nav--next" aria-label={t.action.next} disabled={edge.end} onClick={() => page(1)}><Icon name="chevron-right" /></button>
     </div>
   </section>
 }
 
-export function Tabs({ items, value, onChange, variant = '' }: { items: { value: string; label: string }[]; value: string; onChange: (value: string) => void; variant?: '' | 'plain' | 'title' }) {
+export function Tabs({ items, value, onChange, variant = '' }: { items: readonly { value: string; label: string }[]; value: string; onChange: (value: string) => void; variant?: '' | 'plain' | 'title' }) {
   const el = useRef<HTMLDivElement>(null)
   const indicator = useRef<HTMLSpanElement>(null)
   useLayoutEffect(() => {
@@ -233,14 +232,25 @@ export function EpisodeRangeBar({ ranges, activeFrom, onSelect }: {
 }) {
   const listRef = useRef<HTMLDivElement>(null)
   const mounted = useRef(false)
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = listRef.current
     if (!el) return
     const active = el.querySelector<HTMLElement>('[data-active]')
     if (!active) return
-    const target = Math.max(0, active.offsetLeft - (el.clientWidth - active.offsetWidth) / 2)
-    el.scrollTo?.({ left: target, behavior: mounted.current ? 'smooth' : 'auto' })
+    const center = (animate: boolean) => {
+      const left = active.offsetLeft - (el.clientWidth - active.offsetWidth) / 2
+      el.scrollTo({ left, behavior: animate ? 'smooth' : 'auto' })
+    }
+    center(mounted.current && !matchMedia('(prefers-reduced-motion: reduce)').matches)
     mounted.current = true
+    let width = el.clientWidth
+    const observer = new ResizeObserver(() => {
+      if (width === el.clientWidth) return
+      width = el.clientWidth
+      center(false)
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
   }, [activeFrom, ranges.length])
   if (ranges.length <= 1) return null
   return <div className="eps-ranges" role="tablist" aria-label={t.detail.episodes} ref={listRef}>

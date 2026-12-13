@@ -7,13 +7,14 @@ import { fmt, t } from '../contract/copy'
 import logo from './brand/logo-mark.svg?url'
 import type { Detail, SearchResults } from '../shared/api'
 import { extra } from '../copy.extra'
-import { Cast, ContinueCard, dataAttr, EmptyState, EpisodeCells, EpisodeRangeBar, ErrorState, FavoriteButton, Icon, IconButton, MediaCard, MediaImage, MetaRow, pagedEpisodeRanges, PosterBox, SelectMenu, Shelf, SkeletonCard, SkeletonGrid, Spinner, Tabs } from './components'
+import { Cast, ContinueCard, dataAttr, EmptyState, EpisodeCells, ErrorState, FavoriteButton, Icon, IconButton, MediaCard, MediaImage, MetaRow, PosterBox, SelectMenu, Shelf, SkeletonCard, SkeletonGrid, Spinner, Tabs } from './components'
+import { EpisodePicker, EpisodePreview } from './MobileEpisodes'
 import { errorText, useCatalogueRevision, useConfirm, useNotify, useRemote, useUser } from './state'
 import { back, go, registerBackHandler, useRoute } from './router'
 import { playbackPreferences } from './playback-preferences'
 import { pageMemory, pageMemoryKey } from './page-memory'
 import { usePagedLibrary } from './library'
-import { useDeviceLayout } from './device'
+import { useDeviceLayout, type FormFactor } from './device'
 import { RouteSettings } from './RouteSettings'
 import { AboutNotices } from './AboutNotices'
 
@@ -27,7 +28,7 @@ export const mediaTypes: MediaType[] = ['tv', 'movie', 'variety', 'anime', 'doc'
 function Hero({ items, phone = false, sideBoard }: { items: MediaItem[]; phone?: boolean; sideBoard?: RankBoard }) {
   const [selectedId, setSelectedId] = useState<string>()
   const [paused, setPaused] = useState(false)
-  const touchX = useRef<number | null>(null)
+  const touchStart = useRef<{ x: number; y: number } | null>(null)
   const index = Math.max(0, items.findIndex(entry => entry.id === selectedId))
   const item = items[index]
   if (!item) return null
@@ -37,14 +38,20 @@ function Hero({ items, phone = false, sideBoard }: { items: MediaItem[]; phone?:
       setSelectedId(items[(index + delta + items.length) % items.length].id)
     }
     const carousel = <section className="m-hero" data-paused={dataAttr(paused)}
-      onTouchStart={event => { touchX.current = event.touches[0]?.clientX ?? null }}
+      onTouchStart={event => {
+        const touch = event.touches[0]
+        touchStart.current = event.touches.length === 1 && touch ? { x: touch.clientX, y: touch.clientY } : null
+        setPaused(true)
+      }}
+      onTouchCancel={() => { touchStart.current = null; setPaused(false) }}
       onTouchEnd={event => {
-        const start = touchX.current
-        touchX.current = null
-        const end = event.changedTouches[0]?.clientX
-        if (start === null || end === undefined) return
-        const dx = end - start
-        if (Math.abs(dx) > 40) step(dx < 0 ? 1 : -1)
+        setPaused(false)
+        const start = touchStart.current
+        touchStart.current = null
+        const end = event.changedTouches[0]
+        if (!start || !end) return
+        const dx = end.clientX - start.x
+        if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(end.clientY - start.y)) step(dx < 0 ? 1 : -1)
       }}>
       <a className="m-hero__card" href={`#/detail/${item.id}`} aria-label={item.title}>
         {items.map((entry, i) => <div className="hero__slide" key={entry.id} data-active={dataAttr(index === i)}><MediaImage src={entry.backdrop ?? entry.poster} className="hero__img" eager ambient={!entry.backdrop} /></div>)}
@@ -57,9 +64,9 @@ function Hero({ items, phone = false, sideBoard }: { items: MediaItem[]; phone?:
           </div>
         </div>
       </a>
-      {items.length > 1 && <div className="m-hero__dots" role="tablist" aria-label={t.nav.home}>
+      {items.length > 1 && <div className="m-hero__dots" role="group" aria-label={t.nav.home}>
         {items.map((entry, i) => <button key={entry.id} type="button" className="m-hero__dot" aria-label={entry.title} aria-current={index === i || undefined} data-active={dataAttr(index === i)} onClick={() => setSelectedId(entry.id)}>
-          <i className="hero__timer" onAnimationEnd={event => { if (index === i && !paused && event.animationName === 'hero-timer') setSelectedId(items[(i + 1) % items.length].id) }} />
+          <i className="hero__timer" onAnimationEnd={event => { if (index === i && !paused && event.animationName === 'mobile-hero-timer') step(1) }} />
         </button>)}
       </div>}
     </section>
@@ -113,7 +120,7 @@ function PhoneRankBoards({ boards }: { boards: Array<{ title: string; more?: str
         </div>
         {active.more && <a className="text-btn m-rank__more" href={`#${active.more}`}>{t.action.more}<Icon name="chevron-right" size="sm" /></a>}
       </header>
-      <ol className="rank__list">
+      <ol className="rank__list fade-in" key={active.title}>
         {active.items.map((item, i) => <li key={item.id}>
           <a className="rank__item" href={`#/detail/${item.id}`}>
             <span className="rank__num" data-top={i < 3 ? i + 1 : undefined}>{i + 1}</span>
@@ -196,30 +203,89 @@ export function HomePage() {
   </main>
 }
 
-function FilterRow({ name, values, selected, onChange, phone = false }: { name: 'genre' | 'region' | 'year'; values: string[]; selected?: string; onChange: (value: string) => void; phone?: boolean }) {
+function FilterRow({ name, values, selected, onChange, formFactor }: {
+  name: 'genre' | 'region' | 'year'; values: string[]; selected?: string; onChange: (value: string) => void; formFactor: FormFactor
+}) {
   const [expanded, setExpanded] = useState(false)
-  const shown = phone || expanded ? values : values.slice(0, name === 'region' ? 9 : 12)
+  const chips = useRef<HTMLDivElement>(null)
+  const tablet = formFactor === 'tablet'
+  const limit = name === 'region' ? 9 : 12
+  const shown = formFactor === 'desktop' && !expanded ? values.slice(0, limit) : values
   const visible = selected && !shown.includes(selected) ? [...shown, selected] : shown
-  return <div className="filters__row" role="group" aria-label={t.channel[name]}>
-    <span className="filters__label">{t.channel[name]}</span><div className="filters__chips">
-      {['', ...visible].map(value => <button className="chip" key={value} aria-pressed={(selected || '') === value} onClick={() => onChange(value)}>{value || t.channel.all}</button>)}
-      {!phone && values.length > (name === 'region' ? 9 : 12) && <button className="text-btn filters__expand" aria-expanded={expanded} aria-label={t.channel[name] + ' ' + (expanded ? t.action.collapse : t.action.expand)} onClick={() => setExpanded(value => !value)}>{expanded ? t.action.collapse : t.action.expand}<Icon name={expanded ? 'chevron-up' : 'chevron-down'} size="sm" /></button>}
+  useLayoutEffect(() => {
+    const row = chips.current
+    if (!tablet || !row) return
+    const reveal = () => {
+      // Use whole columns in both layouts, including after a split-view resize.
+      if (!row.clientWidth) return
+      const columns = Math.max(1, Math.floor(row.clientWidth / 78))
+      row.style.setProperty('--filter-columns', String(columns))
+      const active = row.querySelector<HTMLElement>('[aria-pressed="true"]')
+      if (!active) return
+      if (expanded) {
+        row.scrollTop = active.offsetTop - (row.clientHeight - active.offsetHeight) / 2
+      } else if (active.offsetLeft < row.scrollLeft || active.offsetLeft + active.offsetWidth > row.scrollLeft + row.clientWidth) {
+        row.scrollLeft = active.offsetLeft - (row.clientWidth - active.offsetWidth) / 2
+      }
+    }
+    reveal()
+    const observer = new ResizeObserver(reveal)
+    observer.observe(row)
+    return () => observer.disconnect()
+  }, [tablet, selected, expanded])
+  const expandLabel = expanded ? t.action.collapse : t.action.expand
+  const expand = (tablet || (formFactor === 'desktop' && values.length > limit)) && <button type="button" className="text-btn filters__expand"
+    aria-expanded={expanded} aria-label={`${t.channel[name]} ${expandLabel}`} onClick={() => setExpanded(value => !value)}>
+    {expandLabel}<Icon name={expanded && !tablet ? 'chevron-up' : 'chevron-down'} size="sm" />
+  </button>
+  return <div className="filters__row" role="group" aria-label={t.channel[name]} data-expanded={dataAttr(expanded)}>
+    <span className="filters__label">{t.channel[name]}</span>
+    <div className="filters__chips" ref={chips}>
+      {['', ...visible].map(value => <button className="chip" key={value} data-wide={dataAttr(tablet && value.length > 5)} aria-pressed={(selected || '') === value} onClick={() => {
+        if (tablet) setExpanded(false)
+        onChange(value)
+      }}>{value || t.channel.all}</button>)}
+      {!tablet && expand}
     </div>
+    {tablet && expand}
   </div>
 }
-function FilterRows({ filters, query, onChange, phone = false }: { filters: ChannelFilters; query: ChannelQuery; onChange: (patch: Partial<ChannelQuery>) => void; phone?: boolean }) {
-  return <div className="filters">
-    {phone && <div className="filters__row filters__row--sort" role="group" aria-label={t.channel.sortHot}>
+
+const channelSorts = [
+  { value: 'hot', label: t.channel.sortHot }, { value: 'new', label: t.channel.sortNew }, { value: 'score', label: t.channel.sortScore },
+] as const
+
+function FilterRows({ filters, query, onChange, formFactor }: {
+  filters: ChannelFilters; query: ChannelQuery; onChange: (patch: Partial<ChannelQuery>) => void; formFactor: FormFactor
+}) {
+  const [collapsed, setCollapsed] = useState(false)
+  const tablet = formFactor === 'tablet'
+  const hasFilters = Boolean(query.genre || query.region || query.year)
+  const rows = <div className="filters">
+    {formFactor === 'phone' && <div className="filters__row filters__row--sort" role="group" aria-label={t.channel.sortHot}>
       <div className="filters__chips">
-        {([['hot', t.channel.sortHot], ['new', t.channel.sortNew], ['score', t.channel.sortScore]] as const).map(([value, label]) => (
+        {channelSorts.map(({ value, label }) => (
           <button key={value} className="chip" aria-pressed={query.sort === value} onClick={() => onChange({ sort: value })}>{label}</button>
         ))}
       </div>
     </div>}
-    <FilterRow name="genre" values={filters.genres} selected={query.genre} onChange={genre => onChange({ genre })} phone={phone} />
-    {filters.regions.length > 1 && <FilterRow name="region" values={filters.regions} selected={query.region} onChange={region => onChange({ region })} phone={phone} />}
-    <FilterRow name="year" values={filters.years} selected={query.year} onChange={year => onChange({ year })} phone={phone} />
+    <FilterRow name="genre" values={filters.genres} selected={query.genre} onChange={genre => onChange({ genre })} formFactor={formFactor} />
+    {filters.regions.length > 1 && <FilterRow name="region" values={filters.regions} selected={query.region} onChange={region => onChange({ region })} formFactor={formFactor} />}
+    <FilterRow name="year" values={filters.years} selected={query.year} onChange={year => onChange({ year })} formFactor={formFactor} />
   </div>
+  if (!tablet) return rows
+  return <>
+    <div className="filters__panel" data-collapsed={dataAttr(collapsed)} inert={collapsed} aria-hidden={collapsed}>
+      <div>{rows}</div>
+    </div>
+    <div className="filters__toolbar">
+      <Tabs variant="plain" value={query.sort} items={channelSorts} onChange={value => onChange({ sort: value as ChannelSort })} />
+      {hasFilters && <button type="button" className="text-btn" onClick={() => onChange({ genre: undefined, region: undefined, year: undefined })}>{t.action.clearFilters}</button>}
+      <button type="button" className="text-btn filters__toggle" aria-expanded={!collapsed} onClick={() => setCollapsed(value => !value)}>
+        <Icon name="filter" size="sm" />{collapsed ? extra.showFilters : extra.hideFilters}
+      </button>
+    </div>
+  </>
 }
 
 /** A poster grid that asks for its next page as the end of the list comes into view. */
@@ -299,7 +365,6 @@ function channelQuerySearch(query: ChannelQuery) {
 export function ChannelPage({ type, params }: { type: MediaType; params: URLSearchParams }) {
   const result = useRemote(() => window.panda.data.filters(type), [type])
   const formFactor = useDeviceLayout(window.panda?.app.platform ?? 'win32')
-  const isPhone = formFactor === 'phone'
   const paramsKey = params.toString()
   const [query, setQuery] = useState<ChannelQuery>(() => readChannelQuery(params))
   useEffect(() => {
@@ -313,12 +378,15 @@ export function ChannelPage({ type, params }: { type: MediaType; params: URLSear
   }
   const cacheKey = pageMemoryKey(`/channel/${type}`, new URLSearchParams(channelQuerySearch(query)))
   return <main className="page">
-    {isPhone ? <h1 className="sr-only">{t.nav[type]}</h1> : <header className="page__head"><h1 className="page__title">{t.nav[type]}</h1><div className="page__tools"><Tabs variant="plain" value={query.sort} items={[{ value: 'hot', label: t.channel.sortHot }, { value: 'new', label: t.channel.sortNew }, { value: 'score', label: t.channel.sortScore }]} onChange={value => change({ sort: value as ChannelSort })} /></div></header>}
-    {result.error ? <ErrorState error={result.error} retry={result.reload} /> : result.data ? <><FilterRows filters={result.data} query={query} onChange={change} phone={isPhone} /><ChannelResults type={type} query={query} cacheKey={cacheKey} /></> : <SkeletonGrid />}
+    {formFactor !== 'desktop' ? <h1 className="sr-only">{t.nav[type]}</h1> : <header className="page__head">
+      <h1 className="page__title">{t.nav[type]}</h1>
+      <div className="page__tools"><Tabs variant="plain" value={query.sort} items={channelSorts} onChange={value => change({ sort: value as ChannelSort })} /></div>
+    </header>}
+    {result.error ? <ErrorState error={result.error} retry={result.reload} /> : result.data ? <><FilterRows filters={result.data} query={query} onChange={change} formFactor={formFactor} /><ChannelResults type={type} query={query} cacheKey={cacheKey} /></> : <SkeletonGrid />}
   </main>
 }
 
-function Synopsis({ text }: { text: string }) {
+function Synopsis({ text, mobileItem }: { text: string; mobileItem?: Detail }) {
   const ref = useRef<HTMLParagraphElement>(null)
   const [expanded, setExpanded] = useState(false)
   const [overflow, setOverflow] = useState(false)
@@ -332,31 +400,42 @@ function Synopsis({ text }: { text: string }) {
     check()
     return () => observer.disconnect()
   }, [text, expanded])
-  return <><p className="detail__synopsis" ref={ref} data-clamped={dataAttr(!expanded)}>{text}</p>{overflow && <button className="text-btn detail__more" onClick={() => setExpanded(value => !value)}>{expanded ? t.action.collapse : t.action.expand}</button>}</>
+  const paragraph = <p className="detail__synopsis" ref={ref} data-clamped={dataAttr(!expanded)}>{text}</p>
+  const toggle = () => setExpanded(value => !value)
+  if (!mobileItem) return <>{paragraph}{overflow && <button className="text-btn detail__more" onClick={toggle}>{expanded ? t.action.collapse : t.action.expand}</button>}</>
+  const { directors, cast } = mobileItem
+  const hasCredits = Boolean(directors?.length || cast?.length)
+  if (!hasCredits && !text) return null
+  return <div className="watch-summary">
+    <div className="watch-summary__intro">
+      {text ? paragraph : <span>{t.detail.cast}</span>}
+      {(overflow || hasCredits) && <button type="button" className="watch-summary__toggle" aria-expanded={expanded} onClick={toggle}
+        aria-label={`${expanded ? t.action.collapse : t.action.expand}${text ? extra.synopsis : t.detail.cast}`}><Icon name="chevron-down" size="sm" /></button>}
+    </div>
+    {expanded && hasCredits && <dl className="credits fade-in">
+      {directors?.length ? <div><dt>{t.detail.director}</dt><dd>{directors.join('、')}</dd></div> : null}
+      {cast?.length ? <div><dt>{t.detail.starring}</dt><dd>{cast.map(person => person.name).join('、')}</dd></div> : null}
+    </dl>}
+  </div>
 }
 
-function EpisodeSection({ item, current, onSelect, showCount = false, phone = false }: { item: MediaItem; current?: number; onSelect?: (episode: number, key?: string) => void; showCount?: boolean; phone?: boolean }) {
-  const ranges = phone
-    ? pagedEpisodeRanges(item.episodes ?? 0, item.episodeTitles?.length ? 10 : 20, item.episodeNumbers)
-    : episodeRanges(item.episodes ?? 0, item.episodeNumbers)
+function EpisodeSection({ item, current }: { item: MediaItem; current?: number }) {
+  const ranges = episodeRanges(item.episodes ?? 0, item.episodeNumbers)
   const initial = rangeOf(ranges, current)
   const [selected, setSelected] = useState<number>()
   useEffect(() => { setSelected(undefined) }, [item.id, current])
   const range = ranges.find(value => value.from === selected) ?? initial
   if (!range) return null
-  const countText = showCount ? (item.status || (item.episodes ? fmt(extra.totalEpisodes, { n: item.episodes, unit: item.unit ?? extra.episodeUnit }) : null)) : null
   return <section className="section">
     <header className="section__head">
       <div className="section__title-row">
         <h2 className="section__title">{t.detail.episodes}</h2>
-        {countText && <span className="watch-eps__count">{countText}</span>}
       </div>
-      {!phone && ranges.length > 1 && <Tabs variant="plain" value={String(range.from)} items={ranges.map(entry => ({ value: String(entry.from), label: entry.label }))} onChange={value => setSelected(Number(value))} />}
+      {ranges.length > 1 && <Tabs variant="plain" value={String(range.from)} items={ranges.map(entry => ({ value: String(entry.from), label: entry.label }))} onChange={value => setSelected(Number(value))} />}
     </header>
-    {phone && <EpisodeRangeBar ranges={ranges} activeFrom={range.from} onSelect={setSelected} />}
     <div className="section__body">
       <div className={`${item.episodeTitles?.length ? 'eplist eplist--cols' : 'eps'} fade-in`} key={range.from}>
-        <EpisodeCells item={item} current={current} from={range.from} to={range.to} onSelect={onSelect} />
+        <EpisodeCells item={item} current={current} from={range.from} to={range.to} />
       </div>
     </div>
   </section>
@@ -365,7 +444,10 @@ function EpisodeSection({ item, current, onSelect, showCount = false, phone = fa
 export function MobileWatchPage({ id, initialEpisode, initialKey, startFullscreen }: { id: string; initialEpisode: number; initialKey?: string; startFullscreen: boolean }) {
   const [started, setStarted] = useState(startFullscreen)
   const [fullscreen, setFullscreen] = useState(startFullscreen)
-  const [selected, setSelected] = useState<{ episode: number; key?: string }>(() => ({ episode: initialEpisode, key: initialKey }))
+  const [episodesOpen, setEpisodesOpen] = useState(false)
+  const episodesButton = useRef<HTMLButtonElement>(null)
+  const formFactor = useDeviceLayout(window.panda.app.platform)
+  const [selected, setSelected] = useState<{ episode: number; key?: string; manual?: boolean }>(() => ({ episode: initialEpisode, key: initialKey }))
   const [currentEpisode, setCurrentEpisode] = useState<number | undefined>(initialEpisode || undefined)
   const result = useRemote(() => window.panda.data.subject(id), [id])
   const enriched = useRemote(() => window.panda.data.detail(id), [id])
@@ -395,8 +477,18 @@ export function MobileWatchPage({ id, initialEpisode, initialKey, startFullscree
 
   useEffect(() => {
     if (!fullscreen) return
+    setEpisodesOpen(false)
     return registerBackHandler(() => { exitFullscreen(); return true })
   }, [fullscreen, exitFullscreen])
+
+  const closeEpisodes = useCallback(() => {
+    setEpisodesOpen(false)
+    requestAnimationFrame(() => episodesButton.current?.focus({ preventScroll: true }))
+  }, [])
+  useEffect(() => {
+    if (!episodesOpen) return
+    return registerBackHandler(() => { closeEpisodes(); return true })
+  }, [episodesOpen, closeEpisodes])
 
   useEffect(() => {
     if (initialEpisode > 0) {
@@ -405,13 +497,16 @@ export function MobileWatchPage({ id, initialEpisode, initialKey, startFullscree
     }
   }, [initialEpisode, initialKey])
 
-  const selectEpisode = useCallback((episode: number, key?: string) => {
-    setSelected({ episode, key })
-    setCurrentEpisode(episode)
+  const selectEpisode = useCallback((episode: number, key?: string, manual = true) => {
+    setEpisodesOpen(false)
+    setSelected({ episode, key, manual })
+    setCurrentEpisode(episode || undefined)
     setStarted(true)
   }, [])
 
-  const item: Detail | undefined = result.data ? { ...(enriched.data ?? result.data), ...availability.data } : undefined
+  const item: Detail | undefined = result.data ? { ...(enriched.data ?? result.data), ...availability.data,
+    ...(result.data.type === 'variety' ? { unit: '期' as const } : {}) } : undefined
+  const showEpisodes = Boolean(episodesOpen && !fullscreen && item?.episodes)
   const historyEpisode = history && (availability.data ? episodeToPlay(availability.data, history.episode, history.episodeKey) : history.episode)
   const activeEpisode = currentEpisode ?? historyEpisode ?? (started ? 1 : undefined)
   const leaveLoading = () => {
@@ -421,6 +516,7 @@ export function MobileWatchPage({ id, initialEpisode, initialKey, startFullscree
 
   return <main className="mobile-watch" data-fullscreen={dataAttr(fullscreen)}>
     <div className="mobile-watch__stage">
+      {started && <MediaImage src={item?.backdrop ?? item?.poster} className="mobile-watch__ambient" />}
       <div className="mobile-watch__player">
         {started ? <Suspense fallback={<div className="player" data-embedded="" aria-busy="true" data-waiting="">
           <header className="player__top"><IconButton name="arrow-left" className="icon-btn--lg" label={fullscreen ? t.player.exitFullscreen : t.action.back} onClick={leaveLoading} /></header>
@@ -431,6 +527,7 @@ export function MobileWatchPage({ id, initialEpisode, initialKey, startFullscree
             episode={selected.episode}
             requestedKey={selected.key}
             embedded
+            manualSelection={selected.manual}
             onEpisodeChange={ep => setCurrentEpisode(ep)}
             onSelectEpisode={selectEpisode}
           />
@@ -438,11 +535,12 @@ export function MobileWatchPage({ id, initialEpisode, initialKey, startFullscree
           {item && <MediaImage src={item.backdrop ?? item.poster} className="mobile-watch__art" eager />}
           <div className="player__shade" />
           <header className="player__top"><IconButton name="arrow-left" className="icon-btn--lg" label={t.action.back} onClick={leaveLoading} /></header>
-          {item && <button className="btn btn--primary" type="button" onClick={() => setStarted(true)}><Icon name="play" />{playLabel(item, history)}</button>}
+          {item && <button className="btn btn--primary" type="button" onClick={() => selectEpisode(selected.episode, selected.key)}><Icon name="play" />{playLabel(item, history)}</button>}
         </div>}
       </div>
     </div>
-    <div className="mobile-watch__body" inert={fullscreen}>
+    <div className="mobile-watch__info" inert={fullscreen}>
+    <div className="mobile-watch__body" inert={showEpisodes} aria-hidden={showEpisodes}>
       {result.error ? <ErrorState error={result.error} retry={result.reload} /> : !item ? <div className="watch-head watch-head--loading" aria-busy="true">
         <span className="skel skel--text" />
         <span className="skel skel--text skel--short" />
@@ -453,17 +551,14 @@ export function MobileWatchPage({ id, initialEpisode, initialKey, startFullscree
             <FavoriteButton id={id} compact />
           </div>
           <MetaRow item={item} className="watch-head__meta" region max={4} />
-          {item.synopsis && <Synopsis text={item.synopsis} />}
-          {(item.directors?.length || item.cast?.length) ? <dl className="credits">
-            {item.directors?.length ? <div><dt>{t.detail.director}</dt><dd>{item.directors.join(' / ')}</dd></div> : null}
-            {item.cast?.length ? <div><dt>{t.detail.starring}</dt><dd>{item.cast.map(person => person.name).join(' / ')}</dd></div> : null}
-          </dl> : null}
+          <Synopsis text={item.synopsis ?? ''} mobileItem={item} />
         </section>
         {availability.loading && !availability.data && item.type !== 'movie'
           ? <section className="section"><Spinner /></section>
           : availability.error && item.type !== 'movie'
             ? <section className="section"><ErrorState error={availability.error} retry={availability.reload} /></section>
-            : <EpisodeSection item={item} current={activeEpisode} onSelect={selectEpisode} showCount phone />}
+            : <EpisodePreview item={item} current={activeEpisode} onSelect={selectEpisode} tablet={formFactor === 'tablet'}
+              trigger={episodesButton} onOpen={() => setEpisodesOpen(true)} />}
         <Cast people={item.people?.length ? item.people : item.cast} />
         {Boolean(enriched.error) && <section className="section"><ErrorState error={enriched.error} retry={enriched.reload} /></section>}
         {related.error
@@ -472,6 +567,14 @@ export function MobileWatchPage({ id, initialEpisode, initialKey, startFullscree
             ? <section className="section"><header className="section__head"><h2 className="section__title">{t.detail.related}</h2></header><div className="grid grid--poster">{related.data.slice(0, 9).map(entry => <MediaCard key={entry.id} item={entry} />)}</div></section>
             : null}
       </>}
+    </div>
+    {showEpisodes && item && <section className="episode-sheet" aria-label={extra.allEpisodes} onKeyDown={event => {
+      if (event.key === 'Escape') { event.preventDefault(); closeEpisodes() }
+    }}>
+      <EpisodePicker item={item} current={activeEpisode} onSelect={selectEpisode}
+        title={<h2 className="section__title">{t.detail.episodes}</h2>}
+        close={<button type="button" className="icon-btn" aria-label={t.action.close} onClick={closeEpisodes} autoFocus><Icon name="close" /></button>} />
+    </section>}
     </div>
   </main>
 }
@@ -731,16 +834,17 @@ export function SettingsPage() {
     : downloading
       ? (downloadPercent !== undefined && downloadPercent > 0 ? fmt(extra.updateDownloadingProgress, { percent: downloadPercent }) : extra.updateDownloading)
       : update?.downloaded ? (isAndroid ? extra.updateInstallApk : (isWindows ? extra.updateInstallNow : extra.updateOpenPackage)) : extra.updateDownload
-  return <main className="page"><header className="page__head"><h1 className="page__title">{t.settings.title}</h1></header><div className="settings__body">
-    <section className="setgroup"><h2 className="setgroup__label">{t.settings.playback}</h2>
+  const mobile = isAndroid || isAppleMobile
+  return <main className="page settings"><header className="page__head"><h1 className="page__title">{t.settings.title}</h1></header><div className="settings__body">
+    <section className="setgroup"><h2 className="setgroup__label">{mobile && <Icon name="sliders" size="sm" />}{t.settings.playback}</h2>
       {(['autoNext', 'skipIntro'] as const).map(key => <div className="setrow" key={key}><span className="setrow__label">{t.settings[key]}</span><Switch.Root className="switch" checked={state.settings[key]} onCheckedChange={value => change({ [key]: value })} aria-label={t.settings[key]}><Switch.Thumb className="switch__thumb" /></Switch.Root></div>)}
       <div className="setrow"><span className="setrow__label">{extra.danmuDefaultEnabled}</span><Switch.Root className="switch" checked={state.settings.danmuEnabled ?? DEFAULT_DANMU.enabled} onCheckedChange={value => change({ danmuEnabled: value })} aria-label={extra.danmuDefaultEnabled}><Switch.Thumb className="switch__thumb" /></Switch.Root></div>
       <div className="setrow"><span className="setrow__label">{t.settings.quality}</span><SelectMenu label={t.settings.quality} items={QUALITIES.map(value => ({ value, label: value }))} value={state.settings.quality} onChange={quality => change({ quality })}><span>{state.settings.quality}</span><Icon name="chevron-down" size="sm" /></SelectMenu></div>
       <div className="setrow"><span className="setrow__label">{t.settings.speed}</span><SelectMenu label={t.settings.speed} items={SPEEDS.map(value => ({ value, label: speedLabel(value) }))} value={state.settings.speed} onChange={speed => change({ speed })}><span>{speedLabel(state.settings.speed)}</span><Icon name="chevron-down" size="sm" /></SelectMenu></div>
       <RouteSettings />
     </section>
-    <section className="setgroup"><h2 className="setgroup__label">{t.settings.data}</h2><div className="setrow"><span className="setrow__label">{t.settings.clearHistory}</span><button className="btn btn--sm" onClick={() => void clear('history')}>{t.action.clear}</button></div><div className="setrow"><span className="setrow__label">{t.settings.clearSearches}</span><button className="btn btn--sm" onClick={() => void clear('search')}>{t.action.clear}</button></div></section>
-    <section className="setgroup"><h2 className="setgroup__label">{t.settings.about}</h2><div className="about"><img className="about__mark" src={logo} alt="" /><div><div className="about__name">{t.app.name}</div>{info.data && <div className="about__version">{fmt(t.app.version, { v: info.data.version })}</div>}</div><button className="btn btn--sm" disabled={checking || downloading || installing} onClick={() => void check()}>{checking ? extra.updateChecking : t.settings.checkUpdate}</button></div>
+    <section className="setgroup"><h2 className="setgroup__label">{mobile && <Icon name="history" size="sm" />}{t.settings.data}</h2><div className="setrow"><span className="setrow__label">{t.settings.clearHistory}</span><button className="btn btn--sm" onClick={() => void clear('history')}>{t.action.clear}</button></div><div className="setrow"><span className="setrow__label">{t.settings.clearSearches}</span><button className="btn btn--sm" onClick={() => void clear('search')}>{t.action.clear}</button></div></section>
+    <section className="setgroup"><h2 className="setgroup__label">{mobile && <Icon name="info" size="sm" />}{t.settings.about}</h2><div className="about"><img className="about__mark" src={logo} alt="" /><div><div className="about__name">{t.app.name}</div>{info.data && <div className="about__version">{fmt(t.app.version, { v: info.data.version })}</div>}</div><button className="btn btn--sm" disabled={checking || downloading || installing} onClick={() => void check()}>{checking ? extra.updateChecking : t.settings.checkUpdate}</button></div>
       <div role="status">{update && <div className="setrow setrow--update">
         <div className="setrow__info">
           <span className="setrow__label">{update.message}</span>

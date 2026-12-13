@@ -114,7 +114,8 @@ export async function scorePlaybackOffsets(
   video.tabIndex = -1
   Object.assign(video.style, { position: 'fixed', top: '0', left: '0', width: '160px', height: '90px', opacity: '0', pointerEvents: 'none' })
   document.body.appendChild(video)
-  const mediaError = () => abort(new Error('alignment-media-unavailable'))
+  const unavailable = () => abort(new Error('alignment-media-unavailable'))
+  const mediaError = () => { if (video.error) unavailable() }
   video.addEventListener('error', mediaError)
   let hls: Hls | undefined
   const sample = async () => {
@@ -123,7 +124,7 @@ export async function scorePlaybackOffsets(
       checkAbort(signal)
       if (Hls.isSupported()) {
         hls = new Hls({ enableWorker: false, startPosition: position, maxBufferLength: 4, maxMaxBufferLength: 4 })
-        hls.on(Hls.Events.ERROR, (_event, data) => { if (data.fatal) mediaError() })
+        hls.on(Hls.Events.ERROR, (_event, data) => { if (data.fatal) unavailable() })
         hls.loadSource(playback.url)
         hls.attachMedia(video)
       }

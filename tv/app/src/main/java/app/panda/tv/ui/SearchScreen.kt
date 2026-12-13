@@ -322,8 +322,10 @@ class SearchScreen(
         val q = raw.trim()
         if (q.isEmpty()) {
             resetSearch()
+            input.requestFocus()
             return
         }
+        if (!keyboardShown && searchJob?.isActive == true && input.text.toString().trim() == q) return
         hideIme()
         displayedSearches = null
         if (bodyBox.hasFocus() || suggestFrame.hasFocus() || typeFilterFrame.hasFocus()) input.requestFocus()

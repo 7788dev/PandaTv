@@ -30,6 +30,9 @@ test('desktop remains responsive after diagnostic streams report a broken pipe',
 test('home carousel keeps the selected film and an explicit pause through feed refreshes', async () => {
   const { app, page, dir } = desktop
   await page.locator('.hero__thumb').nth(2).waitFor()
+  // The initial IPC reply contains just the top of the page. Wait for the last
+  // shelf so a late startup update cannot overwrite the simulated refresh.
+  await page.locator('.shelf a[href="#/channel/doc"]').waitFor({ state: 'attached' })
   const feed = await page.evaluate(() => window.panda.data.home())
   const selected = feed.hero[1]!
   const thumb = page.getByRole('button', { name: selected.title, exact: true })
@@ -722,6 +725,10 @@ test('focused seek arrows and page keys seek without consuming global volume sho
   await page.locator('.player__play').focus()
   await page.keyboard.press('ArrowUp')
   await expect.poll(() => page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).volume)).toBeGreaterThan(before.volume)
+  await page.keyboard.down('k')
+  await page.keyboard.down('k')
+  await page.keyboard.up('k')
+  await expect.poll(() => page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).paused)).toBe(false)
 })
 
 test('a pause before the first video frame survives the startup deadline and resumes normally', async () => {

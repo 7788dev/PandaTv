@@ -364,6 +364,8 @@ class HomeScreen(ctx: Context, nav: Navigator, saved: android.os.Bundle? = null)
     private inner class HeroViewHolder : RecyclerView.ViewHolder(buildHeroOuter()) {
         private val outer = itemView as HeroWrapperView
         private val card = FrameLayout(ctx)
+        private val artWidth = (m.innerW * 0.80f).toInt()
+        private val previousArt = FixedSizeImageView(ctx).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
         private val backdrop = FixedSizeImageView(ctx).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
         private val titleTv = Theme.label(ctx, sp = 27f, color = Theme.PAPER_100, bold = true, maxLines = 1)
         private val scoreTv = Theme.label(ctx, sp = 13.5f, color = Theme.AMBER_400, bold = true)
@@ -391,19 +393,21 @@ class HomeScreen(ctx: Context, nav: Navigator, saved: android.os.Bundle? = null)
             card.layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, h)
             card.background = Theme.box(Theme.INK_900, Theme.LINE, radiusDp = 20, ctx = ctx)
             card.clipToOutline = true
-            card.addView(backdrop, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            for (layer in listOf(previousArt, backdrop)) {
+                card.addView(layer, FrameLayout.LayoutParams(artWidth, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END))
+            }
 
             // Clean left-focused scrim so right 55% of hero artwork stays bright & luminous
             val sideScrim = View(ctx).apply {
                 background = GradientDrawable(
                     GradientDrawable.Orientation.LEFT_RIGHT,
-                    intArrayOf(0xEC0E0D0B.toInt(), 0x990E0D0B.toInt(), 0x0D0E0D0B),
+                    intArrayOf(Theme.INK_900, Theme.INK_900, 0xA1151412.toInt(), 0x18151412, Color.TRANSPARENT),
                 )
             }
             val bottomScrim = View(ctx).apply {
                 background = GradientDrawable(
                     GradientDrawable.Orientation.BOTTOM_TOP,
-                    intArrayOf(0xCC0E0D0B.toInt(), Color.TRANSPARENT),
+                    intArrayOf(0x990E0D0B.toInt(), Color.TRANSPARENT),
                 )
             }
             card.addView(sideScrim, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -483,9 +487,12 @@ class HomeScreen(ctx: Context, nav: Navigator, saved: android.os.Bundle? = null)
             btnRow.addView(detailBtn)
             btnRow.addView(prevBtn)
             btnRow.addView(nextBtn)
-            btnRow.addView(counterTv)
             col.addView(btnRow)
             card.addView(col, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            card.addView(counterTv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END).apply {
+                bottomMargin = Theme.dp(ctx, 18)
+                rightMargin = Theme.dp(ctx, 20)
+            })
             outer.addView(card)
 
             prevBtn.setOnClickListener {
@@ -519,7 +526,14 @@ class HomeScreen(ctx: Context, nav: Navigator, saved: android.os.Bundle? = null)
             if (currentItems.isEmpty()) return
             val item = currentItems[heroIndex.coerceIn(0, currentItems.lastIndex)]
             heroId = item.id
-            nav.app.images.load(backdrop, Rules.wideImage(item), 1280, 720)
+            if (animate && TvMotion.enabled(ctx) && backdrop.drawable != null) {
+                previousArt.animate().cancel()
+                previousArt.setImageDrawable(backdrop.drawable.constantState?.newDrawable(ctx.resources)?.mutate())
+                previousArt.alpha = 1f
+                previousArt.animate().alpha(0f).setDuration(220L).setInterpolator(Theme.decelerate)
+                    .withEndAction { previousArt.setImageDrawable(null) }.start()
+            }
+            nav.app.images.loadBackdrop(backdrop, item, artWidth, card.layoutParams.height)
             titleTv.text = item.title
             val s = Rules.scoreText(item)
             scoreTv.visibility = if (s != null) View.VISIBLE else View.GONE

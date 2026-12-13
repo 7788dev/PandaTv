@@ -102,8 +102,8 @@ object Theme {
         val pageH: Int = (screenW * 0.053f).roundToInt().coerceAtLeast(dp(ctx, 32))
         val innerW: Int = (screenW - pageH * 2).coerceAtLeast(dp(ctx, 560))
 
-        val gridGapH: Int = dp(ctx, 16)
-        val gridGapV: Int = dp(ctx, 22)
+        val gridGapH: Int = dp(ctx, 12)
+        val gridGapV: Int = dp(ctx, 16)
         val wideGapH: Int = dp(ctx, 18)
 
         val cardPadH: Int = dp(ctx, 7)
@@ -180,22 +180,20 @@ object Theme {
         view.outlineProvider = null
         view.setOnFocusChangeListener { v, hasFocus ->
             val now = SystemClock.uptimeMillis()
-            val rapid = (now - lastFocusChangeMs) < 140L
+            val rapid = (now - lastFocusChangeMs) < 110L
             if (hasFocus) lastFocusChangeMs = now
             v.animate().cancel()
             val motion = TvMotion.enabled(v.context)
             val target = if (hasFocus && motion) scale else 1f
             v.translationZ = if (hasFocus) 1f else 0f
-            if (!hasFocus || rapid || !motion) {
+            if (!motion || !v.isShown || (v.scaleX == target && v.scaleY == target)) {
                 v.scaleX = target
                 v.scaleY = target
             } else {
-                v.scaleX = maxOf(v.scaleX, minOf(scale, 1.012f))
-                v.scaleY = maxOf(v.scaleY, minOf(scale, 1.012f))
                 v.animate()
                     .scaleX(target)
                     .scaleY(target)
-                    .setDuration(95L)
+                    .setDuration(if (rapid) 65L else if (hasFocus) 135L else 105L)
                     .setInterpolator(decelerate)
                     .start()
             }
@@ -304,7 +302,7 @@ object Theme {
             }
             iconView?.let { addView(it) }
             if (text.isNotEmpty()) {
-                val tv = label(ctx, text, sp = sp, color = normalText, bold = primary).apply {
+                val tv = label(ctx, text, sp = sp, color = normalText, bold = primary, maxLines = 1).apply {
                     if (maxTextWidthDp > 0) maxWidth = dp(ctx, maxTextWidthDp)
                 }
                 addView(tv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -757,7 +755,7 @@ class MediaCardView(ctx: Context, private val wide: Boolean) : LinearLayout(ctx)
     private val progressBox = FrameLayout(ctx)
     private val progressFill = View(ctx)
     private val titleTv = Theme.label(ctx, sp = 13.5f, color = Theme.PAPER_100, bold = true, maxLines = 1)
-    private val subTv = Theme.label(ctx, sp = 11.5f, color = Theme.PAPER_52, maxLines = 1)
+    private val subTv = Theme.label(ctx, sp = 12f, color = Theme.PAPER_70, maxLines = 1)
     private var boundApp: PandaTvApp? = null
     private var boundImageUrl: String? = null
 
@@ -849,7 +847,7 @@ class MediaCardView(ctx: Context, private val wide: Boolean) : LinearLayout(ctx)
         addView(subTv)
         Theme.focusScale(this, 1.035f) { hasFocus ->
             titleTv.setTextColor(if (hasFocus) Theme.PAPER_50 else Theme.PAPER_100)
-            subTv.setTextColor(if (hasFocus) Theme.PAPER_70 else Theme.PAPER_52)
+            subTv.setTextColor(if (hasFocus) Theme.PAPER_100 else Theme.PAPER_70)
         }
     }
 
@@ -900,7 +898,7 @@ class MediaCardView(ctx: Context, private val wide: Boolean) : LinearLayout(ctx)
         if (progressPct != null) {
             if (progressBox.visibility != View.VISIBLE) progressBox.visibility = View.VISIBLE
             val trackW = (imgWidth - Theme.dp(context, 16)).coerceAtLeast(1)
-            val fillW = (trackW * progressPct / 100).coerceAtLeast(Theme.dp(context, 6))
+            val fillW = trackW * progressPct.coerceIn(0, 100) / 100
             val flp = progressFill.layoutParams as FrameLayout.LayoutParams
             if (flp.width != fillW) {
                 flp.width = fillW

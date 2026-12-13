@@ -88,6 +88,7 @@ interface ResolveOptions {
   quality: Quality
   retry?: boolean
   userRetry?: boolean
+  tryCooledLast?: boolean
   failure?: 'probe' | 'stall'
   from?: string
   episodeKey?: string
@@ -260,7 +261,7 @@ export class MobilePlaybackService {
   private readonly catalogues = new MemoryCache<Catalogue>(48, 8 * 1024 * 1024)
   private readonly catalogueFlights = new Map<string, Promise<Catalogue>>()
   private readonly playbacks = new MemoryCache<{ playback: Playback; playlistRevision?: number }>(48, 512 * 1024)
-  private readonly playbackFlights = new Map<string, Promise<Playback>>()
+  private readonly playbackFlights = new Map<string, { result: Promise<Playback>; manual: boolean }>()
   private readonly selectedSource = new MemoryCache<string>(512, 128 * 1024)
   private readonly pendingSelections = new Map<string, { id: number; sourceKey: string | undefined }>()
   private readonly catalogueListeners = new Set<(id: string) => void>()
@@ -944,25 +945,35 @@ export class MobilePlaybackService {
 
   private resolveCachedEpisode(id: string, episode: number, options: ResolveOptions, pool: RoutePool): Promise<Playback> {
     const key = JSON.stringify([id, options.episodeKey ?? episode, options.quality])
-    if (options.from || options.retry || options.failedCandidates?.length) {
+    const cached = this.playbacks.get(key)
+    const cachedSourceCooled = Boolean(cached?.playback.sourceKey && options.tryCooledLast &&
+      this.playbackState?.health.rankFor(cached.playback.sourceKey, id).cooled)
+    if (options.from || options.retry || options.failedCandidates?.length || cachedSourceCooled) {
       this.playbacks.delete(key)
       this.playbackFlights.delete(key)
       return this.resolveEpisode(id, episode, options, pool)
     }
-    const cached = this.playbacks.get(key)
     if (cached && (cached.playlistRevision === undefined || cached.playlistRevision === this.playlistRevision)) {
       return Promise.resolve(cached.playback)
     }
     const pending = this.playbackFlights.get(key)
-    if (pending) return pending
-    const task = this.resolveEpisode(id, episode, options, pool).then(playback => {
-      if (this.playbackFlights.get(key) === task && !pool.signal.aborted) {
+    const manual = Boolean(options.tryCooledLast)
+    if (pending && (!manual || pending.manual)) return pending.result
+    // A tap can arrive during the next-episode prefetch. Reuse a successful
+    // prefetch, but give the new selection its own attempt if that prefetch fails.
+    const resolve = () => this.resolveEpisode(id, episode, options, pool)
+    const attempt = pending ? pending.result.catch(error => {
+      if (pool.signal.aborted || this.playbackFlights.get(key)?.result !== task) throw error
+      return resolve()
+    }) : resolve()
+    const task: Promise<Playback> = attempt.then(playback => {
+      if (this.playbackFlights.get(key)?.result === task && !pool.signal.aborted) {
         const playlistRevision = this.registeredAt.get(playback)
         this.playbacks.set(key, { playback, playlistRevision }, jsonBytes([key, playback]), PLAYBACK_TTL)
       }
       return playback
-    }).finally(() => { if (this.playbackFlights.get(key) === task) this.playbackFlights.delete(key) })
-    this.playbackFlights.set(key, task)
+    }).finally(() => { if (this.playbackFlights.get(key)?.result === task) this.playbackFlights.delete(key) })
+    this.playbackFlights.set(key, { result: task, manual })
     return task
   }
 
@@ -1033,7 +1044,7 @@ export class MobilePlaybackService {
       }
       // A failed player address does not rule out the provider's other mirrors.
       // Recovery reaches untried cooled addresses after the healthier alternatives.
-      if (failed.size && !budget.signal.aborted) {
+      if ((failed.size || options.tryCooledLast) && !budget.signal.aborted) {
         const recovered = await tryOptions(list, true)
         if (recovered) return recovered
       }

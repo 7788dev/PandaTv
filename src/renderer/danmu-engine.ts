@@ -50,6 +50,8 @@ const FIXED_DURATION_SEC = 4.0
 const SCROLL_BASE_DURATION_SEC = 8.5
 const MIN_LANE_GAP_PX = 28
 const MAX_MEASURE_CACHE = 512
+// A small inline picture can scale the saved font below the settings minimum.
+const displayFontSize = (size: number) => Math.max(12, Math.min(36, size))
 const DANMU_PALETTE = [
   '#ff919e', '#ffbd80', '#f5e77a', '#b4e885', '#7be5ae', '#79e3df',
   '#83d0ff', '#a6bbff', '#c9a8ff', '#f0a6e8',
@@ -218,7 +220,7 @@ export class DanmuEngine {
     dt: number,
     measure?: (text: string) => number,
   ): DanmuLayout {
-    const fontSize = Math.max(14, Math.min(36, options.fontSize))
+    const fontSize = displayFontSize(options.fontSize)
     const lineHeight = Math.round(fontSize * 1.38)
     const maxPadding = Math.max(0, (height - lineHeight) / 2)
     const defaultPadding = Math.min(Math.max(12, Math.round(height * 0.04)), maxPadding)
@@ -408,7 +410,7 @@ export class DanmuEngine {
   }
 
   private setFont(ctx: CanvasRenderingContext2D, options: DanmuRenderOptions): void {
-    const fontSize = Math.max(14, Math.min(36, options.fontSize))
+    const fontSize = displayFontSize(options.fontSize)
     ctx.font = `500 ${fontSize}px "Inter Variable","Noto Sans SC Variable","PingFang SC","Microsoft YaHei UI",sans-serif`
   }
 

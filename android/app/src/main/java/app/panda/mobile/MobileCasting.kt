@@ -19,8 +19,7 @@ internal class MobileCasting(
     @Volatile
     private var closed = false
 
-    private class Session(val device: DlnaDevice, val media: PreparedCast) {
-        val id: String = UUID.randomUUID().toString()
+    private class Session(val id: String, val device: DlnaDevice, val media: PreparedCast) {
         var position = 0.0
         var paused = false
         var stoppedSince: Long? = null
@@ -52,13 +51,24 @@ internal class MobileCasting(
         if (action == "start") return start(payload)
         val session = active?.takeIf { it.id == payload.get("id")?.asString } ?: throw IOException("Cast ended")
         if (action == "stop") {
-            session.position = runCatching { dlna.position(session.device) }.getOrNull() ?: session.position
+            // A stopped receiver often resets both clocks to zero before we disconnect.
+            if (session.stoppedSince == null) {
+                val current = runCatching { dlna.position(session.device) }.getOrNull()
+                if (current != null && current > 0) session.position = current
+            }
             stop(session)
             return session.snapshot(stopped = true)
         }
         when (action) {
             "pause" -> { dlna.pause(session.device); session.paused = true }
             "play" -> { dlna.play(session.device); session.paused = false }
+            "seek" -> {
+                val position = payload.get("position")?.asDouble
+                    ?.takeIf { it in 0.0..Int.MAX_VALUE.toDouble() }?.toInt()
+                    ?: throw IllegalArgumentException("Invalid cast position")
+                dlna.seek(session.device, position)
+                session.position = position.toDouble()
+            }
             "status" -> {
                 val state = runCatching { dlna.state(session.device) }.getOrNull()
                 val position = runCatching { dlna.position(session.device) }.getOrNull()
@@ -73,7 +83,7 @@ internal class MobileCasting(
                     return session.snapshot(stopped = true)
                 }
                 if (state == "PAUSED_PLAYBACK" || state == "PLAYING") session.paused = state == "PAUSED_PLAYBACK"
-                if (position != null && state != "STOPPED" && state != "NO_MEDIA_PRESENT") session.position = position
+                if (position != null && session.stoppedSince == null && state != "TRANSITIONING") session.position = position
             }
             else -> throw IllegalArgumentException("Invalid cast action")
         }
@@ -87,7 +97,9 @@ internal class MobileCasting(
         val format = payload.get("format")?.asString ?: throw IllegalArgumentException("Missing format")
         val title = payload.get("title")?.asString.orEmpty().filterNot(Char::isISOControl).take(160)
         val position = payload.get("position")?.asDouble?.takeIf { it.isFinite() && it > 0 }?.toInt() ?: 0
-        val session = Session(device, prepare(device, url, format))
+        // A client can send stop during startup, before it receives the start response.
+        val id = payload.get("id")?.asString?.takeIf { it.length in 1..80 } ?: UUID.randomUUID().toString()
+        val session = Session(id, device, prepare(device, url, format))
         var loaded = false
         try {
             dlna.load(device, session.media.url, title, session.media.mime)

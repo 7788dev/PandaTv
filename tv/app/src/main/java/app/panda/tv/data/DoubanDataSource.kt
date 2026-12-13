@@ -223,26 +223,28 @@ class DoubanDataSource(
         return read(start, 0)
     }
 
-    private suspend fun enrichHeroBackdrops(items: List<MediaItem>): List<MediaItem> = coroutineScope {
-        items.mapIndexed { index, item ->
+    private suspend fun enrichHeroBackdrops(items: List<MediaItem>, limit: Int): List<MediaItem> = coroutineScope {
+        val heroes = items.take(limit).map { item ->
             async(Dispatchers.IO) {
-                if (index >= 2 || item.backdrop != null) return@async item
-                runCatching {
+                // A known listing preview has a large counterpart. The loader can use it
+                // immediately and keep the original URL available for offline fallback.
+                if (item.backdrop != null && Normalize.largeStill(item.backdrop) != item.backdrop) return@async item
+                val existing = store.get(item.id) ?: return@async item
+                try {
                     val rawId = Normalize.subjectId(item.id)
-                    val photos = http.json(endpoint("movie/$rawId/photos", mapOf("count" to "8")), DETAIL_TTL, {
-                        Normalize.requiredArray(it, "photos")
-                        it
-                    })
-                    val backdrop = Normalize.landscapePhoto(photos) ?: return@runCatching item
-                    val updated = item.copy(backdrop = backdrop)
-                    store.get(item.id)?.let { existing ->
-                        store.set(listOf(Normalized(existing.item.copy(backdrop = backdrop), existing.kind, existing.totalEpisodes, existing.tags, existing.aliases)))
-                    }
-                    updated
-                }.getOrDefault(item)
+                    val backdrop = landscapeStill("${existing.kind}/$rawId") ?: return@async item
+                    store.setBackdrop(item.id, backdrop)
+                    item.copy(backdrop = backdrop)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) { item }
             }
         }.map { it.await() }
+        heroes + items.drop(limit)
     }
+
+    private suspend fun landscapeStill(path: String): String? =
+        http.json(endpoint("$path/photos", mapOf("count" to "16")), DETAIL_TTL, Normalize::landscapePhoto)
 
     private fun keep(values: List<Normalized>): List<MediaItem> {
         store.set(values)
@@ -256,7 +258,7 @@ class DoubanDataSource(
             if (System.currentTimeMillis() - known.at >= LIST_TTL) {
                 refreshHomeInBackground(known.lists, onUpdate)
             }
-            return buildFeed(known.lists, known.lists["movies"] ?: emptyList())
+            return buildFeed(known.lists)
         }
         return loadFreshHome(onUpdate)
     }
@@ -277,7 +279,7 @@ class DoubanDataSource(
                 val updated = CachedHome(at, refreshed)
                 homeState = updated
                 if (results.errors.isEmpty() || refreshed != saved) saveHome(updated)
-                if (refreshed != saved) onUpdate?.invoke(buildFeed(refreshed, refreshed["movies"].orEmpty()))
+                if (refreshed != saved) onUpdate?.invoke(buildFeed(refreshed))
             } finally {
                 synchronized(lock) { homeInFlight = false }
             }
@@ -296,7 +298,7 @@ class DoubanDataSource(
         } else {
             result.errors.forEach { (name, error) -> diagnostic("home:$name", error) }
         }
-        return buildFeed(result.lists, result.lists["movies"].orEmpty())
+        return buildFeed(result.lists)
     }
 
     private data class AllListsResult(
@@ -340,33 +342,34 @@ class DoubanDataSource(
         }
         val lists = LinkedHashMap<String, List<MediaItem>>()
         val errors = LinkedHashMap<String, Throwable>()
-        var heroBackdropJob: Deferred<List<MediaItem>>? = null
+        val artwork = mutableMapOf<String, Deferred<List<MediaItem>>>()
         repeat(tasks.size) {
             val (name, result) = replies.receive()
             val rows = result.getOrElse { error -> errors[name] = error; emptyList() }
             lists[name] = rows
-            if (name == "movies" && rows.isNotEmpty() && heroBackdropJob == null) {
-                heroBackdropJob = async(Dispatchers.IO) { enrichHeroBackdrops(rows) }
+            val limit = HERO_LIMITS[name]
+            if (limit != null && rows.isNotEmpty()) {
+                artwork[name] = async { enrichHeroBackdrops(rows, limit) }
             }
             // Publish on the caller's context in receive order. The final return contains all replies.
             if (onUpdate != null && ("tv" in lists && "movies" in lists) && lists.values.any { it.isNotEmpty() }) {
-                onUpdate(buildFeed(lists, lists["movies"].orEmpty()))
+                onUpdate(buildFeed(lists))
             }
         }
-        val enrichedMovies = heroBackdropJob?.await()
-        if (enrichedMovies != null && enrichedMovies != lists["movies"]) {
-            lists["movies"] = enrichedMovies
-            if (onUpdate != null && ("tv" in lists && "movies" in lists) && lists.values.any { it.isNotEmpty() }) {
-                onUpdate(buildFeed(lists, enrichedMovies))
-            }
+        for ((name, job) in artwork) {
+            val updated = job.await()
+            if (updated == lists[name]) continue
+            lists[name] = updated
+            onUpdate?.invoke(buildFeed(lists))
         }
         AllListsResult(lists, errors)
     }
 
-    private fun buildFeed(lists: Map<String, List<MediaItem>>, heroMovies: List<MediaItem>): HomeFeed {
+    private fun buildFeed(lists: Map<String, List<MediaItem>>): HomeFeed {
         val tv = lists["tv"] ?: emptyList()
         val movies = lists["movies"] ?: emptyList()
-        val hero = (tv.take(3) + heroMovies.take(2)).filter { it.poster != null || it.backdrop != null }
+        val hero = HERO_LIMITS.flatMap { (name, limit) -> lists[name].orEmpty().take(limit) }
+            .filter { it.poster != null || it.backdrop != null }
         val boards = listOf(
             RankBoard(Copy.Data.RANK_TV, MediaType.TV, lists["tvRank"] ?: emptyList()),
             RankBoard(Copy.Data.RANK_MOVIE, MediaType.MOVIE, lists["movieRank"] ?: emptyList()),
@@ -780,14 +783,7 @@ class DoubanDataSource(
                 http.json(endpoint("$path/credits"), DETAIL_TTL, { Normalize.principalCredits(it) })
             }
         }
-        val photosTask = async {
-            runCatching {
-                http.json(endpoint("$path/photos", mapOf("count" to "8")), DETAIL_TTL, {
-                    Normalize.requiredArray(it, "photos")
-                    it
-                })
-            }
-        }
+        val photosTask = async { runCatching { landscapeStill(path) } }
         val creditsRes = creditsTask.await()
         val photosRes = photosTask.await()
 
@@ -796,7 +792,7 @@ class DoubanDataSource(
 
         val cast = if (principal != null && principal.cast.isNotEmpty()) principal.cast else norm.item.cast?.take(LEAD_ACTORS)
         val backdrop = photosRes.fold(
-            onSuccess = { Normalize.landscapePhoto(it) },
+            onSuccess = { it ?: norm.item.backdrop },
             onFailure = { diagnostic("photos:$rawId", it); norm.item.backdrop },
         )
         val mergedItem = norm.item.copy(
@@ -1059,6 +1055,7 @@ class DoubanDataSource(
         private const val HOME_FILE = "home-v1.json"
         private const val CHANNELS_FILE = "channels-v1.json"
         private val READ_SIZES = listOf(PAGE_SIZE, 10)
+        private val HERO_LIMITS = mapOf("tv" to 3, "movies" to 2)
         private val HOME_LISTS = listOf("tv", "movies", "variety", "anime", "doc", "tvRank", "movieRank", "animeRank")
     }
 }

@@ -1400,7 +1400,7 @@ class PlayerScreen(
         epTv.visibility = if (heading != null) View.VISIBLE else View.GONE
         epTv.text = heading ?: ""
         nextBtn.visibility = if (hasNextEpisode()) View.VISIBLE else View.GONE
-        episodesBtn.visibility = if ((item.episodes ?: 0) > 1) View.VISIBLE else View.GONE
+        episodesBtn.visibility = if ((item.episodeNumbers?.size ?: item.episodes ?: 0) > 1) View.VISIBLE else View.GONE
     }
 
     private fun syncButtons() {
@@ -1729,7 +1729,7 @@ class PlayerScreen(
         topShade.visibility = View.INVISIBLE
         bottomShade.visibility = View.INVISIBLE
         panelScrim.visibility = View.VISIBLE
-        sideTitleTv.text = title
+        sideTitleTv.text = if (mode == Panel.EPISODES) "$title · $count" else title
         sideGrid.adapter = object : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
             override fun getItemCount(): Int = count
             override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder =
@@ -1816,6 +1816,7 @@ class PlayerScreen(
         isClickable = true
         setPadding(Theme.dp(ctx, 16), Theme.dp(ctx, 12), Theme.dp(ctx, 16), Theme.dp(ctx, 12))
         background = Theme.focusBox(ctx, Theme.INK_900, Theme.FILL_2, Theme.LINE, Theme.BAMBOO_400, radiusDp = 10)
+        Theme.focusScale(this, 1.015f)
         setTextColor(android.content.res.ColorStateList(
             arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf(android.R.attr.state_selected), intArrayOf()),
             intArrayOf(Theme.PAPER_50, Theme.BAMBOO_400, Theme.PAPER_100),

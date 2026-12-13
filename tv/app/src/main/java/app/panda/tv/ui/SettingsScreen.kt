@@ -89,7 +89,7 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             gravity = Gravity.CENTER_VERTICAL
             clipChildren = false
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = Theme.dp(ctx, 14)
+                bottomMargin = Theme.dp(ctx, 6)
             }
         }
         head.addView(Theme.label(ctx, Copy.SettingsCopy.TITLE, sp = 22f, color = Theme.PAPER_100, bold = true), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -256,8 +256,8 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     private fun sectionLabel(title: String): TextView {
         return Theme.label(ctx, title, sp = 13.5f, color = Theme.BAMBOO_400, bold = true).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = Theme.dp(ctx, 20)
-                bottomMargin = Theme.dp(ctx, 10)
+                topMargin = Theme.dp(ctx, 15)
+                bottomMargin = Theme.dp(ctx, 9)
             }
         }
     }
@@ -333,7 +333,7 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             isFocusable = true
             isFocusableInTouchMode = true
             isClickable = true
-            setPadding(Theme.dp(ctx, 20), Theme.dp(ctx, 15), Theme.dp(ctx, 20), Theme.dp(ctx, 15))
+            setPadding(Theme.dp(ctx, 18), Theme.dp(ctx, 12), Theme.dp(ctx, 18), Theme.dp(ctx, 12))
             background = Theme.focusBox(
                 ctx,
                 normalBg = Theme.INK_900,
@@ -343,9 +343,9 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                 radiusDp = 14,
             )
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = Theme.dp(ctx, 10)
+                bottomMargin = Theme.dp(ctx, 8)
             }
-            Theme.focusScale(this, 1.02f)
+            Theme.focusScale(this, 1.012f)
             setOnClickListener { onClick() }
         }
         row.addView(

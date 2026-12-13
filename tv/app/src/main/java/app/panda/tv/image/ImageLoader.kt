@@ -17,6 +17,7 @@ import android.widget.ImageView
 import app.panda.tv.R
 import app.panda.tv.ui.TvMotion
 import app.panda.tv.data.Normalize
+import app.panda.tv.model.MediaItem
 import app.panda.tv.net.PublicNetwork
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -41,6 +42,7 @@ class ImageLoader(context: Context) {
     private val netSemaphore = Semaphore(6)
     /** Cap concurrent Bitmap decodes so 4-core Cortex-A53 TVs keep UI & RenderThread at 60fps while scrolling. */
     private val decodeSemaphore = Semaphore(if (TvMotion.isConstrained(context)) 2 else 3)
+    private val highColor = !TvMotion.isConstrained(context)
     private val flights = HashMap<String, CompletableDeferred<ByteArray?>>()
     private val diskWriteLock = Any()
     private val writeCounter = AtomicInteger(0)
@@ -73,6 +75,19 @@ class ImageLoader(context: Context) {
         if (view.drawable == null) view.setTag(R.id.tag_image_key, null)
         view.animate().cancel()
         view.alpha = 1f
+    }
+
+    fun loadBackdrop(view: ImageView, item: MediaItem, width: Int, height: Int) {
+        val original = item.backdrop ?: item.poster
+        val large = original?.let(Normalize::largeStill)
+        val fallback = if (original != large) original else item.poster
+        val targetWidth = width.coerceAtMost(1920)
+        val targetHeight = height.coerceAtMost(1080)
+        load(view, large, targetWidth, targetHeight) { ok ->
+            if (!ok && fallback != null && fallback != large) {
+                load(view, fallback, targetWidth, targetHeight)
+            }
+        }
     }
 
     fun load(
@@ -295,7 +310,8 @@ class ImageLoader(context: Context) {
 
         val opts = BitmapFactory.Options().apply {
             inSampleSize = calcSampleSize(bounds.outWidth, bounds.outHeight, reqW, reqH)
-            inPreferredConfig = if (circleTopCrop) Bitmap.Config.ARGB_8888 else Bitmap.Config.RGB_565
+            val backdrop = highColor && reqW >= 960 && reqW > reqH
+            inPreferredConfig = if (circleTopCrop || backdrop) Bitmap.Config.ARGB_8888 else Bitmap.Config.RGB_565
             inTempStorage = tempBuf
         }
         val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
@@ -332,6 +348,9 @@ class ImageLoader(context: Context) {
             val halfW = w / 2
             while (halfH / sample >= reqH && halfW / sample >= reqW) sample *= 2
         }
+        // A very tall fallback poster can hit the width constraint long before it fits in memory.
+        val pixelLimit = if (highColor) 4_194_304L else 2_097_152L
+        while ((w / sample).toLong() * (h / sample) > pixelLimit) sample *= 2
         return sample
     }
 

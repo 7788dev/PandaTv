@@ -84,11 +84,12 @@ jobs:
       - run: npm run typecheck
       - run: npm run check:rules
       - run: npm run build:mobile
+        if: inputs.run-android || inputs.run-ios
       - name: Test the production mobile bundle
         if: inputs.run-android || inputs.run-ios
         run: |
           npx playwright install --with-deps chromium webkit
-          npm run test:e2e:mobile
+          npm run test:e2e:mobile -- --workers=2
       - run: npm test
       - run: npm run test:release
 
@@ -268,7 +269,7 @@ jobs:
           "$RUNNER_TEMP/fixture-tools/bin/pip" --disable-pip-version-check -q install imageio-ffmpeg==0.6.0
           "$RUNNER_TEMP/fixture-tools/bin/python" scripts/generate-fixture-hls.py
       - name: Verify native Linux Electron launch, danmu playback and updates
-        run: xvfb-run -a npx playwright test --project=desktop-fixture -g "desktop player loads danmu|settings checks and downloads"
+        run: xvfb-run -a npx playwright test --project=desktop-fixture -g "desktop player loads danmu|settings checks and downloads|actual settings, channel layout|home carousel keeps"
         env:
           PANDA_E2E_SILENT_OUTPUT: '2'
           PANDA_E2E_EXTRA_ARGS: '--no-sandbox --disable-gpu --disable-gpu-sandbox'
@@ -304,7 +305,11 @@ jobs:
 
   ios:
     if: inputs.run-ios
-    name: iOS & iPadOS (arm64)
+    name: iOS & iPadOS (arm64, ${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(inputs.ios-test-mode == 'simulator' && '["phone","tablet"]' || '["universal"]') }}
     runs-on: macos-26
     timeout-minutes: 25
     env:
@@ -330,11 +335,14 @@ jobs:
           npm run sync:mobile:ios
       - name: Install verified XcodeGen binary
         run: bash scripts/install-xcodegen.sh
+      - name: Generate the project for packaging without tests
+        if: inputs.ios-test-mode == 'none'
+        run: xcodegen generate --spec ios/project.yml
       - name: Run native proxy unit tests (PandaCoreTests)
         if: format('{0}', inputs.ios-test-mode) == 'unit'
         timeout-minutes: 9
         run: bash ios/ci/test.sh "$RUNNER_TEMP/ios-results" "$RUNNER_TEMP/ios-core-tests" unit
-      - name: Record the environment and select phone and iPad simulators
+      - name: Select ${{ matrix.target }} simulators for every available iOS major
         if: format('{0}', inputs.ios-test-mode) == 'simulator'
         run: |
           mkdir -p "$RUNNER_TEMP/ios-results"
@@ -343,22 +351,25 @@ jobs:
           xcrun simctl list runtimes -j > "$RUNNER_TEMP/ios-results/runtimes.json"
           xcrun simctl list devices available -j > "$RUNNER_TEMP/ios-results/devices.json"
           node scripts/ios-simulators.mjs --json < "$RUNNER_TEMP/ios-results/devices.json" | tee "$RUNNER_TEMP/ios-results/targets.json"
-          node scripts/ios-simulators.mjs < "$RUNNER_TEMP/ios-results/devices.json" > "$RUNNER_TEMP/ios-results/targets.tsv"
-      - name: Run native proxy, startup, and layout tests on phones and iPads
+          node scripts/ios-simulators.mjs < "$RUNNER_TEMP/ios-results/devices.json" | awk -F '\t' '$2 == "${{ matrix.target }}"' > "$RUNNER_TEMP/ios-results/targets.tsv"
+          test -s "$RUNNER_TEMP/ios-results/targets.tsv"
+      - name: Run native proxy, startup, and layout tests on ${{ matrix.target }}
         if: format('{0}', inputs.ios-test-mode) == 'simulator'
         run: bash ios/ci/test.sh "$RUNNER_TEMP/ios-results" "$RUNNER_TEMP/ios-sim-build"
       - name: Upload environment, test results, and layout screenshots
         if: always() && format('{0}', inputs.ios-test-mode) != 'none'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ios-test-results
+          name: ${{ matrix.target == 'universal' && 'ios-test-results' || format('ios-test-results-{0}', matrix.target) }}
           path: ${{ runner.temp }}/ios-results/
           if-no-files-found: warn
           compression-level: 0
           retention-days: 7
       - name: Build and verify unsigned universal arm64 IPA (iPhone + iPad, iOS 15.0+)
+        if: matrix.target != 'tablet'
         run: bash ios/ci/package.sh "$RUNNER_TEMP/ios-dist"
       - name: Upload verified universal device IPA
+        if: matrix.target != 'tablet'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Panda-iOS-unsigned
@@ -451,7 +462,7 @@ jobs:
           "$RUNNER_TEMP/fixture-tools/bin/python" scripts/generate-fixture-hls.py
       - name: '[macOS] Verify native Electron launch, danmu playback and updates'
         if: inputs.run-desktop
-        run: npx playwright test --project=desktop-fixture -g "desktop player loads danmu|settings checks and downloads"
+        run: npx playwright test --project=desktop-fixture -g "desktop player loads danmu|settings checks and downloads|actual settings, channel layout|home carousel keeps|macOS traffic lights"
         env:
           PANDA_E2E_SILENT_OUTPUT: '2'
           PANDA_UI_SHOTS_DIR: .tmp/ui-screenshots/macos

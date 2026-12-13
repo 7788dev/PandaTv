@@ -278,9 +278,15 @@ export async function qualityNetwork() {
     }
     const path = url.pathname.replace(/^\/(?:rexxar\/)?api\/v2\//, '')
     const type = /(?:^|[_/])tv|animation|variety|documentary/.test(path) ? 'tv' : 'movie'
-    const base = type === 'tv' ? 2001 : 1001
+    // The production channel loader filters by each record's own genre. Give
+    // thematic shelves distinct IDs so they cannot reclassify the main titles.
+    const tags = url.searchParams.get('tags')?.split(',') ?? []
+    const themes = ['综艺', '动画', '纪录片']
+    const category = themes.findIndex(tag => tags.includes(tag))
+    const genre = themes[category] ?? (tags.includes('动作') ? '动作' : '剧情')
+    const offset = (category + 1) * 3000
+    const base = (type === 'tv' ? 2001 : 1001) + offset
     const start = Number(url.searchParams.get('start') ?? 0), count = Number(url.searchParams.get('count') ?? 30)
-    const genre = decodeURIComponent(url.search).includes('动作') ? '动作' : '剧情'
     const rows = Array.from({ length: Math.max(0, Math.min(count, 60 - start)) }, (_, i) => card(base + start + i, type, genre))
     if (/^celebrity\/\d+\/works$/.test(path)) { json(res, { total: 60, count, works: rows.map(work => ({ work })) }); return }
     if (/^celebrity\/\d+$/.test(path)) { json(res, { title: '回归影人', cover: { normal: { url: 'https://img1.doubanio.com/quality/person.png' } } }); return }

@@ -56,7 +56,18 @@ class HomeAndUpdatesTest {
         assertFalse(feed.shelves.any { it.id == "new-movie" })
     }
 
-    @Test fun warmStablePartialListingAndHeroMovieBackdropEnrichmentWork() = runBlocking {
+    @Test fun heroUpgradesKnownPreviewsWithoutChangingOtherImagePaths() {
+        val preview = "https://img2.doubanio.com/view/photo/m/public/p1.jpg?source=listing"
+        assertEquals("https://img2.doubanio.com/view/photo/l/public/p1.jpg?source=listing", Normalize.largeStill(preview))
+        val poster = "https://img2.doubanio.com/view/photo/m_ratio_poster/public/p1.jpg"
+        assertEquals(poster, Normalize.largeStill(poster))
+        val large = mapOf("width" to 960, "height" to 540, "url" to "https://img2.doubanio.com/medium.jpg")
+        val raw = mapOf("width" to 1920, "height" to 1080, "url" to "https://img2.doubanio.com/full.jpg")
+        val image = mapOf("large" to large, "raw" to raw)
+        assertEquals(raw["url"], Normalize.landscapePhoto(mapOf("photos" to listOf(mapOf("image" to image)))))
+    }
+
+    @Test fun warmStablePartialListingEnrichesTvAndMovieHeroesAndKeepsUsableFallbacks() = runBlocking {
         val tvRows = (0 until 27).map { i ->
             mapOf(
                 "id" to (100 + i).toString(),
@@ -80,6 +91,8 @@ class HomeAndUpdatesTest {
             fetcher = MetadataFetcher { raw, _ ->
                 val url = URLDecoder.decode(raw, "UTF-8")
                 when {
+                    url.contains("tv/100/photos") -> HttpReply(200, """{"photos":[{"image":{"large":{"url":"https://img1.doubanio.com/view/hd.jpg","width":1600,"height":900}}}]}""")
+                    url.contains("tv/101/photos") -> HttpReply(404, "{}")
                     url.contains("movie/200/photos") -> HttpReply(
                         200,
                         Json.stringify(
@@ -118,6 +131,8 @@ class HomeAndUpdatesTest {
         val feed = source.home()
         assertTrue(feed.shelves.any { it.id == "hot-tv" })
         assertTrue(feed.hero.size >= 4)
+        assertEquals("https://img1.doubanio.com/view/hd.jpg", feed.hero.first { it.id == "db-100" }.backdrop)
+        assertEquals("https://img1.doubanio.com/view/tv-still-1.jpg", feed.hero.first { it.id == "db-101" }.backdrop)
         val heroMovie = feed.hero.firstOrNull { it.id == "db-200" }
         assertEquals("https://img1.doubanio.com/view/mv-200-wide.jpg", heroMovie?.backdrop)
     }

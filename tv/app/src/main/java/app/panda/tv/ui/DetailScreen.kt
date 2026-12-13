@@ -122,7 +122,7 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
                             text = merged.cast?.takeIf { it.isNotEmpty() }?.let { "${Copy.Detail.STARRING}：${it.joinToString(" / ") { person -> person.name }}" }.orEmpty()
                             visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
                         }
-                        backdropView?.let { nav.app.images.load(it, merged.backdrop ?: merged.poster, 1280, 720) }
+                        backdropView?.let { nav.app.images.loadBackdrop(it, merged, m.screenW, Theme.dp(ctx, 376)) }
                         // Keep any currently focused cast control alive until focus leaves it.
                         while (peopleHolder?.hasFocus() == true) delay(100L)
                         if (!destroyed) peopleHolder?.apply {
@@ -266,7 +266,7 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
             imageAlpha = 95
         }
         backdropView = bg
-        nav.app.images.load(bg, item.backdrop ?: item.poster, 1280, 720)
+        nav.app.images.loadBackdrop(bg, item, m.screenW, Theme.dp(ctx, 376))
         backdropFrame.addView(bg, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         val scrim = View(ctx).apply {
             background = GradientDrawable(

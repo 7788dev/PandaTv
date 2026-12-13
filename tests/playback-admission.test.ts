@@ -452,6 +452,28 @@ describe('source admission and selection ownership', () => {
     expect((await client.sources(movie, 1)).current).toBe('a')
   })
 
+  it('retries a cooled source as a last resort for a manually selected episode', async () => {
+    catalogue(serial)
+    let mediaAttempts = 0
+    transport.openPublic.mockImplementation(async (url: string) => {
+      mediaAttempts++
+      return response(url, mediaAttempts === 1 ? Buffer.alloc(0) : mp4)
+    })
+    const archive = health()
+    const client = await service(['a'], { health: archive })
+
+    await expect(client.resolve(serial, 1)).rejects.toThrow()
+    expect(archive.snapshot().globals.find(row => row.sourceKey === 'a')?.cooled).toBe(true)
+    const attemptsAfterFailure = mediaAttempts
+    await expect(client.resolve(serial, 2)).rejects.toThrow()
+    expect(mediaAttempts).toBe(attemptsAfterFailure)
+
+    const selected = await client.resolve(serial, 2, undefined, false, {}, undefined, undefined, true, { tryCooledLast: true })
+    expect(selected.sourceKey).toBe('a')
+    expect(mediaAttempts).toBeGreaterThan(attemptsAfterFailure)
+    expect(client.acceptSwitch(serial.id, 2, selected.selectionId!)).toBe(true)
+  })
+
   it('excludes only the recorded ad-bearing catalogue edition before taking four candidates', async () => {
     const config = rules(['hongniu'])
     config.sources[0].excludedRecordIds = loadSourceRules().sources.find(source => source.key === 'hongniu')!.excludedRecordIds
