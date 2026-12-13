@@ -1,9 +1,10 @@
 import { _electron, expect, type ElectronApplication, type Page } from '@playwright/test'
-import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { qualityNetwork } from './quality-network'
+import { fixtureSourceRules, qualityNetwork } from './quality-network'
 
 let fixtureRunSeq = 0
 export async function fixtureDesktop(label: string) {
@@ -18,16 +19,33 @@ export async function fixtureDesktop(label: string) {
   delete env.NODE_OPTIONS
   delete env.ELECTRON_RENDERER_URL
   delete env.PANDA_UPDATE_URL
+  const executablePath = process.env.PANDA_E2E_EXECUTABLE ? resolve(process.env.PANDA_E2E_EXECUTABLE) : undefined
   const wrapper = join(dir, 'application')
-  mkdirSync(wrapper)
-  symlinkSync(resolve('resources'), join(wrapper, 'resources'), 'junction')
-  writeFileSync(join(wrapper, 'package.json'), JSON.stringify({ name: 'panda-quality-fixture', version: '1.1.4', main: 'bootstrap.cjs' }))
-  writeFileSync(join(wrapper, 'bootstrap.cjs'), `require(${JSON.stringify(resolve('e2e/network-boundary.cjs'))}); require(${JSON.stringify(resolve('out/main/index.js'))});`)
-  let app: ElectronApplication
+  if (executablePath) {
+    // Supply the same fixture catalogues before startup; inject only the HTTP
+    // boundary into the installed app once Playwright connects to its main process.
+    env.PANDA_SOURCE_CONFIG = join(dir, 'play-sources.json')
+    writeFileSync(env.PANDA_SOURCE_CONFIG, JSON.stringify(fixtureSourceRules))
+  } else {
+    mkdirSync(wrapper)
+    symlinkSync(resolve('resources'), join(wrapper, 'resources'), 'junction')
+    writeFileSync(join(wrapper, 'package.json'), JSON.stringify({ name: 'panda-quality-fixture', version: '1.1.4', main: 'bootstrap.cjs' }))
+    writeFileSync(join(wrapper, 'bootstrap.cjs'), `require(${JSON.stringify(resolve('e2e/network-boundary.cjs'))}); require(${JSON.stringify(resolve('out/main/index.js'))});`)
+  }
+  let app!: ElectronApplication
   const audioArgs = process.env.PANDA_E2E_SILENT_OUTPUT === '2' ? ['--disable-audio-output'] : process.env.PANDA_E2E_SILENT_OUTPUT === '1' ? ['--mute-audio'] : []
   const extraArgs = (process.env.PANDA_E2E_EXTRA_ARGS ?? '').split(/\s+/).filter(Boolean)
-  try { app = await _electron.launch({ args: [...extraArgs, ...audioArgs, wrapper], env, cwd: process.cwd(), timeout: 30000 }) }
-  catch (error) { await network.close(); throw error }
+  try {
+    app = await _electron.launch({ executablePath, args: [...extraArgs, ...audioArgs, ...(executablePath ? [] : [wrapper])], env, cwd: process.cwd(), timeout: 30000 })
+    if (executablePath) await app.evaluate((_, boundary) => {
+      if (!process.mainModule?.require) throw new Error('Packaged main process does not expose its CommonJS module loader')
+      process.mainModule.require(boundary)
+    }, resolve('e2e/network-boundary.cjs'))
+  }
+  catch (error) {
+    if (app) await app.close().catch(() => {})
+    await network.close(); throw error
+  }
   if (!await app.evaluate(() => process.env.PANDA_E2E_BOUNDARY_LOADED === 'true')) {
     await app.close(); await network.close(); throw new Error('The required network boundary was not loaded')
   }
@@ -46,12 +64,16 @@ export async function fixtureDesktop(label: string) {
     }, true)
   })
   await page.locator('.topbar').waitFor()
-  expect(fileURLToPath(page.url())).toBe(resolve('out/renderer/index.html'))
+  const runtime = await app.evaluate(({ app }) => ({ appPath: app.getAppPath(), executable: app.getPath('exe'), packaged: app.isPackaged, versions: process.versions }))
+  expect(runtime.packaged).toBe(Boolean(executablePath))
+  const applicationPath = executablePath ? runtime.appPath : process.cwd()
+  expect(fileURLToPath(page.url())).toBe(join(applicationPath, 'out/renderer/index.html'))
   writeFileSync(join(dir, 'runtime-identity.json'), JSON.stringify({
-    ...await app.evaluate(({ app }) => ({ appPath: app.getAppPath(), executable: app.getPath('exe'), versions: process.versions })),
-    frontend: page.url(), main: resolve('out/main/index.js'), preload: resolve('out/preload/index.js'),
-    resources: resolve('resources'), audioOutput: audioArgs.length ? audioArgs[0] : 'default',
-    input: 'Controlled HTTP responses; production main, preload and renderer',
+    ...runtime,
+    executableSha256: createHash('sha256').update(readFileSync(runtime.executable)).digest('hex'),
+    frontend: page.url(), main: join(applicationPath, 'out/main/index.js'), preload: join(applicationPath, 'out/preload/index.js'),
+    resources: join(applicationPath, 'resources'), audioOutput: audioArgs.length ? audioArgs[0] : 'default',
+    input: executablePath ? 'Controlled HTTP responses after startup; installed production main, preload and renderer' : 'Controlled HTTP responses; production main, preload and renderer',
   }, null, 2))
   return { app, page, network, dir, errors, close: async () => {
     try {
@@ -69,9 +91,9 @@ export async function resize(app: ElectronApplication, width: number, height: nu
   await app.evaluate(({ BrowserWindow }, values) => { const win = BrowserWindow.getAllWindows()[0]; win.setSize(values.width, values.height); win.webContents.setZoomFactor(values.zoom) }, { width, height, zoom })
 }
 export async function playing(page: Page, minimum = 1, timeout = 45000) {
-  await page.waitForFunction(min => { const v = document.querySelector('video'); return Boolean(v && (v as HTMLVideoElement).videoWidth > 0 && v.readyState >= 2 && !(v as HTMLVideoElement).paused && (v as HTMLVideoElement).currentTime >= min) }, minimum, { timeout })
-  const before = await page.locator('video').evaluate(v => (v as HTMLVideoElement).currentTime)
-  await expect.poll(() => page.locator('video').evaluate(v => (v as HTMLVideoElement).currentTime), { timeout: 10000 }).toBeGreaterThan(before + .2)
+  await page.waitForFunction(min => { const v = document.querySelector<HTMLVideoElement>('.player__video'); return Boolean(v && v.videoWidth > 0 && v.readyState >= 2 && !v.paused && v.currentTime >= min) }, minimum, { timeout })
+  const before = await page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).currentTime)
+  await expect.poll(() => page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).currentTime), { timeout: 10000 }).toBeGreaterThan(before + .2)
 }
 export async function openFixturePlayer(page: Page, id = 'db-2001', episode = 1) {
   await page.evaluate(id => { location.hash = `#/detail/${id}` }, id)

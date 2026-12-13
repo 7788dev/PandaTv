@@ -4,7 +4,19 @@ import WebKit
 final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUIDelegate {
   private var webView: WKWebView!
   private var proxyServer: LocalProxyServer?
+  private var bootErrorLabel: UILabel?
   private var isFullscreen = false
+  private let configureWebView: (WKWebViewConfiguration) -> Void
+
+  init(configureWebView: @escaping (WKWebViewConfiguration) -> Void = { _ in }) {
+    self.configureWebView = configureWebView
+    super.init(nibName: nil, bundle: nil)
+  }
+
+  required init?(coder: NSCoder) {
+    self.configureWebView = { _ in }
+    super.init(coder: coder)
+  }
 
   static var browsingOrientations: UIInterfaceOrientationMask {
     UIDevice.current.userInterfaceIdiom == .pad ? .all : .portrait
@@ -64,6 +76,7 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
     config.mediaTypesRequiringUserActionForPlayback = []
     config.allowsPictureInPictureMediaPlayback = true
     config.allowsAirPlayForMediaPlayback = true
+    configureWebView(config)
 
     let bootstrapPayload: [String: Any] = [
       "token": server.sessionSecret,
@@ -157,6 +170,11 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
   }
 
   private func showBootError(_ message: String) {
+    if let existing = bootErrorLabel {
+      existing.text = "Panda 启动失败：\(message)"
+      view.bringSubviewToFront(existing)
+      return
+    }
     let label = UILabel()
     label.translatesAutoresizingMaskIntoConstraints = false
     label.textColor = UIColor(red: 239.0 / 255.0, green: 234.0 / 255.0, blue: 226.0 / 255.0, alpha: 1.0)
@@ -165,6 +183,7 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
     label.textAlignment = .center
     label.text = "Panda 启动失败：\(message)"
     view.addSubview(label)
+    bootErrorLabel = label
     NSLayoutConstraint.activate([
       label.centerXAnchor.constraint(equalTo: view.centerXAnchor),
       label.centerYAnchor.constraint(equalTo: view.centerYAnchor),
@@ -174,6 +193,31 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
   }
 
   // MARK: - WKNavigationDelegate
+
+  func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge,
+               completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+    let space = challenge.protectionSpace
+    let internalPort = proxyServer?.publicProxyPort ?? 0
+    if space.isProxy(), internalPort != 0,
+       ["127.0.0.1", "localhost"].contains(space.host.lowercased()),
+       space.port == Int(internalPort) {
+      completionHandler(.cancelAuthenticationChallenge, nil)
+      return
+    }
+    completionHandler(.performDefaultHandling, nil)
+  }
+
+  func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+    if (error as NSError).code != NSURLErrorCancelled { showBootError(error.localizedDescription) }
+  }
+
+  func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+    if (error as NSError).code != NSURLErrorCancelled { showBootError(error.localizedDescription) }
+  }
+
+  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+    showBootError("页面进程已停止，请重新打开应用。")
+  }
 
   func webView(
     _ webView: WKWebView,

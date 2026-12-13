@@ -107,10 +107,12 @@ class MainActivity : Activity() {
             val right = bars.right / density
             lastInsetsCss = String.format(
                 Locale.US,
-                "document.documentElement.style.setProperty('--android-sat','%.1fpx');" +
+                "if(document.documentElement){" +
+                    "document.documentElement.style.setProperty('--android-sat','%.1fpx');" +
                     "document.documentElement.style.setProperty('--android-sab','%.1fpx');" +
                     "document.documentElement.style.setProperty('--android-sal','%.1fpx');" +
-                    "document.documentElement.style.setProperty('--android-sar','%.1fpx');",
+                    "document.documentElement.style.setProperty('--android-sar','%.1fpx');" +
+                    "}",
                 top,
                 bottom,
                 left,

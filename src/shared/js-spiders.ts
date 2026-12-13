@@ -1,5 +1,4 @@
-import { newQuickJSAsyncWASMModuleFromVariant, type ContextEvalOptions, type QuickJSAsyncContext, type QuickJSContext, type QuickJSHandle } from 'quickjs-emscripten-core'
-import RELEASE_ASYNC from '@jitl/quickjs-wasmfile-release-asyncify'
+import type { ContextEvalOptions, QuickJSAsyncContext, QuickJSContext, QuickJSHandle } from 'quickjs-emscripten-core'
 import type { CustomSource, RouteRead } from './custom-routes'
 import { headersForTarget, routeUrl } from './custom-route-address'
 import { deadline } from './request-deadline'
@@ -10,7 +9,6 @@ import { TVBOX_CATVOD_MODULE, TVBOX_CRYPTO_MODULE, TVBOX_CRYPTO_SOURCE } from '.
 const MAX_SCRIPT_BYTES = 2 * 1024 * 1024
 const MAX_CONTEXTS = 4
 const CALL_TIMEOUT = 20_000
-const newContext = async () => (await newQuickJSAsyncWASMModuleFromVariant(RELEASE_ASYNC)).newContext()
 export type SyncRouteRead = (url: URL, options?: Parameters<RouteRead>[1]) => Awaited<ReturnType<RouteRead>>
 const isAsyncContext = (context: QuickJSContext): context is QuickJSAsyncContext =>
   typeof (context as QuickJSAsyncContext).evalCodeAsync === 'function'
@@ -61,7 +59,7 @@ export class JsSpiders implements LocalSpiders {
   private disposed = false
 
   constructor(private readonly read: RouteRead,
-    private readonly contextFactory: () => Promise<QuickJSContext> = newContext,
+    private readonly contextFactory: () => Promise<QuickJSContext>,
     private readonly builtins: Readonly<Record<string, string>> = {},
     private readonly readSync?: SyncRouteRead) {}
 

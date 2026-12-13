@@ -133,10 +133,10 @@ internal class Dlna {
     fun pause(device: DlnaDevice) = action(device, "Pause")
     fun stop(device: DlnaDevice) = action(device, "Stop")
 
-    fun state(device: DlnaDevice): String {
+    fun state(device: DlnaDevice): String? {
         val response = action(device, "GetTransportInfo")
-        if (response.value("CurrentTransportStatus") == "ERROR_OCCURRED") return "STOPPED"
-        return response.value("CurrentTransportState")
+        if (response.value("CurrentTransportStatus").equals("ERROR_OCCURRED", true)) return "STOPPED"
+        return response.value("CurrentTransportState").uppercase(Locale.ROOT).takeUnless { it.isBlank() || it == "NOT_IMPLEMENTED" }
     }
 
     fun seek(device: DlnaDevice, seconds: Int) {
@@ -146,7 +146,12 @@ internal class Dlna {
 
     fun position(device: DlnaDevice): Double? {
         val body = action(device, "GetPositionInfo")
-        val parts = body.value("RelTime").split(':')
+        // Panda sends a single title. Some renderers only expose its absolute clock.
+        return parseTime(body.value("RelTime")) ?: parseTime(body.value("AbsTime"))
+    }
+
+    private fun parseTime(value: String): Double? {
+        val parts = value.split(':')
         if (parts.size != 3) return null
         val hours = parts[0].toIntOrNull()?.takeIf { it >= 0 } ?: return null
         val minutes = parts[1].toIntOrNull()?.takeIf { it in 0..59 } ?: return null

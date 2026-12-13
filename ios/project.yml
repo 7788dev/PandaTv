@@ -7,8 +7,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.2.9"
-    CURRENT_PROJECT_VERSION: "16"
+    MARKETING_VERSION: "1.2.10"
+    CURRENT_PROJECT_VERSION: "17"
 targets:
   Panda:
     type: application
@@ -32,7 +32,13 @@ targets:
   PandaTests:
     type: bundle.unit-test
     platform: iOS
-    sources: [Tests]
+    sources:
+      - path: Tests
+      - path: ../e2e/fixtures/cast.mp4
+        buildPhase: resources
+      - path: ../.tmp/ios-test-fixtures/https-fixture.json
+        optional: true
+        buildPhase: resources
     dependencies:
       - target: Panda
     settings:
@@ -45,6 +51,12 @@ targets:
     type: bundle.unit-test
     platform: macOS
     sources:
+      - path: ../.tmp/ios-test-fixtures/https-fixture-ca.der
+        optional: true
+        buildPhase: resources
+      - path: ../.tmp/ios-test-fixtures/https-fixture.json
+        optional: true
+        buildPhase: resources
       - path: App/LocalProxyServer.swift
         group: App
       - path: App/PublicRouteProxy.swift
@@ -53,6 +65,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.panda.ios.core-tests
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) PANDA_CORE_TESTS"
         GENERATE_INFOPLIST_FILE: YES
         CODE_SIGN_IDENTITY: "-"
         CODE_SIGNING_REQUIRED: NO

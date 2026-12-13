@@ -320,6 +320,11 @@ class LocalProxyServerTest {
         upstreamThread.interrupt()
     }
 
+    @Test
+    fun servesWasmWithApplicationWasmMimeType() {
+        assertEquals("application/wasm", LocalProxyServer.mimeType("wasm"))
+    }
+
     private fun request(method: String, path: String, token: String? = null, body: String? = null): Pair<Int, String> {
         val conn = URL("${server.origin}$path").openConnection() as HttpURLConnection
         conn.requestMethod = method

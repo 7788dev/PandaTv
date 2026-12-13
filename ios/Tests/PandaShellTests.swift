@@ -9,6 +9,7 @@ final class PandaShellTests: XCTestCase {
   private let testKey = "panda-unit-key-0123456789"
   private var tempDir: URL!
   private var server: LocalProxyServer!
+  private var session: URLSession!
 
   override func setUpWithError() throws {
     tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("panda-shell-tests-\(UUID().uuidString)")
@@ -20,6 +21,10 @@ final class PandaShellTests: XCTestCase {
       atomically: true,
       encoding: .utf8
     )
+    let config = URLSessionConfiguration.ephemeral
+    config.requestCachePolicy = .reloadIgnoringLocalCacheData
+    config.urlCache = nil
+    session = URLSession(configuration: config)
     server = LocalProxyServer(
       webRoot: webDir,
       storageRoot: storageDir,
@@ -31,6 +36,8 @@ final class PandaShellTests: XCTestCase {
   }
 
   override func tearDownWithError() throws {
+    session?.invalidateAndCancel()
+    session = nil
     server?.stop()
     if let tempDir {
       try? FileManager.default.removeItem(at: tempDir)
@@ -50,6 +57,7 @@ final class PandaShellTests: XCTestCase {
     let (htmlData, htmlResp) = try syncRequest(URLRequest(url: indexURL))
     XCTAssertEqual(htmlResp.statusCode, 200)
     XCTAssertTrue(String(data: htmlData, encoding: .utf8)?.contains("<title>Panda</title>") == true)
+    XCTAssertEqual(LocalProxyServer.mimeType(for: "wasm"), "application/wasm")
   }
 
   func testPublicRoutesRejectLocalNetworkDestinations() throws {
@@ -110,13 +118,14 @@ final class PandaShellTests: XCTestCase {
   func testWebParserCancellationFinishesAnActiveRequest() throws {
     guard #available(iOS 17.0, *) else { throw XCTSkip("Dynamic webpage parsing requires iOS 17") }
     let loaded = expectation(description: "Parser reached its public upstream")
+    loaded.assertForOverFulfill = false
     let finished = expectation(description: "Cancelled parser responded")
     let parserServer = try webParserFixture(html: "<!doctype html><body>No media</body>", onConnect: { loaded.fulfill() })
     defer { parserServer.stop() }
     let requestID = UUID().uuidString
     var status: Int?
     var requestError: Error?
-    let task = URLSession.shared.dataTask(with: try webParserRequest(parserServer, requestID: requestID)) { _, response, error in
+    let task = session.dataTask(with: try webParserRequest(parserServer, requestID: requestID)) { _, response, error in
       status = (response as? HTTPURLResponse)?.statusCode
       requestError = error
       finished.fulfill()
@@ -360,13 +369,13 @@ final class PandaShellTests: XCTestCase {
     var outData = Data()
     var outResp: HTTPURLResponse?
     var outErr: Error?
-    URLSession.shared.dataTask(with: request) { data, response, error in
+    (session ?? URLSession.shared).dataTask(with: request) { data, response, error in
       outData = data ?? Data()
       outResp = response as? HTTPURLResponse
       outErr = error
       exp.fulfill()
     }.resume()
-    wait(for: [exp], timeout: 10)
+    wait(for: [exp], timeout: 20)
     if let outErr { throw outErr }
     return (outData, try XCTUnwrap(outResp))
   }

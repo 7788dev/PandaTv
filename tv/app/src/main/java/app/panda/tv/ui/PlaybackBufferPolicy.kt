@@ -1,9 +1,12 @@
 package app.panda.tv.ui
 
+import app.panda.tv.model.Constants
+
 internal data class PlaybackBufferConfig(
     val minBufferMs: Int,
     val maxBufferMs: Int,
     val targetBytes: Int,
+    val backBufferMs: Int = 0,
 )
 
 internal object PlaybackBufferPolicy {
@@ -17,7 +20,10 @@ internal object PlaybackBufferPolicy {
         return if (low) {
             PlaybackBufferConfig(minBufferMs = 10_000, maxBufferMs = 30_000, targetBytes = 16 * 1024 * 1024)
         } else {
-            PlaybackBufferConfig(minBufferMs = 12_000, maxBufferMs = 48_000, targetBytes = 32 * 1024 * 1024)
+            PlaybackBufferConfig(
+                minBufferMs = 12_000, maxBufferMs = 48_000, targetBytes = 32 * 1024 * 1024,
+                backBufferMs = (Constants.SEEK_STEP_SECONDS + 2) * 1_000,
+            )
         }
     }
 }

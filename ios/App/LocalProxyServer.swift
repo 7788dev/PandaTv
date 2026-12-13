@@ -130,6 +130,10 @@ final class LocalProxyServer {
     "http://127.0.0.1:\(port)"
   }
 
+  var publicProxyPort: UInt16 {
+    publicRoutes.port
+  }
+
   init(
     webRoot: URL,
     storageRoot: URL,
@@ -187,7 +191,7 @@ final class LocalProxyServer {
     self.listener = nwListener
     nwListener.start(queue: queue)
 
-    if readySem.wait(timeout: .now() + 5) == .timedOut {
+    if readySem.wait(timeout: .now() + 15) == .timedOut {
       nwListener.cancel()
       stop()
       throw NSError(domain: "LocalProxyServer", code: -1, userInfo: [NSLocalizedDescriptionKey: "Timed out starting loopback proxy"])
@@ -569,7 +573,8 @@ final class LocalProxyServer {
       return
     }
     Task { @MainActor in
-      let result = await TvBoxPageSniffer.sniff(url, headers: headers, proxy: proxy, requestID: requestID)
+      let result = await TvBoxPageSniffer.sniff(url, headers: headers, proxy: proxy,
+        authenticate: self.publicRoutes.authenticationResponse, requestID: requestID)
       let reply = result.map { ["text": $0] } ?? ["error": "TVBox 网页没有返回可播放的媒体"]
       let body = (try? JSONSerialization.data(withJSONObject: reply)) ?? Data()
       sendResponse(connection, status: result == nil ? 502 : 200,
@@ -738,7 +743,7 @@ final class LocalProxyServer {
     defer { airPlayLock.unlock() }
     guard port != 0 else { throw URLError(.cancelled) }
     listener.start(queue: queue)
-    guard ready.wait(timeout: .now() + 4) == .success, let port = listener.port else {
+    guard ready.wait(timeout: .now() + 15) == .success, let port = listener.port else {
       relay.stop()
       throw URLError(.cannotConnectToHost)
     }
@@ -1014,7 +1019,7 @@ final class LocalProxyServer {
         started = true
         try await sendChunk(Self.responseHeader(status: range == nil ? response.statusCode : 206, headers: headers), on: connection)
         if request.httpMethod == "HEAD" {
-          connection.cancel()
+          finishStream(on: connection)
           return
         }
         var chunk = Data()
@@ -1032,7 +1037,7 @@ final class LocalProxyServer {
           }
         }
         if !chunk.isEmpty { try await sendChunk(chunk, on: connection) }
-        connection.cancel()
+        finishStream(on: connection)
       } catch {
         if started { connection.cancel() }
         else { sendResponse(connection, status: 502, headers: corsHeaders(), body: Data("Upstream segment error".utf8)) }
@@ -1120,11 +1125,18 @@ final class LocalProxyServer {
     }
     let mime = Self.mimeType(for: candidate.pathExtension.lowercased())
     let cache = trimmed.hasPrefix("assets/") ? "public, max-age=31536000, immutable" : "no-cache"
-    let headers: [String: String] = [
+    var headers: [String: String] = [
       "Content-Type": mime,
       "Cache-Control": cache,
+      "Accept-Ranges": "bytes",
     ]
-    sendResponse(connection, status: 200, headers: headers, body: req.method == "HEAD" ? Data() : data)
+    if !data.isEmpty, let range = Self.staticRange(req.headers["range"], total: data.count) {
+      headers["Content-Range"] = "bytes \(range.lowerBound)-\(range.upperBound)/\(data.count)"
+      let slice = data.subdata(in: range.lowerBound..<(range.upperBound + 1))
+      sendResponse(connection, status: 206, headers: headers, body: slice, headOnly: req.method == "HEAD")
+      return
+    }
+    sendResponse(connection, status: 200, headers: headers, body: data, headOnly: req.method == "HEAD")
   }
 
   // MARK: - HTTP Response Writer
@@ -1154,9 +1166,65 @@ final class LocalProxyServer {
       packet.append(body)
     }
 
-    connection.send(content: packet, completion: .contentProcessed { _ in
-      connection.cancel()
+    let closeQueue = queue
+    connection.send(content: packet, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { error in
+      if error != nil {
+        connection.cancel()
+        return
+      }
+      Self.closeGracefully(connection, on: closeQueue)
     })
+  }
+
+  private func finishStream(on connection: NWConnection) {
+    let closeQueue = queue
+    connection.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { error in
+      if error != nil {
+        connection.cancel()
+        return
+      }
+      Self.closeGracefully(connection, on: closeQueue)
+    })
+  }
+
+  private static func closeGracefully(_ connection: NWConnection, on queue: DispatchQueue) {
+    let lock = NSLock()
+    var closed = false
+    var timer: DispatchWorkItem?
+    let finish: () -> Void = {
+      lock.lock()
+      let shouldClose = !closed
+      closed = true
+      let work = timer
+      timer = nil
+      lock.unlock()
+      work?.cancel()
+      if shouldClose { connection.cancel() }
+    }
+    let fallback = DispatchWorkItem(block: finish)
+    lock.lock()
+    timer = fallback
+    lock.unlock()
+    connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { _, _, _, _ in
+      finish()
+    }
+    queue.asyncAfter(deadline: .now() + 2, execute: fallback)
+  }
+
+  private static func staticRange(_ header: String?, total: Int) -> ClosedRange<Int>? {
+    guard total > 0, let header, header.hasPrefix("bytes=") else { return nil }
+    let spec = header.dropFirst(6).split(separator: ",", maxSplits: 1).first.map(String.init) ?? ""
+    let parts = spec.split(separator: "-", omittingEmptySubsequences: false)
+    guard parts.count == 2, let start = Int(parts[0]), start >= 0, start < total else { return nil }
+    let end: Int
+    if parts[1].isEmpty {
+      end = total - 1
+    } else if let parsedEnd = Int(parts[1]), parsedEnd >= start {
+      end = min(parsedEnd, total - 1)
+    } else {
+      return nil
+    }
+    return start...end
   }
 
   // MARK: - Utilities
@@ -1256,6 +1324,7 @@ final class LocalProxyServer {
     case "jpg", "jpeg": return "image/jpeg"
     case "webp": return "image/webp"
     case "woff2": return "font/woff2"
+    case "wasm": return "application/wasm"
     case "tsv": return "text/tab-separated-values; charset=utf-8"
     case "m3u8": return "application/vnd.apple.mpegurl; charset=utf-8"
     default: return "application/octet-stream"

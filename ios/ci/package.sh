@@ -5,10 +5,7 @@ output="$1"
 mkdir -p "$output"
 output="$(cd "$output" && pwd)"
 
-if [[ ! -f "App/WebBundle/index.html" ]]; then
-  echo "Missing ios/App/WebBundle/index.html — run 'npm run build:mobile' and copy dist-mobile first." >&2
-  exit 1
-fi
+node ../scripts/mobile-bundle.mjs sync ios
 
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT

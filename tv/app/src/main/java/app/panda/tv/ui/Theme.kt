@@ -102,8 +102,8 @@ object Theme {
         val pageH: Int = (screenW * 0.053f).roundToInt().coerceAtLeast(dp(ctx, 32))
         val innerW: Int = (screenW - pageH * 2).coerceAtLeast(dp(ctx, 560))
 
-        val gridGapH: Int = dp(ctx, 16)
-        val gridGapV: Int = dp(ctx, 22)
+        val gridGapH: Int = dp(ctx, 12)
+        val gridGapV: Int = dp(ctx, 16)
         val wideGapH: Int = dp(ctx, 18)
 
         val cardPadH: Int = dp(ctx, 7)
@@ -134,7 +134,7 @@ object Theme {
     fun dp(ctx: Context, value: Int): Int =
         (value * unit(ctx)).roundToInt()
 
-    private fun fontScale(ctx: Context): Float = (ctx as? MainActivity)?.fontSize?.scale ?: 1f
+    fun fontScale(ctx: Context): Float = (ctx as? MainActivity)?.fontSize?.scale ?: 1f
 
     fun textPx(ctx: Context, value: Float): Float = value * unit(ctx) * fontScale(ctx)
 
@@ -180,22 +180,20 @@ object Theme {
         view.outlineProvider = null
         view.setOnFocusChangeListener { v, hasFocus ->
             val now = SystemClock.uptimeMillis()
-            val rapid = (now - lastFocusChangeMs) < 140L
+            val rapid = (now - lastFocusChangeMs) < 110L
             if (hasFocus) lastFocusChangeMs = now
             v.animate().cancel()
             val motion = TvMotion.enabled(v.context)
             val target = if (hasFocus && motion) scale else 1f
             v.translationZ = if (hasFocus) 1f else 0f
-            if (!hasFocus || rapid || !motion) {
+            if (!motion || !v.isShown || (v.scaleX == target && v.scaleY == target)) {
                 v.scaleX = target
                 v.scaleY = target
             } else {
-                v.scaleX = maxOf(v.scaleX, minOf(scale, 1.012f))
-                v.scaleY = maxOf(v.scaleY, minOf(scale, 1.012f))
                 v.animate()
                     .scaleX(target)
                     .scaleY(target)
-                    .setDuration(95L)
+                    .setDuration(if (rapid) 65L else if (hasFocus) 135L else 105L)
                     .setInterpolator(decelerate)
                     .start()
             }
@@ -211,6 +209,20 @@ object Theme {
             }
         })
     }
+
+    fun optionLabel(ctx: Context, sp: Float, fill: Int = Color.TRANSPARENT): TextView =
+        label(ctx, sp = sp).apply {
+            isFocusable = true
+            isFocusableInTouchMode = true
+            isClickable = true
+            gravity = Gravity.CENTER
+            background = focusBox(ctx, fill, PAPER_50, normalStroke = 0, focusedStroke = 0,
+                selectedStroke = 0, radiusDp = 9)
+            setTextColor(ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf(android.R.attr.state_selected), intArrayOf()),
+                intArrayOf(INK_950, BAMBOO_300, PAPER_100),
+            ))
+        }
 
     fun reveal(view: View, risePx: Int = 0) {
         view.animate().cancel()
@@ -255,10 +267,12 @@ object Theme {
         padV: Int = 9,
         sp: Float = 13.5f,
         maxTextWidthDp: Int = 0,
+        quiet: Boolean = false,
     ): LinearLayout {
         val normalBg = when {
             primary -> PAPER_100
             danger -> CINNABAR_SOFT
+            quiet -> Color.TRANSPARENT
             else -> FILL
         }
         val focusBg = when {
@@ -288,10 +302,10 @@ object Theme {
                 ctx,
                 normalBg = normalBg,
                 focusedBg = focusBg,
-                normalStroke = if (primary) 0 else LINE,
+                normalStroke = if (primary || quiet) 0 else LINE,
                 focusedStroke = if (danger) CINNABAR_400 else BAMBOO_400,
-                selectedBg = if (primary) PAPER_100 else BAMBOO_SOFT,
-                selectedStroke = if (primary) 0 else BAMBOO_LINE,
+                selectedBg = if (primary) PAPER_100 else if (quiet) Color.TRANSPARENT else BAMBOO_SOFT,
+                selectedStroke = if (primary || quiet) 0 else BAMBOO_LINE,
                 radiusDp = 999,
             )
             val iconView = icon?.let {
@@ -304,7 +318,7 @@ object Theme {
             }
             iconView?.let { addView(it) }
             if (text.isNotEmpty()) {
-                val tv = label(ctx, text, sp = sp, color = normalText, bold = primary).apply {
+                val tv = label(ctx, text, sp = sp, color = normalText, bold = primary, maxLines = 1).apply {
                     if (maxTextWidthDp > 0) maxWidth = dp(ctx, maxTextWidthDp)
                 }
                 addView(tv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -351,17 +365,17 @@ object Theme {
         grid.setSmoothScrollMaxPendingMoves(if (TvMotion.isConstrained(ctx)) 4 else 8)
         grid.setItemViewCacheSize(cacheSize)
         grid.setInitialPrefetchItemCount(prefetchCount)
-        if (vertical) {
-            grid.setOnGenericMotionListener { v, event ->
-                if (event.action == MotionEvent.ACTION_SCROLL) {
-                    val vScroll = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
-                    if (vScroll != 0f) {
-                        (v as RecyclerView).smoothScrollBy(0, (-vScroll * dp(ctx, 108)).toInt())
-                        return@setOnGenericMotionListener true
-                    }
-                }
-                false
-            }
+        if (vertical) bindWheel(grid)
+    }
+
+    private fun bindWheel(grid: BaseGridView, onWheel: (() -> Unit)? = null) {
+        grid.setOnGenericMotionListener { _, event ->
+            if (event.action != MotionEvent.ACTION_SCROLL) return@setOnGenericMotionListener false
+            val delta = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
+            if (delta == 0f) return@setOnGenericMotionListener false
+            onWheel?.invoke()
+            grid.smoothScrollBy(0, (-delta * dp(grid.context, 108)).toInt())
+            true
         }
     }
 
@@ -375,6 +389,7 @@ object Theme {
         grid: VerticalGridView,
         columns: Int,
         onReachEnd: ((position: Int, isNewPress: Boolean) -> Unit)? = null,
+        onManualScroll: (() -> Unit)? = null,
         header: () -> View?,
     ) {
         grid.setNumColumns(columns)
@@ -394,6 +409,43 @@ object Theme {
             framePosition = null
             pendingPosition = null
         }
+        // Dragging or using a wheel scrolls pixels without moving Leanback's selection.
+        // Keep the visible row and its pixel offset as the next layout's anchor so
+        // appending a page cannot snap the viewport back to a stale remote focus.
+        var manualScroll = false
+        bindWheel(grid) {
+            clearPendingPosition()
+            manualScroll = true
+        }
+        val anchorRow = Runnable {
+            if (!manualScroll || !grid.isShown || grid.childCount == 0) return@Runnable
+            val first = (0 until grid.childCount).asSequence().map { grid.getChildAt(it) }
+                .firstOrNull { it.bottom > grid.paddingTop && grid.getChildAdapterPosition(it) >= 0 } ?: return@Runnable
+            val position = grid.getChildAdapterPosition(first)
+            grid.setSelectedPosition(position, grid.paddingTop - first.top)
+            // Moving a grid under a finger changes the next touch delta and can
+            // create a fling on a slow drag. Resize only once the finger lifts.
+            if (grid.scrollState == RecyclerView.SCROLL_STATE_IDLE) manualScroll = false
+            if (grid.scrollState != RecyclerView.SCROLL_STATE_DRAGGING) onManualScroll?.invoke()
+        }
+        grid.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                if (newState == RecyclerView.SCROLL_STATE_DRAGGING) {
+                    clearPendingPosition()
+                    manualScroll = true
+                } else if (manualScroll) {
+                    grid.removeCallbacks(anchorRow)
+                    grid.post(anchorRow)
+                }
+            }
+
+            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                if (manualScroll && dy != 0) {
+                    grid.removeCallbacks(anchorRow)
+                    grid.post(anchorRow)
+                }
+            }
+        })
         var focusObserver: ViewTreeObserver? = null
         val focusListener = ViewTreeObserver.OnGlobalFocusChangeListener { _, focus ->
             // Leanback briefly focuses the grid itself while a remote target is
@@ -408,6 +460,8 @@ object Theme {
                 focusObserver = grid.viewTreeObserver.also { it.addOnGlobalFocusChangeListener(focusListener) }
             }
             override fun onViewDetachedFromWindow(v: View) {
+                manualScroll = false
+                grid.removeCallbacks(anchorRow)
                 focusObserver?.takeIf { it.isAlive }?.removeOnGlobalFocusChangeListener(focusListener)
                 focusObserver = null
                 preferredColumn = null
@@ -418,6 +472,7 @@ object Theme {
             if (event.action != KeyEvent.ACTION_DOWN || !grid.hasFocus()) {
                 return@setOnKeyInterceptListener false
             }
+            manualScroll = false
             val count = grid.adapter?.itemCount ?: 0
             val actual = grid.findFocus()?.let { grid.findContainingViewHolder(it)?.bindingAdapterPosition }
             val idle = grid.scrollState == RecyclerView.SCROLL_STATE_IDLE
@@ -535,6 +590,49 @@ object Theme {
             focusRect.top -= margin
             focusRect.bottom += margin
             return super.computeScrollDeltaToGetChildRectOnScreen(focusRect)
+        }
+    }
+
+    fun topTab(ctx: Context, label: String, dropdown: Boolean = false): TextView {
+        val unit = unit(ctx)
+        return object : TextView(ctx) {
+            private val mark = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                strokeWidth = 1.65f * unit
+                strokeCap = Paint.Cap.ROUND
+            }
+
+            override fun onDraw(canvas: Canvas) {
+                super.onDraw(canvas)
+                if (dropdown) {
+                    mark.color = currentTextColor
+                    val x = width - paddingRight + 9 * unit
+                    val y = height / 2f
+                    canvas.drawLine(x - 3.5f * unit, y - unit, x, y + 2.5f * unit, mark)
+                    canvas.drawLine(x, y + 2.5f * unit, x + 3.5f * unit, y - unit, mark)
+                }
+                if (isSelected && !isFocused) {
+                    mark.color = BAMBOO_400
+                    val x = width / 2f
+                    val y = height - 2 * unit
+                    canvas.drawLine(x - 7 * unit, y, x + 7 * unit, y, mark)
+                }
+            }
+        }.apply {
+            text = label
+            applyTypeface(this, bold = true)
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, textPx(ctx, 16f))
+            gravity = Gravity.CENTER
+            isFocusable = true
+            isFocusableInTouchMode = true
+            isClickable = true
+            setPadding(dp(ctx, 17), dp(ctx, 8), dp(ctx, if (dropdown) 32 else 17), dp(ctx, 8))
+            background = focusBox(ctx, Color.TRANSPARENT, FILL_2, normalStroke = 0,
+                selectedBg = Color.TRANSPARENT, selectedStroke = 0, radiusDp = 999)
+            setTextColor(ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf(android.R.attr.state_selected), intArrayOf()),
+                intArrayOf(PAPER_50, BAMBOO_400, PAPER_70),
+            ))
+            focusScale(this)
         }
     }
 
@@ -757,9 +855,10 @@ class MediaCardView(ctx: Context, private val wide: Boolean) : LinearLayout(ctx)
     private val progressBox = FrameLayout(ctx)
     private val progressFill = View(ctx)
     private val titleTv = Theme.label(ctx, sp = 13.5f, color = Theme.PAPER_100, bold = true, maxLines = 1)
-    private val subTv = Theme.label(ctx, sp = 11.5f, color = Theme.PAPER_52, maxLines = 1)
+    private val subTv = Theme.label(ctx, sp = 12f, color = Theme.PAPER_70, maxLines = 1)
     private var boundApp: PandaTvApp? = null
     private var boundImageUrl: String? = null
+    private var alternateImageUrl: String? = null
 
     init {
         orientation = LinearLayout.VERTICAL
@@ -772,7 +871,9 @@ class MediaCardView(ctx: Context, private val wide: Boolean) : LinearLayout(ctx)
 
         imageContainer.apply {
             layoutParams = LayoutParams(imgWidth, imgHeight)
-            background = Theme.box(Theme.INK_900, Theme.LINE, radiusDp = 10, ctx = ctx)
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(0xFF263A35.toInt(), Theme.INK_850)).apply {
+                cornerRadius = Theme.dp(ctx, 10).toFloat()
+            }
             clipToOutline = true
         }
         imageContainer.addView(fallbackTv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -849,26 +950,17 @@ class MediaCardView(ctx: Context, private val wide: Boolean) : LinearLayout(ctx)
         addView(subTv)
         Theme.focusScale(this, 1.035f) { hasFocus ->
             titleTv.setTextColor(if (hasFocus) Theme.PAPER_50 else Theme.PAPER_100)
-            subTv.setTextColor(if (hasFocus) Theme.PAPER_70 else Theme.PAPER_52)
+            subTv.setTextColor(if (hasFocus) Theme.PAPER_100 else Theme.PAPER_70)
         }
     }
 
     fun bind(app: PandaTvApp, item: MediaItem, subtitleOverride: String? = null, progressPct: Int? = null) {
         tag = item.id
-        val url = if (wide) Rules.wideImage(item) else item.poster
         boundApp = app
-        boundImageUrl = url
+        boundImageUrl = if (wide) Rules.wideImage(item) else item.poster ?: item.backdrop
+        alternateImageUrl = (if (wide) item.poster else item.backdrop)?.takeIf { it != boundImageUrl }
         if (fallbackTv.text.toString() != item.title) fallbackTv.text = item.title
-        if (url == null) {
-            app.images.clear(image)
-            if (fallbackTv.visibility != View.VISIBLE) fallbackTv.visibility = View.VISIBLE
-        } else {
-            if (fallbackTv.visibility != View.INVISIBLE) fallbackTv.visibility = View.INVISIBLE
-            app.images.load(image, url, imgWidth, imgHeight) { ok ->
-                val vis = if (ok) View.INVISIBLE else View.VISIBLE
-                if (fallbackTv.visibility != vis) fallbackTv.visibility = vis
-            }
-        }
+        loadArt()
 
         val score = Rules.scoreText(item)
         if (score != null) {
@@ -887,7 +979,8 @@ class MediaCardView(ctx: Context, private val wide: Boolean) : LinearLayout(ctx)
         }
 
         if (titleTv.text.toString() != item.title) titleTv.text = item.title
-        val sub = subtitleOverride ?: Rules.cardSub(item)
+        val sub = subtitleOverride ?: item.tagline?.takeIf { it.isNotBlank() }
+            ?: item.genres.take(2).joinToString(" · ").takeIf { it.isNotEmpty() }
         if (sub != null) {
             if (subTv.text.toString() != sub) subTv.text = sub
             if (subTv.visibility != View.VISIBLE) subTv.visibility = View.VISIBLE
@@ -900,7 +993,7 @@ class MediaCardView(ctx: Context, private val wide: Boolean) : LinearLayout(ctx)
         if (progressPct != null) {
             if (progressBox.visibility != View.VISIBLE) progressBox.visibility = View.VISIBLE
             val trackW = (imgWidth - Theme.dp(context, 16)).coerceAtLeast(1)
-            val fillW = (trackW * progressPct / 100).coerceAtLeast(Theme.dp(context, 6))
+            val fillW = trackW * progressPct.coerceIn(0, 100) / 100
             val flp = progressFill.layoutParams as FrameLayout.LayoutParams
             if (flp.width != fillW) {
                 flp.width = fillW
@@ -911,11 +1004,22 @@ class MediaCardView(ctx: Context, private val wide: Boolean) : LinearLayout(ctx)
         }
     }
 
+    private fun loadArt() {
+        val loader = boundApp?.images ?: return
+        fallbackTv.visibility = View.VISIBLE
+        loader.load(image, boundImageUrl, imgWidth, imgHeight) { ok ->
+            if (ok) fallbackTv.visibility = View.INVISIBLE
+            else if (alternateImageUrl != null) {
+                boundImageUrl = alternateImageUrl
+                alternateImageUrl = null
+                loadArt()
+            }
+        }
+    }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        boundApp?.images?.load(image, boundImageUrl, imgWidth, imgHeight) { ok ->
-            fallbackTv.visibility = if (ok) View.INVISIBLE else View.VISIBLE
-        }
+        if (image.drawable == null) loadArt()
     }
 
     override fun onDetachedFromWindow() {

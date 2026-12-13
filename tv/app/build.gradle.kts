@@ -83,6 +83,8 @@ android {
 
     androidResources {
         localeFilters += listOf("zh", "zh-rCN")
+        // Keep generated _scope_package dependency license folders in the APK.
+        ignoreAssetsPattern = "!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~"
         noCompress += "ttf"
     }
 

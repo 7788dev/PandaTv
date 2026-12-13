@@ -190,7 +190,7 @@ export function matchesItem(item: MediaItem, raw: RawVod, hints?: WorkHints): bo
 
 export function searchTerms(title: string): string[] {
   const whole = title.replace(INVISIBLE, '').trim()
-  const seasonless = whole.replace(/\s*(?:第[一二两三四五六七八九十\d]{1,3}季|season\s*\d{1,2}|(?<=\D)\d{1,2})$/i, '').trim()
+  const seasonless = whole.replace(/\s*(?:第[一二两三四五六七八九十\d]{1,3}季|season\s*\d{1,2})$|(\D)\d{1,2}$/i, '$1').trim()
   const chunks = seasonless.split(/[\s·・:：!！?？,，。'"“”‘’《》【】\[\]（）()_\-—~△]+/).filter(Boolean)
   const longest = chunks.reduce((best, chunk) => (chunk.length > best.length ? chunk : best), '')
   const distinctive = /[㐀-鿿]/.test(longest) ? longest.length >= 2 : longest.length >= 4

@@ -75,6 +75,13 @@ object Normalize {
         return if (path.startsWith("/view/")) url else null
     }
 
+    // Listing and pre-upgrade cache entries often contain a 540 px preview of the same still.
+    fun largeStill(url: String): String {
+        val path = runCatching { URI(url).rawPath }.getOrNull() ?: return url
+        if (!path.startsWith("/view/photo/m/public/")) return url
+        return url.replaceFirst("/view/photo/m/public/", "/view/photo/l/public/")
+    }
+
     fun subtitleParts(value: Any?): SubtitleParts {
         val parts = (Json.text(value) ?: "").split('/').map { it.trim() }.toMutableList()
         val year = if (parts.isNotEmpty() && YEAR_4.matches(parts[0])) parts.removeAt(0).toInt() else null
@@ -214,16 +221,18 @@ object Normalize {
         for (p in requiredArray(value, "photos")) {
             val im = Json.row(Json.row(p)["image"])
             if (im["is_animated"] == true) continue
-            val large = Json.row(im["large"])
-            val width = Json.positive(large["width"]) ?: continue
-            val height = Json.positive(large["height"]) ?: continue
-            val url = imageUrl(large["url"]) ?: continue
-            val ratio = width / height
-            if (width < 600.0 || ratio < 1.3 || ratio > 2.8) continue
-            val fit = min(width, 1920.0) - abs(ratio - 16.0 / 9.0) * 200.0
-            if (fit > bestFit) {
-                bestFit = fit
-                bestUrl = url
+            for (size in listOf("large", "raw")) {
+                val image = Json.row(im[size])
+                val width = Json.positive(image["width"]) ?: continue
+                val height = Json.positive(image["height"]) ?: continue
+                val url = imageUrl(image["url"]) ?: continue
+                val ratio = width / height
+                if (width < 600.0 || ratio < 1.3 || ratio > 2.8) continue
+                val fit = min(width, 1920.0) - abs(ratio - 16.0 / 9.0) * 200.0
+                if (fit > bestFit) {
+                    bestFit = fit
+                    bestUrl = url
+                }
             }
         }
         return bestUrl

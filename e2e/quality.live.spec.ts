@@ -22,6 +22,15 @@ test.beforeEach(async ({}, info) => {
   page = await app.firstWindow()
   page.on('console', message => logs.push({ at: Date.now(), process: 'renderer', message: message.text() }))
   page.on('pageerror', error => errors.push(String(error)))
+  await page.evaluate(() => {
+    const events: Array<Record<string, unknown>> = []
+    ;(window as unknown as { qualityMediaEvents: typeof events }).qualityMediaEvents = events
+    for (const name of ['loadedmetadata', 'loadeddata', 'playing', 'play', 'pause', 'waiting', 'stalled', 'error', 'emptied']) document.addEventListener(name, event => {
+      const v = event.target
+      if (v instanceof HTMLVideoElement) events.push({ at: Date.now(), name, paused: v.paused, time: v.currentTime,
+        readyState: v.readyState, width: v.videoWidth, error: v.error?.message })
+    }, true)
+  })
   await page.locator('.topbar').waitFor()
   const runtime = await app.evaluate(({ app }) => ({ appPath: app.getAppPath(), executable: app.getPath('exe'), packaged: app.isPackaged, versions: process.versions }))
   expect(runtime.packaged).toBe(Boolean(executablePath))
@@ -34,6 +43,13 @@ test.afterEach(async ({}, info) => {
   if (!app) return
   if (info.status !== info.expectedStatus) await screenshot(page, join(dir, 'failure.png')).catch(() => {})
   writeFileSync(join(dir, 'page-errors.json'), JSON.stringify(errors))
+  const metrics = await page.evaluate(async () => ({ context: { platform: window.panda.app.platform, device: 'desktop-x64', network: 'live', mode: 'live' },
+    events: [...(await window.panda.sources.metrics()).events, ...performance.getEntriesByName('panda.playback').map(entry => (entry as PerformanceMeasure).detail)],
+    health: await window.panda.sources.health(),
+  })).catch(() => undefined)
+  if (metrics) writeFileSync(join(dir, 'playback-metrics.json'), JSON.stringify(metrics, null, 2))
+  const mediaEvents = await page.evaluate(() => (window as unknown as { qualityMediaEvents?: unknown }).qualityMediaEvents ?? []).catch(() => [])
+  writeFileSync(join(dir, 'media-events.json'), JSON.stringify(mediaEvents, null, 2))
   writeFileSync(join(dir, 'runtime-logs.json'), JSON.stringify(logs.map(value => ({ ...value, message: value.message.replace(/https?:\/\/\S+/g, '<redacted-url>') })), null, 2))
   try { expect(errors).toEqual([]) } finally { await app.close() }
 })
@@ -103,70 +119,75 @@ test('real playback episode source seek exit reentry and media resource release'
   for (const alternative of available.list) {
     const before = await page.evaluate(() => window.panda.data.sources('db-26647087', 2))
     if (alternative.key === before.current) continue
-    const beforePosition = await page.locator('video').evaluate(v => (v as HTMLVideoElement).currentTime)
-    const previousMedia = await page.locator('video').evaluate(v => (v as HTMLVideoElement).currentSrc)
+    const beforePosition = await page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).currentTime)
+    const previousMedia = await page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).currentSrc)
     const switchStarted = Date.now()
+    // A failed manual request can trigger an automatic candidate from another
+    // catalogue. Observe that candidate's verdict as well as the requested one.
     const withheld = () => logs.find(entry => entry.at >= switchStarted && entry.process === 'renderer' &&
-      entry.message.startsWith('[alignment] ' + alternative.key + ' '))
+      entry.message.startsWith('[alignment] '))
+    const probeFailures = () => logs.filter(entry => entry.at >= switchStarted && entry.process === 'main' &&
+      entry.message.startsWith('[source] ' + alternative.key + ' probe:')).map(entry => entry.message.replace(/https?:\/\/\S+/g, '<redacted-url>'))
+    const upstreamFailed = () => probeFailures().length > 0 && logs.some(entry => entry.at >= switchStarted &&
+      entry.process === 'main' && entry.message.startsWith('[failure] PLAYBACK '))
     await choose(page, '线路', alternative.name)
-    try {
-      await expect.poll(async () => {
-        if (withheld()) return true
-        return await page.evaluate(() => window.panda.data.sources('db-26647087', 2).then(value => value.current)) === alternative.key
-      }, { timeout: 45000 }).toBe(true)
-      const refusal = withheld()
-      if (refusal) {
-        await expect(page.getByText(extra.lineSwitchFailed, { exact: true }).first()).toBeVisible()
-        expect(await page.evaluate(() => window.panda.data.sources('db-26647087', 2).then(s => s.current))).toBe(before.current)
-        expect(await page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).currentSrc)).toBe(previousMedia)
-        await playing(page, beforePosition + 1, 15000)
-        await expect(page.locator('.player')).not.toHaveAttribute('data-error', '')
-        attempts.push({ requested: alternative, outcome: 'alignment withheld', reason: refusal.message, retained: before.current })
-        checkpoint()
-        continue
-      }
-      await page.waitForFunction(previous => {
-        const v = document.querySelector('video')
-        return Boolean(v && v.currentSrc && v.currentSrc !== previous && v.readyState >= 2 && v.videoWidth > 0 && !v.paused)
-      }, previousMedia, { timeout: 15000 })
-      await playing(page, beforePosition - 1, 15000)
-      const afterSwitch = await page.evaluate(() => window.panda.data.sources('db-26647087', 2))
-      expect(afterSwitch.current).toBe(alternative.key)
-      report.switchedSource = afterSwitch
-      report.sourceSwitchMs = Date.now() - switchStarted
-      report.switchedMedia = await page.locator('video').evaluate(v => ({ source: (v as HTMLVideoElement).currentSrc, position: (v as HTMLVideoElement).currentTime }))
-      attempts.push({ requested: alternative, outcome: 'switched', after: afterSwitch, elapsedMs: report.sourceSwitchMs })
-      checkpoint()
-      break
-    } catch (error) {
-      if (withheld()) throw error
-      const failures = logs.filter(value => value.at >= switchStarted && value.process === 'main' && value.message.includes(alternative.key) && value.message.includes('probe:')).map(value => value.message.replace(/https?:\/\/\S+/g, '<redacted-url>'))
-      if (!failures.length) throw error
+    await expect.poll(async () => {
+      if (withheld() || upstreamFailed()) return true
+      return await page.evaluate(() => window.panda.data.sources('db-26647087', 2).then(value => value.current)) === alternative.key
+    }, { timeout: 45000 }).toBe(true)
+    const refusal = withheld()
+    if (refusal || upstreamFailed()) {
       const after = await page.evaluate(() => window.panda.data.sources('db-26647087', 2))
       expect(after.current).not.toBe(alternative.key)
-      await playing(page, beforePosition - 1, 15000)
-      await expect(page.locator('.player')).not.toHaveAttribute('data-error', '')
-      const video = await page.locator('video').evaluate(v => ({ source: (v as HTMLVideoElement).currentSrc, position: (v as HTMLVideoElement).currentTime }))
-      attempts.push({ requested: alternative, outcome: 'upstream-unavailable; playback fallback remained active', failures,
-        after, video, elapsedMs: Date.now() - switchStarted, observerFailure: String(error) })
-      await screenshot(page, join(dir, `source-${alternative.key}-fallback.png`))
+      const retainedMedia = await page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).currentSrc)
+      if (refusal) {
+        await expect(page.getByText(extra.lineSwitchFailed, { exact: true }).first()).toBeVisible()
+        expect(after.current).toBe(before.current)
+        expect(retainedMedia).toBe(previousMedia)
+      } else if (after.current === before.current) expect(retainedMedia).toBe(previousMedia)
+      const attempt = { requested: alternative, outcome: refusal ? 'alignment withheld' : 'upstream-unavailable; playback fallback remained active',
+        reason: refusal?.message, failures: probeFailures(), after, elapsedMs: Date.now() - switchStarted,
+        video: await page.locator('.player__video').evaluate(v => ({ source: (v as HTMLVideoElement).currentSrc,
+          position: (v as HTMLVideoElement).currentTime, paused: (v as HTMLVideoElement).paused })) }
+      attempts.push(attempt)
       checkpoint()
+      await playing(page, retainedMedia === previousMedia ? beforePosition + 1 : 0, 15000)
+      await expect(page.locator('.player')).not.toHaveAttribute('data-error', '')
+      attempt.video = await page.locator('.player__video').evaluate(v => ({ source: (v as HTMLVideoElement).currentSrc,
+        position: (v as HTMLVideoElement).currentTime, paused: (v as HTMLVideoElement).paused }))
+      checkpoint()
+      continue
     }
+    await page.waitForFunction(previous => {
+      const v = document.querySelector<HTMLVideoElement>('.player__video')
+      return Boolean(v && v.currentSrc && v.currentSrc !== previous && v.readyState >= 2 && v.videoWidth > 0 && !v.paused)
+    }, previousMedia, { timeout: 15000 })
+    // Different cuts can have a verified clock offset. Require decoded frames
+    // and continuing playback; the fixture tests check the exact offset.
+    await playing(page, 0, 15000)
+    const afterSwitch = await page.evaluate(() => window.panda.data.sources('db-26647087', 2))
+    expect(afterSwitch.current).toBe(alternative.key)
+    report.switchedSource = afterSwitch
+    report.sourceSwitchMs = Date.now() - switchStarted
+    report.switchedMedia = await page.locator('.player__video').evaluate(v => ({ source: (v as HTMLVideoElement).currentSrc, position: (v as HTMLVideoElement).currentTime }))
+    attempts.push({ requested: alternative, outcome: 'switched', after: afterSwitch, elapsedMs: report.sourceSwitchMs })
+    checkpoint()
+    break
   }
   if (!report.switchedSource) report.sourceSwitchUnavailable = { reason: attempts.length ? 'Alternatives failed probing or alignment; playback stayed active' : 'Only one catalogue was selectable', available, attempts }
-  const seekAt = await page.locator('video').evaluate(v => (v as HTMLVideoElement).currentTime)
+  const seekAt = await page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).currentTime)
   const seekStarted = Date.now()
   await page.locator('.seek').focus(); await page.keyboard.press('PageUp')
   await playing(page, seekAt + 58, 90000)
   report.seekMs = Date.now() - seekStarted
   await screenshot(page, join(dir, 'episode-2-seek-live.png'))
   await clickPlayerControl(page, '暂停')
-  const paused = await page.locator('video').evaluate(v => ({ currentTime: (v as HTMLVideoElement).currentTime, paused: (v as HTMLVideoElement).paused, frames: (v as HTMLVideoElement).getVideoPlaybackQuality().totalVideoFrames, dropped: (v as HTMLVideoElement).getVideoPlaybackQuality().droppedVideoFrames }))
+  const paused = await page.locator('.player__video').evaluate(v => ({ currentTime: (v as HTMLVideoElement).currentTime, paused: (v as HTMLVideoElement).paused, frames: (v as HTMLVideoElement).getVideoPlaybackQuality().totalVideoFrames, dropped: (v as HTMLVideoElement).getVideoPlaybackQuality().droppedVideoFrames }))
   expect(paused.paused).toBe(true); expect(paused.frames).toBeGreaterThan(0)
   report.decoding = paused
   await clickPlayerControl(page, '返回')
   await page.locator('.detail__actions').waitFor()
-  expect(await page.locator('video').count()).toBe(0)
+  expect(await page.locator('.player__video').count()).toBe(0)
   const history = await page.evaluate(() => window.panda.user.get().then(user => user.history.find(entry => entry.id === 'db-26647087')))
   expect(history?.episode).toBe(2); expect(history!.position).toBeGreaterThan(55)
   report.history = history
@@ -174,6 +195,6 @@ test('real playback episode source seek exit reentry and media resource release'
   await playing(page, history!.position - 2, 90000)
   await screenshot(page, join(dir, 'resume-live.png'))
   report.resumedSource = await page.evaluate(() => window.panda.data.sources('db-26647087', 2))
-  report.resumedAt = await page.locator('video').evaluate(v => (v as HTMLVideoElement).currentTime)
+  report.resumedAt = await page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).currentTime)
   writeFileSync(join(dir, 'playback-live.json'), JSON.stringify(report, null, 2))
 })

@@ -104,10 +104,12 @@ data class HomeFeed(
 
 data class ChannelQuery(
     val sort: String = "hot",
-    val genre: String? = null,
-    val region: String? = null,
-    val year: String? = null,
-)
+    val genres: Set<String> = emptySet(),
+    val regions: Set<String> = emptySet(),
+    val years: Set<String> = emptySet(),
+) {
+    val filtered: Boolean get() = genres.isNotEmpty() || regions.isNotEmpty() || years.isNotEmpty()
+}
 
 data class ChannelFilters(
     val genres: List<String>,

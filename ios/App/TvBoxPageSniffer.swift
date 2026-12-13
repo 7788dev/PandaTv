@@ -5,6 +5,7 @@ import WebKit
 @available(iOS 17.0, *)
 @MainActor
 final class TvBoxPageSniffer: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+  typealias AuthenticationHandler = (URLAuthenticationChallenge) -> (URLSession.AuthChallengeDisposition, URLCredential?)
   private static var running = 0
   private static var requests: [String: TvBoxPageSniffer] = [:]
   private static var cancelled: Set<String> = []
@@ -12,15 +13,19 @@ final class TvBoxPageSniffer: NSObject, WKNavigationDelegate, WKScriptMessageHan
   private let page: URL
   private let headers: [String: String]
   private let view: WKWebView
+  private let authenticate: AuthenticationHandler
+  private let timeoutSeconds: TimeInterval
   private var continuation: CheckedContinuation<String?, Never>?
   private var timeout: Task<Void, Never>?
   private var readingCookies = false
 
-  static func sniff(_ page: URL, headers: [String: String], proxy: ProxyConfiguration, requestID: String? = nil) async -> String? {
+  static func sniff(_ page: URL, headers: [String: String], proxy: ProxyConfiguration,
+                    authenticate: @escaping AuthenticationHandler, requestID: String? = nil,
+                    timeout: TimeInterval = 12) async -> String? {
     if let requestID, cancelled.remove(requestID) != nil { return nil }
     guard running < 2, requestID.map({ requests[$0] == nil }) ?? true else { return nil }
     running += 1
-    let request = TvBoxPageSniffer(page, headers: headers, proxy: proxy)
+    let request = TvBoxPageSniffer(page, headers: headers, proxy: proxy, authenticate: authenticate, timeoutSeconds: timeout)
     if let requestID { requests[requestID] = request }
     defer {
       running -= 1
@@ -38,8 +43,10 @@ final class TvBoxPageSniffer: NSObject, WKNavigationDelegate, WKScriptMessageHan
     }
   }
 
-  private init(_ page: URL, headers: [String: String], proxy: ProxyConfiguration) {
+  private init(_ page: URL, headers: [String: String], proxy: ProxyConfiguration, authenticate: @escaping AuthenticationHandler, timeoutSeconds: TimeInterval) {
     self.page = page
+    self.authenticate = authenticate
+    self.timeoutSeconds = max(1, timeoutSeconds)
     self.headers = headers.filter { key, value in
       !["cookie", "authorization"].contains(key.lowercased()) && LocalProxyServer.isPlaybackHeader(key, value)
     }
@@ -62,8 +69,9 @@ final class TvBoxPageSniffer: NSObject, WKNavigationDelegate, WKScriptMessageHan
   private func run() async -> String? {
     await withCheckedContinuation { continuation in
       self.continuation = continuation
+      let sleepNanos = UInt64(timeoutSeconds * 1_000_000_000)
       timeout = Task { [weak self] in
-        try? await Task.sleep(nanoseconds: 12_000_000_000)
+        try? await Task.sleep(nanoseconds: sleepNanos)
         if !Task.isCancelled { self?.finish(nil) }
       }
       var request = URLRequest(url: page)
@@ -78,20 +86,38 @@ final class TvBoxPageSniffer: NSObject, WKNavigationDelegate, WKScriptMessageHan
     timeout?.cancel()
     timeout = nil
     view.stopLoading()
-    view.navigationDelegate = nil
+    // Keep a teardown delegate so late 407 proxy challenges from aborting loads never surface a system prompt.
+    view.navigationDelegate = TeardownProxyAuthDelegate.shared
     view.configuration.userContentController.removeScriptMessageHandler(forName: Self.channel, contentWorld: .defaultClient)
     continuation.resume(returning: result)
   }
 
+  func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge,
+               completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+    if continuation == nil {
+      completionHandler(challenge.protectionSpace.isProxy() ? .cancelAuthenticationChallenge : .performDefaultHandling, nil)
+      return
+    }
+    let (disposition, credential) = authenticate(challenge)
+    completionHandler(disposition, credential)
+  }
+
+  func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+    guard continuation != nil, !readingCookies else { return }
+    let nsError = error as NSError
+    if nsError.code == NSURLErrorCancelled || (nsError.domain == "WebKitErrorDomain" && nsError.code == 102) { return }
+    finish(nil)
+  }
+
   func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-    let allowed = action.targetFrame != nil && action.request.url.map(PublicRouteProxy.isAllowedURL) == true
+    let allowed = continuation != nil && action.targetFrame != nil && action.request.url.map(PublicRouteProxy.isAllowedURL) == true
     decisionHandler(allowed ? .allow : .cancel)
   }
 
   func webView(_ webView: WKWebView, decidePolicyFor navigation: WKNavigationResponse,
     decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
-    guard let url = navigation.response.url, PublicRouteProxy.isAllowedURL(url) else {
+    guard continuation != nil, let url = navigation.response.url, PublicRouteProxy.isAllowedURL(url) else {
       decisionHandler(.cancel)
       return
     }
@@ -159,4 +185,24 @@ final class TvBoxPageSniffer: NSObject, WKNavigationDelegate, WKScriptMessageHan
       setTimeout(() => clearInterval(time), 12000);
     })();
     """
+}
+
+@available(iOS 17.0, *)
+final class TeardownProxyAuthDelegate: NSObject, WKNavigationDelegate {
+  static let shared = TeardownProxyAuthDelegate()
+
+  func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge,
+               completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+    completionHandler(challenge.protectionSpace.isProxy() ? .cancelAuthenticationChallenge : .performDefaultHandling, nil)
+  }
+
+  func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+               decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+    decisionHandler(.cancel)
+  }
+
+  func webView(_ webView: WKWebView, decidePolicyFor navigation: WKNavigationResponse,
+               decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+    decisionHandler(.cancel)
+  }
 }

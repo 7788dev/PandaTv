@@ -43,6 +43,10 @@ class MainActivity : Activity(), Navigator {
     private lateinit var contentFrame: FrameLayout
     private lateinit var toastView: TextView
     private var modalOverlay: View? = null
+    private var channelMenu: ChannelMenu? = null
+    private var intro: LaunchIntro? = null
+    private var introSkipKey: Int? = null
+    private var lastChannel = MediaType.TV
 
     private val navPills = LinkedHashMap<String, TextView>()
     private lateinit var navDock: LinearLayout
@@ -143,6 +147,16 @@ class MainActivity : Activity(), Navigator {
             runOnUiThread { if (!isFinishing && !isDestroyed) refreshLiveTab() }
         }
         refreshLiveTab()
+        if (app.firstLaunch && savedInstanceState == null && !needsRecovery && LaunchIntro.enabled(this)) {
+            intro = LaunchIntro(this, ::dismissIntro).also { rootLayout.addView(it) }
+        }
+        app.firstLaunch = false
+    }
+
+    private fun dismissIntro() {
+        val current = intro ?: return
+        intro = null
+        rootLayout.removeView(current)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -155,12 +169,14 @@ class MainActivity : Activity(), Navigator {
         }
         pages.putInt("size", stack.size)
         val chrome = (launchers + navPills).entries.firstOrNull { it.value === currentFocus }?.key
-        pages.putString("chrome", chrome)
+        pages.putString("chrome", if (channelMenu != null) "channels" else chrome)
+        pages.putString("lastChannel", lastChannel.wire)
         outState.putBundle("navigation", pages)
     }
 
     private fun restoreNavigation(pages: Bundle?): Boolean {
         if (pages == null) return false
+        lastChannel = MediaType.fromWire(pages.getString("lastChannel")) ?: MediaType.TV
         for (i in 0 until pages.getInt("size")) {
             val route = pages.getBundle(i.toString()) ?: break
             val key = route.getString("page") ?: break
@@ -197,12 +213,14 @@ class MainActivity : Activity(), Navigator {
         val chrome = pages.getString("chrome")
         if (chrome != null) {
             stack.lastOrNull()?.pendingFocus = null
-            (launchers[chrome] ?: navPills[chrome])?.post { (launchers[chrome] ?: navPills[chrome])?.requestFocus() }
+            topBarWrap.post { chromeView(chrome)?.requestFocus() }
         }
         return stack.isNotEmpty()
     }
 
     override fun onPause() {
+        dismissIntro()
+        introSkipKey = null
         super.onPause()
         cancelPlayerCheck()
         stack.lastOrNull()?.onHidden()
@@ -245,17 +263,46 @@ class MainActivity : Activity(), Navigator {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (introSkipKey == event.keyCode) {
+            if (event.action == KeyEvent.ACTION_UP) introSkipKey = null
+            return true
+        }
+        if (intro != null && event.action == KeyEvent.ACTION_DOWN) {
+            dismissIntro()
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_BACK -> {
+                    introSkipKey = event.keyCode
+                    return true
+                }
+            }
+        }
         if (event.action == KeyEvent.ACTION_DOWN) stack.lastOrNull()?.pendingFocus = null
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount > 0 &&
             (event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER || event.keyCode == KeyEvent.KEYCODE_ENTER || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)
         ) return true
-        if (playerCheckOverlay != null || modalOverlay != null) return super.dispatchKeyEvent(event)
+        if (playerCheckOverlay != null || modalOverlay != null || channelMenu != null) return super.dispatchKeyEvent(event)
+        if (event.action == KeyEvent.ACTION_DOWN && topBarWrap.hasFocus()) {
+            when {
+                event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT && currentFocus === navPills["home"] ->
+                    return event.repeatCount > 0 || launchers.getValue("settings").requestFocus()
+                event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT && currentFocus === launchers["settings"] ->
+                    return event.repeatCount > 0 || navPills.getValue("home").requestFocus()
+            }
+        }
         if (stack.lastOrNull()?.dispatchRemoteKey(event) == true) return true
         return super.dispatchKeyEvent(event)
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        if (intro != null) {
+            dismissIntro()
+            return
+        }
+        if (channelMenu != null) {
+            closeChannels()
+            return
+        }
         if (playerCheckTarget != null) {
             cancelPlayerCheck()
             return
@@ -314,7 +361,6 @@ class MainActivity : Activity(), Navigator {
         bar.addView(logo)
         bar.addView(brand)
 
-        // Native TV OS floating capsule dock for primary navigation tabs
         navDock = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -322,21 +368,23 @@ class MainActivity : Activity(), Navigator {
             clipToPadding = false
             val pad = Theme.dp(this@MainActivity, 4)
             setPadding(pad, pad, pad, pad)
-            background = Theme.box(Theme.INK_900, Theme.LINE, radiusDp = 999, ctx = this@MainActivity)
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
 
         fun addTab(key: String, label: String, last: Boolean = false, onClick: () -> Unit) {
-            val pill = Theme.navPill(this, label).apply {
+            val pill = Theme.topTab(this, label, dropdown = key == "channels").apply {
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                     if (!last) rightMargin = Theme.dp(this@MainActivity, 2)
                 }
                 setOnClickListener { onClick() }
                 setOnKeyListener { _, code, event ->
                     val screen = stack.lastOrNull()
-                    if (event.action != KeyEvent.ACTION_DOWN || code != KeyEvent.KEYCODE_DPAD_DOWN ||
-                        stack.size != 1 || screen?.activeTab != key
-                    ) return@setOnKeyListener false
+                    if (event.action != KeyEvent.ACTION_DOWN || code != KeyEvent.KEYCODE_DPAD_DOWN) return@setOnKeyListener false
+                    if (key == "channels" && screen !is ChannelScreen) {
+                        if (event.repeatCount == 0) showChannels()
+                        return@setOnKeyListener true
+                    }
+                    if (stack.size != 1 || screen == null || chromeView(screen.activeTab) !== this) return@setOnKeyListener false
                     if (resumeRootContent) {
                         resumeRootContent = false
                         if (screen.restoreContentFocus()) return@setOnKeyListener true
@@ -349,40 +397,58 @@ class MainActivity : Activity(), Navigator {
         }
 
         addTab("home", Copy.Nav.HOME) { openHome() }
-        addTab("tv", Copy.Nav.TV) { openChannel(MediaType.TV) }
-        addTab("movie", Copy.Nav.MOVIE) { openChannel(MediaType.MOVIE) }
-        addTab("variety", Copy.Nav.VARIETY) { openChannel(MediaType.VARIETY) }
-        addTab("anime", Copy.Nav.ANIME) { openChannel(MediaType.ANIME) }
-        addTab("doc", Copy.Nav.DOC) { openChannel(MediaType.DOC) }
+        addTab("channels", Copy.Nav.CHANNELS) { showChannels() }
         addTab("me", Copy.Nav.ME, last = true) { openMe() }
         bar.addView(navDock)
 
         bar.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
 
-        val tvBoxBtn = Theme.pillButton(this, "线路", icon = TvIcon.LINE, padH = if (largeText) 10 else 12, padV = 7, sp = 13f).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                rightMargin = Theme.dp(this@MainActivity, 8)
-            }
-            setOnClickListener { openTvBoxConfig() }
-        }
         val launcherPad = if (largeText) 10 else 13
-        val searchBtn = Theme.pillButton(this, Copy.Search.LABEL, icon = TvIcon.SEARCH, padH = launcherPad, padV = 7, sp = 13f).apply {
+        val searchBtn = Theme.pillButton(this, Copy.Search.LABEL, icon = TvIcon.SEARCH, padH = launcherPad, padV = 7, sp = 14f, quiet = true).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 rightMargin = Theme.dp(this@MainActivity, 8)
             }
             setOnClickListener { openSearch() }
         }
-        val settingsBtn = Theme.pillButton(this, Copy.Nav.SETTINGS, icon = TvIcon.SETTINGS, padH = launcherPad, padV = 7, sp = 13f).apply {
+        val settingsBtn = Theme.pillButton(this, Copy.Nav.SETTINGS, icon = TvIcon.SETTINGS, padH = launcherPad, padV = 7, sp = 14f, quiet = true).apply {
             setOnClickListener { openSettings() }
         }
-        bar.addView(tvBoxBtn)
         bar.addView(searchBtn)
         bar.addView(settingsBtn)
-        launchers["tvbox"] = tvBoxBtn
         launchers["search"] = searchBtn
         launchers["settings"] = settingsBtn
         wrap.addView(bar)
         return wrap
+    }
+
+    private fun chromeView(key: String?): View? = when {
+        MediaType.fromWire(key) != null -> navPills["channels"]
+        key == "tvbox" -> launchers["settings"]
+        else -> launchers[key] ?: navPills[key]
+    }
+
+    private fun showChannels() {
+        if (channelMenu != null) return
+        val menu = ChannelMenu(this, lastChannel, ::closeChannels, ::openChannel)
+        channelMenu = menu
+        mainCol.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        mainCol.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        rootLayout.addView(menu, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT).apply {
+            topMargin = topBarWrap.height
+        })
+        stack.lastOrNull()?.let(::syncChrome)
+        menu.focusChannel()
+        Theme.reveal(menu, Theme.dp(this, 4))
+    }
+
+    private fun closeChannels() {
+        val menu = channelMenu ?: return
+        channelMenu = null
+        mainCol.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+        mainCol.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        navPills["channels"]?.requestFocus()
+        rootLayout.removeView(menu)
+        stack.lastOrNull()?.let(::syncChrome)
     }
 
     private fun animateScreenIn(v: View, rise: Boolean) {
@@ -390,6 +456,7 @@ class MainActivity : Activity(), Navigator {
     }
 
     private fun replaceRoot(key: String, create: () -> Screen) {
+        closeChannels()
         if (app.userStore.recovery().needed) { openRecovery(); return }
         cancelPlayerCheck()
         val hadPrior = stack.isNotEmpty()
@@ -416,13 +483,15 @@ class MainActivity : Activity(), Navigator {
             syncChrome(screen)
             screen.onShown()
             resumeRootContent = cached != null || screen.hasContentFocusMemory()
-            if (hadPrior) navPills[screen.activeTab]?.requestFocus()
+            if (hadPrior) chromeView(screen.activeTab)?.requestFocus()
         } finally {
             rememberFocusChanges = true
         }
     }
 
     private fun pushScreen(screen: Screen) {
+        dismissIntro()
+        closeChannels()
         cancelPlayerCheck()
         stack.lastOrNull()?.let { prev ->
             prev.lastFocused = currentFocus
@@ -439,9 +508,9 @@ class MainActivity : Activity(), Navigator {
 
     private fun syncChrome(screen: Screen) {
         topBarWrap.visibility = if (screen.showTopBar) View.VISIBLE else View.GONE
-        for ((k, v) in navPills) {
-            v.isSelected = (k == screen.activeTab)
-        }
+        if (screen is ChannelScreen) lastChannel = screen.type
+        val active = if (channelMenu != null) navPills["channels"] else chromeView(screen.activeTab)
+        for (tab in navPills.values) tab.isSelected = tab === active
     }
 
     override fun openHome() {
@@ -477,7 +546,7 @@ class MainActivity : Activity(), Navigator {
         val hasLive = app.tvBox.liveStore.get().sources.any { it.enabled && it.channelCount > 0 }
         val existing = livePill
         if (hasLive && existing == null) {
-            val pill = Theme.navPill(this, Copy.Nav.LIVE).apply {
+            val pill = Theme.topTab(this, Copy.Nav.LIVE).apply {
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                     rightMargin = Theme.dp(this@MainActivity, 2)
                 }
@@ -766,7 +835,7 @@ class MainActivity : Activity(), Navigator {
     override fun focusTopBar() {
         if (!topBarWrap.isShown) return
         val key = stack.lastOrNull()?.chromeFocusKey
-        (launchers[key] ?: navPills[key] ?: navPills["home"])?.requestFocus()
+        (chromeView(key) ?: navPills["home"])?.requestFocus()
     }
 
     private fun closeModal() {

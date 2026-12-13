@@ -8,8 +8,6 @@ import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Shader
-import android.os.Handler
-import android.os.Looper
 import android.os.SystemClock
 import android.util.LruCache
 import android.view.animation.DecelerateInterpolator
@@ -17,6 +15,7 @@ import android.widget.ImageView
 import app.panda.tv.R
 import app.panda.tv.ui.TvMotion
 import app.panda.tv.data.Normalize
+import app.panda.tv.model.MediaItem
 import app.panda.tv.net.PublicNetwork
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -36,11 +35,11 @@ import kotlin.coroutines.coroutineContext
 
 class ImageLoader(context: Context) {
     private val cacheDir = File(context.cacheDir, "images").apply { mkdirs() }
-    private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val netSemaphore = Semaphore(6)
     /** Cap concurrent Bitmap decodes so 4-core Cortex-A53 TVs keep UI & RenderThread at 60fps while scrolling. */
     private val decodeSemaphore = Semaphore(if (TvMotion.isConstrained(context)) 2 else 3)
+    private val highColor = !TvMotion.isConstrained(context)
     private val flights = HashMap<String, CompletableDeferred<ByteArray?>>()
     private val diskWriteLock = Any()
     private val writeCounter = AtomicInteger(0)
@@ -73,6 +72,19 @@ class ImageLoader(context: Context) {
         if (view.drawable == null) view.setTag(R.id.tag_image_key, null)
         view.animate().cancel()
         view.alpha = 1f
+    }
+
+    fun loadBackdrop(view: ImageView, item: MediaItem, width: Int, height: Int) {
+        val original = item.backdrop ?: item.poster
+        val large = original?.let(Normalize::largeStill)
+        val fallback = if (original != large) original else item.poster
+        val targetWidth = width.coerceAtMost(1920)
+        val targetHeight = height.coerceAtMost(1080)
+        load(view, large, targetWidth, targetHeight) { ok ->
+            if (!ok && fallback != null && fallback != large) {
+                load(view, fallback, targetWidth, targetHeight)
+            }
+        }
     }
 
     fun load(
@@ -121,56 +133,43 @@ class ImageLoader(context: Context) {
         val startedAt = SystemClock.uptimeMillis()
 
         val job = scope.launch {
-            try {
-                val bytes = fetchBytes(validUrl)
-                coroutineContext.ensureActive()
-                val bitmap = if (bytes != null) {
-                    decodeSemaphore.acquire()
-                    try {
-                        coroutineContext.ensureActive()
-                        decodeBitmap(bytes, safeW, safeH, circleTopCrop)
-                    } finally {
-                        decodeSemaphore.release()
-                    }
-                } else {
-                    null
-                }
-                if (bitmap != null) {
-                    memCache.put(key, bitmap)
+            val owner = coroutineContext[Job]
+            val bitmap = try {
+                val loaded = fetchBytes(validUrl)?.let { bytes ->
+                    decode(bytes, safeW, safeH, circleTopCrop)
                 }
                 coroutineContext.ensureActive()
-                mainHandler.post {
-                    if (view.getTag(R.id.tag_image_key) == key) {
-                        view.setTag(R.id.tag_image_job, null)
-                        if (bitmap != null) {
-                            val elapsed = SystemClock.uptimeMillis() - startedAt
-                            view.setImageBitmap(bitmap)
-                            if (elapsed >= 32L && TvMotion.enabled(view.context)) {
-                                view.alpha = 0f
-                                view.animate()
-                                    .alpha(1f)
-                                    .setDuration(110L)
-                                    .setInterpolator(FADE_INTERPOLATOR)
-                                    .start()
-                            } else {
-                                view.alpha = 1f
-                            }
-                        }
-                        onResult?.invoke(bitmap != null)
-                    }
-                }
+                if (loaded != null) memCache.put(key, loaded)
+                loaded
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Throwable) {
-                mainHandler.post {
-                    if (view.getTag(R.id.tag_image_key) == key) {
-                        view.setTag(R.id.tag_image_job, null)
-                        onResult?.invoke(false)
+                null
+            }
+            withContext(Dispatchers.Main.immediate) {
+                if (view.getTag(R.id.tag_image_job) !== owner || view.getTag(R.id.tag_image_key) != key) return@withContext
+                view.setTag(R.id.tag_image_job, null)
+                if (bitmap != null) {
+                    view.setImageBitmap(bitmap)
+                    if (SystemClock.uptimeMillis() - startedAt >= 32L && TvMotion.enabled(view.context)) {
+                        view.alpha = 0f
+                        view.animate().alpha(1f).setDuration(110L).setInterpolator(FADE_INTERPOLATOR).start()
                     }
                 }
+                onResult?.invoke(bitmap != null)
             }
         }
         view.setTag(R.id.tag_image_job, job)
+    }
+
+    private suspend fun decode(bytes: ByteArray, width: Int, height: Int, circleTopCrop: Boolean): Bitmap? {
+        decodeSemaphore.acquire()
+        try {
+            coroutineContext.ensureActive()
+            return decodeBitmap(bytes, width, height, circleTopCrop)
+        } finally {
+            decodeSemaphore.release()
+        }
     }
 
     private suspend fun fetchBytes(url: String): ByteArray? {
@@ -186,17 +185,19 @@ class ImageLoader(context: Context) {
             }
         }
 
-        var existing: CompletableDeferred<ByteArray?>?
-        var created: CompletableDeferred<ByteArray?>? = null
-        synchronized(flights) {
-            existing = flights[url]
-            if (existing == null) {
-                created = CompletableDeferred()
-                flights[url] = created!!
+        val deferred = CompletableDeferred<ByteArray?>()
+        while (true) {
+            val flight = synchronized(flights) { flights.getOrPut(url) { deferred } }
+            if (flight === deferred) break
+            try {
+                return flight.await()
+            } catch (cancelled: CancellationException) {
+                // The previous view was recycled. A still-visible subscriber can
+                // take over the request without keeping abandoned downloads alive.
+                coroutineContext.ensureActive()
+                synchronized(flights) { if (flights[url] === flight) flights.remove(url) }
             }
         }
-        if (existing != null) return existing!!.await()
-        val deferred = created!!
         return try {
             val bytes = downloadWithRetries(url)
             if (bytes != null && bytes.isNotEmpty()) {
@@ -204,6 +205,9 @@ class ImageLoader(context: Context) {
             }
             deferred.complete(bytes)
             bytes
+        } catch (cancelled: CancellationException) {
+            deferred.cancel(cancelled)
+            throw cancelled
         } catch (_: Throwable) {
             deferred.complete(null)
             null
@@ -295,7 +299,8 @@ class ImageLoader(context: Context) {
 
         val opts = BitmapFactory.Options().apply {
             inSampleSize = calcSampleSize(bounds.outWidth, bounds.outHeight, reqW, reqH)
-            inPreferredConfig = if (circleTopCrop) Bitmap.Config.ARGB_8888 else Bitmap.Config.RGB_565
+            val backdrop = highColor && reqW >= 960 && reqW > reqH
+            inPreferredConfig = if (circleTopCrop || backdrop) Bitmap.Config.ARGB_8888 else Bitmap.Config.RGB_565
             inTempStorage = tempBuf
         }
         val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
@@ -332,6 +337,9 @@ class ImageLoader(context: Context) {
             val halfW = w / 2
             while (halfH / sample >= reqH && halfW / sample >= reqW) sample *= 2
         }
+        // A very tall fallback poster can hit the width constraint long before it fits in memory.
+        val pixelLimit = if (highColor) 4_194_304L else 2_097_152L
+        while ((w / sample).toLong() * (h / sample) > pixelLimit) sample *= 2
         return sample
     }
 

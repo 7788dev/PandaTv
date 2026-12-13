@@ -30,6 +30,8 @@ test('CI and release classification rebuild consumers of shared files', () => {
   }
   assert.deepEqual(changedTargets(['package-lock.json']), all);
   assert.deepEqual(changedTargets(['scripts/install-xcodegen.sh']), { ...none, ios: true });
+  assert.deepEqual(changedTargets(['scripts/ios-simulators.mjs']), { ...none, ios: true });
+  assert.deepEqual(changedTargets(['scripts/ios-https-fixture.mjs']), { ...none, ios: true });
   assert.deepEqual(changedTargets(['README.md']), none);
   assert.deepEqual(changedTargets([]), all);
   assert.deepEqual(changedTargets([], { allowEmpty: true }), none);

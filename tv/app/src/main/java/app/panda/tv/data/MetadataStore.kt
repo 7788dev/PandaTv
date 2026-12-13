@@ -48,6 +48,13 @@ class MetadataStore(
         return synchronized(lock) { entries.values.toList() }
     }
 
+    fun setBackdrop(id: String, url: String) {
+        synchronized(lock) {
+            val current = entries[id] ?: return
+            entries[id] = current.copy(item = current.item.copy(backdrop = url))
+        }
+    }
+
     fun set(records: List<Normalized>) {
         ensureLoaded()
         val now = System.currentTimeMillis()

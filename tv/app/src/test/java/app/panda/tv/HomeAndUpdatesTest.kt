@@ -1,7 +1,9 @@
 package app.panda.tv
 
 import app.panda.tv.data.*
+import app.panda.tv.model.ChannelQuery
 import app.panda.tv.model.Json
+import app.panda.tv.model.MediaType
 import app.panda.tv.net.PublicResponse
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
@@ -56,7 +58,18 @@ class HomeAndUpdatesTest {
         assertFalse(feed.shelves.any { it.id == "new-movie" })
     }
 
-    @Test fun warmStablePartialListingAndHeroMovieBackdropEnrichmentWork() = runBlocking {
+    @Test fun heroUpgradesKnownPreviewsWithoutChangingOtherImagePaths() {
+        val preview = "https://img2.doubanio.com/view/photo/m/public/p1.jpg?source=listing"
+        assertEquals("https://img2.doubanio.com/view/photo/l/public/p1.jpg?source=listing", Normalize.largeStill(preview))
+        val poster = "https://img2.doubanio.com/view/photo/m_ratio_poster/public/p1.jpg"
+        assertEquals(poster, Normalize.largeStill(poster))
+        val large = mapOf("width" to 960, "height" to 540, "url" to "https://img2.doubanio.com/medium.jpg")
+        val raw = mapOf("width" to 1920, "height" to 1080, "url" to "https://img2.doubanio.com/full.jpg")
+        val image = mapOf("large" to large, "raw" to raw)
+        assertEquals(raw["url"], Normalize.landscapePhoto(mapOf("photos" to listOf(mapOf("image" to image)))))
+    }
+
+    @Test fun warmStablePartialListingEnrichesTvAndMovieHeroesAndKeepsUsableFallbacks() = runBlocking {
         val tvRows = (0 until 27).map { i ->
             mapOf(
                 "id" to (100 + i).toString(),
@@ -80,6 +93,8 @@ class HomeAndUpdatesTest {
             fetcher = MetadataFetcher { raw, _ ->
                 val url = URLDecoder.decode(raw, "UTF-8")
                 when {
+                    url.contains("tv/100/photos") -> HttpReply(200, """{"photos":[{"image":{"large":{"url":"https://img1.doubanio.com/view/hd.jpg","width":1600,"height":900}}}]}""")
+                    url.contains("tv/101/photos") -> HttpReply(404, "{}")
                     url.contains("movie/200/photos") -> HttpReply(
                         200,
                         Json.stringify(
@@ -118,8 +133,44 @@ class HomeAndUpdatesTest {
         val feed = source.home()
         assertTrue(feed.shelves.any { it.id == "hot-tv" })
         assertTrue(feed.hero.size >= 4)
+        assertEquals("https://img1.doubanio.com/view/hd.jpg", feed.hero.first { it.id == "db-100" }.backdrop)
+        assertEquals("https://img1.doubanio.com/view/tv-still-1.jpg", feed.hero.first { it.id == "db-101" }.backdrop)
         val heroMovie = feed.hero.firstOrNull { it.id == "db-200" }
         assertEquals("https://img1.doubanio.com/view/mv-200-wide.jpg", heroMovie?.backdrop)
+    }
+
+    @Test fun channelCombinesGenresAndYearsWithCountriesAndKeepsTheirOwnPageOffsets() = runBlocking {
+        val query = ChannelQuery(genres = setOf("剧情", "喜剧"), regions = setOf("中国大陆", "中国香港"),
+            years = setOf("2023", "2024"))
+        val requests = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+        val source = DoubanDataSource(fetcher = MetadataFetcher { raw, _ ->
+            val params = URI(raw).query.split('&').associate { it.substringBefore('=') to it.substringAfter('=') }
+            val tags = params.getValue("tags")
+            val offset = params.getValue("start").toInt()
+            requests.add("$tags/$offset")
+            val year = tags.substringAfterLast(',')
+            val rows = (0 until 30).map { i ->
+                val id = year.toInt() * 1000 + offset + i
+                val country = when (i % 3) { 0 -> "中国大陆"; 1 -> "中国香港"; else -> "法国" }
+                mapOf("id" to id.toString(), "title" to "电影$id", "type" to "movie", "countries" to listOf(country),
+                    "genres" to listOf("剧情", "喜剧"), "year" to if (i == 0) "2020" else year,
+                    "cover_url" to "https://img1.doubanio.com/view/$id.jpg")
+            }
+            HttpReply(200, Json.stringify(mapOf("items" to rows, "total" to 60, "count" to 30)))
+        })
+        val first = source.channel(MediaType.MOVIE, query)
+        assertEquals(setOf("剧情,2023/0", "剧情,2024/0", "喜剧,2023/0", "喜剧,2024/0"), requests)
+        assertEquals(38, first.items.size)
+        assertEquals(setOf(2023, 2024), first.items.map { it.year }.toSet())
+        assertEquals(query.regions, first.items.map { it.region }.toSet())
+        val cursor = requireNotNull(first.next)
+        val changed = runCatching { source.channel(MediaType.MOVIE, query.copy(years = setOf("2024")), cursor) }
+        assertEquals(DataErrorCode.INVALID_INPUT, (changed.exceptionOrNull() as DataError).code)
+        val second = source.channel(MediaType.MOVIE, query.copy(genres = query.genres.reversed().toSet()), cursor)
+        assertEquals(8, requests.size)
+        assertEquals(38, second.items.size)
+        assertEquals(76, (first.items + second.items).distinctBy { it.id }.size)
+        assertNull(second.next)
     }
 
     @Test fun secondaryChannelRetriesPatientTimeoutKeepsPartialPageAndFallsBackToCollection() = runBlocking {
@@ -146,7 +197,7 @@ class HomeAndUpdatesTest {
             partialWaitMs = 0L,
             homeRetryMs = emptyList(),
         )
-        val filtered = partialSource.channel(app.panda.tv.model.MediaType.MOVIE, app.panda.tv.model.ChannelQuery(sort = "hot", genre = "动作"))
+        val filtered = partialSource.channel(app.panda.tv.model.MediaType.MOVIE, app.panda.tv.model.ChannelQuery(genres = setOf("动作")))
         assertEquals(17, filtered.items.size)
         assertEquals("db-300", filtered.items.first().id)
 
@@ -168,7 +219,7 @@ class HomeAndUpdatesTest {
         assertTrue(fallbackSource.getWarnings().any { it.operation == "channel:movie:fallback" })
 
         val filteredErr = runCatching {
-            fallbackSource.channel(app.panda.tv.model.MediaType.MOVIE, app.panda.tv.model.ChannelQuery(sort = "hot", genre = "动作"))
+            fallbackSource.channel(app.panda.tv.model.MediaType.MOVIE, app.panda.tv.model.ChannelQuery(genres = setOf("动作")))
         }.exceptionOrNull()
         assertTrue(filteredErr is DataError && filteredErr.code == DataErrorCode.TIMEOUT)
     }

@@ -53,6 +53,8 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
     override val showTopBar: Boolean = false
 
     private val m = Theme.metrics(ctx)
+    private val artWidth = (m.screenW * .67f).toInt()
+    private val artHeight = Theme.dp(ctx, 374)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val container = FrameLayout(ctx).apply {
         clipChildren = true
@@ -122,7 +124,7 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
                             text = merged.cast?.takeIf { it.isNotEmpty() }?.let { "${Copy.Detail.STARRING}：${it.joinToString(" / ") { person -> person.name }}" }.orEmpty()
                             visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
                         }
-                        backdropView?.let { nav.app.images.load(it, merged.backdrop ?: merged.poster, 1280, 720) }
+                        backdropView?.let { nav.app.images.loadBackdrop(it, merged, artWidth, artHeight) }
                         // Keep any currently focused cast control alive until focus leaves it.
                         while (peopleHolder?.hasFocus() == true) delay(100L)
                         if (!destroyed) peopleHolder?.apply {
@@ -263,25 +265,28 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
         }
         val bg = FixedSizeImageView(ctx).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
-            imageAlpha = 95
         }
         backdropView = bg
-        nav.app.images.load(bg, item.backdrop ?: item.poster, 1280, 720)
-        backdropFrame.addView(bg, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        nav.app.images.loadBackdrop(bg, item, artWidth, artHeight)
+        backdropFrame.addView(bg, FrameLayout.LayoutParams(artWidth, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END))
+        backdropFrame.addView(View(ctx).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(Theme.INK_950, 0xEF0E0D0B.toInt(), 0x570E0D0B, Color.TRANSPARENT, Color.TRANSPARENT))
+        }, FrameLayout.LayoutParams(artWidth, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END))
         val scrim = View(ctx).apply {
             background = GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(0x590E0D0B, 0xD40E0D0B.toInt(), Theme.INK_950),
+                intArrayOf(Color.TRANSPARENT, 0x240E0D0B, 0x930E0D0B.toInt(), Theme.INK_950),
             )
         }
         backdropFrame.addView(scrim, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        topBox.addView(backdropFrame, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Theme.dp(ctx, 376)))
+        topBox.addView(backdropFrame, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, artHeight))
 
         val heroContent = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             clipChildren = false
             clipToPadding = false
-            setPadding(m.pageH, m.safeV + Theme.dp(ctx, 3), m.pageH, Theme.dp(ctx, 16))
+            setPadding(m.pageH, m.safeV + Theme.dp(ctx, 3), m.pageH, Theme.dp(ctx, 8))
         }
         val backRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -296,29 +301,13 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
         backRow.addView(backBtn)
         heroContent.addView(backRow)
 
-        val split = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            clipChildren = false
-        }
-        val posterBox = FrameLayout(ctx).apply {
-            val w = Theme.dp(ctx, 174)
-            val h = Theme.dp(ctx, 261)
-            layoutParams = LinearLayout.LayoutParams(w, h).apply { rightMargin = Theme.dp(ctx, 28) }
-            background = Theme.box(Theme.INK_900, Theme.LINE, radiusDp = 14, ctx = ctx)
-            clipToOutline = true
-        }
-        val posterIv = FixedSizeImageView(ctx).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
-        nav.app.images.load(posterIv, item.poster, 420, 630)
-        posterBox.addView(posterIv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        split.addView(posterBox)
-
         val infoCol = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             clipChildren = false
             clipToPadding = false
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            layoutParams = LinearLayout.LayoutParams((m.innerW * .56f).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
         }
-        infoCol.addView(Theme.label(ctx, item.title, sp = 28f, color = Theme.PAPER_100, bold = true, maxLines = 2))
+        infoCol.addView(Theme.label(ctx, item.title, sp = 32f, color = Theme.PAPER_50, bold = true, maxLines = 2))
         item.originalTitle?.takeIf { it != item.title }?.let { orig ->
             infoCol.addView(Theme.label(ctx, orig, sp = 14f, color = Theme.PAPER_52, maxLines = 1).apply {
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -363,35 +352,38 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
                     topMargin = Theme.dp(ctx, 4)
                 }
             })
-        item.synopsis?.let { syn ->
-            val synTv = Theme.label(ctx, syn, sp = 13.5f, color = Theme.PAPER_70, maxLines = if (synopsisExpanded) 30 else 3).apply {
+        val summary = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        var expandButton: LinearLayout? = null
+        item.synopsis?.takeIf { it.isNotBlank() }?.let { syn ->
+            val synTv = Theme.label(ctx, syn, sp = 14f, color = Theme.PAPER_100, maxLines = if (synopsisExpanded) Int.MAX_VALUE else 2).apply {
                 setLineSpacing(Theme.dp(ctx, 4).toFloat(), 1f)
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                     topMargin = Theme.dp(ctx, 12)
                 }
             }
-            infoCol.addView(synTv)
-            if (syn.length > 90) {
-                val toggle = Theme.pillButton(ctx, if (synopsisExpanded) Copy.Action.COLLAPSE else Copy.Action.EXPAND, padH = 12, padV = 4, sp = 12f).apply {
-                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                        topMargin = Theme.dp(ctx, 8)
-                    }
-                    setOnClickListener { v ->
-                        synopsisExpanded = !synopsisExpanded
-                        synTv.maxLines = if (synopsisExpanded) 30 else 3
-                        ((v as LinearLayout).getChildAt(0) as? TextView)?.text = if (synopsisExpanded) Copy.Action.COLLAPSE else Copy.Action.EXPAND
-                    }
+            summary.addView(synTv)
+            val toggle = Theme.pillButton(ctx, if (synopsisExpanded) Copy.Action.COLLAPSE else "简介", padH = 14, padV = 10, sp = 14f, quiet = true).apply {
+                setOnClickListener {
+                    synopsisExpanded = !synopsisExpanded
+                    synTv.maxLines = if (synopsisExpanded) Int.MAX_VALUE else 2
+                    (getChildAt(0) as TextView).text = if (synopsisExpanded) Copy.Action.COLLAPSE else "简介"
                 }
-                infoCol.addView(toggle)
             }
+            synTv.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                val layout = synTv.layout ?: return@addOnLayoutChangeListener
+                val clipped = layout.lineCount > 0 && layout.getEllipsisCount(layout.lineCount - 1) > 0
+                toggle.visibility = if (synopsisExpanded || clipped) View.VISIBLE else View.GONE
+            }
+            expandButton = toggle
         }
 
         val btnRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             clipChildren = false
             clipToPadding = false
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = Theme.dp(ctx, 20)
+                topMargin = Theme.dp(ctx, 16)
             }
         }
         val pBtn = Theme.pillButton(ctx, Copy.Action.PLAY, primary = true, icon = TvIcon.PLAY, padH = 22, padV = 10, sp = 14.5f).apply {
@@ -417,15 +409,10 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
         favBtn = fBtn
         btnRow.addView(pBtn)
         btnRow.addView(fBtn)
-        infoCol.addView(btnRow, infoCol.indexOfChild(scoreRow) + 1)
-        split.addView(infoCol)
-        heroContent.addView(split)
-        heroContent.addOnLayoutChangeListener { _, _, t, _, b, _, _, _, _ ->
-            val h = b - t
-            if (h > 0 && backdropFrame.layoutParams.height != h) {
-                backdropFrame.layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, h)
-            }
-        }
+        expandButton?.let { btnRow.addView(it) }
+        infoCol.addView(summary)
+        heroContent.addView(infoCol)
+        heroContent.addView(btnRow)
         topBox.addView(heroContent)
         page.addView(topBox)
 

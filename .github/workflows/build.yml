@@ -84,13 +84,52 @@ jobs:
       - run: npm run typecheck
       - run: npm run check:rules
       - run: npm run build:mobile
+        if: inputs.run-android || inputs.run-ios
       - name: Test the production mobile bundle
         if: inputs.run-android || inputs.run-ios
         run: |
           npx playwright install --with-deps chromium webkit
-          npm run test:e2e:mobile
+          npm run test:e2e:mobile -- --workers=2
       - run: npm test
       - run: npm run test:release
+
+  legacy-webkit:
+    if: inputs.run-ios
+    name: Legacy WebKit startup and phone / iPad layout
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            /*
+            !/docs/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund --prefer-offline
+      - run: npm run build:mobile
+      - name: Run the production bundle in the legacy WebKit engine
+        shell: pwsh
+        run: |
+          $legacyTools = Join-Path $env:RUNNER_TEMP 'panda-legacy-webkit'
+          npm install --prefix $legacyTools --ignore-scripts --no-audit --no-fund playwright@1.14.1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $legacyPackage = Join-Path $legacyTools 'node_modules/playwright'
+          node (Join-Path $legacyPackage 'lib/cli/cli.js') install webkit
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/verify-legacy-webkit.mjs $legacyPackage
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: legacy-webkit-results
+          path: .tmp/legacy-webkit/
+          if-no-files-found: warn
+          retention-days: 7
 
   windows:
     if: inputs.run-desktop
@@ -230,7 +269,7 @@ jobs:
           "$RUNNER_TEMP/fixture-tools/bin/pip" --disable-pip-version-check -q install imageio-ffmpeg==0.6.0
           "$RUNNER_TEMP/fixture-tools/bin/python" scripts/generate-fixture-hls.py
       - name: Verify native Linux Electron launch, danmu playback and updates
-        run: xvfb-run -a npx playwright test --project=desktop-fixture -g "desktop player loads danmu|settings checks and downloads"
+        run: xvfb-run -a npx playwright test --project=desktop-fixture -g "desktop player loads danmu|settings checks and downloads|actual settings, channel layout|home carousel keeps"
         env:
           PANDA_E2E_SILENT_OUTPUT: '2'
           PANDA_E2E_EXTRA_ARGS: '--no-sandbox --disable-gpu --disable-gpu-sandbox'
@@ -264,13 +303,87 @@ jobs:
             .tmp/quality-fixtures/runs/
           retention-days: 7
 
+  ios:
+    if: inputs.run-ios
+    name: iOS & iPadOS (arm64, ${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(inputs.ios-test-mode == 'simulator' && '["phone","tablet"]' || '["universal"]') }}
+    runs-on: macos-26
+    timeout-minutes: 25
+    env:
+      PANDA_RELEASE_TAG: ${{ inputs.release-tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            /*
+            !/docs/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Check versions and use public registries
+        run: node scripts/ci-release.mjs prepare
+      - run: npm ci --ignore-scripts --no-audit --no-fund --prefer-offline
+      - name: Build shared mobile web bundle
+        run: |
+          npm run build:mobile
+          npm run sync:mobile:ios
+      - name: Install verified XcodeGen binary
+        run: bash scripts/install-xcodegen.sh
+      - name: Generate the project for packaging without tests
+        if: inputs.ios-test-mode == 'none'
+        run: xcodegen generate --spec ios/project.yml
+      - name: Run native proxy unit tests (PandaCoreTests)
+        if: format('{0}', inputs.ios-test-mode) == 'unit'
+        timeout-minutes: 9
+        run: bash ios/ci/test.sh "$RUNNER_TEMP/ios-results" "$RUNNER_TEMP/ios-core-tests" unit
+      - name: Select ${{ matrix.target }} simulators for every available iOS major
+        if: format('{0}', inputs.ios-test-mode) == 'simulator'
+        run: |
+          mkdir -p "$RUNNER_TEMP/ios-results"
+          xcodebuild -version | tee "$RUNNER_TEMP/ios-results/xcode.txt"
+          xcodebuild -showsdks > "$RUNNER_TEMP/ios-results/sdks.txt"
+          xcrun simctl list runtimes -j > "$RUNNER_TEMP/ios-results/runtimes.json"
+          xcrun simctl list devices available -j > "$RUNNER_TEMP/ios-results/devices.json"
+          node scripts/ios-simulators.mjs --json < "$RUNNER_TEMP/ios-results/devices.json" | tee "$RUNNER_TEMP/ios-results/targets.json"
+          node scripts/ios-simulators.mjs < "$RUNNER_TEMP/ios-results/devices.json" | awk -F '\t' '$2 == "${{ matrix.target }}"' > "$RUNNER_TEMP/ios-results/targets.tsv"
+          test -s "$RUNNER_TEMP/ios-results/targets.tsv"
+      - name: Run native proxy, startup, and layout tests on ${{ matrix.target }}
+        if: format('{0}', inputs.ios-test-mode) == 'simulator'
+        run: bash ios/ci/test.sh "$RUNNER_TEMP/ios-results" "$RUNNER_TEMP/ios-sim-build"
+      - name: Upload environment, test results, and layout screenshots
+        if: always() && format('{0}', inputs.ios-test-mode) != 'none'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.target == 'universal' && 'ios-test-results' || format('ios-test-results-{0}', matrix.target) }}
+          path: ${{ runner.temp }}/ios-results/
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 7
+      - name: Build and verify unsigned universal arm64 IPA (iPhone + iPad, iOS 15.0+)
+        if: matrix.target != 'tablet'
+        run: bash ios/ci/package.sh "$RUNNER_TEMP/ios-dist"
+      - name: Upload verified universal device IPA
+        if: matrix.target != 'tablet'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Panda-iOS-unsigned
+          path: ${{ runner.temp }}/ios-dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
   apple:
-    if: inputs.run-desktop || inputs.run-ios
-    name: Apple (macOS & iOS)
-    # arm64 hosted jobs were cancelled before runner acquisition during this release.
-    # Intel still cross-builds both DMGs and the universal arm64 iOS IPA.
+    if: inputs.run-desktop
+    name: macOS
+    # Intel also runs the x64 Electron packaging smoke used during releases.
     runs-on: macos-26-intel
-    timeout-minutes: 35
+    timeout-minutes: 45
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
       HOMEBREW_NO_INSTALL_CLEANUP: '1'
@@ -307,66 +420,6 @@ jobs:
             electron-mac-v1-all-
             electron-mac-v1-
       - run: npm ci --ignore-scripts --no-audit --no-fund --prefer-offline
-
-      # --- iOS & iPadOS (fail-fast tests before IPA packaging & upload) ---
-      - name: '[iOS] Build shared mobile web bundle'
-        if: inputs.run-ios
-        run: |
-          npm run build:mobile
-          rm -rf ios/App/WebBundle
-          cp -R dist-mobile ios/App/WebBundle
-      - name: '[iOS] Install verified XcodeGen binary'
-        if: inputs.run-ios
-        run: bash scripts/install-xcodegen.sh
-      - name: '[iOS] Generate Xcode project'
-        if: inputs.run-ios
-        run: xcodegen generate --spec ios/project.yml
-      - name: '[iOS] Run native proxy unit tests (PandaCoreTests)'
-        if: inputs.run-ios && format('{0}', inputs.ios-test-mode) == 'unit'
-        run: |
-          xcodebuild test \
-            -project ios/Panda.xcodeproj \
-            -scheme PandaCoreTests \
-            -configuration Debug \
-            -destination 'platform=macOS' \
-            -derivedDataPath "$RUNNER_TEMP/ios-core-tests" \
-            -parallel-testing-enabled NO \
-            CODE_SIGN_IDENTITY="-" \
-            CODE_SIGNING_REQUIRED=NO \
-            COMPILER_INDEX_STORE_ENABLE=NO
-      - name: '[iOS] Build and verify unsigned universal arm64 IPA (iPhone + iPad, iOS 15.0+)'
-        if: inputs.run-ios
-        run: bash ios/ci/package.sh "$RUNNER_TEMP/ios-dist"
-      - name: '[iOS] Select an available iPhone simulator'
-        if: inputs.run-ios && format('{0}', inputs.ios-test-mode) == 'simulator'
-        run: |
-          device=$(xcrun simctl list devices available -j | jq -er '
-            ([.devices | to_entries[] | select(.key | contains("SimRuntime.iOS")) | .value[] | select(.name | startswith("iPhone"))][0].udid)
-            // ([.devices | to_entries[] | select(.key | contains("SimRuntime.iOS")) | .value[]][0].udid)
-          ')
-          echo "Using preinstalled iOS simulator: $device"
-          echo "IOS_SIMULATOR=$device" >> "$GITHUB_ENV"
-      - name: '[iOS] Run native iOS simulator unit tests (PandaTests)'
-        if: inputs.run-ios && format('{0}', inputs.ios-test-mode) == 'simulator'
-        run: |
-          xcodebuild test \
-            -project ios/Panda.xcodeproj \
-            -scheme Panda \
-            -configuration Debug \
-            -destination "platform=iOS Simulator,id=$IOS_SIMULATOR" \
-            -derivedDataPath "$RUNNER_TEMP/ios-sim-build" \
-            -parallel-testing-enabled NO \
-            -only-testing:PandaTests \
-            COMPILER_INDEX_STORE_ENABLE=NO
-      - name: '[iOS] Upload verified universal device IPA'
-        if: inputs.run-ios
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: Panda-iOS-unsigned
-          path: ${{ runner.temp }}/ios-dist/
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 30
 
       # --- macOS Desktop ---
       - name: '[macOS] Build arm64 and x64 DMGs'
@@ -409,7 +462,7 @@ jobs:
           "$RUNNER_TEMP/fixture-tools/bin/python" scripts/generate-fixture-hls.py
       - name: '[macOS] Verify native Electron launch, danmu playback and updates'
         if: inputs.run-desktop
-        run: npx playwright test --project=desktop-fixture -g "desktop player loads danmu|settings checks and downloads"
+        run: npx playwright test --project=desktop-fixture -g "desktop player loads danmu|settings checks and downloads|actual settings, channel layout|home carousel keeps|macOS traffic lights"
         env:
           PANDA_E2E_SILENT_OUTPUT: '2'
           PANDA_UI_SHOTS_DIR: .tmp/ui-screenshots/macos
@@ -573,9 +626,7 @@ jobs:
       - name: Build shared mobile web bundle into Android assets
         run: |
           npm run build:mobile
-          rm -rf android/app/src/main/assets/web
-          mkdir -p android/app/src/main/assets/web
-          cp -R dist-mobile/. android/app/src/main/assets/web/
+          npm run sync:mobile:android
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -607,9 +658,7 @@ jobs:
         run: |
           apk="android/app/build/outputs/apk/release/$([ "$PANDA_SIGNED_ANDROID" = "true" ] && echo app-release.apk || echo app-release-unsigned.apk)"
           test -f "$apk"
-          entries="$(unzip -Z1 "$apk")"
-          grep -Fx 'assets/web/index.html' <<< "$entries"
-          grep -Fx 'assets/web/resources/play-sources.json' <<< "$entries"
+          node scripts/mobile-bundle.mjs verify-apk "$apk"
           unzip -p "$apk" assets/web/resources/play-sources.json | cmp - resources/play-sources.json
       - name: Verify release signature
         if: inputs.signed-android

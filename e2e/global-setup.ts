@@ -5,6 +5,7 @@ import { join } from 'node:path'
 // Trigger extraction once in the main Playwright process before parallel workers
 // start so concurrent launches never race on node_modules/electron/dist.
 export default function globalSetup(): void {
+  if (process.env.PANDA_E2E_EXECUTABLE) return
   const require = createRequire(join(process.cwd(), 'package.json'))
   const binary = require('electron') as string
   if (!binary) throw new Error('Failed to resolve Electron binary path')

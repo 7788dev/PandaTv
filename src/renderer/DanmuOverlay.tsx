@@ -19,21 +19,33 @@ interface DanmuViewport {
   bottomControls: number
   safeTop: number
   safeBottom: number
+  portraitInline: boolean
   avoidBand?: DanmuAvoidBand
 }
 
-const emptyViewport: DanmuViewport = { width: 0, height: 0, topControls: 0, bottomControls: 0, safeTop: 0, safeBottom: 0 }
+const emptyViewport: DanmuViewport = { width: 0, height: 0, topControls: 0, bottomControls: 0, safeTop: 0, safeBottom: 0, portraitInline: false }
 const emptyComments: readonly DanmuTuple[] = []
 
 function renderOptions(options: DanmuRenderOptions, viewport: DanmuViewport, mobile: boolean, mini: boolean): DanmuRenderOptions {
   const base = viewport.avoidBand ? { ...options, avoidBand: viewport.avoidBand } : options
   if (!mobile) return base
-  const fontSize = Math.round(options.fontSize * Math.max(0.75, Math.min(1, viewport.width / 720)))
-  if (!mini) {
-    return { ...base, fontSize, topPadding: viewport.safeTop + 6, bottomPadding: Math.max(6, viewport.safeBottom) }
+  if (viewport.portraitInline) {
+    // Reserve the lower half even for bottom-pinned comments. The area preference
+    // controls density within the remaining space, independent of fullscreen.
+    const scale = Math.max(0.64, Math.min(0.82, viewport.width / 900))
+    const top = viewport.topControls + 6
+    const topPadding = viewport.avoidBand && top >= viewport.avoidBand.top ? Math.max(top, viewport.avoidBand.bottom) : top
+    return {
+      ...base, fontSize: Math.round(options.fontSize * scale), topPadding,
+      bottomPadding: Math.max(viewport.bottomControls + 6, Math.ceil(viewport.height / 2) + 4),
+    }
   }
-  const padding = 8
-  return { ...base, fontSize, topPadding: viewport.topControls + padding, bottomPadding: viewport.bottomControls + padding }
+  const fontSize = Math.round(options.fontSize * Math.max(0.75, Math.min(1, viewport.width / 720)))
+  const padding = mini ? 8 : 6
+  return {
+    ...base, fontSize, topPadding: Math.max(viewport.topControls, viewport.safeTop) + padding,
+    bottomPadding: Math.max(viewport.bottomControls + padding, viewport.safeBottom),
+  }
 }
 
 /**
@@ -111,6 +123,7 @@ export function DanmuOverlay({ videoRef, comments = emptyComments, enabled, opti
         viewport = {
           width: Math.floor(video.videoWidth * scale),
           height: scale ? viewport.height : 0,
+          portraitInline: mini && window.innerHeight > window.innerWidth,
           topControls: !idle || topStyle?.opacity !== '0' ? (topControls?.offsetHeight ?? 0) : 0,
           bottomControls: !idle || bottomStyle?.opacity !== '0' ? (bottomControls?.offsetHeight ?? 0) : 0,
           safeTop: parseFloat(topStyle?.paddingTop ?? '0'),
@@ -185,7 +198,7 @@ export function DanmuOverlay({ videoRef, comments = emptyComments, enabled, opti
     if (topControls) observer.observe(topControls)
     if (bottomControls) observer.observe(bottomControls)
     // Reserve room as soon as controls wake and release it when their fade ends.
-    const controlsObserver = mini && player ? new MutationObserver(resize) : null
+    const controlsObserver = player ? new MutationObserver(resize) : null
     const onControlsTransition = (event: TransitionEvent) => {
       if (event.propertyName === 'opacity' && (event.target === topControls || event.target === bottomControls)) resize()
     }

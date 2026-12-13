@@ -179,43 +179,50 @@ function SearchBox({ currentQuery, routeKey, searchHome, onOpenChange, phoneRoot
 function Topbar({ path, query, routeKey, scrolled, hidden, formFactor, onSearchOpenChange }: { path: string; query: string; routeKey: string; scrolled: boolean; hidden: boolean; formFactor: FormFactor; onSearchOpenChange(open: boolean): void }) {
   const isPhone = formFactor === 'phone'
   const searchProps = { currentQuery: query, routeKey, searchHome: path === '/search' && !query }
-  const showPhoneTabs = isPhone && (path === '/' || path.startsWith('/channel/'))
+  const showCategories = formFactor !== 'desktop' && (path === '/' || path.startsWith('/channel/'))
   const isRootTab = path === '/' || path.startsWith('/channel/') || (formFactor !== 'desktop' && (path === '/me' || path === '/me/favorites' || path === '/me/history' || path === '/settings'))
   const nav = useRef<HTMLElement>(null)
   const indicator = useRef<HTMLSpanElement>(null)
   useLayoutEffect(() => {
     const sync = () => {
       const current = nav.current?.querySelector<HTMLElement>('[aria-current=page]')
-      if (current && indicator.current) { indicator.current.style.setProperty('--x', `${current.offsetLeft}px`); indicator.current.style.setProperty('--w', `${current.offsetWidth}px`) }
+      if (!current || !indicator.current) return
+      indicator.current.style.setProperty('--x', `${current.offsetLeft}px`)
+      indicator.current.style.setProperty('--w', `${current.offsetWidth}px`)
+      if (formFactor !== 'desktop' && nav.current && (current.offsetLeft < nav.current.scrollLeft ||
+          current.offsetLeft + current.offsetWidth > nav.current.scrollLeft + nav.current.clientWidth)) {
+        nav.current.scrollLeft = current.offsetLeft + (current.offsetWidth - nav.current.clientWidth) / 2
+      }
     }
     const observer = new ResizeObserver(sync)
     if (nav.current) observer.observe(nav.current)
     sync(); void document.fonts.ready.then(sync)
     return () => observer.disconnect()
   }, [path, formFactor])
+  const categories = showCategories &&
+    <nav ref={nav} className={isPhone ? 'topbar__tabs' : 'tablet-categories'} aria-label={extra.channelSwitcher}>
+      {[{ path: '/', label: extra.navRecommend }, ...mediaTypes.map(type => ({ path: `/channel/${type}`, label: t.nav[type] }))].map(entry =>
+        <a className={isPhone ? 'topbar__tab' : undefined} key={entry.path} href={`#${entry.path}`} aria-current={entry.path === path ? 'page' : undefined}>{entry.label}</a>)}
+      <span aria-hidden="true" className="nav__indicator" ref={indicator} />
+    </nav>
   if (isPhone) {
-    const phoneChannels = [{ path: '/', label: extra.navRecommend }, ...mediaTypes.map(type => ({ path: `/channel/${type}`, label: t.nav[type] }))]
-    return <header className="topbar" inert={hidden} data-scrolled={dataAttr(scrolled)} data-has-tabs={dataAttr(showPhoneTabs)} data-topbar-hidden={dataAttr(hidden)}>
+    return <header className="topbar" inert={hidden} data-scrolled={dataAttr(scrolled)} data-has-tabs={dataAttr(showCategories)} data-topbar-hidden={dataAttr(hidden)}>
       <div className="topbar__row">
         <SearchBox {...searchProps} onOpenChange={onSearchOpenChange} phoneRootTab={isRootTab} />
       </div>
-      {showPhoneTabs && <nav className="topbar__tabs" aria-label={extra.channelSwitcher}>
-        {phoneChannels.map(entry => <a className="topbar__tab" key={entry.path} href={`#${entry.path}`} aria-current={entry.path === path ? 'page' : undefined}>{entry.label}</a>)}
-      </nav>}
+      {categories}
     </header>
   }
   if (formFactor === 'tablet') {
-    const hasCategories = path === '/' || path.startsWith('/channel/')
-    const heading = path === '/' ? extra.navRecommend : path.startsWith('/channel/') ? extra.navChannels : path.startsWith('/me') ? t.nav.me : path === '/settings' ? t.nav.settings : t.search.label
+    const heading = path.startsWith('/me') ? t.nav.me : path === '/settings' ? t.nav.settings : path.startsWith('/person/') ? extra.personWorks : t.search.label
     return <header className="topbar tablet-topbar" inert={hidden} data-scrolled={dataAttr(scrolled)} data-topbar-hidden={dataAttr(hidden)}>
       <div className="tablet-topbar__row">
         {!isRootTab && <IconButton name="arrow-left" label={t.action.back} onClick={() => back()} />}
-        <span className="tablet-topbar__title">{heading}</span>
+        {categories || (path === '/settings'
+          ? <h1 className="tablet-topbar__title page__title">{heading}</h1>
+          : <span className="tablet-topbar__title">{heading}</span>)}
         <SearchBox {...searchProps} />
       </div>
-      {hasCategories && <nav className="tablet-categories" aria-label={extra.channelSwitcher}>
-        {[{ path: '/', label: extra.navRecommend }, ...mediaTypes.map(type => ({ path: `/channel/${type}`, label: t.nav[type] }))].map(entry => <a key={entry.path} href={`#${entry.path}`} aria-current={path === entry.path ? 'page' : undefined}>{entry.label}</a>)}
-      </nav>}
     </header>
   }
   return <header className="topbar" inert={hidden} data-scrolled={dataAttr(scrolled)} data-topbar-hidden={dataAttr(hidden)}>
@@ -270,26 +277,36 @@ function PageScroll({ children, pageKey, onScroll }: { children: ReactNode; page
     const handle = thumb.current
     if (!el || !track || !handle) return
     const memory = pageMemory.get(pageKey)
+    const mobile = isMobilePlatform(window.panda?.app.platform)
     const desired = memory?.top ?? 0
     const href = memory?.href
     let restored = desired === 0
     let focusRestored = !href
     const sync = () => {
       const delta = el.scrollHeight - el.clientHeight
-      setOverflow(delta > 0)
       if (!restored && delta >= desired) { el.scrollTop = desired; restored = true }
       if (restored && !focusRestored && href) {
         const target = el.querySelector<HTMLElement>(`a[href="${CSS.escape(href)}"]`)
         if (target) { target.focus({ preventScroll: true }); focusRestored = true }
       }
+      onScroll(el.scrollTop)
+      if (mobile) return
+      setOverflow(delta > 0)
       const height = Math.max(40, track.clientHeight * el.clientHeight / Math.max(1, el.scrollHeight))
       handle.style.setProperty('--scroll-area-thumb-height', `${height}px`)
       handle.style.translate = `0 ${delta > 0 ? (track.clientHeight - height) * el.scrollTop / delta : 0}px`
       track.setAttribute('aria-valuemax', String(Math.max(0, delta)))
       track.setAttribute('aria-valuenow', String(el.scrollTop))
-      onScroll(el.scrollTop)
     }
-    const observedScroll = () => { if (restored) pageMemory.saveScroll(pageKey, el.scrollTop); sync(); setScrolling(true); if (timer.current) clearTimeout(timer.current); timer.current = setTimeout(() => setScrolling(false), 500) }
+    const observedScroll = () => {
+      if (restored) pageMemory.saveScroll(pageKey, el.scrollTop)
+      if (mobile && restored && focusRestored) return onScroll(el.scrollTop)
+      sync()
+      if (mobile) return
+      setScrolling(true)
+      if (timer.current) clearTimeout(timer.current)
+      timer.current = setTimeout(() => setScrolling(false), 500)
+    }
     const touched = () => { restored = true; focusRestored = true }
     const leave = onRouteLeave(() => {
       const focused = el.contains(document.activeElement) ? document.activeElement?.closest('a[href]') : null
@@ -425,7 +442,7 @@ function AppContent() {
   else if (/^\/person\/\d+$/.test(route.path)) page = <PersonPage id={route.path.slice(8)} key={route.path} />
   else if (route.path === '/search') page = searchQuery ? <SearchPage query={searchQuery} /> : <SearchHome />
   else if (['/me', '/me/favorites', '/me/history'].includes(route.path)) page = <LibraryPage historyTab={route.path === '/me/history'} />
-  else if (route.path === '/settings') page = <SettingsPage />
+  else if (route.path === '/settings') page = <SettingsPage tablet={formFactor === 'tablet'} />
   else page = <main className="page"><EmptyState text={extra.pageNotFound}><a className="btn" href="#/">{t.nav.home}</a></EmptyState></main>
   const showTabs = mobile && !mobileWatch && (route.path === '/' || route.path.startsWith('/channel/'))
   const hidePhoneTopbar = isPhone && !mobileWatch && ['/me', '/me/favorites', '/me/history', '/settings'].includes(route.path)

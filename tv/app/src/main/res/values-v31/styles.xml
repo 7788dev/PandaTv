@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.PandaTv" parent="Theme.PandaTvBase">
+        <item name="android:windowSplashScreenBackground">@color/ink_950</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@android:color/transparent</item>
+    </style>
+</resources>

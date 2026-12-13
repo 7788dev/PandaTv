@@ -52,7 +52,7 @@ export function changedTargets(paths, { allowEmpty = false, readVersionFile } = 
     tv: globalChange || nodeChange || localSourceRules || versionsChanged.has('tv') || inputs.some(path => tvRules.test(path) || playbackAssets.test(path) ||
       /^(?:tv\/|src\/tvbox-runtime\/|src\/copy\.extra\.ts$|src\/shared\/(?:js-spiders|tvbox-js-assets|tvbox-dom|request-deadline)\.ts$|vite\.tvbox\.config\.ts$|scripts\/export-tv-vectors\b|docs\/evidence\/manifest-)/.test(path)),
     android: mobile || versionsChanged.has('android') || inputs.some(path => path.startsWith('android/') || androidRuntime.has(path)),
-    ios: mobile || versionsChanged.has('ios') || inputs.some(path => path.startsWith('ios/') || path === 'scripts/install-xcodegen.sh'),
+    ios: mobile || versionsChanged.has('ios') || inputs.some(path => path.startsWith('ios/') || path.startsWith('scripts/ios-') || path === 'scripts/install-xcodegen.sh'),
   }
 }
 

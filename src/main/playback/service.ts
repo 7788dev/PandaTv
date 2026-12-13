@@ -24,6 +24,7 @@ import { headersForTarget } from '../../shared/custom-route-address'
 import { checkRoutePool, customMediaScope, enabledSources, isCustomSource, type CustomRoutes, type RoutePool } from '../../shared/custom-routes'
 import { readRoute } from './custom-routes'
 import type { LocalSpiders } from '../../shared/local-spiders'
+import { beginPlaybackMetric } from '../../shared/playback-metrics'
 
 interface RawVod { vod_id?: string | number; vod_name?: string; vod_year?: string | number; type_name?: string; vod_area?: string; vod_play_from?: string; vod_play_url?: string }
 export interface Episode { title: string; url: string; format: 'hls' | 'mp4'; number?: number; routePlay?: { flag: string; entry: string } }
@@ -90,6 +91,7 @@ const catalogueLifetime = ({ items, defaultRulesError }: CatalogueResult) => def
 interface ResolveOptions {
   episodeKey?: string
   userRetry?: boolean
+  tryCooledLast?: boolean
   /** Line addresses the player has already handed to its decoder and seen fail for this episode. */
   failedCandidates?: readonly string[]
 }
@@ -247,7 +249,7 @@ export function matchesItem(item: MediaItem, raw: RawVod, hints?: WorkHints): bo
 export function searchTerms(title: string): string[] {
   // Kept verbatim (no width folding): catalogues store the original punctuation.
   const whole = title.replace(INVISIBLE, '').trim()
-  const seasonless = whole.replace(/\s*(?:第[一二两三四五六七八九十\d]{1,3}季|season\s*\d{1,2}|(?<=\D)\d{1,2})$/i, '').trim()
+  const seasonless = whole.replace(/\s*(?:第[一二两三四五六七八九十\d]{1,3}季|season\s*\d{1,2})$|(\D)\d{1,2}$/i, '$1').trim()
   const chunks = seasonless.split(/[\s·・:：!！?？,，。'"“”‘’《》【】\[\]（）()_\-—~△]+/).filter(Boolean)
   const longest = chunks.reduce((best, chunk) => chunk.length > best.length ? chunk : best, '')
   const distinctive = /[\u3400-\u9fff]/.test(longest) ? longest.length >= 2 : longest.length >= 4
@@ -855,17 +857,22 @@ export class PlaybackService {
         const fresh = () => [...live.values()].filter(entry => Date.now() - entry.started < turn).length
         while (next < list.length && fresh() < 3 && live.size < LIVE_MAX) {
           const attempt = list[next++]!, asked = Date.now()
+          const finishProbe = beginPlaybackMetric('probe', { workId: item.id, episode, sourceKey: attempt.source.key })
           const entry: { controller: AbortController; started: number; reached?: Reached } = { controller: new AbortController(), started: asked }
           live.set(attempt, entry)
           startedAt.set(attempt, asked)
           // After its turn it keeps downloading, and no longer holds back the next source.
           later(start, turn + 5)
           this.probe(attempt.target, attempt.source, quality, entry.controller.signal, attempt.rules).then(reached => {
+            finishProbe(over ? 'cancelled' : 'ready', { format: reached.playback.format })
             if (over) return
+            const finishSegment = beginPlaybackMetric('first-segment', { workId: item.id, episode, sourceKey: attempt.source.key, format: reached.playback.format })
             entry.reached = reached
             if (reached.playback.duration !== undefined) this.options.health?.observeDuration(item.id, episode, attempt.source.key, reached.playback.duration)
-            reached.whole.then(() => delivered(attempt, reached), error => lose(attempt, error))
+            reached.whole.then(() => { finishSegment(over ? 'cancelled' : 'ready'); delivered(attempt, reached) },
+              error => { finishSegment(over ? 'cancelled' : 'failed'); lose(attempt, error) })
           }, error => {
+            finishProbe(over ? 'cancelled' : 'failed')
             if (!over) this.options.onSourceFailure?.(attempt.source.key, 'probe: ' + reason(error), Date.now() - asked)
             lose(attempt, error)
           })
@@ -890,7 +897,7 @@ export class PlaybackService {
     if (late.length) { try { return await contest(late) } catch { /* Try explicitly requested recovery below. */ } }
     // Automatic recovery reaches the addresses that health ranking has set back, too: a line
     // that actually failed in the player has to be used up before the player is told so.
-    if (options.userRetry || recovering) {
+    if (options.userRetry || options.tryCooledLast || recovering) {
       const cooled = remaining.filter(attempt => !late.includes(attempt))
       if (cooled.length) { try { return await contest(cooled) } catch { /* Report the media failure. */ } }
     }

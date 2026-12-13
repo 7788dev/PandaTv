@@ -15,6 +15,7 @@ class PlaybackBufferPolicyTest {
         assertEquals(10_000, config.minBufferMs)
         assertEquals(30_000, config.maxBufferMs)
         assertEquals(16 * 1024 * 1024, config.targetBytes)
+        assertEquals(0, config.backBufferMs)
     }
 
     @Test
@@ -42,6 +43,7 @@ class PlaybackBufferPolicyTest {
         assertEquals(12_000, config.minBufferMs)
         assertEquals(48_000, config.maxBufferMs)
         assertEquals(32 * 1024 * 1024, config.targetBytes)
+        assertEquals(12_000, config.backBufferMs)
     }
 
     @Test

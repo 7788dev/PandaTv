@@ -1,17 +1,33 @@
 import type { AppNotice, PandaBridge, UpdateDownloadProgress, WindowState } from '../shared/api'
 import { mobileCast } from './casting'
-import { mobileCustomRoutes } from './custom-routes'
+import type { CustomRoutes } from '../shared/custom-routes'
 import { MobileDoubanService } from './douban'
 import { loadNativeConfig, nativeAction } from './native-bridge'
-import { MobilePlaybackService } from './playback'
+import type { MobilePlaybackService } from './playback'
 import { createMobileUpdater } from './updates'
 import { mobileUserStore } from './user-store'
+import { playbackMetrics } from '../shared/playback-metrics'
 
 export async function installMobileBridge(): Promise<PandaBridge> {
   const cfg = await loadNativeConfig()
   const douban = new MobileDoubanService()
-  const routes = mobileCustomRoutes()
-  const playback = new MobilePlaybackService(douban, routes)
+  let routesFlight: Promise<CustomRoutes> | undefined
+  let playbackFlight: Promise<MobilePlaybackService> | undefined
+  const catalogueListeners = new Set<(id: string) => void>()
+  const getRoutes = () => routesFlight ??= import('./custom-routes').then(({ mobileCustomRoutes }) => mobileCustomRoutes()).catch(error => {
+    routesFlight = undefined
+    throw error
+  })
+  const getPlayback = () => playbackFlight ??= Promise.all([import('./playback'), getRoutes()]).then(([{ MobilePlaybackService }, routes]) => {
+    const playback = new MobilePlaybackService(douban, routes)
+    playback.onCatalogueUpdate(id => { for (const listener of catalogueListeners) listener(id) })
+    return playback
+  }).catch(error => {
+    playbackFlight = undefined
+    throw error
+  })
+  const withRoutes = <T>(call: (routes: CustomRoutes) => Promise<T>) => getRoutes().then(call)
+  const withPlayback = <T>(call: (playback: MobilePlaybackService) => Promise<T>) => getPlayback().then(call)
   let danmu: Promise<InstanceType<typeof import('../main/danmu/service').DanmuService>> | undefined
   const danmuStarts = new Map<string, symbol>()
   const updater = createMobileUpdater()
@@ -20,6 +36,7 @@ export async function installMobileBridge(): Promise<PandaBridge> {
   const noticeListeners = new Set<(notice: AppNotice) => void>()
   const progressListeners = new Set<(progress: UpdateDownloadProgress) => void>()
   const beforeCloseListeners = new Set<() => void | Promise<void>>()
+  beforeCloseListeners.add(async () => { await (await playbackFlight)?.flush() })
 
   let windowState: WindowState = { maximized: false, fullscreen: false }
   let fullscreenRequest = Promise.resolve()
@@ -32,7 +49,7 @@ export async function installMobileBridge(): Promise<PandaBridge> {
 
   const flushBeforeClose = () => {
     for (const listener of beforeCloseListeners) {
-      try { void listener() } catch { /* ignore */ }
+      try { void Promise.resolve(listener()).catch(() => {}) } catch { /* ignore */ }
     }
   }
 
@@ -48,17 +65,17 @@ export async function installMobileBridge(): Promise<PandaBridge> {
   const bridge: PandaBridge = {
     cast: mobileCast(cfg),
     routes: {
-      get: () => routes.get(),
-      config: id => routes.config(id),
-      builtInSources: () => playback.builtInSources(),
-      add: (name, input) => routes.add(name, input),
-      edit: (id, name, input) => routes.edit(id, name, input),
-      setEnabled: (id, enabled) => routes.setEnabled(id, enabled),
-      selectChild: (id, childUrl) => routes.selectChild(id, childUrl),
-      remove: id => routes.remove(id),
+      get: () => withRoutes(routes => routes.get()),
+      config: id => withRoutes(routes => routes.config(id)),
+      builtInSources: () => withPlayback(playback => playback.builtInSources()),
+      add: (name, input) => withRoutes(routes => routes.add(name, input)),
+      edit: (id, name, input) => withRoutes(routes => routes.edit(id, name, input)),
+      setEnabled: (id, enabled) => withRoutes(routes => routes.setEnabled(id, enabled)),
+      selectChild: (id, childUrl) => withRoutes(routes => routes.selectChild(id, childUrl)),
+      remove: id => withRoutes(routes => routes.remove(id)),
       ...(cfg.platform === 'android' ? {
-        plugins: (id: string) => routes.plugins(id),
-        approvePlugin: (id: string, review: Parameters<typeof routes.approvePlugin>[1]) => routes.approvePlugin(id, review),
+        plugins: (id: string) => withRoutes(routes => routes.plugins(id)),
+        approvePlugin: (id: string, review: Parameters<CustomRoutes['approvePlugin']>[1]) => withRoutes(routes => routes.approvePlugin(id, review)),
       } : {}),
     },
     data: {
@@ -78,21 +95,22 @@ export async function installMobileBridge(): Promise<PandaBridge> {
       hotSearches: () => douban.hotSearches(),
       person: id => douban.person(id),
       personWorks: (id, cursor) => douban.personWorks(id, cursor),
-      availability: (id, episode, key) => playback.availability(id, episode, key),
-      playback: (id, episode, quality, episodeKey) => playback.playback(id, episode, quality, episodeKey),
-      retryPlayback: (id, episode, quality) => playback.retryPlayback(id, episode, quality),
-      sources: (id, episode, episodeKey) => playback.sources(id, episode, episodeKey),
-      playbackRules: () => playback.playbackRules(),
-      prepareSwitch: (id, episode, options) => playback.prepareSwitch(id, episode, options),
-      acceptSwitch: (id, episode, selectionId, episodeKey) => playback.acceptSwitch(id, episode, selectionId, episodeKey),
-      align: input => playback.align(input),
-      playbackFrom: (id, episode, source, quality) => playback.playbackFrom(id, episode, source, quality),
+      availability: (id, episode, key) => withPlayback(playback => playback.availability(id, episode, key)),
+      playback: (id, episode, quality, episodeKey) => withPlayback(playback => playback.playback(id, episode, quality, episodeKey)),
+      retryPlayback: (id, episode, quality, failure) => withPlayback(playback => playback.retryPlayback(id, episode, quality, failure)),
+      sources: (id, episode, episodeKey) => withPlayback(playback => playback.sources(id, episode, episodeKey)),
+      playbackRules: () => withPlayback(playback => playback.playbackRules()),
+      prepareSwitch: (id, episode, options) => withPlayback(playback => playback.prepareSwitch(id, episode, options)),
+      acceptSwitch: (id, episode, selectionId, episodeKey) => withPlayback(playback => playback.acceptSwitch(id, episode, selectionId, episodeKey)),
+      align: input => withPlayback(playback => playback.align(input)),
+      playbackFrom: (id, episode, source, quality) => withPlayback(playback => playback.playbackFrom(id, episode, source, quality)),
       onHome: listener => douban.onHome(listener),
-      onCatalogueUpdate: listener => playback.onCatalogueUpdate(listener),
+      onCatalogueUpdate: listener => { catalogueListeners.add(listener); return () => { catalogueListeners.delete(listener) } },
     },
     sources: {
-      health: () => playback.health(),
-      observe: (sourceKey, playSeconds, stallSeconds) => playback.observe(sourceKey, playSeconds, stallSeconds),
+      health: workId => withPlayback(playback => playback.health(workId)),
+      metrics: async workId => playbackMetrics(workId),
+      observe: (sourceKey, playSeconds, stallSeconds) => withPlayback(playback => playback.observe(sourceKey, playSeconds, stallSeconds)),
     },
     danmu: {
       fetch: async input => {

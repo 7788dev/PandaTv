@@ -1,5 +1,5 @@
 import type { MobilePlatform } from '../shared/api'
-import { MAX_ROUTE_BYTES } from '../shared/custom-routes'
+import { MAX_ROUTE_BYTES } from '../shared/custom-route-constants'
 import { toBase64Url } from '../shared/hash'
 import { apiHeaders } from '../shared/custom-route-address'
 import { nativeMediaUrl } from '../shared/tvbox-service'

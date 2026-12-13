@@ -3,6 +3,7 @@ import type { AlignInput, AlignmentResult, SourceHealthSnapshot } from './rules/
 import type { ResolvedAlignmentConfig, ResolvedBudgetConfig, ResolvedBufferConfig } from './rules/config'
 import type { DanmuCandidateSummary, DanmuFetchResult, DanmuPlatform, DanmuTuple } from '../main/danmu/types'
 import type { CustomRoutesApi } from './custom-routes'
+import type { PlaybackMetric } from './playback-metrics'
 
 export type { DanmuCandidateSummary, DanmuFetchResult, DanmuPlatform, DanmuTuple }
 export type DesktopPlatform = 'win32' | 'darwin' | 'linux'
@@ -54,8 +55,8 @@ export type CastMedia = Pick<Playback, 'url' | 'format'>
 export type MobileCast = {
   kind: 'dlna'
   discover(): Promise<CastDevice[]>
-  start(input: CastMedia & { deviceId: string; title: string; position: number }): Promise<CastSession>
-  control(id: string, action: 'play' | 'pause' | 'status' | 'stop'): Promise<CastSession>
+  start(input: CastMedia & { deviceId: string; title: string; position: number }, signal?: AbortSignal): Promise<CastSession>
+  control(id: string, action: 'play' | 'pause' | 'seek' | 'status' | 'stop', position?: number): Promise<CastSession>
 } | {
   kind: 'airplay'
   prepare(input: CastMedia): Promise<{ id: string; url: string }>
@@ -82,7 +83,7 @@ export interface PandaBridge {
     /** Which sources carry the episode; the player offers them when there is more than one. */
     sources(id: string, episode: number, episodeKey?: string): Promise<PlaySources>
     playbackRules(): Promise<PlaybackRuntimeRules>
-    prepareSwitch(id: string, episode: number, options: { quality: Quality; retry?: boolean; userRetry?: boolean; failure?: 'probe' | 'stall'; from?: string; episodeKey?: string; failedCandidates?: string[] }): Promise<Playback>
+    prepareSwitch(id: string, episode: number, options: { quality: Quality; retry?: boolean; userRetry?: boolean; tryCooledLast?: boolean; failure?: 'probe' | 'stall'; from?: string; episodeKey?: string; failedCandidates?: string[] }): Promise<Playback>
     acceptSwitch(id: string, episode: number, selectionId: number, episodeKey?: string): Promise<boolean>
     /** Layered time alignment for a source switch. The renderer supplies frame scores, never thresholds. */
     align(input: AlignInput): Promise<AlignmentResult>
@@ -95,6 +96,7 @@ export interface PandaBridge {
   sources: {
     /** Read-only source health snapshot; no addresses, cookies or samples. */
     health(workId?: string): Promise<SourceHealthSnapshot>
+    metrics(workId?: string): Promise<{ generatedAt: number; events: PlaybackMetric[] }>
     observe(sourceKey: string, playSeconds: number, stallSeconds: number): Promise<void>
   }
   danmu: {

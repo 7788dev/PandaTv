@@ -80,10 +80,11 @@ def main():
         tv.focus_search_submit(device)
         tv.key("enter")
         _, tree = tv.wait_for(device, lambda tree: not tv.has_keypad(tree) and any(
-            node["focused"] and "三体" in node["childTexts"] and "8.8" in node["childTexts"] for node in tree), timeout=30)
+            node["focused"] and node["directTexts"][:1] == ["三体"] for node in tree), timeout=30)
         assert "三体" in focus(tree)["childTexts"]
         tv.key("dpad_center")
-        tv.wait_for(device, lambda tree: "演职员" in tv.texts(tree), timeout=35)
+        _, detail = tv.wait_for(device, lambda tree: "演职员" in tv.texts(tree), timeout=35)
+        tv.assert_series_detail(detail)
         for _ in range(14):
             if "于和伟" in focus(tv.dump_nodes(device))["childTexts"]:
                 break
@@ -98,16 +99,16 @@ def main():
         tv.wait_for(device, lambda tree: "全部作品" in tv.texts(tree) and any(card(node) for node in tree), timeout=40)
 
     def loading():
-        tv.move_focus_to_text(device, "电影", max_steps=12)
+        tv.focus_channel(device, "电影")
         block_network()
         try:
             tv.key("dpad_center", wait=.25)
             tv.wait_for(device, lambda tree: "最热" in tv.texts(tree), timeout=5)
             shot, tree = capture("channel-loading")
             assert not any(card(node) for node in tree), "The real cards loaded before the blocked initial request"
-            assert focus(tree)["childTexts"] == ["电影"], "A non-interactive placeholder took focus"
+            assert focus(tree)["childTexts"] == ["频道"] and "电影" in tv.texts(tree), "The movie page lost navigation focus"
             unit = min(width / 960, height / 540)
-            margin, gap = round(width * .053), round(16 * unit)
+            margin, gap = round(width * .053), round(12 * unit)
             card_width = (width - 2 * margin - 5 * gap) // 6
             y = round(height * .34)
             rgb = shot.convert("RGB")
@@ -126,7 +127,7 @@ def main():
 
     def page_failure(kind):
         if kind == "channel":
-            tv.move_focus_to_text(device, "电影", max_steps=12)
+            tv.focus_channel(device, "电影")
             tv.key("dpad_center")
             tv.wait_for(device, lambda tree: sum(card(node) for node in tree) >= 6, timeout=35)
         else:
@@ -181,7 +182,11 @@ def main():
         finally:
             restore_network()
         tv.key("dpad_center", wait=.2)
-        _, tree = tv.wait_for(device, lambda tree: "重试" not in tv.texts(tree) and "正在加载更多" not in tv.texts(tree), timeout=35)
+        # The retry footer disappears when the page is appended. The next
+        # row's titles may be below the viewport until the next Down press.
+        _, tree = tv.wait_for(device, lambda tree: "重试" not in tv.texts(tree) and any(
+            node["focused"] and title(node) == name for node in tree), timeout=35)
+        assert "正在加载更多" not in tv.texts(tree), "Pagination exposed a loading footer"
         returned = focus(tree)
         assert title(returned) == name, f"Retry replaced the departure card {name}: {returned}"
         assert abs(returned["cy"] - departure["cy"]) <= 4, f"Retry moved the departure row: before={departure['bounds']} after={returned['bounds']}"

@@ -10,10 +10,25 @@
   <title>Panda</title>
   <style>
     html, body { background: #0e0d0b; color: #efeae2; margin: 0; padding: 0; }
+    .mobile-boot { min-height: 100vh; box-sizing: border-box; display: grid; align-content: center; justify-items: center; gap: 16px; padding: 32px; font: 16px/1.5 system-ui, sans-serif; text-align: center; overflow-wrap: anywhere; }
+    .mobile-boot h1, .mobile-boot p { margin: 0; max-width: 32em; }
+    .mobile-boot button { border: 1px solid #d9ad65; border-radius: 8px; padding: 10px 24px; background: #0e0d0b; color: #efeae2; font: inherit; }
   </style>
 </head>
 <body>
-  <div id="root"></div>
-  <script type="module" src="./main.tsx"></script>
+  <div id="root"><section class="mobile-boot"><h1>Panda</h1><p id="mobile-boot-status" role="status">正在启动…</p><button id="mobile-boot-retry" type="button" hidden onclick="location.reload()">重试</button></section></div>
+  <script>
+    function pandaBootFailed() {
+      var status = document.getElementById('mobile-boot-status');
+      var retry = document.getElementById('mobile-boot-retry');
+      if (status && retry) {
+        status.textContent = '应用界面未能加载，请重试。';
+        status.setAttribute('role', 'alert');
+        retry.hidden = false;
+      }
+    }
+    setTimeout(pandaBootFailed, 20000);
+  </script>
+  <script type="module" src="./main.tsx" onerror="pandaBootFailed()"></script>
 </body>
 </html>

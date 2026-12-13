@@ -123,6 +123,24 @@ def move_focus_to_text(device, target_text: str, direction: str | None = None, m
     raise AssertionError(f"Could not move focus to '{target_text}'")
 
 
+CHANNELS = ("剧集", "电影", "综艺", "动漫", "纪录片")
+
+
+def focus_channel(device, label: str) -> list[dict]:
+    focus_top_bar(device)
+    move_focus_to_text(device, "频道")
+    key("dpad_center", wait=.2)
+    _, nodes = wait_for(device, lambda tree: set(CHANNELS) <= set(texts(tree)), timeout=5)
+    focus = find_focused(nodes)
+    assert focus and focus["childTexts"] in [[name] for name in CHANNELS], f"No channel card focused: {focus}"
+    delta = (CHANNELS.index(label) - CHANNELS.index(focus["childTexts"][0])) % len(CHANNELS)
+    direction = "dpad_right" if delta <= len(CHANNELS) // 2 else "dpad_left"
+    for _ in range(min(delta, len(CHANNELS) - delta)):
+        key(direction, wait=.16)
+    _, nodes = wait_for(device, lambda tree: any(n["focused"] and n["childTexts"] == [label] for n in tree), timeout=3)
+    return nodes
+
+
 def focus_top_bar(device) -> None:
     trace = []
     for _ in range(24):
@@ -130,7 +148,7 @@ def focus_top_bar(device) -> None:
         focus = find_focused(nodes)
         home = next((node for node in nodes if node["text"] == "首页" and node["focusable"]), None)
         if focus and home and focus["cy"] <= home["bounds"][3] and set(focus["childTexts"]).intersection(
-            {"首页", "剧集", "电影", "综艺", "动漫", "纪录片", "我的", "搜索", "设置"}
+            {"首页", "频道", "直播", "我的", "搜索", "设置"}
         ):
             return
         trace.append({"focus": focus["childTexts"] if focus else None, "bounds": focus["bounds"] if focus else None,
@@ -141,19 +159,19 @@ def focus_top_bar(device) -> None:
 
 def focus_search_submit(device) -> None:
     for _ in range(18):
-        focused = find_focused(dump_nodes(device))
+        nodes = dump_nodes(device)
+        focused = find_focused(nodes)
         if focused and focused["class"] == "android.widget.EditText":
-            query_length = len(focused["text"])
-            break
-        key("dpad_up", wait=.1)
-    else:
-        raise AssertionError("The real search input was not reachable before submission")
-    for _ in range(query_length + 3):
-        key("dpad_right", wait=.08)
-        focused = find_focused(dump_nodes(device))
-        if focused and focused["class"] == "android.widget.LinearLayout" and "搜索" in focused["childTexts"]:
+            assert has_keypad(nodes) and focused["text"].strip(), "Search field is not ready to submit"
             return
-    raise AssertionError("The actual search submit button was not focused")
+        key("dpad_up", wait=.1)
+    raise AssertionError("The real search input was not reachable before submission")
+
+
+def assert_series_detail(nodes: list[dict]) -> None:
+    labels = texts(nodes)
+    assert any(text.startswith("2023 · ") for text in labels) and any("于和伟" in text for text in labels), \
+        f"Expected the 2023 三体 series in the live results: {labels[:10]}"
 
 
 def parse_clock(text: str) -> int | None:

@@ -33,7 +33,7 @@ import java.io.File
 
 class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     override val chromeFocusKey = "settings"
-    override val activeTab: String? = null
+    override val showTopBar = false
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var updateJob: Job? = null
@@ -48,7 +48,7 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     private val outer = FrameLayout(ctx).apply {
         clipChildren = false
         clipToPadding = false
-        setPadding(m.pageH, Theme.dp(ctx, 18), m.pageH, Theme.dp(ctx, 48))
+        setPadding(m.pageH, m.safeV + Theme.dp(ctx, 4), m.pageH, Theme.dp(ctx, 48))
     }
     private val col = LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
@@ -89,25 +89,31 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             gravity = Gravity.CENTER_VERTICAL
             clipChildren = false
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = Theme.dp(ctx, 14)
+                bottomMargin = Theme.dp(ctx, 6)
             }
         }
-        head.addView(Theme.label(ctx, Copy.SettingsCopy.TITLE, sp = 22f, color = Theme.PAPER_100, bold = true), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        val backBtn = Theme.pillButton(ctx, Copy.Action.BACK, icon = TvIcon.BACK, padH = 15, padV = 7, sp = 13.5f).apply {
-            setOnKeyListener { _, keyCode, event ->
-                if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_UP) {
-                    nav.focusTopBar()
-                    true
-                } else false
-            }
+        head.addView(Theme.label(ctx, Copy.SettingsCopy.TITLE, sp = 26f, color = Theme.PAPER_50, bold = true), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val backBtn = Theme.pillButton(ctx, Copy.Action.BACK, icon = TvIcon.BACK, padH = 15, padV = 7, sp = 13.5f, quiet = true).apply {
             setOnClickListener { nav.back() }
         }
         head.addView(backBtn)
         col.addView(head)
 
-        col.addView(sectionLabel(Copy.SettingsCopy.DISPLAY))
-        firstRow = fontSizeRow(s.fontSize)
+        col.addView(sectionLabel("线路与账号"))
+        tvBoxValueTv = Theme.label(ctx, "管理", sp = 14f, color = Theme.BAMBOO_400, bold = true)
+        firstRow = rowShell("线路与直播", trailing = tvBoxValueTv) { nav.openTvBoxConfig() }
         col.addView(firstRow)
+        cloudValueTv = Theme.label(ctx, "未登录", sp = 14f, color = Theme.PAPER_70, bold = true)
+        col.addView(rowShell("网盘账号", trailing = cloudValueTv) { nav.openCloudDrives() })
+
+        col.addView(sectionLabel("显示与声音"))
+        col.addView(fontSizeRow(s.fontSize))
+        val launchSound = SwitchView(ctx, LaunchIntro.soundEnabled(ctx))
+        col.addView(rowShell("启动音效", trailing = launchSound) {
+            val enabled = !LaunchIntro.soundEnabled(ctx)
+            LaunchIntro.setSoundEnabled(ctx, enabled)
+            launchSound.setChecked(enabled)
+        })
 
         col.addView(sectionLabel(Copy.SettingsCopy.PLAYBACK))
 
@@ -135,16 +141,6 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                 val idx = Constants.SPEEDS.indexOf(it.settings.speed)
                 StateAction.UpdateSettings(speed = Constants.SPEEDS[(idx + 1) % Constants.SPEEDS.size])
             }) { syncValues() }
-        })
-
-        col.addView(sectionLabel("线路与账号"))
-        tvBoxValueTv = Theme.label(ctx, "未配置", sp = 14f, color = Theme.BAMBOO_400, bold = true, maxLines = 1)
-        col.addView(rowShell("线路与直播", trailing = tvBoxValueTv) {
-            nav.openTvBoxConfig()
-        })
-        cloudValueTv = Theme.label(ctx, "未登录", sp = 14f, color = Theme.PAPER_70, bold = true, maxLines = 1)
-        col.addView(rowShell("网盘账号", trailing = cloudValueTv) {
-            nav.openCloudDrives()
         })
 
         col.addView(sectionLabel(Copy.SettingsCopy.DATA))
@@ -256,8 +252,8 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     private fun sectionLabel(title: String): TextView {
         return Theme.label(ctx, title, sp = 13.5f, color = Theme.BAMBOO_400, bold = true).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = Theme.dp(ctx, 20)
-                bottomMargin = Theme.dp(ctx, 10)
+                topMargin = Theme.dp(ctx, 15)
+                bottomMargin = Theme.dp(ctx, 9)
             }
         }
     }
@@ -333,19 +329,19 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             isFocusable = true
             isFocusableInTouchMode = true
             isClickable = true
-            setPadding(Theme.dp(ctx, 20), Theme.dp(ctx, 15), Theme.dp(ctx, 20), Theme.dp(ctx, 15))
+            setPadding(Theme.dp(ctx, 18), Theme.dp(ctx, 12), Theme.dp(ctx, 18), Theme.dp(ctx, 12))
             background = Theme.focusBox(
                 ctx,
                 normalBg = Theme.INK_900,
                 focusedBg = Theme.INK_850,
-                normalStroke = Theme.LINE,
+                normalStroke = 0,
                 focusedStroke = if (danger) Theme.CINNABAR_400 else Theme.BAMBOO_400,
                 radiusDp = 14,
             )
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = Theme.dp(ctx, 10)
+                bottomMargin = Theme.dp(ctx, 8)
             }
-            Theme.focusScale(this, 1.02f)
+            Theme.focusScale(this, 1.012f)
             setOnClickListener { onClick() }
         }
         row.addView(
