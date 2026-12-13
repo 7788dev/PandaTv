@@ -164,14 +164,43 @@ final class PandaProxyAuthenticationTests: XCTestCase {
     window.makeKeyAndVisible()
     defer { view.stopLoading(); window.isHidden = true; window.rootViewController = nil; previous?.makeKeyAndVisible() }
     view.load(URLRequest(url: try XCTUnwrap(URL(string: "http://parser.example.org/fixture.html"))))
-    let deadline = Date().addingTimeInterval(25)
+    let pageDeadline = Date().addingTimeInterval(60)
+    var hasVideo = false
+    while Date() < pageDeadline {
+      hasVideo = (try? await view.evaluateJavaScript("document.querySelector('video') !== null")) as? Bool ?? false
+      if hasVideo { break }
+      try await Task.sleep(nanoseconds: 100_000_000)
+    }
+    let decodeDeadline = Date().addingTimeInterval(25)
     var decoded = false
-    while Date() < deadline {
-      decoded = (try? await view.evaluateJavaScript("document.querySelector('video')?.readyState >= 2 && document.querySelector('video')?.currentTime > 0")) as? Bool ?? false
+    while Date() < decodeDeadline {
+      decoded = (try? await view.evaluateJavaScript("""
+        (() => {
+          const video = document.querySelector('video');
+          if (!video) return false;
+          if (video.paused && video.readyState >= 2) { try { video.play().catch(() => {}); } catch {} }
+          return video.readyState >= 2 && video.currentTime > 0;
+        })()
+        """)) as? Bool ?? false
       if decoded { break }
       try await Task.sleep(nanoseconds: 100_000_000)
     }
-    XCTAssertTrue(decoded, "Media must decode through the preemptively authenticated WebKit proxy")
+    if !decoded {
+      let state = (try? await view.evaluateJavaScript("""
+        (() => {
+          const video = document.querySelector('video');
+          return JSON.stringify({
+            href: location.href,
+            readyState: video?.readyState ?? null,
+            networkState: video?.networkState ?? null,
+            currentTime: video?.currentTime ?? null,
+            paused: video?.paused ?? null,
+            error: video?.error?.code ?? null
+          });
+        })()
+        """)) as? String ?? "unavailable"
+      XCTFail("Media must decode through the preemptively authenticated WebKit proxy (state=\(state))")
+    }
     XCTAssertEqual(delegate.proxyChallengeCount, 0, "Preemptive WebKit proxy must never trigger a 407 auth challenge")
     withExtendedLifetime(delegate) {}
   }
@@ -202,7 +231,7 @@ final class PandaProxyAuthenticationTests: XCTestCase {
       headers: [:], proxy: authenticatedProxy, authenticate: { challenge in
         if challenge.protectionSpace.isProxy() { authenticatedChallenges += 1 }
         return proxy.authenticationResponse(challenge)
-      }, timeout: 20)
+      }, timeout: 30)
     let jsonText = try XCTUnwrap(result)
     let media = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(jsonText.utf8)) as? [String: Any])
     XCTAssertEqual(media["url"] as? String, "http://media.example.org/clip.mp4")

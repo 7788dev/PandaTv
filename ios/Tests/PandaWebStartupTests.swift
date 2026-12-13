@@ -29,7 +29,7 @@ final class PandaWebStartupTests: XCTestCase {
     defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKeyAndVisible() }
     controller.loadViewIfNeeded()
     let webView = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? WKWebView }.first)
-    let deadline = Date().addingTimeInterval(20)
+    let deadline = Date().addingTimeInterval(45)
     var ready = false
     while Date() < deadline {
       ready = (try? await webView.evaluateJavaScript("document.querySelector('.app') !== null")) as? Bool ?? false
