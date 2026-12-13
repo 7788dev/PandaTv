@@ -8,7 +8,8 @@ if (!entries.includes('/' + sourcesPath) || !asar.extractFile(file, sourcesPath)
   throw new Error('Missing or invalid bundled default source manifest')
 }
 for (const path of ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'resources/licenses/AGPL-3.0.txt', 'resources/third-party-sources.txt']) {
-  if (!asar.extractFile(file, join(...path.split('/'))).equals(readFileSync(path))) {
+  const notice = asar.extractFile(file, join(...path.split('/'))).toString('utf8').replace(/\r\n/g, '\n')
+  if (notice !== readFileSync(path, 'utf8').replace(/\r\n/g, '\n')) {
     throw new Error('Incomplete packaged license notice: ' + path)
   }
 }

@@ -1,4 +1,5 @@
 name: macOS install smoke
+run-name: Verify ${{ inputs.source-run-id || inputs.release-tag }} (${{ inputs.platform }})
 
 on:
   workflow_dispatch:
@@ -7,12 +8,26 @@ on:
         description: Published release tag to install
         required: true
         default: v1.2.5
+      source-run-id:
+        description: Successful CI run containing compiled desktop artifacts (leave empty for a published release)
+        required: false
+        type: string
+      platform:
+        description: Platforms to test from the CI artifacts
+        type: choice
+        default: both
+        options:
+          - both
+          - linux
+          - macos
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   install:
+    if: inputs.source-run-id == ''
     name: Install ${{ matrix.arch }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
@@ -89,4 +104,94 @@ jobs:
           name: macos-installed-${{ matrix.arch }}
           path: ${{ runner.temp }}/panda-installed-${{ matrix.arch }}.png
           if-no-files-found: warn
+          retention-days: 7
+
+  artifacts:
+    if: inputs.source-run-id != ''
+    name: Verify ${{ matrix.platform }} compiled artifacts
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.platform == 'linux' && '[{"platform":"linux","os":"ubuntu-24.04","artifact":"linux-dist"}]' || inputs.platform == 'macos' && '[{"platform":"macos","os":"macos-26","artifact":"macos-dist"}]' || '[{"platform":"linux","os":"ubuntu-24.04","artifact":"linux-dist"},{"platform":"macos","os":"macos-26","artifact":"macos-dist"}]') }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SOURCE_RUN_ID: ${{ inputs.source-run-id }}
+      ARTIFACT_NAME: ${{ matrix.artifact }}
+      PANDA_E2E_SILENT_OUTPUT: '2'
+      PANDA_E2E_EXTRA_ARGS: ${{ matrix.platform == 'linux' && '--no-sandbox --disable-gpu --disable-gpu-sandbox' || '--mute-audio' }}
+      PANDA_UI_SHOTS_DIR: .tmp/ui-screenshots/${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Download and install the existing CI packages
+        run: bash scripts/verify-desktop-artifact.sh
+      - name: Prepare test dependencies
+        run: |
+          node scripts/ci-release.mjs prepare
+          npm ci --ignore-scripts --no-audit --no-fund --prefer-offline
+      - name: Verify packaged resources and licenses
+        run: node scripts/asar-check.cjs "$PANDA_ARTIFACT_ASAR"
+      - name: Cache offline playback media
+        id: media
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .tmp/quality-fixtures/media
+          key: fixture-media-v1-${{ hashFiles('scripts/generate-fixture-hls.py') }}
+      - name: Generate moving audio and video inputs
+        if: steps.media.outputs.cache-hit != 'true'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/fixture-tools"
+          "$RUNNER_TEMP/fixture-tools/bin/pip" --disable-pip-version-check -q install imageio-ffmpeg==0.6.0
+          "$RUNNER_TEMP/fixture-tools/bin/python" scripts/generate-fixture-hls.py
+      - name: Test installed playback, danmu, settings and updates
+        id: fixture
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            xvfb-run -a npm run test:e2e:fixture -- -g 'desktop player loads danmu|settings checks and downloads|desktop settings independently enable routes'
+          else
+            npm run test:e2e:fixture -- -g 'desktop player loads danmu|settings checks and downloads|desktop settings independently enable routes'
+          fi
+          cp .tmp/e2e-reports/desktop-fixture.json .tmp/artifact-evidence/installed-fixture.json
+      - name: Test installed app with real search, filtering and playback
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            xvfb-run -a npm run test:e2e
+          else
+            npm run test:e2e
+          fi
+      - name: Test the extracted AppImage with real decoding and danmu
+        if: always() && matrix.platform == 'linux' && steps.fixture.outcome == 'success'
+        run: xvfb-run -a npm run test:e2e:fixture -- -g 'desktop player loads danmu'
+        env:
+          PANDA_E2E_EXECUTABLE: ${{ env.PANDA_APPIMAGE_EXECUTABLE }}
+          APPIMAGE: ${{ env.PANDA_APPIMAGE_PATH }}
+          PLAYWRIGHT_HTML_OUTPUT_DIR: .tmp/playwright-report/appimage
+      - name: Upload artifact identity and test evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: artifact-qa-${{ matrix.platform }}
+          include-hidden-files: true
+          path: |
+            .tmp/artifact-evidence/
+            .tmp/ui-screenshots/
+            .tmp/e2e-reports/
+            .tmp/e2e-results/
+            .tmp/playwright-report/
+            .tmp/quality-fixtures/runs/**/*.png
+            .tmp/quality-fixtures/runs/**/runtime-identity.json
+            .tmp/quality-fixtures/runs/**/transport-calls.json
+            .tmp/quality-fixtures/runs/**/page-errors.json
+            .tmp/quality-fixtures/runs/**/media-events.json
+            .tmp/quality-fixtures/runs/**/runtime-logs.json
+            .tmp/quality-live/**/*.png
+            .tmp/quality-live/**/*.json
           retention-days: 7

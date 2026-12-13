@@ -20,6 +20,13 @@ const installerUrls = new Map(installerNames.map(name => [
   `https://github.com/7788dev/PandaTv/releases/download/v${installerVersion}/${name}`,
   name,
 ]))
+export const fixtureSourceRules = {
+  version: bundledRules.version + 1, verifiedAt: '2026-11-24T00:00:00Z', maxDropRatio: .15, foreignBlockMaxSeconds: 45,
+  sources: ['a', 'b', 'c'].map((key, i) => ({
+    key, name: `线路${['甲', '乙', '丙'][i]}`, api: `https://${key}.catalog.qa.example.org/api`,
+    enabled: true, priority: 20 - i, adPaths: [], fingerprints: [],
+  })),
+}
 export function card(id: number, type = 'movie', genre = '剧情') {
   const first = id % 1000 === 1
   const title = type === 'tv' ? first ? '回归剧集' : id % 1000 === 2 ? '回归剧集 第二季' : `遥控与键盘回归剧集 第${id % 1000}部`
@@ -47,12 +54,7 @@ export async function qualityNetwork() {
       start: url.searchParams.get('start') ?? undefined, range: req.headers.range, status: 200 }
     calls.push(record)
     if (host === 'cdn.jsdelivr.net' && url.pathname === '/gh/7788dev/PandaTv@master/resources/play-sources.json') {
-      json(res, { version: bundledRules.version + 1, verifiedAt: '2026-11-24T00:00:00Z', maxDropRatio: .15, foreignBlockMaxSeconds: 45,
-        sources: ['a', 'b', 'c'].map((key, i) => ({
-          key, name: `线路${['甲', '乙', '丙'][i]}`, api: `https://${key}.catalog.qa.example.org/api`,
-          enabled: true, priority: 20 - i, adPaths: [], fingerprints: [],
-        })),
-      })
+      json(res, fixtureSourceRules)
       return
     }
     if (host === 'api.github.com' && url.pathname === '/repos/7788dev/PandaTv/releases') {
