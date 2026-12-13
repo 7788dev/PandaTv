@@ -700,7 +700,13 @@ test('mobile video gestures only operate in fullscreen and restore the chosen ra
   await release()
   await page.setViewportSize({ width: 320, height: 600 })
   await expect(video).toHaveJSProperty('clientWidth', 320)
-  await expect(watch.locator('.player')).not.toHaveAttribute('data-waiting', '')
+  const returnedAt = await currentTime()
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement, start) => ({
+    advancing: v.currentTime > start + 0.25,
+    seeking: v.seeking,
+    paused: v.paused,
+    waiting: v.closest('.player')?.hasAttribute('data-waiting'),
+  }), returnedAt)).toEqual({ advancing: true, seeking: false, paused: false, waiting: false })
   await expect(controls).not.toHaveAttribute('inert', '')
   await expect(controls).toHaveCSS('opacity', '1')
   await assertOverlay()

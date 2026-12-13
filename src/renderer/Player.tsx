@@ -821,7 +821,7 @@ function PlayerMedia({
       let recoveryProgressFrom: number | undefined
       let lastHealthAt = Date.now()
       let lastHealthPosition = v.currentTime
-      let buffering = false
+      let waitingAt: number | undefined
       let nextHealthFlush = Date.now() + 5000
       let healthPlaySeconds = 0
       let healthStallSeconds = 0
@@ -946,21 +946,25 @@ function PlayerMedia({
         }
         return true
       }
-      on('playing', () => {
+      const finishBuffering = () => {
         finishStall?.('ready'); finishStall = undefined
+        waitingAt = undefined
+        setWaiting(false)
+      }
+      on('playing', () => {
         if (!takeOver()) return
+        finishBuffering()
         alive()
         if (!failed && source.builtIn && lastNotice.current !== noticeKey) {
           lastNotice.current = noticeKey
           setSourceNotice(noticeKey)
         }
-        buffering = false
         try {
           const quality = v.getVideoPlaybackQuality()
           frameState = createFrameRateState()
           frameState = sampleFrameRate(frameState, { at: Date.now(), totalFrames: quality.totalVideoFrames, droppedFrames: quality.droppedVideoFrames }, activeSpeed.current, requestedSpeed.current).state
         } catch { frameState = createFrameRateState() }
-        setPaused(false); setWaiting(false); refresh(); wake()
+        setPaused(false); refresh(); wake()
       })
       on('pause', () => {
         if (changingAddress) return
@@ -970,7 +974,7 @@ function PlayerMedia({
       on('waiting', () => {
         finishStall ??= beginPlaybackMetric('stall', { workId: item.id, episode, sourceKey: source.sourceKey })
         recoveryProgressFrom = undefined
-        frameState = createFrameRateState(); buffering = true; if (!v.paused) setWaiting(true)
+        frameState = createFrameRateState(); waitingAt = v.currentTime; if (!v.paused) setWaiting(true)
       })
       on('seeking', () => {
         recoveryProgressFrom = undefined
@@ -981,7 +985,7 @@ function PlayerMedia({
         if (!sourceStarted) takeOver()
         if (changingAddress) return
         seekMetric.current?.('ready'); seekMetric.current = undefined
-        frameState = createFrameRateState(); buffering = false; bufferScene.current = 'seek'; setWaiting(false); refresh(); void save()
+        frameState = createFrameRateState(); finishBuffering(); bufferScene.current = 'seek'; refresh(); void save()
       })
       on('canplay', () => {
         if (!sourceStarted) takeOver()
@@ -991,6 +995,10 @@ function PlayerMedia({
       })
       on('timeupdate', () => {
         if (changingAddress) return
+        // WebKit can resume after a rate change without a matching playing event.
+        // Confirm forward progress on the decoded source before hiding the spinner.
+        if (waitingAt !== undefined && sourceStarted && !v.paused && !v.seeking &&
+          v.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && v.currentTime > waitingAt + 0.05) finishBuffering()
         refresh()
         const current = latest.current
         // The next episode's source is chosen before this one ends, so it starts without a wait.
@@ -1094,7 +1102,7 @@ function PlayerMedia({
         if (advanced !== undefined) { lastPosition = advanced; alive() }
         const rules = playbackRules.current
         // A decoded frame alone does not finish recovery: the replacement must keep advancing.
-        if (failedCandidates.current.size && sourceHealthy.current && !buffering && lastPosition > previousPosition) {
+        if (failedCandidates.current.size && sourceHealthy.current && waitingAt === undefined && lastPosition > previousPosition) {
           recoveryProgressFrom ??= lastPosition
           if (lastPosition - recoveryProgressFrom >= (rules?.buffer.playingRiseWindowSec ?? 5)) failedCandidates.current.clear()
         } else recoveryProgressFrom = undefined
@@ -1107,7 +1115,7 @@ function PlayerMedia({
           // A short HLS buffer can keep decoding at full speed. Give a waiting
           // playhead time to refill before spending an automatic switch.
           if (verdict.reason === 'stalled') { fail(); return }
-          const waitingForRefill = buffering && latest.current.hasAlternative &&
+          const waitingForRefill = waitingAt !== undefined && latest.current.hasAlternative &&
             now - progressAt >= rules.buffer.playingRiseWindowSec * 1000
           // This is the one preventive switch that stays on a budget: the picture still
           // advances, and moving too eagerly would only make the player flap between sources.
