@@ -302,11 +302,89 @@ jobs:
             .tmp/quality-fixtures/runs/
           retention-days: 7
 
+  ios:
+    if: inputs.run-ios
+    name: iOS & iPadOS (arm64)
+    runs-on: macos-26
+    timeout-minutes: 25
+    env:
+      PANDA_RELEASE_TAG: ${{ inputs.release-tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            /*
+            !/docs/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Check versions and use public registries
+        run: node scripts/ci-release.mjs prepare
+      - run: npm ci --ignore-scripts --no-audit --no-fund --prefer-offline
+      - name: Build shared mobile web bundle
+        run: |
+          npm run build:mobile
+          npm run sync:mobile:ios
+      - name: Install verified XcodeGen binary
+        run: bash scripts/install-xcodegen.sh
+      - name: Generate Xcode project
+        if: format('{0}', inputs.ios-test-mode) != 'simulator'
+        run: xcodegen generate --spec ios/project.yml
+      - name: Run native proxy unit tests (PandaCoreTests)
+        if: format('{0}', inputs.ios-test-mode) == 'unit'
+        run: |
+          mkdir -p "$RUNNER_TEMP/ios-results"
+          xcodebuild test \
+            -project ios/Panda.xcodeproj \
+            -scheme PandaCoreTests \
+            -configuration Debug \
+            -destination 'platform=macOS' \
+            -derivedDataPath "$RUNNER_TEMP/ios-core-tests" \
+            -resultBundlePath "$RUNNER_TEMP/ios-results/core-tests.xcresult" \
+            -parallel-testing-enabled NO \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGNING_REQUIRED=NO \
+            COMPILER_INDEX_STORE_ENABLE=NO
+      - name: Record the environment and select phone and iPad simulators
+        if: format('{0}', inputs.ios-test-mode) == 'simulator'
+        run: |
+          mkdir -p "$RUNNER_TEMP/ios-results"
+          xcodebuild -version | tee "$RUNNER_TEMP/ios-results/xcode.txt"
+          xcodebuild -showsdks > "$RUNNER_TEMP/ios-results/sdks.txt"
+          xcrun simctl list runtimes -j > "$RUNNER_TEMP/ios-results/runtimes.json"
+          xcrun simctl list devices available -j > "$RUNNER_TEMP/ios-results/devices.json"
+          node scripts/ios-simulators.mjs --json < "$RUNNER_TEMP/ios-results/devices.json" | tee "$RUNNER_TEMP/ios-results/targets.json"
+          node scripts/ios-simulators.mjs < "$RUNNER_TEMP/ios-results/devices.json" > "$RUNNER_TEMP/ios-results/targets.tsv"
+      - name: Run native proxy, startup, and layout tests on phones and iPads
+        if: format('{0}', inputs.ios-test-mode) == 'simulator'
+        run: bash ios/ci/test.sh "$RUNNER_TEMP/ios-results" "$RUNNER_TEMP/ios-sim-build"
+      - name: Upload environment, test results, and layout screenshots
+        if: always() && format('{0}', inputs.ios-test-mode) != 'none'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-test-results
+          path: ${{ runner.temp }}/ios-results/
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 7
+      - name: Build and verify unsigned universal arm64 IPA (iPhone + iPad, iOS 15.0+)
+        run: bash ios/ci/package.sh "$RUNNER_TEMP/ios-dist"
+      - name: Upload verified universal device IPA
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Panda-iOS-unsigned
+          path: ${{ runner.temp }}/ios-dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
   apple:
-    if: inputs.run-desktop || inputs.run-ios
-    name: Apple (macOS & iOS)
-    # arm64 hosted jobs were cancelled before runner acquisition during this release.
-    # Intel still cross-builds both DMGs and the universal arm64 iOS IPA.
+    if: inputs.run-desktop
+    name: macOS
+    # Intel also runs the x64 Electron packaging smoke used during releases.
     runs-on: macos-26-intel
     timeout-minutes: 45
     env:
@@ -345,91 +423,6 @@ jobs:
             electron-mac-v1-all-
             electron-mac-v1-
       - run: npm ci --ignore-scripts --no-audit --no-fund --prefer-offline
-
-      # --- iOS & iPadOS (fail-fast tests before IPA packaging & upload) ---
-      - name: '[iOS] Build shared mobile web bundle'
-        if: inputs.run-ios
-        run: |
-          npm run build:mobile
-          npm run sync:mobile:ios
-      - name: '[iOS] Install verified XcodeGen binary'
-        if: inputs.run-ios
-        run: bash scripts/install-xcodegen.sh
-      - name: '[iOS] Generate Xcode project'
-        if: inputs.run-ios
-        run: xcodegen generate --spec ios/project.yml
-      - name: '[iOS] Run native proxy unit tests (PandaCoreTests)'
-        if: inputs.run-ios && format('{0}', inputs.ios-test-mode) == 'unit'
-        run: |
-          xcodebuild test \
-            -project ios/Panda.xcodeproj \
-            -scheme PandaCoreTests \
-            -configuration Debug \
-            -destination 'platform=macOS' \
-            -derivedDataPath "$RUNNER_TEMP/ios-core-tests" \
-            -parallel-testing-enabled NO \
-            CODE_SIGN_IDENTITY="-" \
-            CODE_SIGNING_REQUIRED=NO \
-            COMPILER_INDEX_STORE_ENABLE=NO
-      - name: '[iOS] Build and verify unsigned universal arm64 IPA (iPhone + iPad, iOS 15.0+)'
-        if: inputs.run-ios
-        run: bash ios/ci/package.sh "$RUNNER_TEMP/ios-dist"
-      - name: '[iOS] Record the environment and select phone and iPad simulators'
-        if: inputs.run-ios && format('{0}', inputs.ios-test-mode) == 'simulator'
-        run: |
-          mkdir -p "$RUNNER_TEMP/ios-results"
-          xcodebuild -version | tee "$RUNNER_TEMP/ios-results/xcode.txt"
-          xcodebuild -showsdks > "$RUNNER_TEMP/ios-results/sdks.txt"
-          xcrun simctl list runtimes -j > "$RUNNER_TEMP/ios-results/runtimes.json"
-          xcrun simctl list devices available -j > "$RUNNER_TEMP/ios-results/devices.json"
-          node scripts/ios-simulators.mjs --json < "$RUNNER_TEMP/ios-results/devices.json" | tee "$RUNNER_TEMP/ios-results/targets.json"
-          node scripts/ios-simulators.mjs < "$RUNNER_TEMP/ios-results/devices.json" > "$RUNNER_TEMP/ios-results/targets.tsv"
-      - name: '[iOS] Run native proxy, startup, and layout tests on phones and iPads'
-        if: inputs.run-ios && format('{0}', inputs.ios-test-mode) == 'simulator'
-        run: |
-          status=0
-          first_device=$(cut -f3 "$RUNNER_TEMP/ios-results/targets.tsv" | head -n1)
-          xcodebuild build-for-testing \
-            -project ios/Panda.xcodeproj \
-            -scheme Panda \
-            -configuration Debug \
-            -destination "platform=iOS Simulator,id=$first_device" \
-            -derivedDataPath "$RUNNER_TEMP/ios-sim-build" \
-            COMPILER_INDEX_STORE_ENABLE=NO
-          while IFS=$'\t' read -r runtime kind device; do
-            echo "Testing $runtime on $kind ($device)"
-            if ! xcodebuild test-without-building \
-              -project ios/Panda.xcodeproj \
-              -scheme Panda \
-              -configuration Debug \
-              -destination "platform=iOS Simulator,id=$device" \
-              -derivedDataPath "$RUNNER_TEMP/ios-sim-build" \
-              -resultBundlePath "$RUNNER_TEMP/ios-results/$runtime-$kind.xcresult" \
-              -parallel-testing-enabled NO \
-              -only-testing:PandaTests \
-              COMPILER_INDEX_STORE_ENABLE=NO; then
-              status=1
-            fi
-            xcrun simctl shutdown "$device" || true
-          done < "$RUNNER_TEMP/ios-results/targets.tsv"
-          exit "$status"
-      - name: '[iOS] Upload environment, results, and layout screenshots'
-        if: always() && inputs.run-ios && format('{0}', inputs.ios-test-mode) == 'simulator'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ios-test-results
-          path: ${{ runner.temp }}/ios-results/
-          if-no-files-found: warn
-          retention-days: 7
-      - name: '[iOS] Upload verified universal device IPA'
-        if: inputs.run-ios
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: Panda-iOS-unsigned
-          path: ${{ runner.temp }}/ios-dist/
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 30
 
       # --- macOS Desktop ---
       - name: '[macOS] Build arm64 and x64 DMGs'

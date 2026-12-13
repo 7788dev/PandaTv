@@ -65,10 +65,21 @@ final class PandaProxyAuthenticationTests: XCTestCase {
 
   // Exercise the real CONNECT/TLS path, including URLSession's session delegate.
   func testHTTPSConnectAuthenticatesWithoutAPerTaskDelegate() async throws {
-    let proxy = PublicRouteProxy()
+    let metadataURL = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "https-fixture", withExtension: "json"),
+      "Run ios/ci/test.sh to prepare the trusted local HTTPS fixture")
+    let metadata = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: metadataURL)) as? [String: Any])
+    let portNumber = try XCTUnwrap(metadata["port"] as? Int)
+    let fixturePort = try XCTUnwrap(NWEndpoint.Port(rawValue: try XCTUnwrap(UInt16(exactly: portNumber))))
+    let fixtureURL = try XCTUnwrap(URL(string: try XCTUnwrap(metadata["url"] as? String)))
+    let fixtureHost = try XCTUnwrap(fixtureURL.host)
+    let body = try XCTUnwrap(metadata["body"] as? String)
+    let publicAddress = NWEndpoint.Host.ipv4(try XCTUnwrap(IPv4Address("8.8.8.8")))
+    let proxy = PublicRouteProxy(resolver: { _ in [publicAddress] }, connector: { _, _ in
+      NWConnection(host: .ipv4(.loopback), port: fixturePort, using: .tcp)
+    })
     try proxy.start()
     defer { proxy.stop() }
-    let httpsRequest = URLRequest(url: try XCTUnwrap(URL(string: "https://example.com/")))
+    let httpsRequest = URLRequest(url: fixtureURL)
 
     // Modern iOS 17+ / macOS 14+ path authenticates via SOCKS5 username/password without HTTP 407.
     do {
@@ -76,7 +87,7 @@ final class PandaProxyAuthenticationTests: XCTestCase {
       defer { session.invalidateAndCancel() }
       let (data, response) = try await session.data(for: httpsRequest)
       XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
-      XCTAssertFalse(data.isEmpty)
+      XCTAssertEqual(String(data: data, encoding: .utf8), body)
       let (bytes, scopedResponse) = try await proxy.response(httpsRequest, session: session, followRedirects: false)
       defer { bytes.task.cancel() }
       XCTAssertEqual(scopedResponse.statusCode, 200)
@@ -92,7 +103,7 @@ final class PandaProxyAuthenticationTests: XCTestCase {
       // Once response() returns, the lease is released and raw unauthenticated CONNECT is rejected with 403.
       let afterLease = try await sendRawProxyRequest(
         port: proxy.port,
-        payload: "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n"
+        payload: "CONNECT \(fixtureHost):443 HTTP/1.1\r\nHost: \(fixtureHost):443\r\n\r\n"
       )
       XCTAssertTrue(afterLease.hasPrefix("HTTP/1.1 403 "), "Lease was not released: \(afterLease)")
     }
@@ -168,8 +179,12 @@ final class PandaProxyAuthenticationTests: XCTestCase {
     var hasVideo = false
     while Date() < pageDeadline {
       hasVideo = (try? await view.evaluateJavaScript("document.querySelector('video') !== null")) as? Bool ?? false
-      if hasVideo { break }
+      if hasVideo || delegate.navigationError != nil { break }
       try await Task.sleep(nanoseconds: 100_000_000)
+    }
+    guard hasVideo else {
+      XCTFail("Proxy media page did not load: \(delegate.navigationError?.localizedDescription ?? view.url?.absoluteString ?? "no page")")
+      return
     }
     let decodeDeadline = Date().addingTimeInterval(25)
     var decoded = false
@@ -310,7 +325,14 @@ private final class IgnoringChallengeSender: NSObject, URLAuthenticationChalleng
 private final class ProxyMediaNavigationDelegate: NSObject, WKNavigationDelegate {
   private let proxy: PublicRouteProxy
   private(set) var proxyChallengeCount = 0
+  private(set) var navigationError: Error?
   init(_ proxy: PublicRouteProxy) { self.proxy = proxy }
+  func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+    navigationError = error
+  }
+  func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+    navigationError = error
+  }
   func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge,
                completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
     if challenge.protectionSpace.isProxy() { proxyChallengeCount += 1 }
