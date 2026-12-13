@@ -65,7 +65,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicInteger
 
 internal fun playbackFailureKind(firstFrameRendered: Boolean): FailureKind =
@@ -155,13 +154,13 @@ class PlayerScreen(
         gravity = Gravity.CENTER_VERTICAL
         clipChildren = false
         clipToPadding = false
-        setPadding(m.pageH, m.safeV + Theme.dp(ctx, 4), m.pageH, Theme.dp(ctx, 20))
-        background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0xE00E0D0B.toInt(), Color.TRANSPARENT))
+        setPadding(m.pageH, m.safeV + Theme.dp(ctx, 4), m.pageH, Theme.dp(ctx, 38))
+        background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0xCF070908.toInt(), 0x76070908, Color.TRANSPARENT))
     }
-    private val titleTv = Theme.label(ctx, sp = 20f, color = Theme.PAPER_100, bold = true, maxLines = 1)
-    private val epTv = Theme.label(ctx, sp = 13.5f, color = Theme.PAPER_70, maxLines = 1)
+    private val titleTv = Theme.label(ctx, sp = 22f, color = Theme.PAPER_50, bold = true)
+    private val epTv = Theme.label(ctx, sp = 14f, color = Theme.PAPER_100)
 
-    private val chaptersBtn = Theme.pillButton(ctx, "片头片尾", padH = 15, padV = 7, sp = 13.5f).apply { visibility = View.GONE }
+    private val chaptersBtn = Theme.pillButton(ctx, "片头片尾", padH = 14, padV = 8, quiet = true).apply { visibility = View.GONE }
     private val chapterPrefs = ctx.getSharedPreferences("playback-chapters-v1", Context.MODE_PRIVATE)
     private val chapterHistory = ChapterHistory(
         read = { chapterPrefs.getString("observations", null) },
@@ -180,31 +179,33 @@ class PlayerScreen(
         orientation = LinearLayout.VERTICAL
         clipChildren = false
         clipToPadding = false
-        setPadding(m.pageH, Theme.dp(ctx, 20), m.pageH, m.safeV + Theme.dp(ctx, 3))
-        background = GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP, intArrayOf(0xEB0E0D0B.toInt(), Color.TRANSPARENT))
+        setPadding(m.pageH, Theme.dp(ctx, 52), m.pageH, m.safeV + Theme.dp(ctx, 3))
+        background = GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP, intArrayOf(0xFA070908.toInt(), 0xBF070908.toInt(), Color.TRANSPARENT))
     }
     private val seekBar = TvSeekBar(ctx)
     private val timeTv = Theme.label(ctx, "00:00 / --:--", sp = 13.5f, color = Theme.PAPER_100).apply {
-        gravity = Gravity.CENTER
+        gravity = Gravity.CENTER_VERTICAL or Gravity.END
         fontFeatureSettings = "tnum"
-        setPadding(Theme.dp(ctx, 6), Theme.dp(ctx, 4), Theme.dp(ctx, 6), Theme.dp(ctx, 4))
-        background = Theme.box(Theme.GLASS_STRONG, Theme.LINE, radiusDp = 7, ctx = ctx)
     }
-    private val playPauseBtn = Theme.pillButton(ctx, Copy.Player.PAUSE, primary = true, icon = TvIcon.PAUSE, padH = 18, padV = 8, sp = 13.5f)
-    private val nextBtn = Theme.pillButton(ctx, Copy.Player.NEXT, icon = TvIcon.NEXT, padH = 16, padV = 8, sp = 13.5f)
-    private val episodesBtn = Theme.pillButton(ctx, Copy.Player.EPISODES, icon = TvIcon.EPISODES, padH = 16, padV = 8, sp = 13.5f)
-    private val lineBtn = Theme.pillButton(ctx, Copy.Extra.LINE, icon = TvIcon.LINE, padH = 16, padV = 8, sp = 13.5f, maxTextWidthDp = 152)
-    private val qualityBtn = Theme.pillButton(ctx, Copy.Player.QUALITY, icon = TvIcon.QUALITY, padH = 16, padV = 8, sp = 13.5f)
+    private val playPauseBtn = Theme.pillButton(ctx, Copy.Player.PAUSE, primary = true, icon = TvIcon.PAUSE, padH = 20, padV = 9, sp = 14f)
+    private val nextBtn = playerControl(Copy.Player.NEXT, TvIcon.NEXT)
+    private val episodesBtn = playerControl(Copy.Player.EPISODES, TvIcon.EPISODES)
+    private val lineBtn = playerControl(Copy.Extra.LINE, TvIcon.LINE, maxTextWidth = 145)
+    private val qualityBtn = playerControl(Copy.Player.QUALITY, TvIcon.QUALITY)
     private val qualityBadgeTv = Theme.label(ctx, sp = 12f, color = Theme.BAMBOO_400, bold = true).apply {
         visibility = View.GONE
         setPadding(Theme.dp(ctx, 11), Theme.dp(ctx, 5), Theme.dp(ctx, 11), Theme.dp(ctx, 5))
-        background = Theme.box(Theme.FILL, Theme.LINE, radiusDp = 999, ctx = ctx)
     }
-    private val speedBtn = Theme.pillButton(ctx, Copy.Player.SPEED, icon = TvIcon.SPEED, padH = 16, padV = 8, sp = 13.5f)
+    private val speedBtn = playerControl(Copy.Player.SPEED, TvIcon.SPEED)
+
+    private fun playerControl(label: String, icon: TvIcon, maxTextWidth: Int = 0) = Theme.pillButton(
+        ctx, label, icon = icon, padH = if (Theme.fontScale(ctx) > 1f) 9 else 13,
+        padV = 9, sp = 14f, maxTextWidthDp = maxTextWidth, quiet = true,
+    )
 
     private val panelScrim = View(ctx).apply {
         visibility = View.GONE
-        setBackgroundColor(Theme.SCRIM)
+        background = GradientDrawable(GradientDrawable.Orientation.RIGHT_LEFT, intArrayOf(0xB5090B0A.toInt(), 0x1F090B0A))
         setOnClickListener { closePanel() }
     }
     private val sidePanel = LinearLayout(ctx).apply {
@@ -212,22 +213,34 @@ class PlayerScreen(
         visibility = View.GONE
         clipChildren = false
         clipToPadding = false
-        background = Theme.box(Theme.INK_900, Theme.LINE, radiusDp = 0, strokeDp = 1, ctx = ctx)
+        background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(0xFC1B2521.toInt(), 0xFD101312.toInt(), 0xFD101110.toInt()))
         setPadding(Theme.dp(ctx, 24), m.safeV + Theme.dp(ctx, 6), m.pageH, m.safeV)
     }
-    private val sideTitleTv = Theme.label(ctx, sp = 18f, color = Theme.PAPER_100, bold = true)
+    private val sideTitleTv = Theme.label(ctx, sp = 21f, color = Theme.PAPER_50, bold = true)
+    private val panelCaption = Theme.label(ctx, sp = 13f, color = Theme.PAPER_70)
+    private var panelColumns = 1
     private val sideGrid = Theme.verticalGrid(ctx, sidePanel).apply {
         setNumColumns(1)
-        setVerticalSpacing(Theme.dp(ctx, 12))
+        setHorizontalSpacing(Theme.dp(ctx, 7))
+        setVerticalSpacing(Theme.dp(ctx, 7))
         setPadding(Theme.dp(ctx, 4), Theme.dp(ctx, 8), Theme.dp(ctx, 4), Theme.dp(ctx, 12))
         clipToPadding = false
         clipChildren = false
         setOnKeyInterceptListener { event ->
             if (event.action != KeyEvent.ACTION_DOWN || panelMode == null) return@setOnKeyInterceptListener false
             val last = (adapter?.itemCount ?: 1) - 1
-            event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT || event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT ||
-                (event.keyCode == KeyEvent.KEYCODE_DPAD_UP && selectedPosition == 0) ||
-                (event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN && selectedPosition == last)
+            val index = selectedPosition.coerceAtLeast(0)
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_LEFT -> index % panelColumns == 0
+                KeyEvent.KEYCODE_DPAD_RIGHT -> index == last || index % panelColumns == panelColumns - 1
+                KeyEvent.KEYCODE_DPAD_UP -> index < panelColumns
+                KeyEvent.KEYCODE_DPAD_DOWN -> when {
+                    index / panelColumns == last / panelColumns -> true
+                    index + panelColumns > last -> { setSelectedPositionSmooth(last); true }
+                    else -> false
+                }
+                else -> false
+            }
         }
     }
 
@@ -290,7 +303,6 @@ class PlayerScreen(
     private var destroyed = false
     private var lastSavedAt = 0L
     private var userSeeking = false
-    private var scrubbing = false
     private var pendingRemoteSeekMs: Long? = null
     private var speedMeasureJob: Job? = null
     private var speedMeasureGeneration = 0L
@@ -305,7 +317,7 @@ class PlayerScreen(
     private var startupWatchJob: Job? = null
     private var startupBudget = PlaybackStartupBudget()
     private var preloadJob: Job? = null
-    private var scrubbingOffJob: Job? = null
+    private var bufferingJob: Job? = null
     private var seekCommitJob: Job? = null
 
     override val view: View get() = root
@@ -323,10 +335,9 @@ class PlayerScreen(
         resetProgressWatch()
         idleJob?.cancel()
         timelineJob?.cancel()
-        scrubbingOffJob?.cancel()
+        showBuffering(false)
         seekCommitJob?.cancel()
         userSeeking = false
-        scrubbing = false
         pendingRemoteSeekMs = null
         exoPlayer?.setScrubbingModeEnabled(false)
         saveHistory()
@@ -338,6 +349,7 @@ class PlayerScreen(
         resetProgressWatch()
         if (overlayVisible) showOverlay()
         exoPlayer?.let { p ->
+            if (p.playbackState == Player.STATE_BUFFERING || (playbackData == null && errorBox.visibility != View.VISIBLE)) showBuffering(true)
             if (playRequested && playbackData != null && !p.isPlaying && errorBox.visibility != View.VISIBLE) {
                 p.play()
             }
@@ -357,10 +369,9 @@ class PlayerScreen(
         startupWatchJob?.cancel()
         preloadJob?.cancel()
         preparedNext = null
-        scrubbingOffJob?.cancel()
+        bufferingJob?.cancel()
         seekCommitJob?.cancel()
         speedMeasureJob?.cancel()
-        scrubbing = false
         pendingRemoteSeekMs = null
         exoPlayer?.let { player ->
             val counters = player.videoDecoderCounters
@@ -415,8 +426,7 @@ class PlayerScreen(
                 return true
             }
             KeyEvent.KEYCODE_MEDIA_PLAY -> {
-                playRequested = true
-                exoPlayer?.play()
+                resumePlayback()
                 showOverlay()
                 return true
             }
@@ -495,7 +505,7 @@ class PlayerScreen(
         })
 
         // Top shade
-        topShade.addView(Theme.pillButton(ctx, Copy.Action.BACK, icon = TvIcon.BACK, padH = 15, padV = 7, sp = 13.5f).apply {
+        topShade.addView(Theme.pillButton(ctx, Copy.Action.BACK, icon = TvIcon.BACK, padH = 12, padV = 8, quiet = true).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 rightMargin = Theme.dp(ctx, 18)
             }
@@ -512,6 +522,7 @@ class PlayerScreen(
             }
         })
         topShade.addView(heading, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        topShade.addView(qualityBadgeTv)
         chaptersBtn.setOnClickListener { openPanel(Panel.CHAPTERS, chaptersBtn) }
         topShade.addView(chaptersBtn)
         root.addView(topShade, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
@@ -557,7 +568,7 @@ class PlayerScreen(
                 userSeeking = true
                 seekCommitJob?.cancel()
                 pendingRemoteSeekMs = null
-                beginScrubbing()
+                exoPlayer?.setScrubbingModeEnabled(true)
             }
             override fun onStopTrackingTouch(sb: SeekBar?) {
                 userSeeking = false
@@ -565,10 +576,9 @@ class PlayerScreen(
                 val dur = player?.duration ?: 0L
                 if (seekBar.isEnabled && player != null && dur > 0L) {
                     val target = seekBar.positionAt(seekBar.progress, dur)
-                    pendingRemoteSeekMs = target
                     seekByViewer(player, target)
                 }
-                endScrubbingSoon()
+                player?.setScrubbingModeEnabled(false)
                 refreshTimelineUi()
                 scheduleIdleHide()
             }
@@ -596,7 +606,7 @@ class PlayerScreen(
         val timelineRow = LinearLayout(ctx).apply {
             gravity = Gravity.CENTER_VERTICAL
             addView(seekBar, LinearLayout.LayoutParams(0, Theme.dp(ctx, 36), 1f))
-            addView(timeTv, LinearLayout.LayoutParams(Theme.sp(ctx, 149f), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            addView(timeTv, LinearLayout.LayoutParams(Theme.sp(ctx, 139f), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 leftMargin = Theme.dp(ctx, 10)
             })
         }
@@ -619,7 +629,7 @@ class PlayerScreen(
 
         fun addControl(v: View) {
             v.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                rightMargin = Theme.dp(ctx, 12)
+                rightMargin = Theme.dp(ctx, 8)
             }
             barRow.addView(v)
         }
@@ -628,7 +638,6 @@ class PlayerScreen(
         barRow.addView(View(ctx), LinearLayout.LayoutParams(0, 1, 1f))
         addControl(episodesBtn)
         addControl(lineBtn)
-        addControl(qualityBadgeTv)
         addControl(qualityBtn)
         speedBtn.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         barRow.addView(speedBtn)
@@ -636,11 +645,12 @@ class PlayerScreen(
         root.addView(bottomShade, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
 
         // Side panel
-        sidePanel.addView(sideTitleTv.apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = Theme.dp(ctx, 14)
-            }
+        sidePanel.addView(sideTitleTv)
+        sidePanel.addView(panelCaption, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = Theme.dp(ctx, 4)
+            bottomMargin = Theme.dp(ctx, 13)
         })
+        sidePanel.addView(Theme.hairline(ctx), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1))
         val sideListClip = FrameLayout(ctx).apply {
             clipChildren = true
             clipToPadding = true
@@ -668,6 +678,7 @@ class PlayerScreen(
         Log.i("PandaTV", "[buffer] lowRamDevice=${activityManager.isLowRamDevice} memoryClassMb=${activityManager.memoryClass} totalMb=${memoryInfo.totalMem / (1024L * 1024L)} maxHeapMb=$maxMemMb minMs=${buffer.minBufferMs} maxMs=${buffer.maxBufferMs} bytes=${buffer.targetBytes}")
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(buffer.minBufferMs, buffer.maxBufferMs, 1_000, 2_000)
+            .setBackBuffer(buffer.backBufferMs, buffer.backBufferMs > 0)
             .setTargetBufferBytes(buffer.targetBytes)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
@@ -744,7 +755,8 @@ class PlayerScreen(
                 when (playbackState) {
                     Player.STATE_BUFFERING -> {
                         val bufferingDecision = if (
-                            sourceStarted && playRequested && player.playWhenReady
+                            sourceStarted && playRequested && player.playWhenReady && !userSeeking &&
+                                pendingRemoteSeekMs == null && bufferScene != "seek"
                         ) {
                             PlaybackSpeedPolicy.observeBuffering(
                                 speed,
@@ -770,7 +782,7 @@ class PlayerScreen(
                     }
                     Player.STATE_READY -> {
                         showBuffering(false)
-                        if (scrubbing) endScrubbingSoon()
+                        bufferScene = "playing"
                         syncButtons()
                         scheduleIdleHide()
                     }
@@ -801,7 +813,7 @@ class PlayerScreen(
                 if (isPlaying && requestedSpeed > 1.0) measureSpeedPlayback()
                 else if (!isPlaying) resetSpeedWindow()
                 syncButtons()
-                if (!isPlaying && startedPlayback) saveHistory()
+                if (!isPlaying && startedPlayback && !userSeeking && !player.playWhenReady) saveHistory()
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -867,8 +879,7 @@ class PlayerScreen(
     ) {
         preparedNext = null
         seekCommitJob?.cancel()
-        scrubbingOffJob?.cancel()
-        scrubbing = false
+        userSeeking = false
         pendingRemoteSeekMs = null
         exoPlayer?.setScrubbingModeEnabled(false)
         saveHistory()
@@ -1153,8 +1164,7 @@ class PlayerScreen(
             playbackData?.candidateId?.let(failedCandidates::add)
             activeMediaId = null
         }
-        scrubbingOffJob?.cancel()
-        scrubbing = false
+        userSeeking = false
         pendingRemoteSeekMs = null
         exoPlayer?.setScrubbingModeEnabled(false)
         saveHistory()
@@ -1210,8 +1220,18 @@ class PlayerScreen(
     }
 
     private fun showBuffering(visible: Boolean) {
-        if (visible) bufferingText.text = if (sourceStarted) Copy.Player.BUFFERING else Copy.Player.PREPARING
-        bufferingCard.visibility = if (visible) View.VISIBLE else View.GONE
+        bufferingJob?.cancel()
+        if (!visible) {
+            bufferingCard.visibility = View.GONE
+            return
+        }
+        bufferingJob = scope.launch {
+            if (sourceStarted) delay(250)
+            if (!destroyed && screenShown && errorBox.visibility != View.VISIBLE) {
+                bufferingText.text = if (sourceStarted) Copy.Player.BUFFERING else Copy.Player.PREPARING
+                bufferingCard.visibility = View.VISIBLE
+            }
+        }
     }
 
     private fun hideUpNext(restoreFocus: Boolean) {
@@ -1272,7 +1292,7 @@ class PlayerScreen(
                 val durMs = p.duration.takeIf { it > 0L } ?: 0L
                 val posMs = p.currentPosition.coerceAtLeast(0L)
                 val nowMs = android.os.SystemClock.elapsedRealtime()
-                val monitoring = screenShown && sourceStarted && playRequested && p.playWhenReady && !userSeeking && !scrubbing &&
+                val monitoring = screenShown && sourceStarted && playRequested && p.playWhenReady && !userSeeking && pendingRemoteSeekMs == null &&
                     p.playbackState != Player.STATE_IDLE && p.playbackState != Player.STATE_ENDED
                 val previousPosition = progressSample.positionMs
                 progressSample = PlaybackProgressPolicy.observe(posMs, nowMs, progressSample, monitoring)
@@ -1320,20 +1340,22 @@ class PlayerScreen(
 
                     val settings = nav.app.userStore.get().settings
                     val following = nextEpisode()
-                    if (following != null && preparedNext != following && durSec - posSec <= 90.0) {
+                    val enoughAhead = p.bufferedPosition >= durMs - 50L || p.bufferedPosition - posMs >= 10_000L * speed
+                    if (following != null && preparedNext != following && durSec - posSec <= 90.0 &&
+                        monitoring && p.isPlaying && enoughAhead) {
                         preparedNext = following
                         preloadJob?.cancel()
                         mediaItem?.let { item ->
                             val targetEpisode = following
                             val targetQuality = quality
-                            preloadJob = scope.launch {
+                            preloadJob = scope.launch(Dispatchers.IO) {
                                 runCatching {
                                     nav.app.playback.resolve(item, targetEpisode, targetQuality, hints = nav.app.douban.workHints(item.id))
                                 }
                             }
                         }
                     }
-                    if (startedPlayback && System.currentTimeMillis() - lastSavedAt >= Constants.HISTORY_SAVE_SECONDS * 1000L) {
+                    if (monitoring && p.isPlaying && System.currentTimeMillis() - lastSavedAt >= Constants.HISTORY_SAVE_SECONDS * 1000L) {
                         saveHistory()
                     }
                     val source = playbackData ?: continue
@@ -1444,19 +1466,30 @@ class PlayerScreen(
 
     private fun togglePlayPause() {
         val p = exoPlayer ?: return
-        if (playRequested) {
+        if (playRequested && p.playbackState != Player.STATE_ENDED) {
             playRequested = false
             pauseStartupWatch()
             resetProgressWatch()
             p.pause()
             showOsd(TvIcon.PAUSE, Copy.Player.PAUSE)
         } else {
-            playRequested = true
-            resetProgressWatch()
-            p.play()
-            watchStartup()
+            resumePlayback()
             showOsd(TvIcon.PLAY, Copy.Player.PLAY)
         }
+    }
+
+    private fun resumePlayback() {
+        val player = exoPlayer ?: return
+        if (player.playbackState == Player.STATE_ENDED) {
+            upNextCancelled = false
+            introSkipped = false
+            outroSkipped = false
+            player.seekTo(0L)
+        }
+        playRequested = true
+        resetProgressWatch()
+        player.play()
+        watchStartup()
     }
 
     private fun seekRelative(deltaSec: Int, focusSeekBar: Boolean, repeat: Int = 0) {
@@ -1474,13 +1507,14 @@ class PlayerScreen(
         val target = RemoteSeekTarget.relative(p.currentPosition, pendingRemoteSeekMs, deltaSec * multiplier * 1000L, dur) ?: return
         pendingRemoteSeekMs = target
         seekCommitJob?.cancel()
-        scrubbingOffJob?.cancel()
         seekCommitJob = scope.launch {
             delay(110L)
             if (!screenShown || destroyed || exoPlayer !== p) return@launch
-            beginScrubbing()
+            // A key burst commits just one seek. Media3 scrubbing mode suppresses
+            // playback and is only needed while the user is dragging the thumb.
             seekByViewer(p, target)
-            endScrubbingSoon()
+            pendingRemoteSeekMs = null
+            refreshTimelineUi()
         }
         showOsd(
             if (deltaSec >= 0) TvIcon.FORWARD else TvIcon.REWIND,
@@ -1496,47 +1530,6 @@ class PlayerScreen(
             openingSeek.seek(player.currentPosition / 1000.0, target / 1000.0)
         }
         player.seekTo(target)
-    }
-
-    /** Keep rapid remote seeks responsive; Media3 uses a higher codec operating rate while this is on. */
-    private fun beginScrubbing() {
-        scrubbing = true
-        scrubbingOffJob?.cancel()
-        exoPlayer?.setScrubbingModeEnabled(true)
-    }
-
-    private fun endScrubbingSoon() {
-        scrubbingOffJob?.cancel()
-        scrubbingOffJob = scope.launch {
-            val player = exoPlayer ?: return@launch
-            // Keep the operating rate elevated until the seek refill is ready, then give the
-            // decoder a short quiet window before returning to normal playback scheduling.
-            while (!destroyed) {
-                if (player.playbackState == Player.STATE_BUFFERING) {
-                    val refilled = withTimeoutOrNull(15_000L) {
-                        while (!destroyed && player.playbackState == Player.STATE_BUFFERING) delay(50L)
-                        true
-                    } ?: false
-                    if (!refilled) {
-                        if (!destroyed && exoPlayer === player) {
-                            scrubbing = false
-                            pendingRemoteSeekMs = null
-                            player.setScrubbingModeEnabled(false)
-                            refreshTimelineUi()
-                        }
-                        return@launch
-                    }
-                }
-                delay(320L)
-                if (player.playbackState != Player.STATE_BUFFERING) break
-            }
-            if (!destroyed && exoPlayer === player && player.playbackState != Player.STATE_BUFFERING) {
-                scrubbing = false
-                pendingRemoteSeekMs = null
-                player.setScrubbingModeEnabled(false)
-                refreshTimelineUi()
-            }
-        }
     }
 
     private fun changeSpeed(next: Double) {
@@ -1656,6 +1649,7 @@ class PlayerScreen(
         val selected: Int
         val label: (Int) -> String
         val pick: (Int) -> Unit
+        panelColumns = 1
         when (mode) {
             Panel.EPISODES -> {
                 val item = mediaItem ?: return
@@ -1663,6 +1657,9 @@ class PlayerScreen(
                 count = numbers.size
                 selected = numbers.indexOf(episode)
                 title = Copy.Player.EPISODES
+                if (numbers.none { !item.episodeTitles?.getOrNull(it - 1).isNullOrBlank() }) {
+                    panelColumns = if (Theme.fontScale(ctx) > 1f || (numbers.maxOrNull() ?: 0) > 999) 3 else 4
+                }
                 label = { index ->
                     val ep = numbers[index]
                     val name = Rules.episodeLabel(item, ep)
@@ -1729,11 +1726,16 @@ class PlayerScreen(
         topShade.visibility = View.INVISIBLE
         bottomShade.visibility = View.INVISIBLE
         panelScrim.visibility = View.VISIBLE
-        sideTitleTv.text = if (mode == Panel.EPISODES) "$title · $count" else title
+        sideTitleTv.text = title
+        panelCaption.text = if (mode == Panel.EPISODES) "${mediaItem?.title.orEmpty()}  ·  共 $count ${mediaItem?.unit ?: "集"}" else titleTv.text
+        sidePanel.layoutParams = sidePanel.layoutParams.apply {
+            width = Theme.dp(ctx, if (mode == Panel.EPISODES) 405 else 356)
+        }
+        sideGrid.setNumColumns(panelColumns)
         sideGrid.adapter = object : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
             override fun getItemCount(): Int = count
             override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder =
-                object : RecyclerView.ViewHolder(panelRowView()) {}
+                object : RecyclerView.ViewHolder(panelRowView(panelColumns > 1)) {}
 
             override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
                 val row = holder.itemView as TextView
@@ -1806,22 +1808,12 @@ class PlayerScreen(
         if (restoreFocus) showOverlay(target)
     }
 
-    private fun panelRowView(): TextView = TextView(ctx).apply {
-        Theme.applyTypeface(this)
-        setTextSize(TypedValue.COMPLEX_UNIT_PX, Theme.textPx(ctx, 14f))
-        maxLines = 1
-        ellipsize = android.text.TextUtils.TruncateAt.END
-        isFocusable = true
-        isFocusableInTouchMode = true
-        isClickable = true
-        setPadding(Theme.dp(ctx, 16), Theme.dp(ctx, 12), Theme.dp(ctx, 16), Theme.dp(ctx, 12))
-        background = Theme.focusBox(ctx, Theme.INK_900, Theme.FILL_2, Theme.LINE, Theme.BAMBOO_400, radiusDp = 10)
-        Theme.focusScale(this, 1.015f)
-        setTextColor(android.content.res.ColorStateList(
-            arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf(android.R.attr.state_selected), intArrayOf()),
-            intArrayOf(Theme.PAPER_50, Theme.BAMBOO_400, Theme.PAPER_100),
-        ))
-        layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+    private fun panelRowView(compact: Boolean): TextView = Theme.optionLabel(ctx, if (compact) 13f else 14.5f, Theme.FILL).apply {
+        if (!compact) {
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            setPadding(Theme.dp(ctx, 14), 0, Theme.dp(ctx, 14), 0)
+        }
+        layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Theme.dp(ctx, if (compact) 38 else 44))
     }
 
     private fun showOverlay(focusTarget: View? = null) {

@@ -71,7 +71,10 @@ def main():
             f"{name}: {bounds} crosses 5% inset (1px rounding tolerance) on {width}x{height}"
 
     def move(label):
-        tree = helper.move_focus_to_text(device, label, max_steps=18)
+        if label in helper.CHANNELS:
+            tree = helper.focus_channel(device, label)
+        else:
+            tree = helper.move_focus_to_text(device, label, max_steps=18)
         assert label in focused(tree)["childTexts"]
 
     def restart():
@@ -84,7 +87,7 @@ def main():
         move("首页")
         key("dpad_down")
         tree = snap("home-bezel")
-        tabs = {"首页", "剧集", "电影", "综艺", "动漫", "纪录片", "我的", "搜索", "设置"}
+        tabs = {"首页", "频道", "我的", "搜索", "设置"}
         nav = [node for node in tree if node["focusable"] and node["cx"] > 0 and node["cy"] < report["viewport"][1] * .13
                and tabs.intersection(node["childTexts"])]
         assert len(nav) == len(tabs), f"Missing or clipped top navigation tabs: {nav}"
@@ -131,9 +134,16 @@ def main():
             tree = snap(f"channel-grid-{tab}")
             current = focused(tree)
             assert current["childTexts"] and current["childTexts"] != first_card["childTexts"], f"{tab}: D-pad Down did not select another card"
+            assert "最热" not in labels(tree) and poster_grid(tree)["bounds"][1] < grid["bounds"][1], f"{tab}: filter bar did not collapse"
             safe_box(current["bounds"], f"{tab} poster focus")
             viewports[tab] = {"gridBottom": poster_grid(tree)["bounds"][3], "windowBottom": tree[0]["bounds"][3],
                               "focusedCard": current["childTexts"]}
+            key("back")
+            assert "筛选" in focused(nodes())["childTexts"], f"{tab}: Back did not return to the filter bar"
+            key("dpad_down", .4)
+            resumed = nodes()
+            assert focused(resumed)["childTexts"] == current["childTexts"] and "最热" not in labels(resumed), \
+                f"{tab}: moving back into posters lost the previous row"
         assert all(value["gridBottom"] == value["windowBottom"] for value in viewports.values()), \
             f"An unused footer shortened a channel grid: {viewports}"
 
@@ -174,6 +184,7 @@ def main():
             key("dpad_down", .24)
         original = focused(snap("channel-before-eviction"))
         safe_box(original["bounds"], "channel focus before eviction")
+        key("back")
         move("最新")
         departure = focused(snap("channel-departure"))
         report["rootEviction"] = {"navigation": "D-pad", "departureFocus": departure["childTexts"],
@@ -205,17 +216,18 @@ def main():
         report["rootEvictionAuxiliary"] = {"navigation": "Auxiliary top-bar tap to focus, then Confirm; not remote reachability evidence",
                                            "departureFocus": original["childTexts"]}
         for tab in ("剧集", "动漫", "纪录片", "电影"):
-            tab_node = next(node for node in nodes() if node["focusable"] and node["childTexts"] == [tab]
-                            and node["cy"] < report["viewport"][1] * .13)
-            helper.run_adb("shell", "input", "tap", str(tab_node["cx"]), str(tab_node["cy"]))
-            time.sleep(.15)
-            tab_focus = focused(nodes())
-            assert tab_focus["childTexts"] == [tab], f"Auxiliary tap did not focus {tab}: {tab_focus}"
-            key("enter", .3)
+            for label in ("频道", tab):
+                tab_node = next(node for node in nodes() if node["focusable"] and node["childTexts"] == [label])
+                if not tab_node["focused"]:
+                    helper.run_adb("shell", "input", "tap", str(tab_node["cx"]), str(tab_node["cy"]))
+                    time.sleep(.15)
+                tab_focus = focused(nodes())
+                assert tab_focus["childTexts"] == [label], f"Auxiliary tap did not focus {label}: {tab_focus}"
+                key("enter", .3)
             activated = snap(f"channel-aux-activated-{tab}")
             active_tabs = [node["childTexts"] for node in activated if node["focusable"] and node["selected"]
                            and node["cy"] < report["viewport"][1] * .13]
-            assert [tab] in active_tabs, f"Auxiliary root tap did not activate {tab}: {active_tabs}"
+            assert ["频道"] in active_tabs and tab in labels(activated), f"Auxiliary root tap did not activate {tab}: {active_tabs}"
             report["rootEvictionAuxiliary"].setdefault("activations", []).append({"tab": tab, "selected": active_tabs})
         tree = snap("channel-aux-after-eviction")
         assert any(node["selected"] and "最新" in node["childTexts"] for node in tree), "Auxiliary root activation discarded the channel query"
@@ -228,8 +240,8 @@ def main():
         helper.focus_top_bar(device)
         move("设置")
         key("enter")
-        helper.wait_for(device, lambda tree: "清空观看历史" in labels(tree))
-        move("清空观看历史")
+        helper.wait_for(device, lambda tree: "线路与直播" in labels(tree))
+        helper.move_focus_to_text(device, "清空观看历史", direction="dpad_down")
         key("enter")
         helper.wait_for(device, lambda tree: "取消" in labels(tree))
         tree = snap("confirmation")

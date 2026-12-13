@@ -47,8 +47,8 @@ class HomeScreen(ctx: Context, nav: Navigator, saved: android.os.Bundle? = null)
     private val widePool = RecyclerView.RecycledViewPool().apply { setMaxRecycledViews(1, 12) }
 
     private val homeList = Theme.homeVerticalList(ctx, container).apply {
-        setVerticalSpacing(Theme.dp(ctx, 26))
-        setPadding(0, Theme.dp(ctx, 8), 0, Theme.dp(ctx, 44))
+        setVerticalSpacing(Theme.dp(ctx, 16))
+        setPadding(0, 0, 0, Theme.dp(ctx, 44))
         setOnKeyInterceptListener { event ->
             val direction = when (event.keyCode) {
                 KeyEvent.KEYCODE_DPAD_LEFT -> View.FOCUS_LEFT
@@ -225,8 +225,8 @@ class HomeScreen(ctx: Context, nav: Navigator, saved: android.os.Bundle? = null)
         syncBlocks()
         if (firstMount && savedInitialFocusAbsent() && container.findFocus() == null) {
             homeList.post {
-                if (!container.isShown || !savedInitialFocusAbsent()) return@post
-                homeList.selectedPosition = 0
+                if (!container.isShown || !savedInitialFocusAbsent() || homeList.selectedPosition > 0 ||
+                    homeList.scrollState != RecyclerView.SCROLL_STATE_IDLE) return@post
                 val target = activeHeroHolder?.primaryButton ?: homeList
                 target.requestFocus()
             }
@@ -364,10 +364,11 @@ class HomeScreen(ctx: Context, nav: Navigator, saved: android.os.Bundle? = null)
     private inner class HeroViewHolder : RecyclerView.ViewHolder(buildHeroOuter()) {
         private val outer = itemView as HeroWrapperView
         private val card = FrameLayout(ctx)
-        private val artWidth = (m.innerW * 0.80f).toInt()
+        private val artWidth = (m.screenW * 0.75f).toInt()
         private val previousArt = FixedSizeImageView(ctx).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
         private val backdrop = FixedSizeImageView(ctx).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
-        private val titleTv = Theme.label(ctx, sp = 27f, color = Theme.PAPER_100, bold = true, maxLines = 1)
+        private val categoryTv = Theme.label(ctx, sp = 13f, color = Theme.BAMBOO_300, bold = true)
+        private val titleTv = Theme.label(ctx, sp = 35f, color = Theme.PAPER_50, bold = true)
         private val scoreTv = Theme.label(ctx, sp = 13.5f, color = Theme.AMBER_400, bold = true)
         private val metaTv = Theme.label(ctx, sp = 13.5f, color = Theme.PAPER_70, maxLines = 1)
         private val synTv = Theme.label(ctx, sp = 13f, color = Theme.PAPER_70, maxLines = 2).apply {
@@ -381,36 +382,34 @@ class HomeScreen(ctx: Context, nav: Navigator, saved: android.os.Bundle? = null)
         private val nextBtn = Theme.pillButton(ctx, "", icon = TvIcon.CHEVRON_RIGHT, padH = 11, padV = 9).apply {
             contentDescription = ctx.getString(R.string.hero_next)
         }
-        private val counterTv = Theme.label(ctx, sp = 12f, color = Theme.PAPER_70).apply {
-            setPadding(Theme.dp(ctx, 10), Theme.dp(ctx, 4), Theme.dp(ctx, 10), Theme.dp(ctx, 4))
-            background = Theme.box(0x990E0D0B.toInt(), Theme.LINE, radiusDp = 999, ctx = ctx)
-        }
+        private val counterTv = Theme.label(ctx, sp = 12.5f, color = Theme.PAPER_100, bold = true)
         private var currentItems: List<MediaItem> = emptyList()
 
         init {
-            val h = (m.screenH * 0.45f).toInt().coerceIn(Theme.dp(ctx, 224), Theme.dp(ctx, 258))
+            val h = Theme.dp(ctx, if (Theme.fontScale(ctx) > 1.2f) 302 else 270)
             outer.primaryFocusTarget = primaryButton
             card.layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, h)
-            card.background = Theme.box(Theme.INK_900, Theme.LINE, radiusDp = 20, ctx = ctx)
-            card.clipToOutline = true
+            card.setBackgroundColor(Theme.INK_950)
             for (layer in listOf(previousArt, backdrop)) {
                 card.addView(layer, FrameLayout.LayoutParams(artWidth, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END))
             }
 
-            // Clean left-focused scrim so right 55% of hero artwork stays bright & luminous
             val sideScrim = View(ctx).apply {
                 background = GradientDrawable(
                     GradientDrawable.Orientation.LEFT_RIGHT,
-                    intArrayOf(Theme.INK_900, Theme.INK_900, 0xA1151412.toInt(), 0x18151412, Color.TRANSPARENT),
+                    intArrayOf(Theme.INK_950, Theme.INK_950, 0xB00E0D0B.toInt(), 0x120E0D0B, Color.TRANSPARENT),
                 )
             }
             val bottomScrim = View(ctx).apply {
                 background = GradientDrawable(
                     GradientDrawable.Orientation.BOTTOM_TOP,
-                    intArrayOf(0x990E0D0B.toInt(), Color.TRANSPARENT),
+                    intArrayOf(Theme.INK_950, 0x810E0D0B.toInt(), Color.TRANSPARENT),
                 )
             }
             card.addView(sideScrim, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            card.addView(View(ctx).apply {
+                background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(Theme.INK_950, Color.TRANSPARENT))
+            }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Theme.dp(ctx, 48)))
             card.addView(bottomScrim, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (h * 0.48f).toInt(), Gravity.BOTTOM))
 
             val maxTextW = (m.innerW * 0.58f).toInt()
@@ -419,8 +418,11 @@ class HomeScreen(ctx: Context, nav: Navigator, saved: android.os.Bundle? = null)
                 gravity = Gravity.BOTTOM
                 clipChildren = false
                 clipToPadding = false
-                setPadding(Theme.dp(ctx, 28), Theme.dp(ctx, 16), Theme.dp(ctx, 28), Theme.dp(ctx, 20))
+                setPadding(m.pageH, 0, m.pageH, Theme.dp(ctx, 22))
             }
+            col.addView(categoryTv, LinearLayout.LayoutParams(maxTextW, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = Theme.dp(ctx, 7)
+            })
             col.addView(titleTv, LinearLayout.LayoutParams(maxTextW, ViewGroup.LayoutParams.WRAP_CONTENT))
 
             val metaRow = LinearLayout(ctx).apply {
@@ -464,9 +466,6 @@ class HomeScreen(ctx: Context, nav: Navigator, saved: android.os.Bundle? = null)
             prevBtn.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 rightMargin = Theme.dp(ctx, 8)
             }
-            nextBtn.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                rightMargin = Theme.dp(ctx, 12)
-            }
 
             val topEscape = View.OnKeyListener { _, keyCode, event ->
                 if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_UP) {
@@ -485,13 +484,20 @@ class HomeScreen(ctx: Context, nav: Navigator, saved: android.os.Bundle? = null)
 
             btnRow.addView(primaryButton)
             btnRow.addView(detailBtn)
-            btnRow.addView(prevBtn)
-            btnRow.addView(nextBtn)
             col.addView(btnRow)
             card.addView(col, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-            card.addView(counterTv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END).apply {
-                bottomMargin = Theme.dp(ctx, 18)
-                rightMargin = Theme.dp(ctx, 20)
+            val carousel = LinearLayout(ctx).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                clipChildren = false
+                addView(prevBtn)
+                addView(counterTv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    rightMargin = Theme.dp(ctx, 8)
+                })
+                addView(nextBtn)
+            }
+            card.addView(carousel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END).apply {
+                bottomMargin = Theme.dp(ctx, 23)
+                rightMargin = m.pageH
             })
             outer.addView(card)
 
@@ -534,12 +540,13 @@ class HomeScreen(ctx: Context, nav: Navigator, saved: android.os.Bundle? = null)
                     .withEndAction { previousArt.setImageDrawable(null) }.start()
             }
             nav.app.images.loadBackdrop(backdrop, item, artWidth, card.layoutParams.height)
+            categoryTv.text = "${Copy.Nav.of(item.type)}精选"
             titleTv.text = item.title
             val s = Rules.scoreText(item)
             scoreTv.visibility = if (s != null) View.VISIBLE else View.GONE
             scoreTv.text = s ?: ""
-            metaTv.text = Rules.metaParts(item).joinToString(" · ")
-            val hasSyn = !item.synopsis.isNullOrEmpty()
+            metaTv.text = Rules.metaParts(item, region = true).joinToString("  ·  ")
+            val hasSyn = !item.synopsis.isNullOrEmpty() && Theme.fontScale(ctx) <= 1.2f
             synTv.visibility = if (hasSyn) View.VISIBLE else View.GONE
             synTv.text = item.synopsis ?: ""
             counterTv.text = "${heroIndex + 1} / ${currentItems.size}"
@@ -559,7 +566,6 @@ class HomeScreen(ctx: Context, nav: Navigator, saved: android.os.Bundle? = null)
         return HeroWrapperView(ctx).apply {
             clipChildren = false
             clipToPadding = false
-            setPadding(m.pageH, Theme.dp(ctx, 8), m.pageH, 0)
             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
     }
@@ -585,7 +591,7 @@ class HomeScreen(ctx: Context, nav: Navigator, saved: android.os.Bundle? = null)
         }
     ) {
         private val root = itemView as LinearLayout
-        private val moreBtn = Theme.pillButton(ctx, Copy.Action.MORE, padH = 13, padV = 5, sp = 12f)
+        private val moreBtn = Theme.pillButton(ctx, Copy.Action.MORE, padH = 10, padV = 5, sp = 13f, quiet = true)
         private val head = Theme.sectionHeader(ctx, "", m.pageH, Theme.dp(ctx, 6), moreBtn)
         private val titleTv = head.getChildAt(1) as TextView
         private val rowGrid = Theme.horizontalGrid(ctx, root).apply {

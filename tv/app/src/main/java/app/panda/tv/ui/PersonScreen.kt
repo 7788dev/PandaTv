@@ -182,6 +182,7 @@ class PersonScreen(
     }
 
     private fun onGridEnd(position: Int, isNewPress: Boolean) {
+        if (loading) return
         if (nextCursor == null) pageFooter.show(Copy.Channel.END)
         else pageFooter.onGridEnd(position, isNewPress) { loadMore() }
     }
@@ -190,7 +191,6 @@ class PersonScreen(
         val cur = nextCursor ?: return
         if (destroyed || !grid.isAttachedToWindow || loading || (pageFooter.failed && !retry)) return
         loading = true
-        pageFooter.show(Copy.Channel.LOADING_MORE)
         scope.launch {
             try {
                 val data = nav.app.douban

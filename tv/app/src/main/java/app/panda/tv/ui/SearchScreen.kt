@@ -1,7 +1,7 @@
 package app.panda.tv.ui
 
 import android.content.Context
-import android.content.res.ColorStateList
+import android.graphics.Color
 import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
@@ -37,6 +37,7 @@ class SearchScreen(
     initialQuery: String? = null,
 ) : Screen(ctx, nav) {
     override val chromeFocusKey = "search"
+    override val showTopBar = false
 
     private val m = Theme.metrics(ctx)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -55,7 +56,7 @@ class SearchScreen(
         hint = Copy.Extra.SEARCH_INITIALS_PLACEHOLDER
         setHintTextColor(Theme.PAPER_52)
         setTextColor(Theme.PAPER_100)
-        setTextSize(TypedValue.COMPLEX_UNIT_PX, Theme.textPx(ctx, 15f))
+        setTextSize(TypedValue.COMPLEX_UNIT_PX, Theme.textPx(ctx, 17f))
         isSingleLine = true
         Theme.applyTypeface(this)
         // Search uses the in-app D-pad keyboard below the field. Do not let a TV ROM
@@ -64,22 +65,33 @@ class SearchScreen(
         imeOptions = EditorInfo.IME_ACTION_SEARCH
         isFocusable = true
         isFocusableInTouchMode = true
-        setPadding(Theme.dp(ctx, 18), Theme.dp(ctx, 10), Theme.dp(ctx, 18), Theme.dp(ctx, 10))
+        setPadding(Theme.dp(ctx, 45), Theme.dp(ctx, 11), Theme.dp(ctx, 18), Theme.dp(ctx, 11))
         background = Theme.focusBox(ctx, Theme.INK_900, Theme.INK_850, Theme.LINE_2, Theme.BAMBOO_400, radiusDp = 12)
     }
-    private val suggestStrip = Theme.horizontalGrid(ctx).apply {
-        setItemSpacing(Theme.dp(ctx, 10))
+    private val clearInput = Theme.pillButton(ctx, Copy.Action.CLEAR_INPUT, padH = 15, padV = 10, sp = 14f, quiet = true).apply {
+        visibility = View.INVISIBLE
+        setOnClickListener {
+            input.requestFocus()
+            editingSavedQuery = null
+            input.text.clear()
+        }
     }
-    private val suggestFrame = Theme.framedHorizontalRow(
-        ctx,
-        suggestStrip,
-        rowHeightPx = Theme.dp(ctx, 46),
-        padTopPx = Theme.dp(ctx, 2),
-        padBottomPx = Theme.dp(ctx, 8),
-    ).apply { visibility = View.GONE }
+    private val suggestions = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+    private val discoveryList = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+    private val discoveryScroll = Theme.focusScrollView(ctx).apply {
+        isFocusable = false
+        isVerticalScrollBarEnabled = false
+        descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+        clipToPadding = false
+        Theme.configureScrollView(ctx, this)
+        addView(discoveryList, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+    }
 
     private val typeFilterRow = Theme.horizontalGrid(ctx).apply {
         setItemSpacing(Theme.dp(ctx, 10))
+        setOnKeyInterceptListener { event ->
+            event.action == KeyEvent.ACTION_DOWN && event.keyCode == KeyEvent.KEYCODE_DPAD_UP && input.requestFocus()
+        }
     }
     private val typeFilterFrame = Theme.framedHorizontalRow(
         ctx,
@@ -118,7 +130,6 @@ class SearchScreen(
     private var editingSavedQuery: String? = null
     private var searchError: Throwable? = null
     private var restoringQuery = false
-    private val suggestAdapter = ChipRowAdapter()
     private val typeFilterAdapter = TypeFilterAdapter()
     private val resultAdapter = ResultAdapter()
 
@@ -133,10 +144,8 @@ class SearchScreen(
 
     init {
         buildHeader()
-        suggestStrip.adapter = suggestAdapter
         typeFilterRow.adapter = typeFilterAdapter
         resultsGrid.adapter = resultAdapter
-        headerWrap.addView(suggestFrame)
         headerWrap.addView(typeFilterFrame)
         root.addView(headerWrap)
         root.addView(bodyBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
@@ -186,7 +195,7 @@ class SearchScreen(
             input.setSelection(saved.length)
         }
         restoringQuery = false
-        suggestFrame.visibility = View.GONE
+        suggestions.removeAllViews()
         if (saved == null) showDiscovery(showPad = false)
         else {
             val failure = searchError
@@ -203,8 +212,11 @@ class SearchScreen(
             gravity = Gravity.CENTER_VERTICAL
             clipChildren = false
             clipToPadding = false
-            setPadding(m.pageH, Theme.dp(ctx, 12), m.pageH, Theme.dp(ctx, 10))
+            setPadding(m.pageH, m.safeV + Theme.dp(ctx, 4), m.pageH, Theme.dp(ctx, 16))
         }
+        bar.addView(Theme.pillButton(ctx, Copy.Action.BACK, icon = TvIcon.BACK, padH = 14, padV = 10, sp = 14f, quiet = true).apply {
+            setOnClickListener { nav.back() }
+        })
         input.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_DONE) {
                 val q = input.text.toString().trim()
@@ -215,25 +227,33 @@ class SearchScreen(
             } else false
         }
         input.setOnKeyListener { _, keyCode, event ->
-            if (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_DPAD_CENTER) {
-                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) openKeyboard()
-                true
-            } else false
+            when (keyCode) {
+                KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_DPAD_CENTER -> {
+                    if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                        val query = input.text.toString().trim()
+                        if (keyboardShown && query.isNotEmpty()) submit(query) else openKeyboard()
+                    }
+                    true
+                }
+                KeyEvent.KEYCODE_DPAD_DOWN -> keyboardShown && event.action == KeyEvent.ACTION_DOWN &&
+                    keypad?.findViewWithTag<View>("pad:A")?.requestFocus() == true
+                KeyEvent.KEYCODE_DPAD_RIGHT -> event.action == KeyEvent.ACTION_DOWN &&
+                    input.selectionStart == input.text.length && clearInput.isShown && clearInput.requestFocus()
+                else -> false
+            }
         }
         input.setOnClickListener { openKeyboard() }
         input.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
+                clearInput.visibility = if (s.isNullOrEmpty()) View.INVISIBLE else View.VISIBLE
                 if (restoringQuery) return
                 val q = s?.toString()?.trim().orEmpty()
                 suggestJob?.cancel()
-                if (suggestFrame.visibility == View.VISIBLE) suggestFrame.visibility = View.INVISIBLE
+                suggestions.removeAllViews()
                 if (q.isEmpty()) {
-                    if (editingKeypad && editingSavedQuery != null) {
-                        suggestFrame.visibility = View.GONE
-                        return
-                    }
+                    if (editingKeypad && editingSavedQuery != null) return
                     resetSearch()
                     return
                 }
@@ -245,43 +265,26 @@ class SearchScreen(
                         else nav.app.douban.suggest(q).map { it.title }
                     }.getOrNull() ?: return@launch
                     if (destroyed || !keyboardShown || input.text.toString().trim() != q) return@launch
-                    if (titles.isEmpty()) {
-                        if (!editingKeypad) suggestFrame.visibility = View.GONE
-                    } else {
-                        suggestAdapter.setItems(titles) { picked ->
-                            input.setText(picked)
-                            input.setSelection(picked.length)
-                            submit(picked)
-                        }
-                        suggestFrame.visibility = View.VISIBLE
+                    if (titles.isNotEmpty()) {
+                        addTerms(suggestions, "相关片名", titles, columns = 2)
+                        discoveryScroll.scrollTo(0, 0)
+                        Theme.reveal(suggestions, Theme.dp(ctx, 4))
                     }
                 }
             }
         })
-        bar.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+        val field = FrameLayout(ctx).apply {
+            addView(input, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            val size = Theme.dp(ctx, 19)
+            addView(TvIconView(ctx, TvIcon.SEARCH, Theme.PAPER_70), FrameLayout.LayoutParams(size, size, Gravity.CENTER_VERTICAL).apply {
+                leftMargin = Theme.dp(ctx, 16)
+            })
+        }
+        bar.addView(field, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            leftMargin = Theme.dp(ctx, 16)
             rightMargin = Theme.dp(ctx, 12)
         })
-        bar.addView(Theme.pillButton(ctx, Copy.Search.LABEL, primary = true, icon = TvIcon.SEARCH, padH = 18, padV = 10, sp = 14f).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                rightMargin = Theme.dp(ctx, 10)
-            }
-            setOnClickListener { submit(input.text.toString()) }
-        })
-        bar.addView(Theme.pillButton(ctx, Copy.Action.CLEAR_INPUT, padH = 16, padV = 10, sp = 14f).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                rightMargin = Theme.dp(ctx, 10)
-            }
-            setOnClickListener {
-                restoringQuery = true
-                input.setText("")
-                restoringQuery = false
-                resetSearch()
-                input.requestFocus()
-            }
-        })
-        bar.addView(Theme.pillButton(ctx, Copy.Action.BACK, icon = TvIcon.BACK, padH = 16, padV = 10, sp = 14f).apply {
-            setOnClickListener { if (!onBackPressed()) nav.back() }
-        })
+        bar.addView(clearInput)
         headerWrap.addView(bar)
     }
 
@@ -296,7 +299,7 @@ class SearchScreen(
             searchGeneration++
             searchJob?.cancel()
             editingSavedQuery = completedQuery
-            suggestFrame.visibility = View.GONE
+            suggestions.removeAllViews()
         }
         editingKeypad = true
         if (!keyboardShown) showDiscovery(focusPad)
@@ -313,7 +316,7 @@ class SearchScreen(
         completedQuery = null
         editingSavedQuery = null
         searchError = null
-        suggestFrame.visibility = View.GONE
+        suggestions.removeAllViews()
         typeFilterFrame.visibility = View.GONE
         showDiscovery()
     }
@@ -328,7 +331,7 @@ class SearchScreen(
         if (!keyboardShown && searchJob?.isActive == true && input.text.toString().trim() == q) return
         hideIme()
         displayedSearches = null
-        if (bodyBox.hasFocus() || suggestFrame.hasFocus() || typeFilterFrame.hasFocus()) input.requestFocus()
+        if (bodyBox.hasFocus() || typeFilterFrame.hasFocus()) input.requestFocus()
         keyboardShown = false
         editingKeypad = false
         keypad = null
@@ -336,7 +339,7 @@ class SearchScreen(
         completedQuery = null
         searchError = null
         suggestJob?.cancel()
-        suggestFrame.visibility = View.GONE
+        suggestions.removeAllViews()
         if (remember) nav.saveUser(StateAction.AddSearch(q))
         searchJob?.cancel()
         val generation = ++searchGeneration
@@ -413,7 +416,7 @@ class SearchScreen(
             val loaded = runCatching { nav.app.douban.hotSearches() }.getOrNull() ?: return@launch
             if (!destroyed) {
                 hotTerms = loaded
-                if (input.text.toString().trim().isEmpty() && allResults.isEmpty()) showDiscovery(showPad = keyboardShown)
+                if (displayedSearches != null && !discoveryList.hasFocus()) renderTerms()
             }
         }
     }
@@ -423,196 +426,148 @@ class SearchScreen(
         keyboardShown = showPad
         typeFilterFrame.visibility = View.GONE
         bodyBox.removeAllViews()
-        val scroll = Theme.focusScrollView(ctx).apply {
-            isFocusable = false
-            isVerticalScrollBarEnabled = false
-            clipChildren = true
-            clipToPadding = false
-            descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
-        }
-        Theme.configureScrollView(ctx, scroll)
-        val col = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            clipChildren = true
-            clipToPadding = false
-            setPadding(0, Theme.dp(ctx, 10), 0, Theme.dp(ctx, 36))
-        }
-        val recent = nav.app.userStore.get().searches
-        displayedSearches = recent
-        if (recent.isNotEmpty()) {
-            val clearBtn = Theme.pillButton(ctx, Copy.Action.CLEAR, padH = 12, padV = 5, sp = 12f).apply {
-                setOnClickListener {
-                    nav.saveUser(StateAction.ClearSearches) { if (!destroyed) showDiscovery() }
-                }
-            }
-            col.addView(Theme.sectionHeader(ctx, Copy.Search.RECENT, m.pageH, Theme.dp(ctx, 8), clearBtn))
-            col.addView(chipGridRow(recent))
-        }
-
-        if (hotTerms.isNotEmpty()) {
-            val sourceTag = Theme.label(ctx, Copy.Extra.HOT_SEARCH_SOURCE, sp = 12f, color = Theme.PAPER_52)
-            val hotHeader = Theme.sectionHeader(ctx, Copy.Search.HOT, m.pageH, Theme.dp(ctx, 8), sourceTag).apply {
-                if (recent.isNotEmpty()) {
-                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                        topMargin = Theme.dp(ctx, 18)
-                    }
-                }
-            }
-            col.addView(hotHeader)
-            col.addView(chipGridRow(hotTerms))
-        }
-
-        scroll.addView(col, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        bodyBox.addView(scroll, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        if (!showPad) {
-            keypad = null
-            return
-        }
-
-        // 3-row x 13-column remote keypad so any key or Backspace is <= 2 Down + 6 Right moves away
-        val keyRows = listOf(
-            "ABCDEFGHIJKLM".map { it.toString() },
-            "NOPQRSTUVWXYZ".map { it.toString() },
-            "0123456789".map { it.toString() } + listOf("␣", "⌫", Copy.Search.LABEL),
-        )
-        val padBox = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
+        (discoveryScroll.parent as? ViewGroup)?.removeView(discoveryScroll)
+        val body = LinearLayout(ctx).apply {
             clipChildren = false
             clipToPadding = false
-            setPadding(m.pageH, Theme.dp(ctx, 14), m.pageH, 0)
+            setPadding(m.pageH, Theme.dp(ctx, 14), m.pageH, m.safeV)
         }
-        for (rIdx in keyRows.indices) {
-            val rowKeys = keyRows[rIdx]
-            val line = LinearLayout(ctx).apply {
-                orientation = LinearLayout.HORIZONTAL
-                clipChildren = false
-                clipToPadding = false
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    if (rIdx < keyRows.lastIndex) bottomMargin = Theme.dp(ctx, 8)
+        bodyBox.addView(body, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        val keyboard = if (showPad) buildKeypad() else null
+        keypad = keyboard
+        if (keyboard != null) {
+            body.addView(keyboard, LinearLayout.LayoutParams((m.innerW * .405f).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT))
+            body.addView(Theme.hairline(ctx), LinearLayout.LayoutParams(1, ViewGroup.LayoutParams.MATCH_PARENT).apply {
+                leftMargin = Theme.dp(ctx, 28)
+                rightMargin = Theme.dp(ctx, 28)
+            })
+        }
+        body.addView(discoveryScroll, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+        renderTerms()
+        discoveryScroll.scrollTo(0, 0)
+        val focusTag = focusedKey ?: if (focusPad) "pad:A" else null
+        if (keyboard != null && focusTag != null) keyboard.post {
+            if (!destroyed && keypad === keyboard) keyboard.findViewWithTag<View>(focusTag)?.requestFocus()
+        }
+    }
+
+    private fun renderTerms() {
+        discoveryList.removeAllViews()
+        discoveryList.addView(suggestions)
+        val recent = nav.app.userStore.get().searches
+        displayedSearches = recent
+        if (recent.isNotEmpty()) addTerms(discoveryList, Copy.Search.RECENT, recent, columns = 3, recent = true)
+        if (hotTerms.isNotEmpty()) addTerms(discoveryList, Copy.Search.HOT, hotTerms, columns = 2, ranked = true)
+        if (recent.isEmpty() && hotTerms.isEmpty()) {
+            val titles = MediaType.entries.mapNotNull { nav.app.douban.channelPreview(it)?.title }.distinct()
+            if (titles.isNotEmpty()) addTerms(discoveryList, "频道精选", titles, columns = 2)
+        }
+    }
+
+    private fun addTerms(parent: LinearLayout, title: String, terms: List<String>, columns: Int,
+                         recent: Boolean = false, ranked: Boolean = false) {
+        val section = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, 0, 0, Theme.dp(ctx, 16))
+        }
+        val trailing = when {
+            recent -> Theme.pillButton(ctx, Copy.Action.CLEAR, icon = TvIcon.TRASH, padH = 10, padV = 4, sp = 12f, quiet = true).apply {
+                setOnClickListener {
+                    nav.confirm(Copy.SettingsCopy.CLEAR_SEARCHES_TITLE, Copy.Action.CLEAR, destructive = true) {
+                        nav.saveUser(StateAction.ClearSearches) {
+                            if (!destroyed && displayedSearches != null) {
+                                input.requestFocus()
+                                renderTerms()
+                            }
+                        }
+                    }
                 }
             }
-            for (kIdx in rowKeys.indices) {
-                val keyText = rowKeys[kIdx]
-                val isGo = keyText == Copy.Search.LABEL
-                val cell = TextView(ctx).apply {
-                    id = View.generateViewId()
-                    if (rIdx == 0) nextFocusUpId = input.id
-                    if (rIdx == 0) setOnKeyListener { _, code, event ->
-                        if (code == KeyEvent.KEYCODE_DPAD_UP) {
-                            // ScrollView's arrow navigation searches only inside its
-                            // descendants; an external nextFocusUpId is insufficient.
-                            if (event.action == KeyEvent.ACTION_DOWN) input.requestFocus()
-                            true
-                        } else false
-                    }
-                    tag = "pad:$keyText"
-                    text = keyText
-                    setTextSize(TypedValue.COMPLEX_UNIT_PX, Theme.textPx(ctx, 13.5f))
-                    Theme.applyTypeface(this, bold = true)
-                    maxLines = 1
-                    gravity = Gravity.CENTER
+            ranked -> Theme.label(ctx, Copy.Extra.HOT_SEARCH_SOURCE, sp = 12f, color = Theme.PAPER_52)
+            else -> null
+        }
+        section.addView(Theme.sectionHeader(ctx, title, 0, Theme.dp(ctx, 9), trailing))
+        for ((rowIndex, group) in terms.chunked(columns).withIndex()) {
+            val line = LinearLayout(ctx)
+            for ((column, term) in group.withIndex()) {
+                val index = rowIndex * columns + column
+                val button = LinearLayout(ctx).apply {
+                    gravity = Gravity.CENTER_VERTICAL
                     isFocusable = true
                     isFocusableInTouchMode = true
-                    isClickable = true
-                    setPadding(0, Theme.dp(ctx, 9), 0, Theme.dp(ctx, 9))
-                    background = Theme.focusBox(
-                        ctx,
-                        normalBg = if (isGo) Theme.BAMBOO_SOFT else Theme.INK_900,
-                        focusedBg = if (isGo) Theme.BAMBOO_400 else Theme.FILL_2,
-                        normalStroke = if (isGo) Theme.BAMBOO_LINE else Theme.LINE,
-                        radiusDp = 10,
-                    )
-                    setTextColor(
-                        ColorStateList(
-                            arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()),
-                            intArrayOf(if (isGo) Theme.INK_950 else Theme.PAPER_50, if (isGo) Theme.BAMBOO_400 else Theme.PAPER_100),
-                        )
-                    )
-                    Theme.focusScale(this, 1.04f)
+                    setPadding(Theme.dp(ctx, 10), 0, Theme.dp(ctx, 10), 0)
+                    background = Theme.focusBox(ctx, if (recent) Theme.FILL else Color.TRANSPARENT,
+                        Theme.PAPER_50, normalStroke = 0, focusedStroke = 0, radiusDp = 9)
                     setOnClickListener {
-                        val cur = input.text.toString()
-                        when (keyText) {
-                            "⌫" -> if (cur.isNotEmpty()) input.setText(cur.substring(0, cur.length - 1))
-                            "␣" -> input.setText("$cur ")
-                            Copy.Search.LABEL -> submit(cur)
-                            else -> input.setText(cur + keyText)
+                        input.requestFocus()
+                        restoringQuery = true
+                        input.setText(term)
+                        input.setSelection(term.length)
+                        restoringQuery = false
+                        submit(term)
+                    }
+                }
+                val accent = if (index < 3) Theme.BAMBOO_300 else Theme.PAPER_52
+                val rank = if (ranked) Theme.label(ctx, (index + 1).toString(), sp = 14f, color = accent, bold = true) else null
+                if (rank != null) button.addView(rank, Theme.dp(ctx, 29), ViewGroup.LayoutParams.WRAP_CONTENT)
+                val label = Theme.label(ctx, term, sp = if (recent) 13.5f else 15f)
+                button.addView(label, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                button.setOnFocusChangeListener { _, focused ->
+                    label.setTextColor(if (focused) Theme.INK_950 else Theme.PAPER_100)
+                    rank?.setTextColor(if (focused) Theme.INK_700 else accent)
+                }
+                line.addView(button, LinearLayout.LayoutParams(0, Theme.dp(ctx, if (recent) 36 else 43), 1f).apply {
+                    if (column > 0) leftMargin = Theme.dp(ctx, 8)
+                })
+            }
+            repeat(columns - group.size) { line.addView(View(ctx), LinearLayout.LayoutParams(0, 1, 1f)) }
+            section.addView(line, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = Theme.dp(ctx, 5)
+            })
+        }
+        parent.addView(section)
+    }
+
+    private fun buildKeypad(): LinearLayout {
+        val pad = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+        }
+        val rows = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".map { it.toString() }.chunked(6) +
+            listOf(listOf("␣", "⌫", Copy.Search.LABEL))
+        val gap = Theme.dp(ctx, 8)
+        for ((rowIndex, keys) in rows.withIndex()) {
+            val line = LinearLayout(ctx).apply { clipChildren = false }
+            for ((column, key) in keys.withIndex()) {
+                val search = key == Copy.Search.LABEL
+                val cell = Theme.optionLabel(ctx, sp = if (search) 14f else 16f, fill = if (search) Theme.BAMBOO_SOFT else Theme.FILL).apply {
+                    text = key
+                    tag = "pad:$key"
+                    if (key == "␣") contentDescription = "空格"
+                    if (key == "⌫") contentDescription = "退格"
+                    if (rowIndex == 0) setOnKeyListener { _, code, event ->
+                        if (code == KeyEvent.KEYCODE_DPAD_UP && event.action == KeyEvent.ACTION_DOWN) input.requestFocus() else false
+                    }
+                    setOnClickListener {
+                        val current = input.text.toString()
+                        when (key) {
+                            "⌫" -> if (current.isNotEmpty()) input.setText(current.dropLast(Character.charCount(current.codePointBefore(current.length))))
+                            "␣" -> input.setText("$current ")
+                            Copy.Search.LABEL -> submit(current)
+                            else -> input.setText(current + key)
                         }
                         input.setSelection(input.text.length)
                     }
                 }
-                line.addView(cell, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    if (kIdx < rowKeys.lastIndex) rightMargin = Theme.dp(ctx, 8)
+                line.addView(cell, LinearLayout.LayoutParams(0, Theme.dp(ctx, 47), 1f).apply {
+                    if (column > 0) leftMargin = gap
                 })
             }
-            padBox.addView(line)
+            pad.addView(line, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                if (rowIndex > 0) topMargin = gap
+            })
         }
-        keypad = padBox
-        col.addView(padBox)
-        val focusTag = focusedKey ?: if (focusPad) "pad:A" else null
-        if (focusTag != null) padBox.post {
-            if (!destroyed && keyboardShown && keypad === padBox) padBox.findViewWithTag<View>(focusTag)?.requestFocus()
-        }
-    }
-
-    private fun chipGridRow(terms: List<String>): FrameLayout {
-        val grid = Theme.horizontalGrid(ctx).apply {
-            setItemSpacing(Theme.dp(ctx, 10))
-            adapter = ChipRowAdapter().apply {
-                setItems(terms) { term ->
-                    input.setText(term)
-                    input.setSelection(term.length)
-                    submit(term)
-                }
-            }
-        }
-        return Theme.framedHorizontalRow(
-            ctx,
-            grid,
-            rowHeightPx = Theme.dp(ctx, 48),
-            padTopPx = Theme.dp(ctx, 4),
-            padBottomPx = Theme.dp(ctx, 4),
-        )
-    }
-
-    private class ChipRowAdapter : RecyclerView.Adapter<ChipRowAdapter.VH>() {
-        private var items: List<String> = emptyList()
-        private var onClick: ((String) -> Unit)? = null
-
-        fun setItems(list: List<String>, action: (String) -> Unit) {
-            items = list
-            onClick = action
-            notifyDataSetChanged()
-        }
-
-        override fun getItemCount(): Int = items.size
-
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
-            val c = parent.context
-            val tv = TextView(c).apply {
-                Theme.applyTypeface(this)
-                setTextSize(TypedValue.COMPLEX_UNIT_PX, Theme.textPx(c, 13f))
-                setTextColor(Theme.PAPER_100)
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-                maxWidth = Theme.dp(c, 220)
-                isFocusable = true
-                isFocusableInTouchMode = true
-                isClickable = true
-                gravity = Gravity.CENTER
-                setPadding(Theme.dp(c, 15), Theme.dp(c, 7), Theme.dp(c, 15), Theme.dp(c, 7))
-                background = Theme.focusBox(c, Theme.INK_900, Theme.FILL_2, Theme.LINE, Theme.BAMBOO_400, radiusDp = 999)
-                Theme.focusScale(this, 1.035f)
-            }
-            return VH(tv)
-        }
-
-        override fun onBindViewHolder(holder: VH, position: Int) {
-            val label = items[position]
-            holder.tv.text = label
-            holder.tv.setOnClickListener { onClick?.invoke(label) }
-        }
-
-        class VH(val tv: TextView) : RecyclerView.ViewHolder(tv)
+        return pad
     }
 
     private class TypeFilterAdapter : RecyclerView.Adapter<TypeFilterAdapter.VH>() {
@@ -632,17 +587,8 @@ class SearchScreen(
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
             val c = parent.context
-            val tv = TextView(c).apply {
-                Theme.applyTypeface(this)
-                setTextSize(TypedValue.COMPLEX_UNIT_PX, Theme.textPx(c, 13f))
-                maxLines = 1
-                isFocusable = true
-                isFocusableInTouchMode = true
-                isClickable = true
-                gravity = Gravity.CENTER
+            val tv = Theme.optionLabel(c, sp = 13.5f).apply {
                 setPadding(Theme.dp(c, 15), Theme.dp(c, 6), Theme.dp(c, 15), Theme.dp(c, 6))
-                background = Theme.focusBox(c, Theme.INK_900, Theme.FILL_2, Theme.LINE, Theme.BAMBOO_400, radiusDp = 999)
-                Theme.focusScale(this, 1.035f)
             }
             return VH(tv)
         }
@@ -652,12 +598,6 @@ class SearchScreen(
             val sel = tp == active
             holder.tv.text = if (tp == null) Copy.Channel.ALL else Copy.Nav.of(tp)
             holder.tv.isSelected = sel
-            holder.tv.setTextColor(
-                ColorStateList(
-                    arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf(android.R.attr.state_selected), intArrayOf()),
-                    intArrayOf(Theme.PAPER_50, Theme.BAMBOO_400, Theme.PAPER_70),
-                )
-            )
             holder.tv.setOnClickListener { onPick?.invoke(tp) }
         }
 

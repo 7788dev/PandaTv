@@ -62,7 +62,7 @@ def main():
         for idx, query in enumerate(args.queries):
             d(className="android.widget.EditText").set_text(query)
             h.focus_search_submit(d)
-            # Input -> Search -> submit -> Clear Input -> clear, without network-dependent pauses.
+            # Confirm in the field, then move right to Clear before results arrive.
             h.run_adb("shell", "input", "keyevent", "66", "22", "66")
             immediate = state(f"{idx + 1}-clear", capture=True)
             assert not immediate["input"], f"D-pad sequence did not clear the input: {immediate}"

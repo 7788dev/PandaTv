@@ -98,16 +98,16 @@ def main():
         tv.wait_for(device, lambda tree: "全部作品" in tv.texts(tree) and any(card(node) for node in tree), timeout=40)
 
     def loading():
-        tv.move_focus_to_text(device, "电影", max_steps=12)
+        tv.focus_channel(device, "电影")
         block_network()
         try:
             tv.key("dpad_center", wait=.25)
             tv.wait_for(device, lambda tree: "最热" in tv.texts(tree), timeout=5)
             shot, tree = capture("channel-loading")
             assert not any(card(node) for node in tree), "The real cards loaded before the blocked initial request"
-            assert focus(tree)["childTexts"] == ["电影"], "A non-interactive placeholder took focus"
+            assert focus(tree)["childTexts"] == ["频道"] and "电影" in tv.texts(tree), "The movie page lost navigation focus"
             unit = min(width / 960, height / 540)
-            margin, gap = round(width * .053), round(16 * unit)
+            margin, gap = round(width * .053), round(12 * unit)
             card_width = (width - 2 * margin - 5 * gap) // 6
             y = round(height * .34)
             rgb = shot.convert("RGB")
@@ -126,7 +126,7 @@ def main():
 
     def page_failure(kind):
         if kind == "channel":
-            tv.move_focus_to_text(device, "电影", max_steps=12)
+            tv.focus_channel(device, "电影")
             tv.key("dpad_center")
             tv.wait_for(device, lambda tree: sum(card(node) for node in tree) >= 6, timeout=35)
         else:
@@ -181,7 +181,9 @@ def main():
         finally:
             restore_network()
         tv.key("dpad_center", wait=.2)
-        _, tree = tv.wait_for(device, lambda tree: "重试" not in tv.texts(tree) and "正在加载更多" not in tv.texts(tree), timeout=35)
+        _, tree = tv.wait_for(device, lambda tree: "重试" not in tv.texts(tree) and any(
+            card(node) and title(node) not in visited for node in tree), timeout=35)
+        assert "正在加载更多" not in tv.texts(tree), "Pagination exposed a loading footer"
         returned = focus(tree)
         assert title(returned) == name, f"Retry replaced the departure card {name}: {returned}"
         assert abs(returned["cy"] - departure["cy"]) <= 4, f"Retry moved the departure row: before={departure['bounds']} after={returned['bounds']}"

@@ -107,7 +107,7 @@ def main():
 
         initial = h.dump_nodes(d)
         hero = next(n for n in initial if n["text"] == "播放" and n["cy"] > 140)
-        top = [node for node in initial if node["focusable"] and node["text"] in ("首页", "剧集", "我的")]
+        top = [node for node in initial if node["focusable"] and node["text"] in ("首页", "频道", "我的")]
         assert len(top) == 3, "Panda is not the foreground home screen"
         for _ in range(8):
             h.key("dpad_down", wait=.18)
@@ -120,8 +120,10 @@ def main():
             ns = trace("up-check")
             focus = h.find_focused(ns)
             if focus and focus["cy"] > 140 and "播放" in h.focus_child_text(ns, focus):
-                returned = next(n for n in ns if n["text"] == "播放" and n["cy"] > 140)
-                assert abs(returned["cy"] - hero["cy"]) <= 24, f"Home hero did not return fully: {hero} -> {returned}"
+                # Leanback moves focus before the final scroll animation settles.
+                returned, settled = h.wait_for(d, lambda tree: next((n for n in tree if n["text"] == "播放"
+                    and abs(n["cy"] - hero["cy"]) <= 24), None), timeout=1.5, interval=.08)
+                assert "播放" in (h.find_focused(settled) or {}).get("childTexts", []), "Hero lost focus while settling"
                 return {"heroReturnComplete": True, "initialHeroCy": hero["cy"], "returnedHeroCy": returned["cy"]}
             assert not focus or focus["cy"] >= 140, f"Home focus escaped before returning to the hero: {focus}"
             h.key("dpad_up", wait=.18)
@@ -181,8 +183,7 @@ def main():
             h.focus_top_bar(d)
             h.key("dpad_down", wait=.8)
             measure(f"home-{repeat + 1}", home_scroll)
-            h.focus_top_bar(d)
-            h.move_focus_to_text(d, "动漫", max_steps=15)
+            h.focus_channel(d, "动漫")
             h.key("dpad_center", wait=.4)
             h.wait_for(d, lambda ns: "最热" in h.texts(ns) and sum(n["focusable"] and n["cy"] > 250 for n in ns) >= 6, timeout=35)
             h.key("dpad_down", wait=.2)

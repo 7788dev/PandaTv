@@ -31,7 +31,7 @@ def main():
     def nav_state():
         xml = d.dump_hierarchy(compressed=False)
         ns = h.parse_nodes(xml)
-        tabs = [n for n in ns if n['text'] in ['首页', '剧集', '电影', '综艺', '动漫', '纪录片', '我的'] and n['cy'] < 140]
+        tabs = [n for n in ns if n['focusable'] and n['text'] in ['首页', '频道', '直播', '我的']]
         return xml, {'selected': [n['text'] for n in tabs if n['selected']],
                      'focused': [n['text'] for n in tabs if n['focused']]}
 
@@ -83,11 +83,12 @@ def main():
         expected = title.removesuffix('榜')
         result = {'name': name, **state}
         report['cases'].append(result)
-        assert state['selected'] == [expected], f'Active page {expected} retained selection {state}'
-        assert state['focused'] == [expected], f'Page changed to {expected}, but D-pad focus stayed elsewhere: {state}'
+        assert expected in h.texts(h.dump_nodes(d)), f'Rank link did not open {expected}'
+        assert state['selected'] == ['频道'], f'Active page {expected} retained selection {state}'
+        assert state['focused'] == ['频道'], f'Page changed to {expected}, but D-pad focus stayed elsewhere: {state}'
         h.key('dpad_right', wait=.2)
         _, moved = nav_state()
-        assert moved['selected'] == [expected], f'Focus movement changed the active page: {moved}'
+        assert moved['selected'] == ['频道'], f'Focus movement changed the active page: {moved}'
         h.key('dpad_left', wait=.2)
         result['passed'] = True
         print(f'PASS {name}: {state}', flush=True)

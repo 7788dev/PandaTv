@@ -91,11 +91,7 @@ def main():
         raise AssertionError(f"D-pad could not reach keyboard key {label}")
 
     def submit_input():
-        focus_input()
-        h.key("dpad_right", wait=.12)
-        ns = h.dump_nodes(d)
-        f = h.find_focused(ns)
-        assert f and "搜索" in f["childTexts"], "Search button was not actually focused"
+        h.focus_search_submit(d)
         started = time.monotonic()
         h.key("enter", wait=.15)
         return started
@@ -132,7 +128,10 @@ def main():
         typed = snapshot(f"initials-{round_number}-typed")
         assert "LBXX" in typed["texts"], "The D-pad did not type the requested initials"
         assert not typed["systemIme"], "The TV opened the system keyboard"
-        started = submit_input()
+        focus_key("搜索")
+        assert typed["texts"].count("搜索") == 1 and "首页" not in typed["texts"], "Duplicate search navigation"
+        started = time.monotonic()
+        h.key("enter", wait=.15)
         wait_result("蜡笔小新")
         elapsed = round((time.monotonic() - started) * 1000)
         result = snapshot(f"initials-{round_number}-results")

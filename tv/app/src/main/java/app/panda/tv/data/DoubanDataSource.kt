@@ -31,6 +31,7 @@ import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.URLEncoder
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.min
@@ -79,6 +80,7 @@ class DoubanDataSource(
         val fingerprint: String,
         val offsets: MutableList<Int>,
         val done: MutableList<Boolean>,
+        var start: Int = 0,
     )
 
     fun getWarnings(): List<DataWarning> = synchronized(lock) { warnings.toList() }
@@ -521,6 +523,11 @@ class DoubanDataSource(
         MediaType.DOC -> listOf("tv_documentary")
     }
 
+    fun channelPreview(type: MediaType): MediaItem? {
+        val items = homeState?.lists?.get(homePartFor(type)).orEmpty()
+        return items.firstOrNull { it.backdrop != null } ?: items.firstOrNull { it.poster != null }
+    }
+
     private fun homePartFor(type: MediaType): String = when (type) {
         MediaType.MOVIE -> "movies"
         MediaType.TV -> "tv"
@@ -574,18 +581,43 @@ class DoubanDataSource(
             throw DataError(DataErrorCode.INVALID_INPUT, "Invalid channel query")
         }
         val badFilter = Regex("[,，\\s]")
-        for (value in listOfNotNull(query.genre, query.region, query.year)) {
-            if (value.length > 40 || badFilter.containsMatchIn(value)) {
+        for (value in query.genres + query.regions + query.years) {
+            if (value.isEmpty() || value.length > 40 || badFilter.containsMatchIn(value)) {
                 throw DataError(DataErrorCode.INVALID_INPUT, "Invalid channel filter")
             }
         }
-        if (query.year != null && Taxonomy.yearSpan(query.year) == null) {
+        if (query.years.any { Taxonomy.yearSpan(it) == null }) {
             throw DataError(DataErrorCode.INVALID_INPUT, "Invalid year filter")
         }
-        val lanes = Taxonomy.LANES[type] ?: throw DataError(DataErrorCode.INVALID_INPUT, "Invalid channel")
-        val fingerprint = Json.stringify(
-            listOf(type.wire, query.sort, query.genre ?: "", query.region ?: "", query.year ?: "")
-        )
+        val bases = Taxonomy.LANES.getValue(type)
+        val genres = query.genres.sorted()
+        val regions = query.regions.sorted()
+        val years = query.years.sortedDescending()
+        if (genres.size > Taxonomy.GENRES.getValue(type).size) {
+            throw DataError(DataErrorCode.INVALID_INPUT, "Invalid channel genres")
+        }
+        // The provider intersects tags. Keep genres and named region groups on the
+        // server. For large unions use the actual countries/year on each result
+        // instead of multiplying requests for every country × year combination.
+        val countries = regions - Taxonomy.REGION_GROUPS.toSet()
+        val remoteYears = years.takeIf { it.size <= 1 || it.size * genres.size.coerceAtLeast(1) * bases.size <= CHANNEL_BATCH }.orEmpty()
+        val splitCountries = regions.size <= 1 ||
+            regions.size * remoteYears.size.coerceAtLeast(1) * genres.size.coerceAtLeast(1) * bases.size <= CHANNEL_BATCH
+        val remoteRegions = if (splitCountries || countries.isEmpty()) regions else (regions - countries.toSet()) + ""
+        val lanes = buildList {
+            for (year in remoteYears.ifEmpty { listOf("") }) {
+                for (region in remoteRegions.ifEmpty { listOf("") }) {
+                    for (genre in genres.ifEmpty { listOf("") }) {
+                        for (base in bases) {
+                            val tags = (base.tags + listOf(genre, region, year)).filter { it.isNotEmpty() }.distinct()
+                            add(Lane(base.kind, tags) to region)
+                        }
+                    }
+                }
+            }
+        }
+        val identity = Json.stringify(listOf(type.wire, query.sort, genres, regions, years))
+        val fingerprint = Base64Codec.encodeUrl(MessageDigest.getInstance("SHA-256").digest(identity.toByteArray()))
         val state = if (cursor != null) {
             decodeCursor(cursor, fingerprint, lanes.size)
         } else {
@@ -599,11 +631,10 @@ class DoubanDataSource(
         }
 
         suspend fun readLane(index: Int): List<Normalized> {
-            val lane = lanes[index]
-            val tags = (lane.tags + listOfNotNull(query.genre, query.region, query.year)).distinct()
+            val (lane, region) = lanes[index]
             val response = listing(
                 "${lane.kind}/recommend",
-                mapOf("sort" to sortCode, "tags" to tags.joinToString(",")),
+                mapOf("sort" to sortCode, "tags" to lane.tags.joinToString(",")),
                 state.offsets[index],
             )
             val rows = Normalize.requiredArray(response, "items")
@@ -613,11 +644,16 @@ class DoubanDataSource(
             return rows.mapNotNull { Normalize.normalize(it, lane.kind) }.filter { value ->
                 val it = value.item
                 val typeOk = if (type == MediaType.MOVIE) value.kind == "movie" else it.type == type
-                typeOk && Taxonomy.matchesYear(it.year, query.year) && Taxonomy.matchesRegion(it.region, query.region)
+                typeOk && (years.isEmpty() || years.any { year -> Taxonomy.matchesYear(it.year, year) }) &&
+                    when {
+                        region.isNotEmpty() -> Taxonomy.matchesRegion(it.region, region)
+                        regions.isEmpty() -> true
+                        else -> countries.any { country -> Taxonomy.matchesRegion(it.region, country) }
+                    }
             }
         }
 
-        val isDefaultInitial = cursor == null && query.genre == null && query.region == null && query.year == null
+        val isDefaultInitial = cursor == null && !query.filtered
         val startedAt = System.currentTimeMillis()
         val merged = ArrayList<Normalized>()
         val seen = HashSet<String>()
@@ -627,7 +663,9 @@ class DoubanDataSource(
                 val elapsed = System.currentTimeMillis() - startedAt
                 if (elapsed >= CHANNEL_FILL_BUDGET_MS || (merged.size >= CHANNEL_FAST_ENOUGH_ITEMS && elapsed >= CHANNEL_FAST_ENOUGH_MS)) break
             }
-            val open = lanes.indices.filter { !state.done[it] }
+            val open = lanes.indices.asSequence().map { (state.start + it) % lanes.size }
+                .filterNot { state.done[it] }.take(CHANNEL_BATCH).toList()
+            state.start = (open.last() + 1) % lanes.size
             val results = supervisorScope {
                 open.map { idx ->
                     async {
@@ -653,7 +691,7 @@ class DoubanDataSource(
             }
             for (i in results.indices) {
                 val err = results[i].exceptionOrNull()
-                if (err != null) diagnostic("channel:${type.wire}:${lanes[open[i]].kind}", err)
+                if (err != null) diagnostic("channel:${type.wire}:${lanes[open[i]].first.kind}", err)
             }
             val maxLen = buckets.maxOfOrNull { it.size } ?: 0
             for (i in 0 until maxLen) {
@@ -683,6 +721,7 @@ class DoubanDataSource(
                 "fingerprint" to state.fingerprint,
                 "offsets" to state.offsets,
                 "done" to state.done,
+                "start" to state.start,
             )
         )
         return Base64Codec.encodeUrl(raw.toByteArray(Charsets.UTF_8))
@@ -690,7 +729,7 @@ class DoubanDataSource(
 
     private fun decodeCursor(cursor: String, fingerprint: String, laneCount: Int): Cursor {
         try {
-            if (cursor.length > 2000) error("too long")
+            if (cursor.length > 2000 + laneCount * 16) error("too long")
             val decoded = Json.parseObject(Base64Codec.decode(cursor).toString(Charsets.UTF_8))
             if (decoded["fingerprint"] != fingerprint) error("mismatch")
             val offsetsRaw = Json.list(decoded["offsets"])
@@ -702,7 +741,9 @@ class DoubanDataSource(
                 v
             }.toMutableList()
             val done = doneRaw.map { it as? Boolean ?: error("done") }.toMutableList()
-            return Cursor(fingerprint, offsets, done)
+            val start = (decoded["start"] as? Number)?.toInt() ?: 0
+            if (start !in offsets.indices) error("start")
+            return Cursor(fingerprint, offsets, done, start)
         } catch (_: Exception) {
             throw DataError(DataErrorCode.INVALID_INPUT, "Invalid or outdated channel cursor")
         }
@@ -1048,6 +1089,7 @@ class DoubanDataSource(
         private const val PAGE_SIZE = 30
         private const val PAGE_TARGET = 18
         private const val PAGE_ROUNDS = 4
+        private const val CHANNEL_BATCH = 4
         private const val CHANNEL_FILL_BUDGET_MS = 9_000L
         private const val CHANNEL_FAST_ENOUGH_MS = 4_500L
         private const val CHANNEL_FAST_ENOUGH_ITEMS = 12

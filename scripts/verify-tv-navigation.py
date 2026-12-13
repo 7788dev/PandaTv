@@ -157,8 +157,7 @@ def main():
             node["text"] == "首页" and node["selected"] for node in ns
         ), timeout=30)
         time.sleep(.35)
-        h.focus_top_bar(d)
-        h.move_focus_to_text(d, channel, max_steps=12)
+        h.focus_channel(d, channel)
         h.key("enter", wait=.7)
         h.wait_for(d, lambda ns: "最热" in h.texts(ns) and sum(n["focusable"] and n["cy"] > 250 for n in ns) >= 6, timeout=30)
 

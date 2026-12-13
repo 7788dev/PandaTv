@@ -221,7 +221,7 @@ class MeScreen(ctx: Context, nav: Navigator, initialTab: String? = null) : Scree
     private fun syncFooter() {
         val first = requestedIds?.firstOrNull { failures.containsKey(it) }?.let { failures[it] }
         when {
-            loading -> pageFooter.show(Copy.Channel.LOADING_MORE)
+            loading -> pageFooter.show()
             first != null -> pageFooter.show("${Copy.fmt(Copy.Extra.LIBRARY_ITEM, "index" to ((requestedIds?.indexOf(first.id) ?: 0) + 1))} · ${Copy.errorText(DataError(first.code, "Library item"))}", retryable = true)
             pageError != null -> pageFooter.show(Copy.errorText(pageError), retryable = true)
             nextCursor == null && initialLoaded -> pageFooter.show(Copy.Channel.END)
@@ -333,6 +333,12 @@ class MeScreen(ctx: Context, nav: Navigator, initialTab: String? = null) : Scree
         override fun getItemCount(): Int = entries.size
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH = VH(MediaCardView(ctx, wide = wideCards))
         override fun onBindViewHolder(holder: VH, position: Int) {
+            val grid = if (wideCards) historyGrid else posterGrid
+            val threshold = if (wideCards) 8 else 12
+            if (position >= entries.size - threshold) grid.post {
+                if (grid.isShown && nextCursor != null && !pageFooter.failed &&
+                    holder.bindingAdapterPosition in (entries.size - threshold).coerceAtLeast(0) until entries.size) loadPage()
+            }
             val (item, h) = entries[position]
             val sub = h?.let { Rules.progressText(item, it) }
             val pct = h?.let { Rules.progressPercent(it) }

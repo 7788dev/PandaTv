@@ -7,7 +7,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
 import app.panda.tv.model.ChannelQuery
 import app.panda.tv.model.Copy
@@ -19,6 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class ChannelScreen(ctx: Context, nav: Navigator, val type: MediaType, restoredPage: ChannelPageState? = null, saved: android.os.Bundle? = null) : Screen(ctx, nav) {
@@ -53,19 +53,25 @@ class ChannelScreen(ctx: Context, nav: Navigator, val type: MediaType, restoredP
         setHorizontalSpacing(m.gridGapH)
         setVerticalSpacing(m.gridGapV)
         setPadding(m.pageH, Theme.dp(ctx, 12), m.pageH, Theme.dp(ctx, 10))
-        Theme.bindGridHeaderNavigation(this, columns = 6, onReachEnd = ::onGridEnd) { filterBtn }
+        Theme.bindGridHeaderNavigation(this, columns = COLUMNS, onReachEnd = ::onGridEnd, onManualScroll = ::onGridScroll) {
+            setHeaderVisible(true)
+            filterBtn
+        }
     }
     private val pageFooter = PosterPageFooter(ctx, grid) { loadMore(retry = true) }
 
+    private fun android.os.Bundle?.savedFilters(key: String): Set<String> = this?.getStringArrayList("${key}s")?.toSet()
+        ?: setOfNotNull(this?.getString(key))
+
     private var query = restoredPage?.query ?: ChannelQuery(saved?.getString("sort") ?: "hot",
-        saved?.getString("genre"), saved?.getString("region"), saved?.getString("year"))
+        saved.savedFilters("genre"), saved.savedFilters("region"), saved.savedFilters("year"))
     private var restorePosition = saved?.getInt("position", -1) ?: -1
 
     override fun saveRoute() = super.saveRoute().apply {
         putString("sort", query.sort)
-        putString("genre", query.genre)
-        putString("region", query.region)
-        putString("year", query.year)
+        putStringArrayList("genres", ArrayList(query.genres))
+        putStringArrayList("regions", ArrayList(query.regions))
+        putStringArrayList("years", ArrayList(query.years))
         putInt("position", grid.selectedPosition)
     }
     private val items = ArrayList<MediaItem>()
@@ -74,9 +80,9 @@ class ChannelScreen(ctx: Context, nav: Navigator, val type: MediaType, restoredP
     private var initialLoaded = false
     private var destroyed = false
     private var loadJob: Job? = null
-    private var focusResultsOnLoad = false
 
     private val sortButtons = LinkedHashMap<String, LinearLayout>()
+    private val summaryLabel = Theme.label(ctx, sp = 13f, color = Theme.PAPER_70)
     private lateinit var filterBtn: LinearLayout
     private lateinit var clearBtn: LinearLayout
 
@@ -146,9 +152,11 @@ class ChannelScreen(ctx: Context, nav: Navigator, val type: MediaType, restoredP
     }
 
     override fun onBackPressed(): Boolean {
-        if (filterPanel?.visibility != View.VISIBLE) return false
-        closeFilter()
-        return true
+        if (filterPanel?.visibility == View.VISIBLE) {
+            closeFilter()
+            return true
+        }
+        return headerWrap.visibility == View.GONE && focusFilter()
     }
 
     override fun onHidden() {
@@ -161,24 +169,54 @@ class ChannelScreen(ctx: Context, nav: Navigator, val type: MediaType, restoredP
         scope.cancel()
     }
 
-    fun focusFilter(): Boolean = filterBtn.requestFocus()
+    fun focusFilter(): Boolean {
+        grid.stopScroll()
+        setHeaderVisible(true)
+        return filterBtn.requestFocus()
+    }
+
+    private fun onGridScroll() {
+        if (destroyed || !grid.isShown || filterPanel?.isShown == true || grid.childCount == 0) return
+        restorePosition = -1
+        val first = grid.findViewHolderForAdapterPosition(0)?.itemView
+        val offset = first?.let { grid.paddingTop - it.top } ?: Int.MAX_VALUE
+        if (offset >= Theme.dp(ctx, 32)) setHeaderVisible(false)
+        else if (offset <= Theme.dp(ctx, 3)) setHeaderVisible(true)
+    }
+
+    private fun setHeaderVisible(visible: Boolean) {
+        if (visible == (headerWrap.visibility == View.VISIBLE)) return
+        val height = headerWrap.height.toFloat()
+        headerWrap.visibility = if (visible) View.VISIBLE else View.GONE
+        // Remeasure only once per transition. The grid keeps its selected column
+        // and scroll offset while the compositor moves the viewport edge.
+        contentBox.animate().cancel()
+        contentBox.translationY = 0f
+        if (height > 0 && page.isShown && TvMotion.enabled(ctx)) {
+            contentBox.translationY = if (visible) -height else height
+            contentBox.animate().translationY(0f).setDuration(155).setInterpolator(Theme.decelerate).start()
+            if (visible) Theme.reveal(headerWrap, -Theme.dp(ctx, 6))
+        }
+    }
 
     private fun openFilter() {
-        val panel = filterPanel ?: ChannelFilterPanel(ctx, nav.app.douban.filters(type), ::applyFilters) { closeFilter() }
+        val panel = filterPanel ?: ChannelFilterPanel(ctx, Copy.Nav.of(type), nav.app.douban.filters(type), ::applyFilters) { closeFilter() }
             .also {
                 filterPanel = it
-                root.addView(it, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                headerWrap.addView(it, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             }
-        page.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-        page.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        barRow.visibility = View.GONE
+        contentBox.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        contentBox.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         panel.open(query)
     }
 
     private fun closeFilter(restoreFocus: Boolean = true) {
-        filterPanel?.visibility = View.GONE
-        page.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
-        page.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        barRow.visibility = View.VISIBLE
         if (restoreFocus) focusFilter()
+        filterPanel?.visibility = View.GONE
+        contentBox.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+        contentBox.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
     }
 
     private fun buildFilterBar() {
@@ -189,12 +227,12 @@ class ChannelScreen(ctx: Context, nav: Navigator, val type: MediaType, restoredP
             } else false
         }
 
-        barRow.addView(Theme.label(ctx, Copy.Nav.of(type), sp = 20f, color = Theme.PAPER_100, bold = true).apply {
+        barRow.addView(Theme.label(ctx, Copy.Nav.of(type), sp = 25f, color = Theme.PAPER_50, bold = true).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 rightMargin = Theme.dp(ctx, 16)
             }
         })
-        filterBtn = Theme.pillButton(ctx, "筛选", padH = 16, padV = 7, sp = 13f, maxTextWidthDp = 270).apply {
+        filterBtn = Theme.pillButton(ctx, "筛选", icon = TvIcon.LINE, padH = 14, padV = 7, sp = 13f).apply {
             setOnKeyListener { button, code, event ->
                 if (event.action == KeyEvent.ACTION_DOWN && code == KeyEvent.KEYCODE_DPAD_DOWN) {
                     grid.isShown && grid.requestFocus()
@@ -203,24 +241,22 @@ class ChannelScreen(ctx: Context, nav: Navigator, val type: MediaType, restoredP
             setOnClickListener { openFilter() }
         }
         barRow.addView(filterBtn)
-        barRow.addView(View(ctx).apply {
-            setBackgroundColor(Theme.LINE_2)
-            layoutParams = LinearLayout.LayoutParams(Theme.dp(ctx, 1), Theme.dp(ctx, 18)).apply {
-                leftMargin = Theme.dp(ctx, 14)
-                rightMargin = Theme.dp(ctx, 14)
-            }
+        barRow.addView(summaryLabel, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            leftMargin = Theme.dp(ctx, 14)
+            rightMargin = Theme.dp(ctx, 12)
         })
+        summaryLabel.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
+            if (right - left != oldRight - oldLeft) updateSummary()
+        }
         for ((key, label) in listOf("hot" to Copy.Channel.SORT_HOT, "new" to Copy.Channel.SORT_NEW, "score" to Copy.Channel.SORT_SCORE)) {
-            val btn = Theme.pillButton(ctx, label, padH = 14, padV = 6, sp = 13f).apply {
+            val btn = Theme.pillButton(ctx, label, padH = 12, padV = 6, sp = 14f, quiet = true).apply {
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                     rightMargin = Theme.dp(ctx, 7)
                 }
                 setOnKeyListener(upToTopBar)
                 setOnClickListener {
                     if (query.sort != key) {
-                        query = query.copy(sort = key)
-                        refreshLabels()
-                        reload()
+                        applyFilters(query.copy(sort = key))
                     }
                 }
             }
@@ -228,77 +264,63 @@ class ChannelScreen(ctx: Context, nav: Navigator, val type: MediaType, restoredP
             barRow.addView(btn)
         }
 
-        barRow.addView(View(ctx), LinearLayout.LayoutParams(0, 1, 1f))
         clearBtn = Theme.pillButton(ctx, Copy.Action.CLEAR_FILTERS, padH = 13, padV = 6, sp = 13f).apply {
             setOnKeyListener(upToTopBar)
-            setOnClickListener { applyFilters(query.copy(genre = null, region = null, year = null)) }
+            setOnClickListener {
+                focusFilter()
+                applyFilters(ChannelQuery(sort = query.sort))
+            }
         }
         barRow.addView(clearBtn)
     }
 
     private fun applyFilters(next: ChannelQuery) {
-        closeFilter()
-        if (next == query) {
-            if (grid.isShown) grid.requestFocus()
-            return
-        }
+        if (next == query) return
         query = next
+        restorePosition = -1
         refreshLabels()
-        reload(focusResults = true)
-    }
-
-    private fun setBtnLabel(btn: LinearLayout, text: String, selected: Boolean) {
-        val tv = (0 until btn.childCount).firstNotNullOfOrNull { btn.getChildAt(it) as? TextView } ?: return
-        tv.text = text
-        Theme.setPillSelected(btn, selected)
+        reload(changingFilters = filterPanel?.isShown == true)
     }
 
     private fun refreshLabels() {
-        for ((k, btn) in sortButtons) {
-            val label = when (k) {
-                "new" -> Copy.Channel.SORT_NEW
-                "score" -> Copy.Channel.SORT_SCORE
-                else -> Copy.Channel.SORT_HOT
-            }
-            setBtnLabel(btn, label, query.sort == k)
-        }
-        val values = listOfNotNull(query.genre, query.region, query.year)
-        setBtnLabel(filterBtn, (listOf("筛选") + values).joinToString(" · "), values.isNotEmpty())
-        clearBtn.visibility = if (values.isNotEmpty()) View.VISIBLE else View.GONE
+        for ((key, button) in sortButtons) Theme.setPillSelected(button, query.sort == key)
+        Theme.setPillSelected(filterBtn, query.filtered)
+        updateSummary()
+        clearBtn.visibility = if (query.filtered) View.VISIBLE else View.GONE
     }
 
-    private fun reload(focusResults: Boolean = false) {
+    private fun updateSummary() {
+        val groups = listOf(query.genres, query.regions, query.years).filter { it.isNotEmpty() }
+        summaryLabel.text = channelSummary(groups, summaryLabel.width, summaryLabel.paint::measureText)
+        summaryLabel.contentDescription = groups.joinToString("，") { it.joinToString("、") }
+    }
+
+    private fun reload(changingFilters: Boolean = false) {
+        setHeaderVisible(true)
         loadJob?.cancel()
-        focusResultsOnLoad = focusResults
-        loading = false
         initialLoaded = false
         pageFooter.show()
-        items.clear()
         nextCursor = null
-        gridAdapter.notifyDataSetChanged()
-        contentBox.removeAllViews()
-        contentBox.addView(posterPageLoading(ctx, grid))
-        loadPage(initial = true)
+        if (!changingFilters || grid.parent == null) {
+            contentBox.removeAllViews()
+            contentBox.addView(posterPageLoading(ctx, grid))
+        }
+        loadPage(initial = true, changingFilters = changingFilters)
     }
 
     private fun showItems() {
-        val focusResults = focusResultsOnLoad
-        focusResultsOnLoad = false
         contentBox.removeAllViews()
         if (items.isEmpty()) {
             contentBox.addView(Theme.emptyOrErrorBox(ctx, Copy.Channel.EMPTY))
         } else {
-            grid.scrollToPosition(0)
+            gridAdapter.notifyDataSetChanged()
             grid.selectedPosition = 0
             contentBox.addView(grid, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-            gridAdapter.notifyDataSetChanged()
-            if (focusResults) grid.post {
-                if (grid.isShown && filterBtn.hasFocus()) grid.requestFocus()
-            }
         }
     }
 
     private fun onGridEnd(position: Int, isNewPress: Boolean) {
+        if (loading) return
         if (nextCursor == null) pageFooter.show(Copy.Channel.END)
         else pageFooter.onGridEnd(position, isNewPress) { loadMore() }
     }
@@ -308,22 +330,31 @@ class ChannelScreen(ctx: Context, nav: Navigator, val type: MediaType, restoredP
         loadPage(initial = false)
     }
 
-    private fun loadPage(initial: Boolean) {
+    private fun loadPage(initial: Boolean, changingFilters: Boolean = false) {
         loading = true
-        if (!initial) pageFooter.show(Copy.Channel.LOADING_MORE)
         loadJob = scope.launch {
             try {
+                if (changingFilters) delay(140)
                 val data = nav.app.douban
                 val mediaType = type
                 val requestQuery = query
                 val cursor = if (initial) null else nextCursor
-                val page = awaitScreenRequest(scope, timeoutMs = 30_000L) { data.channel(mediaType, requestQuery, cursor) }
-                if (destroyed) return@launch
-                val seen = items.map { it.id }.toHashSet()
-                val added = page.items.filter { seen.add(it.id) }
+                val seen = if (initial) hashSetOf() else items.mapTo(HashSet()) { it.id }
+                val (added, next) = awaitScreenRequest(scope, timeoutMs = 30_000L) {
+                    var offset = cursor
+                    var batch: List<MediaItem>
+                    do {
+                        val page = data.channel(mediaType, requestQuery, offset)
+                        batch = page.items.filter { seen.add(it.id) }
+                        offset = page.next?.takeUnless { it == offset }
+                    } while (batch.isEmpty() && offset != null)
+                    batch to offset
+                }
+                if (destroyed || requestQuery != query) return@launch
+                if (initial) items.clear()
                 val startPos = items.size
                 items.addAll(added)
-                nextCursor = page.next
+                nextCursor = next
                 loading = false
                 if (initial) {
                     initialLoaded = true
@@ -333,7 +364,7 @@ class ChannelScreen(ctx: Context, nav: Navigator, val type: MediaType, restoredP
                     if (added.isNotEmpty()) gridAdapter.notifyItemRangeInserted(startPos, added.size)
                 }
                 if (restorePosition >= 0) {
-                    if (restorePosition >= items.size && nextCursor != null && page.next != cursor) loadPage(initial = false)
+                    if (restorePosition >= items.size && nextCursor != null) loadPage(initial = false)
                     else {
                         if (items.isNotEmpty()) grid.selectedPosition = restorePosition.coerceIn(items.indices)
                         restorePosition = -1
@@ -365,20 +396,38 @@ class ChannelScreen(ctx: Context, nav: Navigator, val type: MediaType, restoredP
 
         override fun getItemCount(): Int = items.size
 
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH =
-            VH(MediaCardView(ctx, wide = false))
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+            val card = MediaCardView(ctx, wide = false)
+            val holder = VH(card)
+            // Focus can return to an already selected poster without a selection change.
+            val highlight = card.onFocusChangeListener
+            card.setOnFocusChangeListener { view, focused ->
+                highlight?.onFocusChange(view, focused)
+                val position = holder.bindingAdapterPosition
+                if (focused && position >= 0 && !grid.isInTouchMode && filterPanel?.isShown != true) {
+                    setHeaderVisible(position < COLUMNS)
+                }
+            }
+            return holder
+        }
 
         override fun onBindViewHolder(holder: VH, position: Int) {
             // A cached page may resume immediately on Main.immediate. Posting
             // keeps its adapter notification outside RecyclerView's bind/layout.
             if (position >= items.size - 12) grid.post {
-                if (position >= items.size - 12) loadMore()
+                if (holder.bindingAdapterPosition >= items.size - 12 && holder.bindingAdapterPosition >= 0) loadMore()
             }
             val item = items[position]
             holder.card.bind(nav.app, item)
-            holder.card.setOnClickListener { nav.openDetail(item.id) }
+            holder.card.setOnClickListener {
+                if (filterPanel?.isShown != true && initialLoaded) nav.openDetail(item.id)
+            }
         }
 
         inner class VH(val card: MediaCardView) : RecyclerView.ViewHolder(card)
+    }
+
+    private companion object {
+        const val COLUMNS = 6
     }
 }
