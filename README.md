@@ -95,15 +95,23 @@ Android 手机 / 平板与 Android TV 导入包含 Android JAR 的 TVBox 路线�
 
 ### Android TV
 
-首页轮播优先加载高清横版剧照，使用遥控器方向键即可浏览推荐、切换频道和选择剧集。从顶部「线路」或「设置 → 线路与直播」打开管理页。已启用的点播线路按启用顺序尝试播放。手机扫码后，可添加和管理 TVBox 单仓、多仓线路及直播源。电视的局域网 IP 以管理页显示为准。导入直播源后可从「直播」入口进入频道列表。
+首页轮播优先加载高清横版剧照。打开「频道」，用遥控器左右切换剧集、电影、综艺、动漫和纪录片，按确定键进入。开屏时按确定键可跳过动画，也可以在「设置 → 显示与声音」中关闭启动音效。
 
-| 频道浏览（含顶部「线路」入口） | 自定义 TVBox 路线与局域网扫码推送 |
-| :---: | :---: |
-| [![电视端电影频道页展示筛选、排序和海报网格，顶部导航提供线路入口](docs/screenshots/tv-movies-294ba6766b.webp)](docs/screenshots/tv-movies-294ba6766b.webp) | [![电视端「线路与直播」页提供本地启停；配对信息已遮盖](docs/screenshots/tv-routes-b38a2faaf5.webp)](docs/screenshots/tv-routes-b38a2faaf5.webp) |
+类型、地区和年份都支持多选。按确定键选择或取消，下面的影片随条件更新。按返回键收起面板，向下浏览时筛选栏自动收起，回到顶部即可再次筛选。
 
-| 高清剧照与首页推荐 | 大屏播放控制栏 |
+从「设置 → 线路与直播」进入管理页。手机扫码后可添加和管理 TVBox 单仓、多仓线路及直播源。已启用的点播线路按启用顺序尝试播放。导入直播源后，顶部会显示「直播」入口。
+
+| 高清剧照与首页推荐 | 频道菜单 |
 | :---: | :---: |
-| [![电视首页轮播剧照与播放入口](docs/screenshots/tv-home-1bfc1df336.webp)](docs/screenshots/tv-home-1bfc1df336.webp) | [![电视端播放器展示播放进度、暂停、下一集、选集、线路、画质、倍速与片头片尾设置](docs/screenshots/tv-player-7b14327676.webp)](docs/screenshots/tv-player-7b14327676.webp) |
+| [![电视首页展示高清轮播图、播放入口和热播剧集](docs/screenshots/tv-home-032e95b1f1.webp)](docs/screenshots/tv-home-032e95b1f1.webp) | [![频道菜单展示五个影视分类和当前焦点的剧照](docs/screenshots/tv-menu-c88b4e9138.webp)](docs/screenshots/tv-menu-c88b4e9138.webp) |
+
+| 类型、地区和年份多选 | 筛选结果与排序 |
+| :---: | :---: |
+| [![电影筛选同时选择了两种类型、两个地区和两个年份](docs/screenshots/tv-filter-f259d072b2.webp)](docs/screenshots/tv-filter-f259d072b2.webp) | [![收起面板后显示筛选条件、排序和影片海报](docs/screenshots/tv-movies-0d566e2041.webp)](docs/screenshots/tv-movies-0d566e2041.webp) |
+
+| 大屏播放控制栏 | 自定义线路与局域网扫码推送 |
+| :---: | :---: |
+| [![电视播放器展示进度、选集、线路、倍速与片头片尾设置](docs/screenshots/tv-player-0e282419dd.webp)](docs/screenshots/tv-player-0e282419dd.webp) | [![电视端线路与直播管理页，配对信息已遮盖](docs/screenshots/tv-routes-b38a2faaf5.webp)](docs/screenshots/tv-routes-b38a2faaf5.webp) |
 
 ---
 
