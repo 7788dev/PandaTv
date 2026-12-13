@@ -156,6 +156,37 @@ describe('MobilePlaybackService regressions', () => {
       .toMatchObject({ cooled: true, failure: { catalogue: 1 } })
   })
 
+  it.each(['none', 'same', 'other'] as const)('chooses an exact catalogue before a nearby-year adaptation: %s', async exact => {
+    const item: MediaItem = { ...show, title: '三体', year: 2023, region: '中国大陆', episodes: 30 }
+    const record = (vod_id: string, vod_year: number, vod_area: string, type_name: string) => ({
+      vod_id, vod_name: item.title, vod_year, vod_area, type_name, vod_play_from: 'main',
+      vod_play_url: `第1集$https://media.example.org/${vod_id}.m3u8`,
+    })
+    mocks.proxyFetch.mockImplementation(async (url: string) => {
+      if (url === SOURCE_RULES_URL) return { status: 200, url, text: rulesManifest }
+      if (url.endsWith('.m3u8')) return { status: 200, url, text: '#EXTM3U\n#EXTINF:6,\nvideo.ts\n#EXT-X-ENDLIST' }
+      const original = record('original', 2023, '中国大陆', '国产剧')
+      const list = new URL(url).hostname === 'mixed.example.org'
+        ? [record('adaptation', 2024, '美国 / 中国大陆 / 英国', '欧美剧'), ...(exact === 'same' ? [original] : [])]
+        : exact === 'other' ? [original] : []
+      return { status: 200, url, text: JSON.stringify({ list }) }
+    })
+    stubFetch(async () => new Response(new Uint8Array(188).fill(0x47)))
+    const routes = new CustomRoutes({ read: () => null, write: () => {} }, async () => { throw Error('Unexpected import request') })
+    const service = trackService({ subject: async () => item, getMetadata: () => ({ aliases: [], totalEpisodes: 30 }) } as never, routes)
+    if (exact === 'other') {
+      await expect(service.prepareSwitch(item.id, 1, { quality: '1080P', from: 'mixed' })).rejects.toThrow()
+      expect((await service.sources(item.id, 1)).list.map(source => source.key)).toEqual(['num'])
+      expect((await service.playback(item.id, 1)).sourceKey).toBe('num')
+      expect(mocks.proxyFetch.mock.calls.some(([url]) => String(url).endsWith('/adaptation.m3u8'))).toBe(false)
+    } else {
+      const playback = await service.prepareSwitch(item.id, 1, { quality: '1080P', from: 'mixed' })
+      expect(playback.sourceKey).toBe('mixed')
+      expect(playback.candidateId).toContain(`/${exact === 'same' ? 'original' : 'adaptation'}.m3u8`)
+      if (exact === 'same') expect(mocks.proxyFetch.mock.calls.some(([url]) => String(url).endsWith('/adaptation.m3u8'))).toBe(false)
+    }
+  })
+
   it.each([0, 4_000])('plays an Android JAR HLS capability with a %i ms proxy response through the production mobile paths', async proxyDelay => {
     const origin = 'http://127.0.0.1:9876'
     const manifestPath = '/__panda/spider/media/12345678-1234-1234-1234-123456789abc'

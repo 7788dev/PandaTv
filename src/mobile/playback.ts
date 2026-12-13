@@ -456,8 +456,12 @@ export class MobilePlaybackService {
       checkRoutePool(pool)
       const mixed = pool.builtInEnabled && pool.sources.length > 0
       const compareSource = (a: PlaySource, b: PlaySource) => Number(this.playbackState?.health.rankFor(a.key, id).cooled) - Number(this.playbackState?.health.rankFor(b.key, id).cooled) || this.scoreSource(b, mixed, id) - this.scoreSource(a, mixed, id)
-      const rank = (items: Candidate[]) => items.sort((a, b) =>
-        Number(a.weak) - Number(b.weak) || Number(a.dubbed) - Number(b.dubbed) || compareSource(a.source, b.source))
+      const rank = (items: Candidate[]) => {
+        // Like desktop and TV, use exact catalogues when available. A nearby
+        // release year or alias can describe another adaptation of the work.
+        const candidates = items.some(candidate => !candidate.weak) ? items.filter(candidate => !candidate.weak) : items
+        return candidates.sort((a, b) => Number(a.dubbed) - Number(b.dubbed) || compareSource(a.source, b.source))
+      }
       const got: Candidate[] = []
       let first: Candidate[] | undefined
       let publish!: (result: CatalogueResult) => void
