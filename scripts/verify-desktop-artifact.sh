@@ -26,7 +26,7 @@ if [[ "$RUNNER_OS" == Linux ]]; then
   dpkg -L "$package" > "$evidence/deb-files.txt"
   executable=''
   while IFS= read -r candidate; do
-    if [[ -f "$candidate" && -x "$candidate" && "$(basename "$candidate")" =~ ^[pP]anda$ ]]; then
+    if [[ -f "$candidate" && -x "$candidate" ]] && { [[ "$(basename "$candidate")" == "$package" ]] || [[ "$(basename "$candidate")" =~ ^[pP]anda$ ]]; }; then
       executable="$candidate"
       break
     fi
@@ -36,7 +36,7 @@ if [[ "$RUNNER_OS" == Linux ]]; then
   chmod +x "$image"
   mkdir -p "$root/appimage"
   (cd "$root/appimage" && "$image" --appimage-extract > "$evidence/appimage-extraction.txt")
-  appimage_executable=$(find "$root/appimage/squashfs-root" -maxdepth 1 -type f -iname 'panda' -print -quit)
+  appimage_executable=$(find "$root/appimage/squashfs-root" -maxdepth 1 -type f -name "$(basename "$executable")" -print -quit)
   test -x "$appimage_executable"
   echo "PANDA_APPIMAGE_EXECUTABLE=$appimage_executable" >> "$GITHUB_ENV"
   echo "PANDA_APPIMAGE_PATH=$image" >> "$GITHUB_ENV"
