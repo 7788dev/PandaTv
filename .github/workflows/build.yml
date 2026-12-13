@@ -330,24 +330,9 @@ jobs:
           npm run sync:mobile:ios
       - name: Install verified XcodeGen binary
         run: bash scripts/install-xcodegen.sh
-      - name: Generate Xcode project
-        if: format('{0}', inputs.ios-test-mode) != 'simulator'
-        run: xcodegen generate --spec ios/project.yml
       - name: Run native proxy unit tests (PandaCoreTests)
         if: format('{0}', inputs.ios-test-mode) == 'unit'
-        run: |
-          mkdir -p "$RUNNER_TEMP/ios-results"
-          xcodebuild test \
-            -project ios/Panda.xcodeproj \
-            -scheme PandaCoreTests \
-            -configuration Debug \
-            -destination 'platform=macOS' \
-            -derivedDataPath "$RUNNER_TEMP/ios-core-tests" \
-            -resultBundlePath "$RUNNER_TEMP/ios-results/core-tests.xcresult" \
-            -parallel-testing-enabled NO \
-            CODE_SIGN_IDENTITY="-" \
-            CODE_SIGNING_REQUIRED=NO \
-            COMPILER_INDEX_STORE_ENABLE=NO
+        run: bash ios/ci/test.sh "$RUNNER_TEMP/ios-results" "$RUNNER_TEMP/ios-core-tests" unit
       - name: Record the environment and select phone and iPad simulators
         if: format('{0}', inputs.ios-test-mode) == 'simulator'
         run: |

@@ -51,6 +51,9 @@ targets:
     type: bundle.unit-test
     platform: macOS
     sources:
+      - path: ../.tmp/ios-test-fixtures/https-fixture.json
+        optional: true
+        buildPhase: resources
       - path: App/LocalProxyServer.swift
         group: App
       - path: App/PublicRouteProxy.swift
