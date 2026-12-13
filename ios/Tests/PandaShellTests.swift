@@ -118,13 +118,14 @@ final class PandaShellTests: XCTestCase {
   func testWebParserCancellationFinishesAnActiveRequest() throws {
     guard #available(iOS 17.0, *) else { throw XCTSkip("Dynamic webpage parsing requires iOS 17") }
     let loaded = expectation(description: "Parser reached its public upstream")
+    loaded.assertForOverFulfill = false
     let finished = expectation(description: "Cancelled parser responded")
     let parserServer = try webParserFixture(html: "<!doctype html><body>No media</body>", onConnect: { loaded.fulfill() })
     defer { parserServer.stop() }
     let requestID = UUID().uuidString
     var status: Int?
     var requestError: Error?
-    let task = URLSession.shared.dataTask(with: try webParserRequest(parserServer, requestID: requestID)) { _, response, error in
+    let task = session.dataTask(with: try webParserRequest(parserServer, requestID: requestID)) { _, response, error in
       status = (response as? HTTPURLResponse)?.statusCode
       requestError = error
       finished.fulfill()
