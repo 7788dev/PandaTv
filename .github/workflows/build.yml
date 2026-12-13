@@ -332,6 +332,7 @@ jobs:
         run: bash scripts/install-xcodegen.sh
       - name: Run native proxy unit tests (PandaCoreTests)
         if: format('{0}', inputs.ios-test-mode) == 'unit'
+        timeout-minutes: 9
         run: bash ios/ci/test.sh "$RUNNER_TEMP/ios-results" "$RUNNER_TEMP/ios-core-tests" unit
       - name: Record the environment and select phone and iPad simulators
         if: format('{0}', inputs.ios-test-mode) == 'simulator'
