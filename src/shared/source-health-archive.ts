@@ -138,4 +138,3 @@ export function parseArchive(text: string, decayVersion: string): SourceHealthAr
     }).slice(0, 2400),
   }
 }
-

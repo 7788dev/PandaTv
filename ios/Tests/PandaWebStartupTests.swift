@@ -54,6 +54,7 @@ final class PandaWebStartupTests: XCTestCase {
       [1, 2, 3, 2].findLast(v => v === 2) === 2 && [1, 2, 3, 2].findLastIndex(v => v === 2) === 3
       """)) as? Bool ?? false
     XCTAssertTrue(compatReady, "Safari 15 compatibility polyfills must be installed")
+    if profile == "current" { await waitForArtwork(webView, selector: ".m-hero__card .hero__img[data-loaded]") }
     let snapshot = try await captureSnapshot(webView)
     let attachment = XCTAttachment(image: snapshot)
     attachment.name = "startup-\(form)-\(profile)"
@@ -62,7 +63,7 @@ final class PandaWebStartupTests: XCTestCase {
 
     for (routeName, hash, readyExpr) in [
       ("channel", "#/channel/movie", "document.querySelector('.filters') !== null"),
-      ("settings", "#/settings", "document.querySelector('.page__title')?.textContent === '设置'"),
+      ("settings", "#/settings", "document.querySelector('.page__title')?.textContent === '设置' && !!document.querySelector('.settings__body .switch')"),
     ] {
       _ = try? await webView.evaluateJavaScript("location.hash = '\(hash)'")
       let routeDeadline = Date().addingTimeInterval(10)
@@ -73,6 +74,9 @@ final class PandaWebStartupTests: XCTestCase {
         try await Task.sleep(nanoseconds: 100_000_000)
       }
       XCTAssertTrue(routeReady, "Route \(routeName) did not render for \(form)-\(profile)")
+      if routeName == "channel" && profile == "current" {
+        await waitForArtwork(webView, selector: ".grid .card__img[data-loaded]")
+      }
       try await Task.sleep(nanoseconds: 350_000_000)
       let rawRouteGeometry = try await webView.evaluateJavaScript("""
         ({viewport: innerWidth, page: document.documentElement.scrollWidth,
@@ -86,6 +90,17 @@ final class PandaWebStartupTests: XCTestCase {
       routeAttachment.name = "\(routeName)-\(form)-\(profile)"
       routeAttachment.lifetime = .keepAlways
       add(routeAttachment)
+    }
+  }
+
+  // Capture live content when available, keeping the layout check independent of the CDN.
+  @MainActor
+  private func waitForArtwork(_ webView: WKWebView, selector: String) async {
+    let deadline = Date().addingTimeInterval(6)
+    while Date() < deadline {
+      let loaded = try? await webView.evaluateJavaScript("document.querySelector('\(selector)') !== null")
+      if loaded as? Bool == true { break }
+      try? await Task.sleep(nanoseconds: 250_000_000)
     }
   }
 

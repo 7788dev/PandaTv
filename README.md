@@ -19,14 +19,15 @@
 
 <br />
 
-![Panda 桌面端首页：顶部导航与全宽轮播剧照，下方展示横向浏览的内容推荐栏](docs/screenshots/windows-home-062e7a5d3c.webp)
+![Panda 桌面端首页：顶部导航与全宽轮播剧照，下方展示横向浏览的内容推荐栏](docs/screenshots/windows-home-6e8fb8a233.webp)
 
 ---
 
 ## 核心特性
 
 - **全平台统一架构**：桌面端（**Windows / macOS / Linux**）、手机与平板端（**iPhone / iPad iOS 15.0+、Android 手机与平板 API 24+**）共享 React 界面、片库检索、多源播放调度和 Canvas 2D 弹幕引擎。**Android TV（API 22+）** 提供原生大屏焦点体验。应用通过 jsDelivr 刷新[默认线路清单](resources/play-sources.json)，下载失败时使用本机缓存或随包清单。
-- **手机与平板专属触控适配**：手机端提供底部四标签栏（首页 / 频道 / 我的 / 设置）、顶部频道切换与 5 列选集网格。手机和平板将播放器、影片信息与选集放在同一页，支持单击呼出控制栏、双击左右快退或快进 10 秒、横屏全屏与安全区适配。平板横屏首页并排展示推荐轮播与榜单。
+- **手机与平板触控播放**。轻点画面显示或收起控制栏，拖动进度条定位。全屏时可横滑预览进度、松手跳转，双击暂停或播放，长按临时以 2 倍速播放，松手恢复原速。
+- **投屏与遥控**。Android 支持 DLNA，iPhone 和 iPad 支持 AirPlay。连接后可用手机或平板暂停、继续、快进、快退或拖动进度条。
 - **实时弹幕引擎**：桌面、手机与平板共用基于 Canvas 2D 的多源弹幕引擎。**原色**沿用上游颜色并作为默认设置，**全彩**为每条弹幕随机配色，**纯白**统一显示为白色。支持自定义屏蔽词、字号、不透明度、显示区域、滚动速度与弹幕源切换。
 - **Android TV 自定义路线与扫码推送**：在电视「线路与直播」页用遥控器直接启停点播线路。手机与电视在同一局域网时，首次扫码即可在手机上管理 TVBox 线路、直播源和推送搜索词。之后在 Panda TV 运行时打开电视显示的管理地址即可继续操作，端口固定为 `9979`。网盘登录支持电视扫码和同一局域网内的手机推送。
 - **高可用播放调度**：支持多线路探测、故障自动换线、HLS 广告切片过滤、画质切换和跳过片头片尾。iPhone / iPad 优先使用 WebView 的原生 HLS 能力，Android 使用 `hls.js`。
@@ -62,7 +63,7 @@ Android 手机 / 平板与 Android TV 导入包含 Android JAR 的 TVBox 路线�
 
 ## 界面预览
 
-> 点击预览图可查看原图。片库、搜索与播放画面均使用真实影视数据。手机和平板预览来自浏览器中的移动端构建，按对应设备尺寸截图。
+> 点击预览图可查看原图。片库、搜索与播放画面均使用真实影视数据。桌面截图来自 Windows 客户端，手机、平板与电视截图来自 Android 模拟器。手机使用与 iPhone 13 相同的 390 × 844 逻辑尺寸，平板横屏为 1180 × 820。
 
 ### 桌面端（Windows / macOS / Linux）
 
@@ -70,39 +71,39 @@ Android 手机 / 平板与 Android TV 导入包含 Android JAR 的 TVBox 路线�
 
 | 全局搜索与作品匹配 | 作品详情与分集选择 |
 | :---: | :---: |
-| [![桌面端搜索结果页，突出展示匹配作品与相关结果](docs/screenshots/windows-search-6a5688cec3.webp)](docs/screenshots/windows-search-6a5688cec3.webp) | [![桌面端详情页展示海报、简介、分集选择与演职人员](docs/screenshots/windows-detail-17db18bb53.webp)](docs/screenshots/windows-detail-17db18bb53.webp) |
+| [![桌面端搜索结果页，突出展示匹配作品与相关结果](docs/screenshots/windows-search-5504482821.webp)](docs/screenshots/windows-search-5504482821.webp) | [![桌面端详情页展示海报、简介、分集选择与演职人员](docs/screenshots/windows-detail-19259fc034.webp)](docs/screenshots/windows-detail-19259fc034.webp) |
 
 | 多彩实时弹幕与屏蔽词设置 | 播放偏好与应用内远程更新 |
 | :---: | :---: |
-| [![桌面端播放器：画面上方展示多彩滚动弹幕，右下角展开弹幕设置面板，支持色彩模式、屏蔽词过滤与多源切换](docs/screenshots/windows-danmu-3e4fb3321d.webp)](docs/screenshots/windows-danmu-3e4fb3321d.webp) | [![桌面端设置页：提供自动跳过片头片尾、默认开启弹幕及应用内检查更新入口](docs/screenshots/windows-settings-a7845d996f.webp)](docs/screenshots/windows-settings-a7845d996f.webp) |
+| [![桌面端播放器：画面上方展示多彩滚动弹幕，右下角展开弹幕设置面板，支持色彩模式、屏蔽词过滤与多源切换](docs/screenshots/windows-danmu-bc744935cf.webp)](docs/screenshots/windows-danmu-bc744935cf.webp) | [![桌面端设置页：提供自动跳过片头片尾、默认开启弹幕及应用内检查更新入口](docs/screenshots/windows-settings-e84529fd9c.webp)](docs/screenshots/windows-settings-e84529fd9c.webp) |
 
 ### 手机端（iPhone / Android 手机）
 
-顶部搜索栏支持拼音首字母联想，底部四标签栏用于切换页面。频道页提供横向筛选与 3 列海报网格。竖屏播放页在播放器下方展示影片信息、收藏入口和 5 列选集。
+顶部搜索栏支持拼音首字母联想，底部四标签栏用于切换页面。频道页提供横向筛选与 3 列海报网格。竖屏时进度条和控制按钮都在画面内，弹幕集中在上半屏。左右滑动选集条可连续浏览，点「全部选集」可按区间查看长剧或直接输入集数。
 
-| 首页推荐与底部导航 | 频道筛选与 3 列海报网格 | 竖屏播放与 5 列选集 |
+| 首页推荐与底部导航 | 频道筛选与 3 列海报网格 | 竖屏播放与横滑选集 |
 | :---: | :---: | :---: |
-| [![手机端首页展示顶部搜索、频道标签、推荐轮播与底部导航](docs/screenshots/mobile-home-e25ae0771a.webp)](docs/screenshots/mobile-home-e25ae0771a.webp) | [![手机端频道页展示类型、地区、年份筛选与 3 列海报网格](docs/screenshots/mobile-channel-1f982e482c.webp)](docs/screenshots/mobile-channel-1f982e482c.webp) | [![手机端竖屏播放页在播放器下方展示影片简介、收藏入口和 5 列选集](docs/screenshots/mobile-detail-576cb5df47.webp)](docs/screenshots/mobile-detail-576cb5df47.webp) |
+| [![手机端首页展示顶部搜索、频道标签、推荐轮播与底部导航](docs/screenshots/mobile-home-765883aec4.webp)](docs/screenshots/mobile-home-765883aec4.webp) | [![手机端频道页展示类型、地区、年份筛选与 3 列海报网格](docs/screenshots/mobile-channel-55223d92e3.webp)](docs/screenshots/mobile-channel-55223d92e3.webp) | [![手机端竖屏播放页在播放器下方展示影片简介、收藏入口和横向选集条](docs/screenshots/mobile-detail-4d47c23c2a.webp)](docs/screenshots/mobile-detail-4d47c23c2a.webp) |
 
 ### 平板端（iPad / Android 平板）
 
-平板布局使用侧边导航与顶部频道标签。横屏首页并排展示推荐轮播与榜单，竖屏播放页将播放器、影片信息和多列选集放在同一页。
+平板布局使用侧边导航与顶部频道标签。横屏首页并排展示推荐轮播与榜单。播放时左侧保留画面，右侧可独立滚动查看简介、选集、演职员和相关推荐。
 
-| 横屏首页 | 竖屏播放与选集 |
+| 横屏首页 | 横屏播放与选集 |
 | :---: | :---: |
-| [![平板横屏首页展示侧边导航、顶部搜索、推荐轮播与右侧榜单](docs/screenshots/ipad-home-af963dfe6b.webp)](docs/screenshots/ipad-home-af963dfe6b.webp) | [![平板竖屏播放页展示视频画面、作品简介、收藏入口和多列选集](docs/screenshots/ipad-detail-00ae857277.webp)](docs/screenshots/ipad-detail-00ae857277.webp) |
+| [![平板横屏首页展示侧边导航、顶部搜索、推荐轮播与右侧榜单](docs/screenshots/tablet-home-fcea58e4b5.webp)](docs/screenshots/tablet-home-fcea58e4b5.webp) | [![平板横屏播放页左侧播放视频，右侧展示简介、选集和演职员](docs/screenshots/tablet-detail-6dfb1ffece.webp)](docs/screenshots/tablet-detail-6dfb1ffece.webp) |
 
 ### Android TV
 
-专为大屏与遥控器 D-Pad 导航打造。从顶部「线路」或「设置 → 线路与直播」打开管理页。已启用的点播线路按启用顺序尝试播放。手机扫码后，可添加和管理 TVBox 单仓、多仓线路及直播源。电视的局域网 IP 以管理页显示为准。导入直播源后可从「直播」入口进入频道列表。
+首页轮播优先加载高清横版剧照，使用遥控器方向键即可浏览推荐、切换频道和选择剧集。从顶部「线路」或「设置 → 线路与直播」打开管理页。已启用的点播线路按启用顺序尝试播放。手机扫码后，可添加和管理 TVBox 单仓、多仓线路及直播源。电视的局域网 IP 以管理页显示为准。导入直播源后可从「直播」入口进入频道列表。
 
 | 频道浏览（含顶部「线路」入口） | 自定义 TVBox 路线与局域网扫码推送 |
 | :---: | :---: |
-| [![电视端电影频道页展示筛选、排序和海报网格，顶部导航提供线路入口](docs/screenshots/tv-movies-d8c672c6f8.webp)](docs/screenshots/tv-movies-d8c672c6f8.webp) | [![电视端「线路与直播」页提供本地启停；配对信息已遮盖](docs/screenshots/tv-routes-20261210.webp)](docs/screenshots/tv-routes-20261210.webp) |
+| [![电视端电影频道页展示筛选、排序和海报网格，顶部导航提供线路入口](docs/screenshots/tv-movies-294ba6766b.webp)](docs/screenshots/tv-movies-294ba6766b.webp) | [![电视端「线路与直播」页提供本地启停；配对信息已遮盖](docs/screenshots/tv-routes-b38a2faaf5.webp)](docs/screenshots/tv-routes-b38a2faaf5.webp) |
 
-| 大屏播放控制栏 |
-| :---: |
-| [![电视端播放器展示播放进度、暂停、下一集、选集、线路、画质、倍速与片头片尾设置](docs/screenshots/tv-player-fcb788ee07.webp)](docs/screenshots/tv-player-fcb788ee07.webp) |
+| 高清剧照与首页推荐 | 大屏播放控制栏 |
+| :---: | :---: |
+| [![电视首页轮播剧照与播放入口](docs/screenshots/tv-home-1bfc1df336.webp)](docs/screenshots/tv-home-1bfc1df336.webp) | [![电视端播放器展示播放进度、暂停、下一集、选集、线路、画质、倍速与片头片尾设置](docs/screenshots/tv-player-7b14327676.webp)](docs/screenshots/tv-player-7b14327676.webp) |
 
 ---
 
