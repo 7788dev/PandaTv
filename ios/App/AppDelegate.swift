@@ -46,7 +46,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     guard let windowScene = scene as? UIWindowScene else { return }
     let window = UIWindow(windowScene: windowScene)
     window.backgroundColor = UIColor(red: 14.0 / 255.0, green: 13.0 / 255.0, blue: 11.0 / 255.0, alpha: 1.0)
-    window.rootViewController = WebShellViewController()
+    let isTesting = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    window.rootViewController = isTesting ? UIViewController() : WebShellViewController()
     window.makeKeyAndVisible()
     self.window = window
   }

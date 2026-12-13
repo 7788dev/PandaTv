@@ -1188,12 +1188,27 @@ final class LocalProxyServer {
   }
 
   private static func closeGracefully(_ connection: NWConnection, on queue: DispatchQueue) {
+    let lock = NSLock()
+    var closed = false
+    var timer: DispatchWorkItem?
+    let finish: () -> Void = {
+      lock.lock()
+      let shouldClose = !closed
+      closed = true
+      let work = timer
+      timer = nil
+      lock.unlock()
+      work?.cancel()
+      if shouldClose { connection.cancel() }
+    }
+    let fallback = DispatchWorkItem(block: finish)
+    lock.lock()
+    timer = fallback
+    lock.unlock()
     connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { _, _, _, _ in
-      connection.cancel()
+      finish()
     }
-    queue.asyncAfter(deadline: .now() + 2) {
-      connection.cancel()
-    }
+    queue.asyncAfter(deadline: .now() + 2, execute: fallback)
   }
 
   private static func staticRange(_ header: String?, total: Int) -> ClosedRange<Int>? {

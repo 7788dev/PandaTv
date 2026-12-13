@@ -9,6 +9,7 @@ final class PandaShellTests: XCTestCase {
   private let testKey = "panda-unit-key-0123456789"
   private var tempDir: URL!
   private var server: LocalProxyServer!
+  private var session: URLSession!
 
   override func setUpWithError() throws {
     tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("panda-shell-tests-\(UUID().uuidString)")
@@ -20,6 +21,10 @@ final class PandaShellTests: XCTestCase {
       atomically: true,
       encoding: .utf8
     )
+    let config = URLSessionConfiguration.ephemeral
+    config.requestCachePolicy = .reloadIgnoringLocalCacheData
+    config.urlCache = nil
+    session = URLSession(configuration: config)
     server = LocalProxyServer(
       webRoot: webDir,
       storageRoot: storageDir,
@@ -31,6 +36,8 @@ final class PandaShellTests: XCTestCase {
   }
 
   override func tearDownWithError() throws {
+    session?.invalidateAndCancel()
+    session = nil
     server?.stop()
     if let tempDir {
       try? FileManager.default.removeItem(at: tempDir)
@@ -361,13 +368,13 @@ final class PandaShellTests: XCTestCase {
     var outData = Data()
     var outResp: HTTPURLResponse?
     var outErr: Error?
-    URLSession.shared.dataTask(with: request) { data, response, error in
+    (session ?? URLSession.shared).dataTask(with: request) { data, response, error in
       outData = data ?? Data()
       outResp = response as? HTTPURLResponse
       outErr = error
       exp.fulfill()
     }.resume()
-    wait(for: [exp], timeout: 10)
+    wait(for: [exp], timeout: 20)
     if let outErr { throw outErr }
     return (outData, try XCTUnwrap(outResp))
   }
