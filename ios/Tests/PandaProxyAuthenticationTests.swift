@@ -162,7 +162,7 @@ final class PandaProxyAuthenticationTests: XCTestCase {
     try FileManager.default.copyItem(at: clip, to: directory.appendingPathComponent("clip.mp4"))
     try """
       <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
-      <video muted autoplay playsinline src="http://media.example.org/clip.mp4"></video>
+      <video muted playsinline preload="auto" src="http://media.example.org/clip.mp4"></video>
       """.write(to: directory.appendingPathComponent("fixture.html"), atomically: true, encoding: .utf8)
     let server = LocalProxyServer(webRoot: directory, storageRoot: directory.appendingPathComponent("storage"),
       platformName: "ios", appVersion: "test")
@@ -197,7 +197,7 @@ final class PandaProxyAuthenticationTests: XCTestCase {
     let pageDeadline = Date().addingTimeInterval(60)
     var hasVideo = false
     while Date() < pageDeadline {
-      hasVideo = (try? await view.evaluateJavaScript("document.querySelector('video') !== null")) as? Bool ?? false
+      hasVideo = (try? await view.evaluateJavaScript("!document.hidden && document.querySelector('video') !== null")) as? Bool ?? false
       if hasVideo || delegate.navigationError != nil { break }
       try await Task.sleep(nanoseconds: 100_000_000)
     }
@@ -205,15 +205,30 @@ final class PandaProxyAuthenticationTests: XCTestCase {
       XCTFail("Proxy media page did not load: \(delegate.navigationError?.localizedDescription ?? view.url?.absoluteString ?? "no page")")
       return
     }
+    // Start playback after the test window is visible. On a cold simulator WebKit
+    // can report playing with a fully buffered clip and a stalled clock at zero.
+    _ = try await view.evaluateJavaScript("""
+      window.startClip = () => {
+        const video = document.querySelector('video');
+        video.play().catch(error => { window.playError = error.name; });
+      };
+      window.startClip();
+      """)
     let decodeDeadline = Date().addingTimeInterval(25)
     var decoded = false
     while Date() < decodeDeadline {
       decoded = (try? await view.evaluateJavaScript("""
         (() => {
           const video = document.querySelector('video');
-          if (!video) return false;
-          if (video.paused && video.readyState >= 2) { try { video.play().catch(() => {}); } catch {} }
-          return video.readyState >= 2 && video.currentTime > 0;
+          if (!video || video.error || video.readyState < 2) return false;
+          if (video.currentTime > 0 && video.videoWidth > 0) return true;
+          window.bufferedAt ??= performance.now();
+          if (!window.restarted && performance.now() - window.bufferedAt > 3000) {
+            window.restarted = true;
+            video.pause();
+            window.startClip();
+          }
+          return false;
         })()
         """)) as? Bool ?? false
       if decoded { break }
@@ -229,6 +244,9 @@ final class PandaProxyAuthenticationTests: XCTestCase {
             networkState: video?.networkState ?? null,
             currentTime: video?.currentTime ?? null,
             paused: video?.paused ?? null,
+            visibility: document.visibilityState,
+            playError: window.playError,
+            restarted: window.restarted,
             error: video?.error?.code ?? null
           });
         })()
