@@ -830,34 +830,37 @@ function PlayerMedia({
       const listeners: Array<[string, EventListener]> = []
       const on = (name: string, listener: () => void) => { v.addEventListener(name, listener); listeners.push([name, listener]) }
       let address = source.url
-      let changingAddress = false
-      let airPlayTimeout: ReturnType<typeof setTimeout> | undefined
-      const changeAddress = (mediaUrl: string, url = mediaUrl) => {
-        if (!active || failed || source.url !== mediaUrl) return false
-        if (address === url) return true
-        // Replacing src resets the element clock and can emit a synthetic pause.
-        // Keep the last intent even if the user cancels before metadata arrives.
-        if (!changingAddress) {
-          media.targetPosition = v.currentTime
-          playRequested.current = !v.paused
-        }
-        changingAddress = true
+      let reattaching = false
+      let reattachTimeout: ReturnType<typeof setTimeout> | undefined
+      // Both a new AirPlay URL and a decoder reset can emit a synthetic pause
+      // and reset the element clock. Keep the requested position until a frame arrives.
+      const beginReattach = () => {
+        reattaching = true
         positioned = false
         sourceStarted = false
         media.positionTries = 0
-        address = url
-        clearTimeout(airPlayTimeout)
-        setAirPlayFailed(false)
         setReady(false)
         setWaiting(true)
         alive()
+        clearTimeout(reattachTimeout)
+        reattachTimeout = setTimeout(() => fail(), START_MS)
+      }
+      const changeAddress = (mediaUrl: string, url = mediaUrl) => {
+        if (!active || failed || source.url !== mediaUrl) return false
+        if (address === url) return true
+        if (!reattaching) {
+          media.targetPosition = v.currentTime
+          playRequested.current = !v.paused
+        }
+        beginReattach()
+        address = url
+        setAirPlayFailed(false)
         v.src = url
-        airPlayTimeout = setTimeout(() => fail(), START_MS)
         return true
       }
       if (appleMobile && !Hls) changeAirPlayAddress.current = changeAddress
       const refresh = () => {
-        if (!active || changingAddress) return
+        if (!active || reattaching) return
         const duration = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0
         if (handoffPending.current && !sourceStarted) return
         setTime({ position: v.currentTime || 0, duration, buffered: bufferedRanges(v.buffered, duration) })
@@ -878,7 +881,22 @@ function PlayerMedia({
         keepPosition()
         sourceHealthy.current = false
         v.pause()
-        retry(true, sourceStarted ? 'stall' : 'probe', source)
+        retry(true, started.current ? 'stall' : 'probe', source)
+      }
+      const recoverHls = () => {
+        if (!active || failed || dlnaActive.current || dlnaConnecting.current) return
+        const instance = hls.current
+        if (!instance || recovered) return fail()
+        recovered = true
+        if (sourceStarted) {
+          captureFrame(v)
+          keepPosition()
+          void save()
+          media.targetPosition = v.currentTime
+          sourceHealthy.current = false
+        }
+        beginReattach()
+        try { instance.recoverMediaError() } catch { fail() }
       }
       failCurrent.current = fail
       const startup = new StartupWatchdog(START_MS, () => { if (active && !sourceStarted && playRequested.current) fail() })
@@ -894,17 +912,17 @@ function PlayerMedia({
         if (!Number.isFinite(v.duration) || v.duration <= 0) return fail()
         v.defaultPlaybackRate = activeSpeed.current; v.playbackRate = activeSpeed.current
         setSpeed(activeSpeed.current)
-        if (!changingAddress) setReady(true)
+        if (!reattaching) setReady(true)
         if (!positioned) {
           positioned = true
           // hls.js has already started there; a file is moved to it here.
           const target = clamp(media.targetPosition, 0, Math.max(0, v.duration - 0.1))
-          if (target > 0 && (changingAddress || Math.abs(v.currentTime - target) > 1)) v.currentTime = target
+          if (target > 0 && (reattaching || Math.abs(v.currentTime - target) > 1)) v.currentTime = target
         }
         refresh()
         if (playRequested.current) void v.play().catch(error => {
           if (error.name === 'NotAllowedError') {
-            if (!changingAddress) sourceStarted = true
+            if (!reattaching) sourceStarted = true
             setPaused(true); setWaiting(false)
           } else if (error.name !== 'AbortError') fail()
         })
@@ -917,16 +935,16 @@ function PlayerMedia({
       const takeOver = () => {
         if (!active || failed || !positioned || v.seeking || v.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return false
         const target = clamp(media.targetPosition, 0, Math.max(0, v.duration - 0.1))
-        if (!sourceStarted && Math.abs(v.currentTime - target) > (changingAddress && v.paused ? 0.25 : 1)) {
+        if (!sourceStarted && Math.abs(v.currentTime - target) > (reattaching && v.paused ? 0.25 : 1)) {
           // WebKit can emit seeked with the old clock while loading a paused replacement.
           // Confirm its timeline before releasing the last source's frame or reporting success.
           if (++media.positionTries > 3) fail()
           else v.currentTime = target
           return false
         }
-        if (changingAddress) {
-          clearTimeout(airPlayTimeout)
-          changingAddress = false
+        if (reattaching) {
+          clearTimeout(reattachTimeout)
+          reattaching = false
           setReady(true)
           setPaused(v.paused)
           refresh()
@@ -967,7 +985,7 @@ function PlayerMedia({
         setPaused(false); refresh(); wake()
       })
       on('pause', () => {
-        if (changingAddress) return
+        if (reattaching) return
         recoveryProgressFrom = undefined
         startup.setEnabled(false); frameState = createFrameRateState(); setPaused(true); setWaiting(false); setIdle(false); void save()
       })
@@ -978,23 +996,23 @@ function PlayerMedia({
       })
       on('seeking', () => {
         recoveryProgressFrom = undefined
-        seekRevision.current++; frameState = createFrameRateState(); bufferSamples.current = []; alive(); setWaiting(changingAddress || !v.paused); refresh()
+        seekRevision.current++; frameState = createFrameRateState(); bufferSamples.current = []; alive(); setWaiting(reattaching || !v.paused); refresh()
       })
       on('seeked', () => {
         // A playing event can arrive during the initial seek; finish takeover once it settles.
         if (!sourceStarted) takeOver()
-        if (changingAddress) return
+        if (reattaching) return
         seekMetric.current?.('ready'); seekMetric.current = undefined
         frameState = createFrameRateState(); finishBuffering(); bufferScene.current = 'seek'; refresh(); void save()
       })
       on('canplay', () => {
         if (!sourceStarted) takeOver()
-        if (changingAddress) return
+        if (reattaching) return
         frameState = createFrameRateState(); setWaiting(false); refresh()
         if (!playRequested.current && !v.seeking) setPaused(true)
       })
       on('timeupdate', () => {
-        if (changingAddress) return
+        if (reattaching) return
         // WebKit can resume after a rate change without a matching playing event.
         // Confirm forward progress on the decoded source before hiding the spinner.
         if (waitingAt !== undefined && sourceStarted && !v.paused && !v.seeking &&
@@ -1017,7 +1035,12 @@ function PlayerMedia({
       on('ended', () => { setSourceNotice(undefined); advance() })
       // Android WebView can dispatch an error while attaching a cached episode
       // even though the current resource has no MediaError and starts normally.
-      on('error', () => { if (!hls.current && v.error) fail() })
+      on('error', () => {
+        if (!v.error) return
+        if (!hls.current) fail()
+        // A buffered HLS stream can stop with only a native decode error and pause.
+        else if (v.error.code === v.error.MEDIA_ERR_DECODE) recoverHls()
+      })
       if (Hls?.isSupported()) {
         // Fill the forward buffer during playback and cap retained media behind the playhead.
         // Failed fragments retry briefly, then the player watchdog can move to another source.
@@ -1069,7 +1092,7 @@ function PlayerMedia({
         })
         instance.on(Hls.Events.ERROR, (_event, error) => {
           if (!error.fatal || !active) return
-          if (error.type === Hls.ErrorTypes.MEDIA_ERROR && !recovered) { recovered = true; instance.recoverMediaError() }
+          if (error.type === Hls.ErrorTypes.MEDIA_ERROR) recoverHls()
           else fail()
         })
         instance.loadSource(source.url); instance.attachMedia(v)
@@ -1147,7 +1170,7 @@ function PlayerMedia({
       detachMedia.current = () => {
         finishFrame('cancelled'); finishStall?.('cancelled')
         active = false; startup.finish(); clearInterval(watchdog); clearInterval(frameMonitor)
-        clearTimeout(airPlayTimeout)
+        clearTimeout(reattachTimeout)
         if (changeAirPlayAddress.current === changeAddress) changeAirPlayAddress.current = undefined
         if (failCurrent.current === fail) failCurrent.current = undefined
         if (source.sourceKey && (healthPlaySeconds > 0 || healthStallSeconds > 0)) {

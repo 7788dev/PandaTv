@@ -75,6 +75,18 @@ function readBounds(): SavedWindowState {
     return { bounds: visible ? { x, y, width, height } : undefined, maximized: value.maximized === true }
   } catch { return { maximized: false } }
 }
+function windowOptions(saved?: Electron.Rectangle) {
+  const { workArea } = saved ? screen.getDisplayMatching(saved) : screen.getPrimaryDisplay()
+  const minWidth = Math.min(workArea.width, minimumWindowSize.minWidth)
+  const minHeight = Math.min(workArea.height, minimumWindowSize.minHeight)
+  const width = Math.min(workArea.width, Math.max(minWidth, saved?.width ?? 1440))
+  const height = Math.min(workArea.height, Math.max(minHeight, saved?.height ?? 900))
+  const size = { minWidth, minHeight, width, height }
+  if (!saved) return size
+  const x = Math.max(workArea.x, Math.min(saved.x, workArea.x + workArea.width - width))
+  const y = Math.max(workArea.y, Math.min(saved.y, workArea.y + workArea.height - height))
+  return { ...size, x, y }
+}
 function saveBounds() {
   clearTimeout(boundsTimer)
   boundsTimer = undefined
@@ -151,7 +163,11 @@ async function createWindow() {
   const updatesDir = join(app.getPath('userData'), 'updates')
   void cleanupUpdateCache(updatesDir)
   const restoredWindow = readBounds()
-  savedWindowBounds = restoredWindow.bounds
+  const geometry = windowOptions(restoredWindow.bounds)
+  if ('x' in geometry) {
+    const { x, y, width, height } = geometry
+    savedWindowBounds = { x, y, width, height }
+  } else savedWindowBounds = undefined
   const sourceRules = desktopSourceRules(app.getPath('userData'),
     join(app.getAppPath(), 'resources/play-sources.json'), () => services.playback.refreshDefaultCatalogues())
   proxy = new MediaProxy({ imageDir: join(app.getPath('userData'), 'images'), onSlowImage: report => console.info('[image]', JSON.stringify(report)), onDiagnostic: (source, result) => {
@@ -207,7 +223,7 @@ async function createWindow() {
   }
   const isMac = process.platform === 'darwin'
   mainWindow = new BrowserWindow({
-    width: 1440, height: 900, ...minimumWindowSize, ...restoredWindow.bounds,
+    ...geometry,
     ...(isMac
       ? { frame: true, titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 16, y: 22 } }
       : { frame: false }),
@@ -220,7 +236,7 @@ async function createWindow() {
       webSecurity: true, spellcheck: false, backgroundThrottling: !keepWindowHidden,
     }
   })
-  if (desktopPlatform === 'win32' && restoredWindow.bounds) mainWindow.setBounds(restoredWindow.bounds)
+  if (desktopPlatform === 'win32' && savedWindowBounds) mainWindow.setBounds(savedWindowBounds)
   if (restoredWindow.maximized) mainWindow.maximize()
   if (isMac) {
     Menu.setApplicationMenu(Menu.buildFromTemplate([

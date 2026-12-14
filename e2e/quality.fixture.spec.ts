@@ -239,6 +239,20 @@ test('a multi-repository and CMS address share one desktop route and both provid
   }
 })
 
+test('initial window fits inside the display work area', async () => {
+  const { app, page, dir } = desktop
+  const { bounds, area } = await app.evaluate(({ BrowserWindow, screen }) => {
+    const bounds = BrowserWindow.getAllWindows()[0].getBounds()
+    return { bounds, area: screen.getDisplayMatching(bounds).workArea }
+  })
+  await screenshot(page, join(dir, 'initial-window.png'), app)
+  // Fractional scaling can round the OS window frame by one logical pixel.
+  expect(bounds.x).toBeGreaterThanOrEqual(area.x - 1)
+  expect(bounds.y).toBeGreaterThanOrEqual(area.y - 1)
+  expect(bounds.x + bounds.width).toBeLessThanOrEqual(area.x + area.width + 1)
+  expect(bounds.y + bounds.height).toBeLessThanOrEqual(area.y + area.height + 1)
+})
+
 test('macOS traffic lights keep clear of the desktop topbar and player back controls', async () => {
   const { page } = desktop
   const macInset = async (selector: string) => {
@@ -521,6 +535,31 @@ test('a manual line choice takes priority while automatic recovery is probing', 
     expect(await page.evaluate(() => window.panda.data.sources('db-1001', 1).then(s => s.current))).toBe('c')
     await expect(page.locator('.player__error button')).toBeHidden()
   } finally { releaseB(); releaseC() }
+})
+
+test('a decoder error after an HLS seek resumes at the interrupted position', async () => {
+  const { page, network } = desktop
+  network.state.damagedSegments = ['segment-032.ts']
+  await openFixturePlayer(page)
+  await page.locator('.seek').press('PageUp')
+  await playing(page, 66, 25000)
+  expect(network.state.damagedSegments).toEqual([])
+  await expect(page.locator('.player__error')).toBeHidden()
+  await page.keyboard.press('k')
+  await expect(page.locator('.player__video')).toHaveJSProperty('paused', true)
+  await expect.poll(() => page.evaluate(() => window.panda.user.get().then(s => s.history[0]?.position))).toBeGreaterThanOrEqual(65)
+})
+
+test('repeated HLS decode errors switch to a working source without restarting the episode', async () => {
+  const { page, network } = desktop
+  network.state.damagedSegments = ['segment-032.ts', 'segment-032.ts']
+  await openFixturePlayer(page)
+  const current = () => page.evaluate(() => window.panda.data.sources('db-2001', 1).then(s => s.current))
+  const original = await current()
+  await page.locator('.seek').press('PageUp')
+  await expect.poll(current, { timeout: 30000 }).toBe(original === 'b' ? 'c' : 'b')
+  await playing(page, 66, 15000)
+  expect(network.state.damagedSegments).toEqual([])
 })
 
 test('HLS recovery resumes at the requested position and can reuse a repaired line after stable playback', async () => {
