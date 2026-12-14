@@ -168,6 +168,40 @@ def focus_search_submit(device) -> None:
     raise AssertionError("The real search input was not reachable before submission")
 
 
+def open_santi_series(device) -> dict:
+    """Open the 2023 TV series from the live results, independent of its current score."""
+    def series_card(nodes):
+        if has_keypad(nodes):
+            return None
+        return next((node for node in nodes if node["focusable"] and node["clickable"]
+                     and node["directTexts"][:1] == ["三体"]), None)
+
+    card, nodes = wait_for(device, series_card, timeout=35)
+    for _ in range(12):
+        focus = find_focused(nodes)
+        if card["focused"]:
+            break
+        if not focus or focus["cy"] < card["bounds"][1]:
+            direction = "dpad_down"
+        elif focus["cy"] > card["bounds"][3]:
+            direction = "dpad_up"
+        else:
+            direction = "dpad_left" if focus["cx"] > card["cx"] else "dpad_right"
+        key(direction, wait=.2)
+        card, nodes = wait_for(device, series_card, timeout=3)
+    else:
+        raise AssertionError("The remote could not focus the 三体 poster")
+
+    key("enter", wait=.3)
+    _, detail = wait_for(device, lambda ns: "演职员" in texts(ns) and any(
+        t == "播放" or t.startswith("继续播放") for t in texts(ns)
+    ), timeout=35)
+    labels = texts(detail)
+    assert any(t.split(" · ")[0] == "2023" for t in labels) and any("于和伟" in t for t in labels), \
+        f"The selected 三体 result did not identify the 2023 series: {labels[:22]}"
+    return card
+
+
 def assert_series_detail(nodes: list[dict]) -> None:
     labels = texts(nodes)
     assert any(text.startswith("2023 · ") for text in labels) and any("于和伟" in text for text in labels), \

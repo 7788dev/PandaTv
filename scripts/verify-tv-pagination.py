@@ -79,12 +79,7 @@ def main():
         device(className="android.widget.EditText").set_text("三体")
         tv.focus_search_submit(device)
         tv.key("enter")
-        _, tree = tv.wait_for(device, lambda tree: not tv.has_keypad(tree) and any(
-            node["focused"] and node["directTexts"][:1] == ["三体"] for node in tree), timeout=30)
-        assert "三体" in focus(tree)["childTexts"]
-        tv.key("dpad_center")
-        _, detail = tv.wait_for(device, lambda tree: "演职员" in tv.texts(tree), timeout=35)
-        tv.assert_series_detail(detail)
+        tv.open_santi_series(device)
         for _ in range(14):
             if "于和伟" in focus(tv.dump_nodes(device))["childTexts"]:
                 break

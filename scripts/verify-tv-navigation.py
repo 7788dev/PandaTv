@@ -181,21 +181,8 @@ def main():
         d(className="android.widget.EditText").set_text("三体")
         h.focus_search_submit(d)
         h.key("enter", wait=.5)
-        h.wait_for(d, lambda ns: not h.has_keypad(ns) and sum(n["focusable"] and n["cy"] > 250 for n in ns) >= 4, timeout=30)
-        time.sleep(.4)
-        for _ in range(5):
-            h.key("dpad_left", wait=.12)
-        for step in range(30):
-            ns = h.dump_nodes(d)
-            f = h.find_focused(ns)
-            if f and f["directTexts"][:1] == ["三体"]:
-                break
-            h.key("dpad_right" if step % 6 < 5 else "dpad_down", wait=.25)
-        else:
-            raise AssertionError("Could not select the real 2023 三体 series")
-        h.key("enter", wait=.7)
-        _, detail = h.wait_for(d, detail_ready, timeout=30)
-        h.assert_series_detail(detail)
+        h.open_santi_series(d)
+        snapshot("三体-2023-detail", capture=True)
         for _ in range(12):
             ns = h.dump_nodes(d)
             f = h.find_focused(ns)

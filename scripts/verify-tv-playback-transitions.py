@@ -155,27 +155,25 @@ def main():
         d(className="android.widget.EditText").set_text(query)
         h.focus_search_submit(d)
         h.key("enter", wait=.3)
-        h.wait_for(d, lambda ns: not h.has_keypad(ns) and any(
-            n["focused"] and n["cy"] > 250 for n in ns
-        ), timeout=35)
-        for step in range(36):
-            ns = h.dump_nodes(d)
-            focus = h.find_focused(ns)
-            if focus and focus["directTexts"][:1] == [query]:
-                break
-            h.key("dpad_right" if step % 6 < 5 else "dpad_down", wait=.15)
+        if query == "三体":
+            focus = h.open_santi_series(d)
         else:
-            raise AssertionError(f"Real subject not found: {query}")
+            h.wait_for(d, lambda ns: not h.has_keypad(ns) and any(
+                n["focused"] and n["cy"] > 250 for n in ns
+            ), timeout=35)
+            for step in range(36):
+                focus = h.find_focused(h.dump_nodes(d))
+                if focus and query in focus["childTexts"]:
+                    break
+                h.key("dpad_right" if step % 6 < 5 else "dpad_down", wait=.15)
+            else:
+                raise AssertionError(f"Real subject not found: {query}")
+            h.key("enter", wait=.3)
+            h.wait_for(d, lambda ns: any(
+                t == "播放" or t.startswith("继续播放") for t in h.texts(ns)
+            ) and "演职员" in h.texts(ns), timeout=35)
         stage["selectedSubject"] = {"requestedTitle": query,
                                     "focusedLabels": focus["childTexts"], "bounds": focus["bounds"]}
-        h.key("enter", wait=.3)
-        # The same production control is renamed after a history entry exists.
-        # Verify the metadata before focusing Play scrolls the title out of view.
-        _, detail = h.wait_for(d, lambda ns: any(
-            t == "播放" or t.startswith("继续播放") for t in h.texts(ns)
-        ) and "演职员" in h.texts(ns), timeout=35)
-        if query == "三体":
-            h.assert_series_detail(detail)
         h.move_focus_to_text(d, "播放", max_steps=6)
         ready = snapshot("detail-primary-" + query)
         assert ready["focus"] and any(
@@ -850,27 +848,48 @@ def main():
         labels = second["texts"]
         switch = None
         selected_line = None
+        attempts = []
         if any(label.startswith("线路:") for label in labels):
+            original_line = next(label for label in labels if label.startswith("线路:"))
+
+            def switch_result(nodes):
+                current = h.texts(nodes)
+                if "切换未成功，保留当前线路" in current:
+                    return "preserved"
+                if not any(re.fullmatch(clock_pattern, text) for text in current):
+                    h.key("dpad_down", wait=.05)
+                if f"线路: {selected_line}" in current and not any(n["class"] == "android.widget.ProgressBar" for n in nodes):
+                    return "switched"
+                return None
+
             h.move_focus_to_text(d, "线路", max_steps=12)
             h.key("dpad_center", wait=.15)
             panel = snapshot("cycle-lines")
-            previous = panel["focus"]["labels"]
-            h.key("dpad_down", wait=.15)
-            moved = snapshot("cycle-alternative")
-            if moved["focus"]["labels"] == previous:
-                h.key("dpad_up", wait=.15)
-                moved = snapshot("cycle-alternative-up")
-            assert moved["focus"]["labels"] != previous, "The alternative source was not actually focused"
-            selected_line = moved["focus"]["labels"][0].removesuffix(" ✓")
-            h.key("dpad_center", wait=.15)
-            def selected_line_ready(nodes):
-                labels = h.texts(nodes)
-                if not any(re.fullmatch(clock_pattern, text) for text in labels):
-                    h.key("dpad_down", wait=.05)
-                return f"线路: {selected_line}" in labels and not any(n["class"] == "android.widget.ProgressBar" for n in nodes)
-            h.wait_for(d, selected_line_ready, timeout=90)
-            wait_playing("第2集", timeout=90)
-            switch = snapshot("cycle-switched")
+            assert panel["focus"] and panel["focus"]["labels"] == [original_line.removeprefix("线路: ") + " ✓"], panel
+            alternatives = [n["text"] for n in h.dump_nodes(d) if n["clickable"] and n["focusable"]
+                            and n["text"] and not n["text"].endswith(" ✓")]
+            assert alternatives, f"No alternative in the live line panel: {panel}"
+            for index, candidate in enumerate(alternatives):
+                if index:
+                    h.move_focus_to_text(d, "线路", max_steps=12)
+                    h.key("dpad_center", wait=.15)
+                h.move_focus_to_text(d, candidate, max_steps=18)
+                moved = snapshot(f"cycle-alternative-{index}")
+                assert moved["focus"]["labels"] == [candidate], moved
+                selected_line = candidate
+                stage["name"] = f"complete-playback-cycle:switch-{candidate}"
+                h.key("dpad_center", wait=.1)
+                outcome, _ = h.wait_for(d, switch_result, timeout=45, interval=.15)
+                wait_playing("第2集", timeout=90)
+                current = snapshot(f"cycle-{outcome}-{index}")
+                attempts.append({"line": candidate, "outcome": outcome, "clock": current["clock"]})
+                if outcome == "switched":
+                    assert f"线路: {candidate}" in current["texts"], current
+                    switch = current
+                    break
+                assert original_line in current["texts"], current
+            assert switch, f"No alternative line could be confirmed: {attempts}"
+        stage["name"] = "complete-playback-cycle:seek-and-resume"
         h.key("dpad_up", wait=.15)
         h.wait_for(d, lambda ns: any(n["focused"] and n["class"] == "android.widget.SeekBar" for n in ns), timeout=8)
         before_seek = snapshot("cycle-seek-before")
@@ -914,7 +933,8 @@ def main():
         reentered = snapshot("cycle-reentered")
         assert h.parse_clock(reentered["clock"].split(" / ")[0]) >= entry["position"] - 2, "Reentry lost the saved position"
         return {"startupMs": startup_ms, "seekMs": seek_ms, "pausedSeconds": 22, "first": first,
-                "second": second, "selectedLine": selected_line, "sourceSwitch": switch, "seek": sought, "paused": held, "resumed": resumed,
+                "second": second, "selectedLine": selected_line, "sourceAttempts": attempts, "sourceSwitch": switch,
+                "seek": sought, "paused": held, "resumed": resumed,
                 "sourceSwitchUnavailable": None if switch else "No second selectable catalogue was present in the actual player",
                 "exited": detail, "history": entry, "reentered": reentered,
                 "scope": "Real metadata and decoded video; episode, optional confirmed source switch, seek, long pause and exit/reentry in one UI path"}
