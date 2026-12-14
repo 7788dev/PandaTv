@@ -154,10 +154,11 @@ jobs:
       - name: Test installed playback, danmu, settings and updates
         id: fixture
         run: |
+          cases='desktop player loads danmu|settings checks and downloads|desktop settings independently enable routes|a decoder error after an HLS seek|initial window fits'
           if [[ "$RUNNER_OS" == Linux ]]; then
-            xvfb-run -a npm run test:e2e:fixture -- -g 'desktop player loads danmu|settings checks and downloads|desktop settings independently enable routes'
+            xvfb-run -a npm run test:e2e:fixture -- -g "$cases"
           else
-            npm run test:e2e:fixture -- -g 'desktop player loads danmu|settings checks and downloads|desktop settings independently enable routes'
+            npm run test:e2e:fixture -- -g "$cases"
           fi
           cp .tmp/e2e-reports/desktop-fixture.json .tmp/artifact-evidence/installed-fixture.json
       - name: Test installed app with real search, filtering and playback

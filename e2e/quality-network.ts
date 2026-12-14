@@ -41,7 +41,11 @@ export async function qualityNetwork() {
   const media = resolve('.tmp/quality-fixtures/media')
   if (!statSync(join(media, '720/playback.mp4')).isFile()) throw new Error('Run scripts/generate-fixture-hls.py before fixture E2E')
   const calls: NetworkCall[] = []
-  const state = { metadataOffline: false, metadataDelayMs: 0, sources: { a: 'json', b: 'normal', c: 'normal' } as Record<Source, Behaviour>, holdPlayback: false, shortPlaylist: '', segmentDelayMs: 0, extendedCatalogue: '', chapters: false, episodeNumbers: undefined as number[] | undefined, undecodableSources: 0 }
+  const state = {
+    metadataOffline: false, metadataDelayMs: 0, sources: { a: 'json', b: 'normal', c: 'normal' } as Record<Source, Behaviour>,
+    holdPlayback: false, shortPlaylist: '', segmentDelayMs: 0, extendedCatalogue: '', chapters: false,
+    episodeNumbers: undefined as number[] | undefined, undecodableSources: 0, damagedSegments: [] as string[],
+  }
   const held = new Set<() => void>()
   let segmentsAfterFirst: Promise<void> | undefined
   const probeGates = new Map<string, Promise<void>>()
@@ -234,6 +238,13 @@ export async function qualityNetwork() {
       if (!file.startsWith(media + '\\') && !file.startsWith(media + '/')) throw new Error('Invalid media fixture path')
       let body: Buffer
       try { body = readFileSync(file) } catch { record.status = 404; json(res, { error: 'Missing transport fixture' }, 404); return }
+      if (state.damagedSegments.length && relative.endsWith('/' + state.damagedSegments[0])) {
+        // Keep the TS container readable but make the first keyframe undecodable.
+        const keyframe = body.indexOf(Buffer.from([0, 0, 1, 0x65]))
+        if (keyframe < 0) throw new Error('Missing fixture keyframe')
+        body.fill(0xff, keyframe + 4, keyframe + 12)
+        state.damagedSegments.shift()
+      }
       if (relative.endsWith('.m3u8')) {
         if (state.chapters) body = Buffer.from(body.toString().replace('#EXTINF:', [
           '#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z',
