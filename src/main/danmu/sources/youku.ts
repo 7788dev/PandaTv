@@ -2,8 +2,8 @@ import { utf8ToBase64 } from '../../../shared/hash'
 import { md5, parseColorInt } from '../codec'
 import { buildQueryString, danmuGetJson, danmuPostJson, danmuRequest, runPool } from '../http'
 import { extractEpisodeNumberFromTitle } from '../matcher'
+import { segmentIndices, type DanmuRange } from '../segments'
 import {
-  MAX_SEGMENTS_PER_EPISODE,
   PLATFORM_LABELS,
   type DanmuCandidate,
   type DanmuEpisodeLink,
@@ -159,7 +159,7 @@ export async function getYoukuEpisodes(candidate: DanmuCandidate, signal?: Abort
   }
 }
 
-export async function fetchYoukuComments(episodeUrl: string, signal?: AbortSignal): Promise<RawDanmuComment[]> {
+export async function fetchYoukuComments(episodeUrl: string, signal?: AbortSignal, range?: DanmuRange): Promise<RawDanmuComment[]> {
   const videoId = extractYoukuVideoId(episodeUrl)
   if (!videoId) return []
   try {
@@ -181,8 +181,7 @@ export async function fetchYoukuComments(episodeUrl: string, signal?: AbortSigna
 
     const cna = generateLocalCna()
     const step = 60
-    const maxMat = Math.min(Math.floor(duration / step) + 1, MAX_SEGMENTS_PER_EPISODE)
-    const mats = Array.from({ length: maxMat }, (_, i) => i)
+    const mats = segmentIndices(Math.floor(duration / step) + 1, step * 1000, range)
 
     const chunks = await runPool(mats, 5, async mat => {
       try {

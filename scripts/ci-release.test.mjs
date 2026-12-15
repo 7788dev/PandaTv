@@ -15,6 +15,8 @@ test('CI and release classification rebuild consumers of shared files', () => {
   assert.deepEqual(changedTargets(['src/main/adult.ts']), all);
   assert.deepEqual(changedTargets(['src/shared/playback-rules.ts']), all);
   assert.deepEqual(changedTargets(['src/shared/hls.ts']), all);
+  for (const source of ['src/main/danmu/service.ts', 'src/main/danmu/sources/iqiyi.ts', 'src/mobile/danmu-http.ts',
+    'src/mobile/danmu-codec.ts', 'src/shared/hash.ts']) assert.deepEqual(changedTargets([source]), all, source);
   assert.deepEqual(changedTargets(['src/shared/source-rules.ts']), all);
   assert.deepEqual(changedTargets(['src/shared/custom-route-address.ts']), all);
   assert.deepEqual(changedTargets(['scripts/local-source-rules.ts']), { ...none, desktop: true, tv: true });

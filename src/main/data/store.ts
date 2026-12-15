@@ -1,16 +1,15 @@
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Normalized } from './normalize';
-import { normalize, positive, row, text } from './normalize';
+import { row } from './normalize';
+import { mergeRecord, restoreRecord, type CatalogRecord } from './catalog';
 import type { DataWarning } from './http';
-import type { MediaType } from '../../contract/types';
 
-const TYPES = new Set<MediaType>(['tv', 'movie', 'variety', 'anime', 'doc']);
 const MAX_CACHE_BYTES = 12 * 1024 * 1024;
 const CACHE_PREFIX = '{"version":1,"records":[';
 const RECORD_BUDGET = MAX_CACHE_BYTES - Buffer.byteLength(CACHE_PREFIX + ']}');
 
-export interface CatalogRecord extends Normalized { updatedAt: number }
+export type { CatalogRecord } from './catalog';
 
 /** Real metadata only; URLs stay upstream URLs so app restarts never retain dead proxy handles. */
 export class MetadataStore {
@@ -27,16 +26,10 @@ export class MetadataStore {
 
   set(records: Normalized[]) {
     for (const value of records) {
-      const existing = this.entries.get(value.item.id);
-      // Compact cards cannot erase previously fetched detailed metadata.
-      const item = { ...existing?.item, ...value.item,
-        type: existing?.kind === value.kind && value.item.type === value.kind ? existing.item.type : value.item.type,
-        genres: value.item.genres.length ? value.item.genres : existing?.item.genres ?? [],
-        poster: value.item.poster ?? existing?.item.poster ?? null,
-        backdrop: value.item.backdrop ?? existing?.item.backdrop ?? null,
-      };
-      this.entries.delete(item.id);
-      this.entries.set(item.id, { ...existing, ...value, item, updatedAt: Date.now() });
+      const id = value.item.id;
+      const record = mergeRecord(this.entries.get(id), value);
+      this.entries.delete(id);
+      this.entries.set(id, record);
     }
     while (this.entries.size > 2500) this.entries.delete(this.entries.keys().next().value!);
     if (this.directory) {
@@ -82,27 +75,8 @@ export class MetadataStore {
       const content = row(JSON.parse(await readFile(path, 'utf8')));
       if (content.version !== 1 || !Array.isArray(content.records)) throw new Error('invalid cache');
       for (const raw of content.records.slice(-2500)) {
-        const record = row(raw);
-        const it = row(record.item);
-        if (record.kind !== 'tv' && record.kind !== 'movie') continue;
-        const restored = normalize({
-          id: text(it.id)?.replace(/^db-/, ''), title: it.title, type: record.kind,
-          genres: it.genres, pic: { large: it.poster }, photos: it.backdrop ? [it.backdrop] : [],
-          year: it.year, rating: { value: it.score }, countries: it.region ? [it.region] : [],
-          original_title: it.originalTitle, intro: it.synopsis,
-          durations: positive(it.runtime) ? [`${it.runtime}分钟`] : [],
-          actors: Array.isArray(it.cast) ? it.cast.map(p => ({ name: row(p).name, character: row(p).role })) : [],
-          directors: Array.isArray(it.directors) ? it.directors.map(name => ({ name })) : [],
-          episodes_count: record.totalEpisodes,
-          tags: record.tags,
-          aka: record.aliases,
-        });
-        const updatedAt = positive(record.updatedAt);
-        if (!restored || !updatedAt) continue;
-        // The stored type was decided from the full upstream record (is_show etc.);
-        // re-deriving it from genres alone would turn some shows back into dramas.
-        if (TYPES.has(it.type as MediaType)) restored.item.type = it.type as MediaType;
-        this.entries.set(restored.item.id, { ...restored, updatedAt });
+        const record = restoreRecord(raw);
+        if (record) this.entries.set(record.item.id, record);
       }
     } catch (error) {
       if (row(error).code !== 'ENOENT') this.warn({ code: 'STORAGE', operation: 'metadata:load', message: 'Metadata cache was invalid or unreadable', at: Date.now() });

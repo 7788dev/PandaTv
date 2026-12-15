@@ -179,7 +179,44 @@
 
   .danmu-pop__range {
     flex: 1;
+    min-width: 0;
+    height: 22px;
+    cursor: pointer;
     accent-color: var(--c-accent);
+  }
+
+  .danmu-pop__range::-webkit-slider-runnable-track {
+    height: 4px;
+    background: rgb(var(--paper-rgb) / 0.32);
+    border-radius: var(--r-full);
+  }
+
+  .danmu-pop__range::-webkit-slider-thumb {
+    width: 16px;
+    height: 16px;
+    margin-top: -6px;
+    appearance: none;
+    background: var(--c-accent);
+    border: 2px solid var(--ink-950);
+    border-radius: var(--r-full);
+    box-shadow: 0 1px 4px rgb(0 0 0 / 0.45);
+  }
+
+  .app:not([data-mobile]) .danmu-pop {
+    bottom: calc(100% + var(--sp-6));
+    max-height: min(680px, calc(100vh - var(--bar-h) - 108px));
+  }
+
+  @media (max-width: 860px) {
+    .app:not([data-mobile]) .player__danmu-wrap {
+      position: static;
+    }
+
+    .app:not([data-mobile]) .danmu-pop {
+      right: var(--gutter);
+      bottom: calc(100% + var(--sp-2));
+      width: min(364px, calc(100% - 2 * var(--gutter)));
+    }
   }
 
   .danmu-pop__val {
@@ -253,10 +290,12 @@
     color: var(--c-text);
   }
 
+  .danmu-pop__sources .chip,
   .danmu-pop__tag {
     max-width: 100%;
   }
 
+  .danmu-pop__sources .chip > span,
   .danmu-pop__tag > span:first-child {
     overflow: hidden;
     text-overflow: ellipsis;
@@ -736,11 +775,72 @@
     transition-delay: 0s;
   }
 
-  .player__panel-head {
+  .episode-picker__head {
     display: flex;
+    flex: none;
+    gap: 10px;
     align-items: center;
-    justify-content: space-between;
     padding: 0 var(--sp-4) var(--sp-4) var(--sp-6);
+  }
+
+  .episode-picker__head .watch-eps__count {
+    margin-right: auto;
+    overflow: hidden;
+    font-size: var(--fs-12);
+    color: var(--c-text-3);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .episode-picker__head .text-btn {
+    gap: 5px;
+    height: 44px;
+    font-size: var(--fs-14);
+    color: var(--c-text-2);
+  }
+
+  .episode-jump {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+    margin: 0 var(--gutter) 8px;
+  }
+
+  .episode-jump .field__input {
+    height: 44px;
+    padding-inline: 16px;
+    font-size: 16px;
+    background: var(--c-fill);
+    border-radius: var(--r-full);
+    box-shadow: inset 0 0 0 1px var(--c-line-2);
+  }
+
+  .episode-jump .field__input:focus {
+    box-shadow: inset 0 0 0 1px var(--c-accent);
+  }
+
+  .episode-jump .btn {
+    height: 44px;
+    color: var(--c-on-accent);
+    background: var(--c-accent);
+  }
+
+  .episode-jump [role='status'] {
+    grid-column: 1 / -1;
+    font-size: var(--fs-13);
+    color: var(--c-danger);
+  }
+
+  .app:not([data-mobile]) .player__panel {
+    --gutter: var(--sp-6);
+  }
+
+  .app[data-fullscreen]:not([data-mobile]) .player__panel {
+    padding-top: var(--sp-5);
+  }
+
+  .app:not([data-mobile]) .player__panel .eps-ranges {
+    margin: 0 var(--gutter) var(--sp-3);
   }
 
   .player__panel-title {
@@ -749,12 +849,15 @@
     line-height: var(--lh-snug);
   }
 
-  .player__panel-body {
+  .episode-picker__body {
+    position: relative;
     flex: 1;
     min-height: 0;
-    padding: 0 var(--sp-6) var(--sp-6);
+    padding: 4px var(--gutter) var(--sp-6);
     overflow: hidden auto;
-    scrollbar-width: none;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scroll-padding-block: var(--sp-2);
   }
 
   .player__panel .eps {

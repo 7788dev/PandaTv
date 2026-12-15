@@ -1,8 +1,8 @@
 import { md5, rgbToInt, timeToSeconds } from '../codec'
 import { danmuGetJson, runPool } from '../http'
 import { extractEpisodeNumberFromTitle } from '../matcher'
+import { segmentIndices, type DanmuRange } from '../segments'
 import {
-  MAX_SEGMENTS_PER_EPISODE,
   PLATFORM_LABELS,
   type DanmuCandidate,
   type DanmuEpisodeLink,
@@ -184,7 +184,7 @@ export async function getMangoEpisodes(candidate: DanmuCandidate, signal?: Abort
   }
 }
 
-export async function fetchMangoComments(episodeUrl: string, signal?: AbortSignal): Promise<RawDanmuComment[]> {
+export async function fetchMangoComments(episodeUrl: string, signal?: AbortSignal, range?: DanmuRange): Promise<RawDanmuComment[]> {
   const m = episodeUrl.match(/\/b\/(\d+)\/(\d+)\.html/)
   if (!m?.[1] || !m[2]) return []
   const [, cid, vid] = m
@@ -200,11 +200,11 @@ export async function fetchMangoComments(episodeUrl: string, signal?: AbortSigna
       `https://galaxy.bz.mgtv.com/getctlbarrage?version=8.1.39&abroad=0&uuid=&os=10.15.7&platform=0&mac=&vid=${vid}&pid=&cid=${cid}&ticket=`,
       { signal, timeoutMs: 5000 },
     )
-    const totalSegments = Math.min(Math.ceil(duration / 60), MAX_SEGMENTS_PER_EPISODE)
+    const segments = segmentIndices(Math.ceil(duration / 60), 60_000, range)
     const cdnHost = ctlRes.data?.data?.cdn_list?.split(',')[0]?.trim()
     const cdnVersion = ctlRes.data?.data?.cdn_version?.trim()
 
-    const urls = Array.from({ length: totalSegments }, (_, i) =>
+    const urls = segments.map(i =>
       cdnHost && cdnVersion
         ? `https://${cdnHost}/${cdnVersion}/${i}.json`
         : `https://galaxy.bz.mgtv.com/rdbarrage?vid=${vid}&cid=${cid}&time=${i * 60_000}`,

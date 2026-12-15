@@ -23,6 +23,42 @@ class TitleSearchTest {
     private val index by lazy { TitleSearchIndex(asset("search-initials.json"), asset("search-titles.tsv")) }
 
     @Test
+    fun `a missing page preserves results and a fallback can retry the primary immediately`() = runBlocking {
+        var blocked = true
+        var missing = true
+        val data = DoubanDataSource(fetcher = MetadataFetcher { url, _ ->
+            val uri = URI(url)
+            when {
+                uri.path == "/j/subject_suggest" -> HttpReply(200, """[{"id":"41","type":"movie","url":"https://movie.douban.com/subject/41/"}]""")
+                uri.path.endsWith("/movie/41") -> HttpReply(200, """{"id":"41","title":"回归"}""")
+                blocked -> HttpReply(403, "{}")
+                uri.rawQuery.contains("start=0") -> HttpReply(200, """{"total":51,"items":[{"id":"41","title":"回归"},{"id":"41","title":"回归"}]}""")
+                missing -> HttpReply(404, "{}")
+                else -> HttpReply(200, """{"total":51,"items":[{"id":"42","title":"回归续集"}]}""")
+            }
+        })
+        assertTrue(data.searchResults("回归").incomplete)
+        blocked = false
+        val partial = data.searchResults("回归")
+        assertTrue(partial.incomplete)
+        assertEquals(listOf("db-41"), partial.items.map { it.id })
+        missing = false
+        val complete = data.searchResults("回归")
+        assertFalse(complete.incomplete)
+        assertEquals(listOf("db-41", "db-42"), complete.items.map { it.id })
+        assertEquals(listOf("db-41"), data.suggest("回归").map { it.id })
+    }
+
+    @Test
+    fun `hot searches retain a valid chart if its sibling fails`() = runBlocking {
+        val data = DoubanDataSource(fetcher = MetadataFetcher { url, _ ->
+            if (url.endsWith("tab=movie")) HttpReply(404, "{}")
+            else HttpReply(200, """{"success":true,"data":{"cards":[{"component":"tabImgInfoList","content":[{"content":[{"title":"三体","Sa":"fyb_teleplay","hotScore":{"value":100,"desc":"热搜指数"}}]}]}]}}""")
+        })
+        assertEquals(listOf("三体"), data.hotSearches())
+    }
+
+    @Test
     fun `initial matching and query vocabulary match desktop golden cases`() {
         val stream = requireNotNull(javaClass.classLoader?.getResourceAsStream("golden-vectors.json"))
         val vectors = Json.parseObject(stream.bufferedReader(Charsets.UTF_8).use { it.readText() })

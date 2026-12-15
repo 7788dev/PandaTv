@@ -54,7 +54,7 @@ export function videoFrameSample(video: HTMLVideoElement, unavailable?: (reason:
   }
 }
 
-function waitForMedia(video: HTMLVideoElement, name: 'loadedmetadata' | 'seeked', signal: AbortSignal): Promise<void> {
+function waitForMedia(video: HTMLVideoElement, name: 'loadedmetadata' | 'loadeddata' | 'seeked', signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     checkAbort(signal)
     const done = () => { cleanup(); resolve() }
@@ -137,10 +137,16 @@ export async function scorePlaybackOffsets(
     video.style.height = video.videoHeight + 'px'
     const initialTarget = offsets.map(offset => position + offset).find(target => target >= 0 && target < video.duration)
     if (initialTarget !== undefined && Math.abs(video.currentTime - initialTarget) > 0.001) {
+      // Decode the target while paused. Starting playback here advances the clock,
+      // and WebKit may never report another frame for the short seek back to it.
+      const decoded = typeof video.requestVideoFrameCallback === 'function' ? waitForDecodedFrame(video, signal) : undefined
+      const seeked = waitForMedia(video, 'seeked', signal)
       video.currentTime = initialTarget
-      await waitForMedia(video, 'seeked', signal)
+      if (decoded) await Promise.all([seeked, decoded])
+      else { await seeked; await waitForDecodedFrame(video, signal) }
+    } else if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
+      await waitForMedia(video, 'loadeddata', signal)
     }
-    await Promise.all([waitForDecodedFrame(video, signal), video.play()])
     checkAbort(signal)
     // Freeze the sampling clock once the decoder has supplied a usable frame.
     video.pause()

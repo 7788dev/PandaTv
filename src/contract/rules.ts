@@ -40,8 +40,10 @@ export const scoreText = (it: MediaItem): string | null => (it.score ? it.score.
 export const statusText = (it: MediaItem): string | null =>
   it.status || (it.runtime ? fmt(t.status.minutes, { n: it.runtime }) : null)
 
+const episodeUnit = (it: MediaItem) => it.unit ?? (it.type === 'variety' ? '期' : '集')
+
 /** 第12集 / 第5期 */
-export const episodeLabel = (it: MediaItem, n: number): string => fmt(t.status.episode, { n, unit: it.unit ?? '集' })
+export const episodeLabel = (it: MediaItem, n: number): string => fmt(t.status.episode, { n, unit: episodeUnit(it) })
 
 /** 播放页顶部和「即将播放」上的集名：第5期 · 第一场雨和第一次争吵。单片返回 null */
 export const episodeHeading = (it: MediaItem, n: number): string | null =>
@@ -89,15 +91,19 @@ export const progressPercent = (h: Progress): number =>
 
 /** 继续观看卡片的第二行：第12集 · 剩余18分钟 */
 export const progressText = (it: MediaItem, h: HistoryEntry): string => {
+  const showEpisode = isSeries(it) || h.episode > 1 || Boolean(h.episodeKey)
+  const number = h.episodeKey && it.episodeKeys?.includes(h.episodeKey) ? episodeToPlay(it, h.episode, h.episodeKey) : h.episode
+  const episode = showEpisode ? episodeLabel(it, number) : ''
+  if (h.duration <= 0) return episode
   const minutes = Math.max(1, Math.round((h.duration - h.position) / 60))
   const rest = isFinished(h) ? t.status.finished : fmt(t.status.remaining, { n: minutes })
-  return isSeries(it) ? `${episodeLabel(it, h.episode)} · ${rest}` : rest
+  return showEpisode ? `${episode} · ${rest}` : rest
 }
 
 /** 详情页主按钮上的字：播放 / 继续播放 / 继续播放 第12集 */
 export const playLabel = (it: MediaItem, h: HistoryEntry | undefined): string => {
   if (!h) return t.action.play
-  if (isSeries(it)) return fmt(t.action.resumeEpisode, { n: episodeToPlay(it, h.episode, h.episodeKey), unit: it.unit ?? '集' })
+  if (isSeries(it)) return fmt(t.action.resumeEpisode, { n: episodeToPlay(it, h.episode, h.episodeKey), unit: episodeUnit(it) })
   return isFinished(h) ? t.action.play : t.action.resume
 }
 
@@ -126,12 +132,13 @@ export interface HistoryGroup {
 
 /** 历史页的分组：今天 / 昨天 / 更早。没有内容的组不返回 */
 export const groupHistory = (history: readonly HistoryEntry[], now = Date.now()): HistoryGroup[] => {
-  const day = 86_400_000
-  const today = new Date(now).setHours(0, 0, 0, 0)
+  const midnight = new Date(now)
+  const today = midnight.setHours(0, 0, 0, 0)
+  const yesterday = midnight.setDate(midnight.getDate() - 1)
   return [
     { label: t.me.today, items: history.filter((h) => h.at >= today) },
-    { label: t.me.yesterday, items: history.filter((h) => h.at < today && h.at >= today - day) },
-    { label: t.me.earlier, items: history.filter((h) => h.at < today - day) },
+    { label: t.me.yesterday, items: history.filter((h) => h.at < today && h.at >= yesterday) },
+    { label: t.me.earlier, items: history.filter((h) => h.at < yesterday) },
   ].filter((g) => g.items.length > 0)
 }
 

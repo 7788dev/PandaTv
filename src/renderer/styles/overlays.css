@@ -334,8 +334,13 @@
 
   .toast[data-ending-style],
   .toast[data-limited] {
+    pointer-events: none;
     opacity: 0;
     scale: 0.98;
+  }
+
+  .toast:is([data-ending-style], [data-limited]) .toast__action {
+    visibility: hidden;
   }
 
   .toast__action {

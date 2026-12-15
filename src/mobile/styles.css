@@ -1,2 +1,148 @@
 @import '../renderer/styles/index.css';
 @import '../renderer/app.css';
+
+/* Android 7 can still ship with WebView 52. Use its native insets and flex layout. */
+@supports not (padding: max(1px, 2px)) {
+  .app[data-mobile] {
+    --sat: var(--android-sat, 0px);
+    --sab: var(--android-sab, 0px);
+    --sal: var(--android-sal, 0px);
+    --sar: var(--android-sar, 0px);
+    --gutter: 14px;
+    --c-text-2: #cdc9c2;
+    --c-text-3: #aaa69f;
+    --c-line: rgba(255, 255, 255, .12);
+    --c-fill: rgba(255, 255, 255, .08);
+  }
+
+  .app[data-mobile] .topbar,
+  .app[data-mobile] .topbar__row,
+  .app[data-mobile] .section__head,
+  .app[data-mobile] .page__head,
+  .app[data-mobile] .shelf__track {
+    padding-right: var(--gutter);
+    padding-left: var(--gutter);
+  }
+
+  .app[data-mobile] .topbar .search { width: 28vw; }
+  .app[data-mobile][data-form-factor='tablet'] .tablet-topbar { padding-top: var(--sat); }
+  .app[data-mobile] .page { padding-bottom: calc(32px + var(--bottom-nav-h) + var(--sab)); }
+  .app[data-mobile] .m-hero-side { display: none; }
+  .app[data-mobile] .m-hero__shade { background: linear-gradient(to top, rgba(14, 13, 11, .91), transparent 60%); }
+  .app[data-mobile] .m-hero__tag { margin-left: 6px; }
+  .app[data-mobile] .m-hero__card { height: 30vh; }
+  .app[data-mobile][data-form-factor='phone'] .m-hero__card { height: 52vw; }
+  .app[data-mobile] .shelf__track > * { margin-right: var(--gap); }
+  .app[data-mobile] .shelf { --card-w: 120px; }
+  .app[data-mobile] .shelf--wide { --card-w: 200px; }
+}
+
+@supports not (inset: 0) {
+  .app[data-mobile] .scroll--page,
+  .app[data-mobile] .hero__slide,
+  .app[data-mobile] .m-hero__shade,
+  .app[data-mobile] .mobile-watch,
+  .app[data-mobile] .mobile-watch__preview,
+  .app[data-mobile] .mobile-watch__art,
+  .app[data-mobile] .mobile-watch[data-fullscreen] .mobile-watch__stage,
+  .app[data-mobile] .player__danmu,
+  .app[data-mobile] .player__panel-scrim,
+  .app[data-mobile] .player__error-art,
+  .app[data-mobile] .player__shade,
+  .app[data-mobile] .player__center,
+  .app[data-mobile] .player,
+  .app[data-mobile] .topbar::before {
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+  }
+
+  .app[data-mobile] .player__top,
+  .app[data-mobile] .topbar { top: 0; right: 0; left: 0; }
+  .app[data-mobile] .player__bottom { right: 0; bottom: 0; left: 0; }
+  .app[data-mobile] .player .player__panel--dialog { top: 0; right: 0; bottom: 0; width: 60vw; max-width: 360px; background: #171614; }
+  .app[data-mobile] .episode-picker__body { overflow-x: hidden; overflow-y: auto; }
+  .app[data-mobile] .player__panel .eps-ranges { display: flex; overflow-x: auto; }
+  .app[data-mobile] .player__panel .eps-ranges__tab { flex: none; padding: 8px; }
+  .app[data-mobile] .player__source-notice { top: 16%; right: 0; left: 0; }
+  .app[data-mobile] .seek__track { right: 0; left: 0; background: rgba(255, 255, 255, .2); }
+  .app[data-mobile] .seek__thumb { transform: translateX(-50%); }
+  .app[data-mobile] .seek__buffer { background: rgba(255, 255, 255, .26); }
+  .app[data-mobile] .seek__buffer,
+  .app[data-mobile] .seek__played { top: 0; bottom: 0; left: 0; }
+  .app[data-mobile] .tablet-rail { top: 0; bottom: 0; left: 0; }
+  .app[data-mobile][data-form-factor='tablet'] .scroll--page,
+  .app[data-mobile][data-form-factor='tablet'] .tablet-topbar { left: var(--tablet-rail-w); }
+  .app[data-mobile] .scroll__viewport { overflow-x: hidden; overflow-y: auto; }
+  .app[data-mobile] .shelf__track { overflow-x: auto; overflow-y: hidden; }
+}
+
+@supports not (display: grid) {
+  .app[data-mobile] .bottom-nav,
+  .app[data-mobile] .player__center,
+  .app[data-mobile] .player:not([data-error]) .player__bigplay,
+  .app[data-mobile] .icon-btn,
+  .app[data-mobile] .ep,
+  .app[data-mobile] .tablet-rail__brand,
+  .app[data-mobile] .tablet-categories a {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .app[data-mobile] .bottom-nav__item { flex: 1; }
+  .app[data-mobile] .player[data-error] .player__error {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    max-width: 100%;
+  }
+  .app[data-mobile] .player__recovery { margin-top: 12px; }
+  .app[data-mobile] .player__recovery .btn + .btn { margin-left: 12px; }
+  .app[data-mobile] .player__group > * + * { margin-left: 6px; }
+  .app[data-mobile] .player__mini-actions .btn { padding-right: 6px; padding-left: 6px; }
+  .app[data-mobile] .player__center > .spinner { position: absolute; }
+  .app[data-mobile] .grid {
+    display: flex;
+    flex-wrap: wrap;
+    padding: 0 8px;
+  }
+
+  .app[data-mobile] .grid > * {
+    width: calc(100% / var(--cols-poster));
+    padding: 0 5px 18px;
+  }
+
+  .app[data-mobile] .grid--wide > * { width: calc(100% / var(--cols-wide)); }
+  .app[data-mobile] .mobile-watch__preview { display: flex; align-items: center; justify-content: center; }
+  .app[data-mobile] .eps { display: flex; flex-wrap: wrap; padding: 0 10px; }
+  .app[data-mobile] .ep { min-width: 48px; margin: 4px; }
+  .app[data-mobile][data-form-factor='tablet'] .mobile-watch__body .eps { padding: 0 calc(var(--gutter) - 4px); }
+  .app[data-mobile][data-form-factor='tablet'] .mobile-watch__body .ep { width: calc(100% / 6 - 8px); }
+  .app[data-mobile] .watch-eps .eps-ranges__tab { padding: 0 10px; }
+  .app[data-mobile] .episode-strip__track { display: flex; }
+  .app[data-mobile] .episode-strip__track > a { flex: none; margin-right: 8px; }
+  .app[data-mobile] .cast { display: flex; flex-wrap: nowrap; overflow-x: auto; }
+  .app[data-mobile] .cast > li { flex: 0 0 84px; margin-right: 10px; }
+  .app[data-mobile] .cast__item { display: flex; flex-direction: column; align-items: center; }
+  .app[data-mobile] .cast__avatar { display: block; }
+}
+
+@supports not (aspect-ratio: 2 / 3) {
+  .app[data-mobile] .card__media { height: 0; padding-top: 150%; }
+  .app[data-mobile] .card--wide .card__media { padding-top: 56.25%; }
+  .app[data-mobile] .card__media .img { position: absolute; top: 0; left: 0; }
+  .app[data-mobile] .mobile-watch:not([data-fullscreen]) .mobile-watch__player { height: 56.25vw; max-height: 62vh; }
+}
+
+@supports not (padding: max(1px, 2px)) {
+  .app[data-mobile][data-form-factor='tablet'] .mobile-watch {
+    display: flex;
+    flex-direction: column;
+    padding: var(--sat) var(--sar) var(--sab) var(--sal);
+  }
+
+  .app[data-mobile] .mobile-watch__stage { flex: none; }
+  .app[data-mobile] .mobile-watch__body { flex: 1; }
+}

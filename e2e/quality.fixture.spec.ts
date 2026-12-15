@@ -410,6 +410,59 @@ test('sparse episode numbers drive the detail, drawer, history and automatic nex
   expect(network.calls.some(call => call.path === '/episode-2.m3u8')).toBe(false)
 })
 
+test('a long catalogue keeps the active range accessible in the compact detail and player', async () => {
+  const { app, page, network, dir } = desktop
+  network.state.episodeNumbers = Array.from({ length: 873 }, (_, i) => i + 1)
+  await resize(app, 1080, 640, 1.5)
+  await page.evaluate(async () => {
+    await window.panda.user.dispatch({ type: 'history:record', entry: { id: 'db-2001', episode: 864, position: 0, duration: 0, at: Date.now() } })
+    location.hash = '#/detail/db-2001'
+  })
+  const active = page.getByRole('tab', { selected: true })
+  await expect(active).toHaveText('851-873')
+  await active.scrollIntoViewIfNeeded()
+  // At 150% zoom Chromium rounds intersection edges to physical pixels.
+  // Allow only 0.1% area loss from that rounding in this compact layout.
+  await expect(active).toBeInViewport({ ratio: 0.999 })
+  expect(await page.locator('.section__head').first().evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+  await active.press('Home')
+  await expect(active).toHaveText('1-50')
+  await expect(active).toBeFocused()
+  await active.press('End')
+  await expect(active).toHaveText('851-873')
+  await expect(page.locator('.ep[data-current]')).toHaveText('864')
+  await screenshot(page, join(dir, 'long-detail.png'), app)
+  await page.locator('.ep[data-current]').click()
+  await playing(page)
+  await clickPlayerControl(page, '选集')
+  const panel = page.locator('.player__panel')
+  await expect(panel.locator('a.ep')).toHaveCount(23)
+  await expect(panel.locator('.ep[data-current]')).toBeInViewport({ ratio: 0.999 })
+  await panel.getByRole('tab', { selected: true }).press('ArrowLeft')
+  await expect(panel.locator('a.ep')).toHaveCount(50)
+  await expect(panel.locator('a.ep').first()).toHaveText('801')
+  await screenshot(page, join(dir, 'long-player.png'), app)
+  const close = panel.getByRole('button', { name: t.action.close, exact: true })
+  const controls = await page.locator('.winctl').boundingBox()
+  if (controls) expect((await close.boundingBox())!.y).toBeGreaterThanOrEqual(controls.y + controls.height)
+  await panel.getByRole('button', { name: '跳集' }).click()
+  const jump = panel.getByRole('textbox', { name: '输入集数' })
+  await jump.fill('874')
+  await expect(panel.getByRole('button', { name: t.action.play, exact: true })).toBeDisabled()
+  await jump.press('Escape')
+  await expect(jump).toBeHidden()
+  await close.click()
+  await expect(panel).toBeHidden()
+  await clickPlayerLocator(page, page.locator('.player__danmu-cfg'))
+  await expect(page.locator('.danmu-pop')).toBeInViewport({ ratio: 0.999 })
+  if (controls) expect((await page.locator('.danmu-pop').boundingBox())!.y).toBeGreaterThanOrEqual(controls.y + controls.height)
+  const opacity = page.locator('.danmu-pop__range')
+  const initial = Number(await opacity.inputValue())
+  await opacity.press('ArrowLeft')
+  await expect(opacity).toHaveValue(String(initial - 5))
+  await screenshot(page, join(dir, 'compact-danmu.png'), app)
+})
+
 test('a saved missing episode resumes at the next playable number without copying its position', async () => {
   const { page, network } = desktop
   network.state.episodeNumbers = [3, 103]
@@ -855,6 +908,24 @@ test('real HLS decoding completes episode source seek exit and resume transition
   writeFileSync(join(dir, 'playback-cycle.json'), JSON.stringify({ history, quality: await page.locator('.player__video').evaluate(v => ({ frames: (v as HTMLVideoElement).getVideoPlaybackQuality().totalVideoFrames, dropped: (v as HTMLVideoElement).getVideoPlaybackQuality().droppedVideoFrames })) }, null, 2))
 })
 
+test('partial search crosses the desktop bridge and retry keeps the selected results on screen', async () => {
+  const { page, network } = desktop
+  network.state.searchUnavailable = true
+  await page.evaluate(() => { location.hash = '#/search?q=' + encodeURIComponent('回归') })
+  const warning = page.locator('main .search-warning')
+  await expect(warning).toContainText(extra.partialSearch)
+  await page.getByRole('tab', { name: '电影', exact: true }).click()
+  const film = page.locator('.feature__title')
+  await expect(film).toBeVisible()
+  network.state.metadataDelayMs = 650
+  network.state.searchUnavailable = false
+  await warning.getByRole('button', { name: '重试' }).click()
+  await expect(warning).toHaveAttribute('aria-busy', 'true')
+  await expect(film).toBeVisible()
+  await expect(warning).toBeHidden()
+  await expect(page.getByRole('tab', { name: '电影', exact: true })).toHaveAttribute('aria-selected', 'true')
+})
+
 test('offline metadata becomes an actionable error and retry returns results with keyboard focus', async () => {
   const { page, network, dir } = desktop
   network.state.metadataOffline = true
@@ -1040,6 +1111,11 @@ test('desktop player loads danmu through the core bridge, renders on canvas, and
   await expect(page.getByRole('button', { name: '移除屏蔽词 剧透', exact: true })).toBeHidden()
   await page.waitForTimeout(400)
   await saveUi('desktop-player-danmu.png')
+  await blockInput.focus()
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.danmu-pop')).toBeHidden()
+  await expect(page.locator('.player__danmu-cfg')).toBeFocused()
+  await expect(page.locator('.player__video')).toBeAttached()
   if (uiDir && await windowScreenshot(app, join(uiDir, 'desktop-player-window.png'))) {
     writeFileSync(join(dir, 'player-window-bounds.json'), JSON.stringify(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getBounds()), null, 2))
   }

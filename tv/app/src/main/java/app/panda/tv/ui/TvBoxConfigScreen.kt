@@ -9,6 +9,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import app.panda.tv.model.Copy
+import app.panda.tv.tvbox.CctvChannels
 import app.panda.tv.tvbox.QrCodeRenderer
 import app.panda.tv.tvbox.TvBoxLanServer
 import app.panda.tv.tvbox.TvBoxStoreState
@@ -67,6 +68,7 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         setPadding(0, 0, 0, Theme.dp(ctx, 8))
     }
     private var routeSubscription: (() -> Unit)? = null
+    private var liveSubscription: (() -> Unit)? = null
     private var pairingObserver: Job? = null
     private var routeChange: Job? = null
     private var pairingChange: Job? = null
@@ -84,8 +86,6 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         val columns = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
         val routeColumn = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            addSectionHeading("点播线路")
-            addView(noEnabledRoutes)
             val scroll = Theme.focusScrollView(ctx).apply {
                 isFocusable = false
                 isVerticalScrollBarEnabled = true
@@ -122,6 +122,9 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             routeSubscription = manager.routeStore.subscribe {
                 scope.launch { if (routeSubscription != null) renderRoutes(manager.routeStore.get()) }
             }
+            liveSubscription = manager.liveStore.subscribe {
+                scope.launch { if (liveSubscription != null) renderRoutes(manager.routeStore.get()) }
+            }
             pairingObserver = scope.launch {
                 manager.phoneManagementAccess.collectLatest(::renderPairing)
             }
@@ -133,6 +136,8 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     override fun onHidden() {
         routeSubscription?.invoke()
         routeSubscription = null
+        liveSubscription?.invoke()
+        liveSubscription = null
         pairingObserver?.cancel()
         pairingObserver = null
     }
@@ -156,8 +161,26 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         val focused = focusKey(root.findFocus())
         noEnabledRoutes.visibility = if (state.enabledRouteOrder.isEmpty()) View.VISIBLE else View.GONE
         routeList.removeAllViews()
-        val buttons = listOf(addRouteRow(null, "默认线路", state.builtInEnabled)) +
-            state.routes.map { addRouteRow(it.id, it.name, it.enabled) }
+        routeList.addSectionHeading("点播线路")
+        routeList.addView(noEnabledRoutes)
+        val buttons = mutableListOf(addRouteRow(null, "默认线路", state.builtInEnabled))
+        state.routes.forEach { buttons.add(addRouteRow(it.id, it.name, it.enabled)) }
+        routeList.addView(View(ctx), LinearLayout.LayoutParams(-1, Theme.dp(ctx, 15)))
+        routeList.addSectionHeading("直播源")
+        val live = manager.liveStore.get()
+        for (entry in live.sources) {
+            val active = entry.id == live.activeSource()?.id
+            val refresh = active && entry.id != CctvChannels.ID
+            val action = when {
+                refresh -> "刷新"
+                active -> "使用中"
+                else -> "切换"
+            }
+            val label = if (refresh) "${entry.name}  ·  使用中" else entry.name
+            buttons.add(addSourceRow(label, action, !active, "live:${entry.id}") {
+                if (active && !refresh) nav.openLive() else changeLive(entry.id, refresh)
+            })
+        }
         val first = buttons.first()
         back.nextFocusDownId = first.id
         pairingAction.nextFocusLeftId = first.id
@@ -173,11 +196,31 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
 
     private fun addRouteRow(id: String?, name: String, enabled: Boolean): View {
         val action = if (enabled) "停用" else "启用"
-        val toggle = Theme.pillButton(ctx, action, primary = !enabled, padH = 14, padV = 7, sp = 13f).apply {
+        return addSourceRow(name, action, !enabled, "route:${id.orEmpty()}") { setEnabled(id, !enabled) }
+    }
+
+    private fun changeLive(id: String, refresh: Boolean) {
+        if (routeChange?.isActive == true) return
+        routeChange = scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    if (refresh) checkNotNull(manager.refreshLiveSource(id)) else manager.liveStore.setActive(id)
+                }
+                nav.toast(if (refresh) Copy.Live.REFRESHED else "已切换直播源")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                nav.toast(Copy.Live.SOURCE_UNAVAILABLE)
+            }
+        }
+    }
+
+    private fun addSourceRow(name: String, action: String, primary: Boolean, key: String, onClick: () -> Unit): View {
+        val toggle = Theme.pillButton(ctx, action, primary = primary, padH = 14, padV = 7, sp = 13f).apply {
             this.id = View.generateViewId()
-            tag = "route:${id.orEmpty()}"
+            tag = key
             contentDescription = "$action $name"
-            setOnClickListener { setEnabled(id, !enabled) }
+            setOnClickListener { onClick() }
         }
         val row = LinearLayout(ctx).apply {
             gravity = Gravity.CENTER_VERTICAL
@@ -188,7 +231,9 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             })
             addView(toggle)
         }
-        if (routeList.childCount > 0) routeList.addView(divider(), LinearLayout.LayoutParams(-1, Theme.dp(ctx, 1)))
+        if (routeList.getChildAt(routeList.childCount - 1) is LinearLayout) {
+            routeList.addView(divider(), LinearLayout.LayoutParams(-1, Theme.dp(ctx, 1)))
+        }
         routeList.addView(row, LinearLayout.LayoutParams(-1, -2))
         return toggle
     }

@@ -46,7 +46,8 @@ class PandaLogoView(context: Context) : View(context) {
 
 enum class TvIcon {
     SEARCH, HEART, HISTORY, SETTINGS, PLAY, PAUSE, NEXT, FORWARD, REWIND,
-    EPISODES, LINE, SPEED, QUALITY, CHEVRON_LEFT, CHEVRON_RIGHT, ALERT, REFRESH, TRASH, BACK
+    EPISODES, LINE, SPEED, QUALITY, CHEVRON_LEFT, CHEVRON_RIGHT, ALERT, REFRESH, TRASH, BACK,
+    ASPECT, FIT, CROP, STRETCH, CHECK, DANMU
 }
 
 class TvIconView(context: Context, private var icon: TvIcon, tint: Int = Theme.PAPER_100) : View(context) {
@@ -83,6 +84,46 @@ class TvIconView(context: Context, private var icon: TvIcon, tint: Int = Theme.P
         strokePaint.strokeWidth = 2f
 
         when (icon) {
+            TvIcon.ASPECT -> {
+                rect.set(2f, 4f, 22f, 20f)
+                canvas.drawRoundRect(rect, 2.5f, 2.5f, strokePaint)
+                canvas.drawLine(6f, 11f, 6f, 8f, strokePaint)
+                canvas.drawLine(6f, 8f, 9f, 8f, strokePaint)
+                canvas.drawLine(18f, 13f, 18f, 16f, strokePaint)
+                canvas.drawLine(18f, 16f, 15f, 16f, strokePaint)
+            }
+            TvIcon.FIT -> {
+                rect.set(2f, 5f, 22f, 19f)
+                canvas.drawRoundRect(rect, 2f, 2f, strokePaint)
+                canvas.drawLine(7f, 6f, 7f, 18f, strokePaint)
+                canvas.drawLine(17f, 6f, 17f, 18f, strokePaint)
+            }
+            TvIcon.CROP -> {
+                canvas.drawLine(3f, 7f, 18f, 7f, strokePaint)
+                canvas.drawLine(18f, 7f, 18f, 21f, strokePaint)
+                canvas.drawLine(6f, 3f, 6f, 17f, strokePaint)
+                canvas.drawLine(6f, 17f, 21f, 17f, strokePaint)
+            }
+            TvIcon.STRETCH -> {
+                canvas.drawLine(2f, 5f, 2f, 19f, strokePaint)
+                canvas.drawLine(22f, 5f, 22f, 19f, strokePaint)
+                canvas.drawLine(6f, 12f, 18f, 12f, strokePaint)
+                canvas.drawLine(9f, 9f, 6f, 12f, strokePaint)
+                canvas.drawLine(9f, 15f, 6f, 12f, strokePaint)
+                canvas.drawLine(15f, 9f, 18f, 12f, strokePaint)
+                canvas.drawLine(15f, 15f, 18f, 12f, strokePaint)
+            }
+            TvIcon.CHECK -> {
+                canvas.drawLine(4f, 12f, 10f, 18f, strokePaint)
+                canvas.drawLine(10f, 18f, 20f, 6f, strokePaint)
+            }
+            TvIcon.DANMU -> {
+                rect.set(2f, 4f, 22f, 20f)
+                canvas.drawRoundRect(rect, 3f, 3f, strokePaint)
+                canvas.drawLine(6f, 9f, 11f, 9f, strokePaint)
+                canvas.drawLine(15f, 9f, 18f, 9f, strokePaint)
+                canvas.drawLine(9f, 14f, 18f, 14f, strokePaint)
+            }
             TvIcon.SEARCH -> {
                 canvas.drawCircle(11f, 11f, 7.5f, strokePaint)
                 canvas.drawLine(16.5f, 16.5f, 21f, 21f, strokePaint)

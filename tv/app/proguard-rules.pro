@@ -9,6 +9,9 @@
     public static int d(...);
 }
 
+# Android 5.1 ART crashes in the optimized queue's removeFirstOrNull on startup.
+-keep class kotlinx.coroutines.internal.LockFreeTaskQueueCore { *; }
+
 # PlayerScreen reads Media3's video decoder counters reflectively for speed/drop-frame QA.
 -keepclassmembers class androidx.media3.exoplayer.mediacodec.MediaCodecRenderer {
     androidx.media3.exoplayer.DecoderCounters decoderCounters;

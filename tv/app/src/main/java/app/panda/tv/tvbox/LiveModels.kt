@@ -10,6 +10,8 @@ data class LiveStreamLine(
     val userAgent: String = "",
     val referer: String = "",
     val headers: Map<String, String> = emptyMap(),
+    val catchupSource: String = "",
+    val catchupDays: Int = 7,
 )
 
 data class LiveChannel(

@@ -89,6 +89,7 @@
 
   .detail__info {
     min-width: 0;
+    overflow-wrap: anywhere;
     padding-bottom: var(--sp-1);
   }
 
@@ -120,6 +121,7 @@
 
   .detail__actions {
     display: flex;
+    flex-wrap: wrap;
     gap: var(--sp-3);
     margin-top: var(--sp-6);
   }
@@ -176,6 +178,19 @@
 
   .detail__head + .section {
     margin-top: var(--sp-16);
+  }
+
+  .library-failures,
+  .library-more {
+    margin: var(--sp-6) var(--gutter) 0;
+  }
+
+  .library-more {
+    text-align: center;
+  }
+
+  .search-warning {
+    margin: 0 var(--gutter) var(--sp-4);
   }
 
   /* ── 设置 ── */

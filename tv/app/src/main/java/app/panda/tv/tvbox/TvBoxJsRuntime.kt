@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.util.Base64
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -11,12 +12,18 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import app.panda.tv.model.Json
 import app.panda.tv.net.PublicNetwork
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import okhttp3.Dns
 import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.brotli.dec.BrotliInputStream
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.net.Proxy
@@ -61,6 +68,7 @@ internal class TvBoxJsRuntime(private val context: Context) {
     }
     private val pending = ConcurrentHashMap<String, PendingReply>()
     private val requests = ConcurrentHashMap<Call, Boolean>()
+    private val downloads = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
         .callTimeout(15, TimeUnit.SECONDS)
         .proxy(Proxy.NO_PROXY)
@@ -81,10 +89,37 @@ internal class TvBoxJsRuntime(private val context: Context) {
             require(options.length <= MAX_BYTES) { "TVBox 请求超出限制" }
             owner.fetch(url, Json.parseObject(options))
         } catch (error: Exception) { Json.stringify(mapOf("error" to (error.message ?: "TVBox 网络请求失败"))) }
+
+        @JavascriptInterface fun requestAsync(id: String, url: String, options: String) {
+            owner.downloads.launch {
+                val reply = try {
+                    require(options.length <= MAX_BYTES)
+                    owner.fetch(url, Json.parseObject(options), danmu = true)
+                } catch (_: Exception) {
+                    "{\"error\":\"DANMU_REQUEST_FAILED\"}"
+                }
+                owner.main.post {
+                    val view = synchronized(owner.lock) { owner.browser.takeIf { owner.ready === loaded } }
+                    view?.evaluateJavascript("window.pandaDanmuReply(${Json.stringify(id)},$reply)", null)
+                }
+            }
+        }
+    }
+
+    fun run(source: Map<String, Any?>, call: Map<String, Any?>): String = invoke { id ->
+        "window.pandaJsRun($id,${Json.stringify(source)},${Json.stringify(call)})"
+    }
+
+    fun danmu(request: Map<String, Any?>): String = invoke { id ->
+        "window.pandaDanmuRun($id,${Json.stringify(request)})"
+    }
+
+    fun danmuWarmup(): String = invoke { id ->
+        "window.pandaDanmuWarmup($id)"
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    fun run(source: Map<String, Any?>, call: Map<String, Any?>): String {
+    private fun invoke(script: (String) -> String): String {
         check(Looper.myLooper() != Looper.getMainLooper()) { "TVBox scripts must run off the UI thread" }
         val loaded = synchronized(lock) {
             check(!closed) { "TVBox JavaScript 引擎已关闭" }
@@ -137,9 +172,11 @@ internal class TvBoxJsRuntime(private val context: Context) {
             check(!closed && ready === loaded) { "TVBox JavaScript 引擎已关闭" }
             pending[id] = result
         }
+        val expression = script(Json.stringify(id))
         main.post {
-            synchronized(lock) { browser.takeIf { !closed && pending[id] === result } }?.evaluateJavascript("window.pandaJsRun(${Json.stringify(id)},${Json.stringify(source)},${Json.stringify(call)})", null)
-                ?: result.completeExceptionally(IOException("TVBox JavaScript 引擎已关闭"))
+            val view = synchronized(lock) { browser.takeIf { !closed && pending[id] === result } }
+            if (view == null) result.completeExceptionally(IOException("TVBox JavaScript 引擎已关闭"))
+            else view.evaluateJavascript(expression, null)
         }
         return try { result.get(45, TimeUnit.SECONDS) } finally {
             pending.remove(id)
@@ -147,7 +184,7 @@ internal class TvBoxJsRuntime(private val context: Context) {
         }
     }
 
-    private fun fetch(url: String, options: Map<String, Any?>): String {
+    private fun fetch(url: String, options: Map<String, Any?>, danmu: Boolean = false): String {
         var address = url
         var method = if (options["method"] == "POST") "POST" else "GET"
         val rawBody = Json.text(options["body"]).orEmpty()
@@ -162,21 +199,35 @@ internal class TvBoxJsRuntime(private val context: Context) {
                 if (method == "POST") post(rawBody.toRequestBody(headers.entries.firstOrNull { it.key.equals("Content-Type", true) }?.value?.toMediaTypeOrNull()))
             }.build()
             val network = client.newCall(request)
+            if (danmu) {
+                val timeout = Json.positiveInt(options["timeoutMs"]) ?: 7000
+                network.timeout().timeout(timeout.coerceIn(500, 15000).toLong(), TimeUnit.MILLISECONDS)
+            }
             synchronized(lock) {
                 check(!closed) { "TVBox JavaScript 引擎已关闭" }
                 requests[network] = true
             }
             try { network.execute().use { response ->
                 val location = response.header("Location")
-                if (response.code in setOf(301, 302, 303, 307, 308) && location != null) {
+                if (response.code in setOf(301, 302, 303, 307, 308) && location != null && (!danmu || options["followRedirects"] != false)) {
                     val next = PublicNetwork.resolveUrl(address, location)
                     headers = PublicNetwork.headersForRedirect(address, next, headers)
                     if (response.code in setOf(301, 302, 303)) method = "GET"
                     address = next
                 } else {
-                    val bytes = response.body?.byteStream()?.let { PublicNetwork.readLimited(it, -1, MAX_BYTES) } ?: ByteArray(0)
-                    return Json.stringify(mapOf("text" to bytes.toString(Charsets.UTF_8), "url" to address,
-                        "status" to response.code, "headers" to response.headers.toMultimap().mapValues { it.value.joinToString(", ") }))
+                    val bytes = response.body?.byteStream()?.let { input ->
+                        val stream = if (danmu && options["decompress"] == "br") BrotliInputStream(input) else input
+                        stream.use { PublicNetwork.readLimited(it, -1, MAX_BYTES) }
+                    } ?: ByteArray(0)
+                    val binary = danmu && options["binary"] == true
+                    val reply = mutableMapOf<String, Any>(
+                        "text" to if (binary) "" else bytes.toString(Charsets.UTF_8),
+                        "url" to address,
+                        "status" to response.code,
+                        "headers" to response.headers.toMultimap().mapValues { it.value.joinToString(", ") },
+                    )
+                    if (binary) reply["base64"] = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                    return Json.stringify(reply)
                 }
             } } finally { requests.remove(network) }
         }
@@ -184,6 +235,7 @@ internal class TvBoxJsRuntime(private val context: Context) {
     }
 
     fun close() {
+        downloads.cancel()
         val view = synchronized(lock) {
             closed = true
             loadError = "TVBox 线路已更新"

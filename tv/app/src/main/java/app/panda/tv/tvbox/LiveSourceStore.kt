@@ -15,6 +15,7 @@ internal class LiveSourceLimit(limit: Int) : IllegalArgumentException("直播源
 class LiveSourceStore(
     private val file: File,
     private val cacheDir: File = File(file.parentFile, "live-cache"),
+    private val builtIn: LiveSourceEntry? = null,
 ) {
     private val lock = Any()
     private val listeners = ArrayList<(LiveSourceState) -> Unit>()
@@ -46,7 +47,8 @@ class LiveSourceStore(
         val targets: List<(LiveSourceState) -> Unit>
         lateinit var saved: LiveSourceEntry
         synchronized(lock) {
-            val existing = state.sources.firstOrNull {
+            val imported = state.sources.filter { it.id != builtIn?.id }
+            val existing = imported.firstOrNull {
                 if (sourceId != null) it.id == sourceId else (ownerRouteId != null && it.ownerRouteId == ownerRouteId) ||
                     (ownerRouteId == null && cleanUrl.isNotEmpty() && it.url.equals(cleanUrl, ignoreCase = true)) ||
                     (ownerRouteId == null && cleanUrl.isEmpty() && it.name.equals(cleanName, ignoreCase = true))
@@ -56,7 +58,7 @@ class LiveSourceStore(
             require(owner != null || state.sources.none {
                 it.ownerRouteId == null && it.id != existing?.id && cleanUrl.isNotEmpty() && it.url == cleanUrl
             }) { "该直播源已添加" }
-            if (existing == null && state.sources.size >= MAX_SOURCES) throw LiveSourceLimit(MAX_SOURCES)
+            if (existing == null && imported.size >= MAX_SOURCES) throw LiveSourceLimit(MAX_SOURCES)
             saved = LiveSourceEntry(
                 id = existing?.id ?: UUID.randomUUID().toString(),
                 name = cleanName,
@@ -66,7 +68,7 @@ class LiveSourceStore(
                 channelCount = channelCount,
                 groupCount = groupCount,
                 ownerRouteId = owner,
-                updatedAt = System.currentTimeMillis(),
+                updatedAt = maxOf(System.currentTimeMillis(), (existing?.updatedAt ?: 0) + 1),
                 enabled = existing?.enabled ?: true,
             )
             val updated = listOf(saved) + state.sources.filter { it.id != saved.id }
@@ -74,36 +76,36 @@ class LiveSourceStore(
                 sources = updated,
                 activeSourceId = if (activate && saved.enabled) saved.id else state.activeSourceId,
             )
-            persistLocked(next)
+            persistSourceLocked(next, existing, saved, cacheJson)
             state = next
             snapshot = state
             targets = listeners.toList()
         }
-        cacheJson?.let { writeCacheLocked(saved.id, it) }
         for (listener in targets) listener(snapshot)
         return saved
     }
 
-    fun updateCounts(id: String, channelCount: Int, groupCount: Int, cacheJson: String? = null): LiveSourceEntry? {
+    fun updateCounts(source: LiveSourceEntry, channelCount: Int, groupCount: Int, cacheJson: String): LiveSourceEntry? {
+        if (source.id == builtIn?.id) return builtIn
         val snapshot: LiveSourceState
         val targets: List<(LiveSourceState) -> Unit>
-        var updated: LiveSourceEntry? = null
+        val updated: LiveSourceEntry
         synchronized(lock) {
-            val index = state.sources.indexOfFirst { it.id == id }
+            // An edit or newer refresh may have completed during the network request.
+            val index = state.sources.indexOfFirst { it.id == source.id && it.updatedAt == source.updatedAt }
             if (index < 0) return null
             updated = state.sources[index].copy(
                 channelCount = channelCount,
                 groupCount = groupCount,
-                updatedAt = System.currentTimeMillis(),
+                updatedAt = maxOf(System.currentTimeMillis(), source.updatedAt + 1),
             )
-            val list = state.sources.toMutableList().also { it[index] = updated!! }
+            val list = state.sources.toMutableList().also { it[index] = updated }
             val next = state.copy(sources = list)
-            persistLocked(next)
+            persistSourceLocked(next, source, updated, cacheJson)
             state = next
             snapshot = state
             targets = listeners.toList()
         }
-        cacheJson?.let { writeCacheLocked(id, it) }
         for (listener in targets) listener(snapshot)
         return updated
     }
@@ -114,6 +116,7 @@ class LiveSourceStore(
     }
 
     fun setEnabled(id: String, enabled: Boolean): LiveSourceState = mutate { current ->
+        require(id != builtIn?.id) { "内置直播源始终可用" }
         require(current.sources.any { it.id == id }) { "直播源已删除" }
         val sources = current.sources.map { if (it.id == id) it.copy(enabled = enabled) else it }
         val active = current.activeSourceId?.takeIf { key -> sources.any { it.id == key && it.enabled } }
@@ -135,12 +138,15 @@ class LiveSourceStore(
     }
 
     fun deleteSource(id: String): LiveSourceState {
+        require(id != builtIn?.id) { "无法删除内置直播源" }
+        var deleted: LiveSourceEntry? = null
         val snapshot = mutate { state ->
+            deleted = state.sources.firstOrNull { it.id == id }
             val remaining = state.sources.filter { it.id != id }
             val nextActive = if (state.activeSourceId == id) remaining.firstOrNull { it.enabled }?.id else state.activeSourceId
             state.copy(sources = remaining, activeSourceId = nextActive)
         }
-        cacheFile(id).delete()
+        deleted?.let { removeCache(it) }
         return snapshot
     }
 
@@ -158,7 +164,8 @@ class LiveSourceStore(
         get().sources.firstOrNull { it.ownerRouteId == routeId }
 
     fun readCache(id: String): String? {
-        val target = cacheFile(id)
+        val source = get().sources.firstOrNull { it.id == id } ?: return null
+        val target = cacheFile(source).takeIf { it.isFile } ?: legacyCache(source)
         if (!target.isFile || target.length() == 0L) return null
         return try {
             target.readText(Charsets.UTF_8)
@@ -167,15 +174,25 @@ class LiveSourceStore(
         }
     }
 
-    fun cacheFile(id: String): File = File(cacheDir, "$id.json")
+    private fun legacyCache(source: LiveSourceEntry) = File(cacheDir, "${source.id}.json")
+    private fun cacheFile(source: LiveSourceEntry) = File(cacheDir, "${source.id}-${source.updatedAt}.json")
 
-    private fun writeCacheLocked(id: String, cacheJson: String) {
+    private fun removeCache(source: LiveSourceEntry) {
+        cacheFile(source).delete()
+        legacyCache(source).delete()
+    }
+
+    /** Write a separate revision first so a failed index replacement leaves the old playlist usable. */
+    private fun persistSourceLocked(next: LiveSourceState, old: LiveSourceEntry?, source: LiveSourceEntry, cacheJson: String?) {
+        val target = cacheFile(source)
+        if (cacheJson != null) writeAtomic(target, cacheJson.toByteArray(Charsets.UTF_8))
         try {
-            cacheDir.mkdirs()
-            writeAtomic(cacheFile(id), cacheJson.toByteArray(Charsets.UTF_8))
-        } catch (_: Exception) {
-            // A failed cache write must not lose the source index; the source can be re-fetched.
+            persistLocked(next)
+        } catch (failure: Exception) {
+            target.delete()
+            throw failure
         }
+        if (old != null) removeCache(old)
     }
 
     private fun mutate(change: (LiveSourceState) -> LiveSourceState): LiveSourceState {
@@ -193,11 +210,13 @@ class LiveSourceStore(
     }
 
     private fun loadInitial(): LiveSourceState {
-        val saved = if (!file.exists()) LiveSourceState() else try {
+        val defaults = LiveSourceState(listOfNotNull(builtIn), builtIn?.id)
+        val saved = if (!file.exists()) defaults else try {
             val root = Json.parseObject(file.readText(Charsets.UTF_8))
             val sources = Json.list(root["sources"]).mapNotNull { raw ->
                 val row = Json.row(raw)
                 val id = Json.text(row["id"]) ?: return@mapNotNull null
+                if (id == builtIn?.id) return@mapNotNull null
                 val name = Json.text(row["name"]) ?: "直播源"
                 LiveSourceEntry(
                     id = id,
@@ -211,7 +230,7 @@ class LiveSourceStore(
                     updatedAt = (row["updatedAt"] as? Number)?.toLong() ?: 0L,
                     enabled = row["enabled"] as? Boolean ?: true,
                 )
-            }
+            } + defaults.sources
             val activeId = Json.text(root["activeSourceId"])?.takeIf { id -> sources.any { it.id == id && it.enabled } }
             LiveSourceState(
                 sources = sources,
@@ -219,7 +238,7 @@ class LiveSourceStore(
                 lastChannelId = Json.text(root["lastChannelId"]),
             )
         } catch (_: Exception) {
-            LiveSourceState()
+            defaults
         }
         if (!channelFile.isFile) return saved
         return try {
@@ -234,7 +253,7 @@ class LiveSourceStore(
         val payload = linkedMapOf<String, Any?>(
             "activeSourceId" to next.activeSourceId,
             "lastChannelId" to next.lastChannelId,
-            "sources" to next.sources.map { source ->
+            "sources" to next.sources.filter { it.id != builtIn?.id }.map { source ->
                 linkedMapOf<String, Any?>(
                     "id" to source.id,
                     "name" to source.name,

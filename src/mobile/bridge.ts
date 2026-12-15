@@ -29,7 +29,7 @@ export async function installMobileBridge(): Promise<PandaBridge> {
   const withRoutes = <T>(call: (routes: CustomRoutes) => Promise<T>) => getRoutes().then(call)
   const withPlayback = <T>(call: (playback: MobilePlaybackService) => Promise<T>) => getPlayback().then(call)
   let danmu: Promise<InstanceType<typeof import('../main/danmu/service').DanmuService>> | undefined
-  const danmuStarts = new Map<string, symbol>()
+  const danmuStarts = new Map<string, AbortController>()
   const updater = createMobileUpdater()
 
   const windowListeners = new Set<(state: WindowState) => void>()
@@ -114,21 +114,22 @@ export async function installMobileBridge(): Promise<PandaBridge> {
     },
     danmu: {
       fetch: async input => {
-        const requestKey = input.requestKey ?? 'player'
-        const start = Symbol()
+        const requestKey = input.requestKey || 'player'
+        danmuStarts.get(requestKey)?.abort()
+        const start = new AbortController()
         danmuStarts.set(requestKey, start)
         danmu ??= import('../main/danmu/service').then(({ DanmuService }) => new DanmuService()).catch(error => {
           danmu = undefined
           throw error
         })
         const checkCurrent = () => {
-          if (danmuStarts.get(requestKey) !== start) throw new DOMException('Danmu request cancelled', 'AbortError')
+          if (start.signal.aborted) throw new DOMException('Danmu request cancelled', 'AbortError')
         }
         try {
           const service = await danmu
           checkCurrent()
           service.cancel(requestKey)
-          const subject = await douban.subject(input.id)
+          const subject = await douban.subject(input.id, start.signal)
           checkCurrent()
           const meta = douban.getMetadata(input.id)
           return service.fetch({
@@ -149,7 +150,9 @@ export async function installMobileBridge(): Promise<PandaBridge> {
           if (danmuStarts.get(requestKey) === start) danmuStarts.delete(requestKey)
         }
       },
-      cancel: async (requestKey = 'player') => {
+      cancel: async key => {
+        const requestKey = key || 'player'
+        danmuStarts.get(requestKey)?.abort()
         danmuStarts.delete(requestKey)
         const service = await danmu?.catch(() => undefined)
         service?.cancel(requestKey)

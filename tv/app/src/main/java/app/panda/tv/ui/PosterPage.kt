@@ -9,6 +9,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.leanback.widget.VerticalGridView
 import app.panda.tv.model.Copy
 
@@ -90,7 +91,11 @@ internal class PosterPageFooter(
     }
 
     fun showMore(action: (() -> Unit)?) { onMore = action; more.visibility = if (action == null) GONE else VISIBLE }
-    fun showRemove(action: (() -> Unit)?) { onRemove = action; remove.visibility = if (action == null) GONE else VISIBLE }
+    fun showRemove(label: String, action: (() -> Unit)?) {
+        onRemove = action
+        for (i in 0 until remove.childCount) (remove.getChildAt(i) as? TextView)?.text = label
+        remove.visibility = if (action == null) GONE else VISIBLE
+    }
 
     fun onGridEnd(position: Int, isNewPress: Boolean, loadMore: () -> Unit) {
         if (failed) {

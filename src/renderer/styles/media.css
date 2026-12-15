@@ -687,6 +687,42 @@
   }
 
   /* ── 选集：数字格子 ── */
+  .app:not([data-mobile]) .eps-ranges {
+    position: relative;
+    display: flex;
+    flex: 0 1 auto;
+    gap: var(--sp-1);
+    min-width: 0;
+    padding-block: var(--sp-1);
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: thin;
+  }
+
+  .app:not([data-mobile]) .section__title-row {
+    flex: none;
+  }
+
+  .app:not([data-mobile]) .eps-ranges__tab {
+    flex: none;
+    height: var(--control-sm);
+    padding-inline: var(--sp-3);
+    font-size: var(--fs-14);
+    font-variant-numeric: tabular-nums;
+    color: var(--c-text-2);
+    border-radius: var(--r-full);
+    outline-offset: -2px;
+  }
+
+  .app:not([data-mobile]) .eps-ranges__tab:hover {
+    background: var(--c-fill);
+  }
+
+  .app:not([data-mobile]) .eps-ranges__tab[data-active] {
+    color: var(--c-accent);
+    background: var(--c-accent-soft);
+  }
+
   .eps {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(72px, 1fr));
@@ -853,6 +889,7 @@
   }
 
   .feature__title {
+    overflow-wrap: anywhere;
     font-family: var(--font-serif);
     font-size: var(--fs-24);
     font-weight: var(--fw-bold);

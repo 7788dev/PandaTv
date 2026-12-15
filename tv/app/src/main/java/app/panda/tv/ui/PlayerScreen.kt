@@ -1,8 +1,5 @@
 package app.panda.tv.ui
 
-import android.animation.Animator
-import android.animation.AnimatorListenerAdapter
-import android.animation.ObjectAnimator
 import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Color
@@ -14,7 +11,6 @@ import android.view.KeyEvent
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
-import android.view.animation.LinearInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -100,26 +96,7 @@ class PlayerScreen(
         isFocusableInTouchMode = false
     }
     private val videoShutter = View(ctx).apply { setBackgroundColor(Color.BLACK) }
-    private val sourceNotice = LinearLayout(ctx).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        setPadding(Theme.dp(ctx, 8), Theme.dp(ctx, 4), Theme.dp(ctx, 12), Theme.dp(ctx, 4))
-        background = Theme.box(Theme.GLASS_STRONG, Theme.LINE_2, radiusDp = 999, ctx = ctx)
-        visibility = View.INVISIBLE
-        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-        val iconBadge = FrameLayout(ctx).apply {
-            background = Theme.box(Theme.CINNABAR_SOFT, radiusDp = 999, ctx = ctx)
-            val size = Theme.dp(ctx, 16)
-            addView(TvIconView(ctx, TvIcon.ALERT, Theme.CINNABAR_400), FrameLayout.LayoutParams(size, size, Gravity.CENTER))
-        }
-        val badgeSize = Theme.dp(ctx, 24)
-        addView(iconBadge, LinearLayout.LayoutParams(badgeSize, badgeSize).apply { rightMargin = Theme.dp(ctx, 8) })
-        addView(Theme.label(ctx, Copy.Player.SOURCE_AD_NOTICE, sp = 16f).apply {
-            setSingleLine()
-            ellipsize = null
-        })
-    }
-    private var sourceNoticeAnimation: ObjectAnimator? = null
+    private val sourceNotice = SourceNoticeView(ctx)
     private var notifiedEpisode: Int? = null
     private val centerSpinner = ProgressBar(ctx).apply {
         indeterminateTintList = android.content.res.ColorStateList.valueOf(Theme.BAMBOO_400)
@@ -160,7 +137,6 @@ class PlayerScreen(
     private val titleTv = Theme.label(ctx, sp = 22f, color = Theme.PAPER_50, bold = true)
     private val epTv = Theme.label(ctx, sp = 14f, color = Theme.PAPER_100)
 
-    private val chaptersBtn = Theme.pillButton(ctx, "片头片尾", padH = 14, padV = 8, quiet = true).apply { visibility = View.GONE }
     private val chapterPrefs = ctx.getSharedPreferences("playback-chapters-v1", Context.MODE_PRIVATE)
     private val chapterHistory = ChapterHistory(
         read = { chapterPrefs.getString("observations", null) },
@@ -172,6 +148,9 @@ class PlayerScreen(
     private var learnedDurationMs = 0L
     private var manualIntro: Double? = null
     private var manualOutroLength: Double? = null
+    private val clearMarks = Theme.pillButton(ctx, "清除片头片尾标记", padH = 12, padV = 8, quiet = true).apply {
+        visibility = View.GONE
+    }
     private var introSkipped = false
     private var outroSkipped = false
 
@@ -192,10 +171,6 @@ class PlayerScreen(
     private val episodesBtn = playerControl(Copy.Player.EPISODES, TvIcon.EPISODES)
     private val lineBtn = playerControl(Copy.Extra.LINE, TvIcon.LINE, maxTextWidth = 145)
     private val qualityBtn = playerControl(Copy.Player.QUALITY, TvIcon.QUALITY)
-    private val qualityBadgeTv = Theme.label(ctx, sp = 12f, color = Theme.BAMBOO_400, bold = true).apply {
-        visibility = View.GONE
-        setPadding(Theme.dp(ctx, 11), Theme.dp(ctx, 5), Theme.dp(ctx, 11), Theme.dp(ctx, 5))
-    }
     private val speedBtn = playerControl(Copy.Player.SPEED, TvIcon.SPEED)
 
     private fun playerControl(label: String, icon: TvIcon, maxTextWidth: Int = 0) = Theme.pillButton(
@@ -230,6 +205,18 @@ class PlayerScreen(
             if (event.action != KeyEvent.ACTION_DOWN || panelMode == null) return@setOnKeyInterceptListener false
             val last = (adapter?.itemCount ?: 1) - 1
             val index = selectedPosition.coerceAtLeast(0)
+            if (panelMode == Panel.DANMU && danmu.mode != DanmuMode.OFF && index == DanmuMode.entries.size) {
+                when (event.keyCode) {
+                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                        if (event.repeatCount == 0) stepDanmuSize(-1)
+                        return@setOnKeyInterceptListener true
+                    }
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        if (event.repeatCount == 0) stepDanmuSize(1)
+                        return@setOnKeyInterceptListener true
+                    }
+                }
+            }
             when (event.keyCode) {
                 KeyEvent.KEYCODE_DPAD_LEFT -> index % panelColumns == 0
                 KeyEvent.KEYCODE_DPAD_RIGHT -> index == last || index % panelColumns == panelColumns - 1
@@ -268,7 +255,19 @@ class PlayerScreen(
     private var playbackData: Playback? = null
     private var playSources: PlaySources? = null
     private var exoPlayer: ExoPlayer? = null
-    private var lastVideoSize: VideoSize? = null
+    private val picture = PictureControl(root, surfaceView, "vod:${initialItem.id}")
+    private val danmuBtn = Theme.pillButton(ctx, "弹幕", icon = TvIcon.DANMU, padH = 12, padV = 8, quiet = true)
+    private val danmu = DanmuView(
+        ctx,
+        scope,
+        { exoPlayer },
+        ::syncDanmu,
+        noticeBand = {
+            if (sourceNotice.visibility == View.VISIBLE && sourceNotice.height > 0) {
+                sourceNotice.top..sourceNotice.bottom
+            } else null
+        },
+    )
     private val initialSettings = nav.app.userStore.get().settings.also { PlaybackPreferences.observeDefaults(it) }
     private var quality: Quality = PlaybackPreferences.quality ?: initialSettings.quality
     private var actualQuality: Quality? = null
@@ -295,7 +294,7 @@ class PlayerScreen(
     private var upNextCancelled = false
     private var preparedNext: Int? = null
     private var overlayVisible = true
-    private enum class Panel { EPISODES, LINES, QUALITY, SPEED, CHAPTERS }
+    private enum class Panel { EPISODES, LINES, QUALITY, SPEED, DANMU }
 
     private var panelMode: Panel? = null
     private var lastControl: View? = null
@@ -323,6 +322,7 @@ class PlayerScreen(
     override val view: View get() = root
 
     init {
+        danmu.prepare()
         buildLayout()
         buildPlayer()
         loadAndStart(retry = false, fromSource = null)
@@ -359,6 +359,7 @@ class PlayerScreen(
 
     override fun onDestroy() {
         destroyed = true
+        danmu.release()
         hideSourceNotice()
         loadGeneration++
         saveHistory()
@@ -386,6 +387,7 @@ class PlayerScreen(
     }
 
     override fun onBackPressed(): Boolean {
+        if (picture.isOpen) { picture.close(); return true }
         if (panelMode != null) {
             closePanel()
             return true
@@ -405,6 +407,7 @@ class PlayerScreen(
     }
 
     override fun dispatchRemoteKey(event: KeyEvent): Boolean {
+        if (picture.isOpen) return false
         val mediaKey = when (event.keyCode) {
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE,
             KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, KeyEvent.KEYCODE_MEDIA_REWIND -> true
@@ -486,16 +489,15 @@ class PlayerScreen(
 
     private fun buildLayout() {
         root.addView(surfaceView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
+        root.addView(danmu, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            (m.screenH / 4).coerceAtLeast(1),
+            Gravity.TOP,
+        ))
         root.addView(videoShutter, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        root.addView(sourceNotice, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+        root.addView(sourceNotice, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             topMargin = m.safeV + Theme.dp(ctx, 53)
         })
-        root.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
-            if (r - l != or - ol || b - t != ob - ot) {
-                lastVideoSize?.let { adjustVideoAspect(it) }
-            }
-        }
-
         root.addView(bufferingCard, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
 
         osdBox.addView(osdIcon)
@@ -522,9 +524,31 @@ class PlayerScreen(
             }
         })
         topShade.addView(heading, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        topShade.addView(qualityBadgeTv)
-        chaptersBtn.setOnClickListener { openPanel(Panel.CHAPTERS, chaptersBtn) }
-        topShade.addView(chaptersBtn)
+        clearMarks.setOnClickListener {
+            val source = playbackData?.sourceKey ?: return@setOnClickListener
+            nav.confirm("清除本线路手动设置的片头片尾标记？", "清除", destructive = true) {
+                val prefix = "$itemId:$source:"
+                chapterPrefs.edit().remove(prefix + "intro").remove(prefix + "outro").apply()
+                if (!destroyed && playbackData?.sourceKey == source) {
+                    manualIntro = null
+                    manualOutroLength = null
+                    clearMarks.visibility = View.GONE
+                    showOverlay(danmuBtn)
+                    nav.toast("手动标记已清除")
+                }
+            }
+        }
+        topShade.addView(clearMarks)
+        danmuBtn.setOnClickListener { openPanel(Panel.DANMU, danmuBtn) }
+        topShade.addView(danmuBtn)
+        syncDanmu()
+        topShade.addView(Theme.pillButton(ctx, "画面比例", icon = TvIcon.ASPECT, padH = 12, padV = 8, quiet = true).apply {
+            setOnClickListener { button ->
+                setOverlayVisible(false)
+                danmu.showControls(true)
+                picture.open { showOverlay(button) }
+            }
+        })
         root.addView(topShade, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
 
         // Up Next card
@@ -711,15 +735,11 @@ class PlayerScreen(
                         Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_POSITION_DISCONTINUITY,
                         Player.EVENT_AVAILABLE_COMMANDS_CHANGED,
                     )) refreshTimelineUi()
-                if (events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_PLAYBACK_STATE_CHANGED, Player.EVENT_AVAILABLE_COMMANDS_CHANGED)) {
-                    syncPlayerTools()
-                }
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 if (!isCurrentMedia()) return
-                lastVideoSize = videoSize
-                adjustVideoAspect(videoSize)
+                picture.update(videoSize)
             }
 
             override fun onPositionDiscontinuity(
@@ -728,6 +748,8 @@ class PlayerScreen(
                 reason: Int,
             ) {
                 if (!isCurrentMedia()) return
+                if (sourceStarted && !userSeeking) danmu.updatePosition(newPosition.positionMs, forceSync = true)
+                danmu.invalidate()
                 progressSample = PlaybackProgressSample(
                     newPosition.positionMs.coerceAtLeast(0L),
                     android.os.SystemClock.elapsedRealtime(),
@@ -744,6 +766,7 @@ class PlayerScreen(
                 videoShutter.visibility = View.GONE
                 sourceStarted = true
                 startedPlayback = true
+                loadDanmu()
                 startupWatchJob?.cancel()
                 startupBudget.finish()
                 syncButtons()
@@ -803,12 +826,14 @@ class PlayerScreen(
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (!isCurrentMedia()) return
+                if (sourceStarted) danmu.onPlaybackState(isPlaying, player.currentPosition.coerceAtLeast(0L))
+                else danmu.invalidate()
                 resetProgressWatch()
                 if (isPlaying) {
-                    sourceNoticeAnimation?.resume()
+                    sourceNotice.resume()
                     if (sourceStarted) showSourceNotice()
                 } else {
-                    sourceNoticeAnimation?.pause()
+                    sourceNotice.pause()
                 }
                 if (isPlaying && requestedSpeed > 1.0) measureSpeedPlayback()
                 else if (!isPlaying) resetSpeedWindow()
@@ -850,25 +875,6 @@ class PlayerScreen(
         startTickLoop()
     }
 
-    private fun adjustVideoAspect(size: VideoSize) {
-        if (size.width <= 0 || size.height <= 0) return
-        val parentW = root.width
-        val parentH = root.height
-        if (parentW <= 0 || parentH <= 0) return
-        val videoAspect = (size.width * size.pixelWidthHeightRatio) / size.height.toFloat()
-        val viewAspect = parentW.toFloat() / parentH.toFloat()
-        val lp = surfaceView.layoutParams as FrameLayout.LayoutParams
-        if (videoAspect > viewAspect) {
-            lp.width = parentW
-            lp.height = (parentW / videoAspect).toInt()
-        } else {
-            lp.width = (parentH * videoAspect).toInt()
-            lp.height = parentH
-        }
-        lp.gravity = Gravity.CENTER
-        surfaceView.layoutParams = lp
-    }
-
     private fun loadAndStart(
         retry: Boolean,
         fromSource: String?,
@@ -900,15 +906,17 @@ class PlayerScreen(
         idleJob?.cancel()
         if (!keepPicture) {
             // A different episode must never show or save the old episode's media.
+            danmu.clear()
             hideSourceNotice()
             activeMediaId = null
             startedPlayback = false
             playingEpisode = null
             sourceStarted = false
             playbackData = null
+            clearMarks.visibility = View.GONE
             playSources = null
             actualQuality = null
-            lastVideoSize = null
+            picture.update(null)
             videoShutter.visibility = View.VISIBLE
             exoPlayer?.apply {
                 pause()
@@ -975,9 +983,11 @@ class PlayerScreen(
                 startedPlayback = false
                 recoveryProgressFromMs = null
                 playbackData = resolved
+                // Honor per-source marks saved by earlier versions of the player.
                 val prefix = "$itemId:${resolved.sourceKey}:"
                 manualIntro = chapterPrefs.getFloat(prefix + "intro", 0f).takeIf { it > 0 }?.toDouble()
                 manualOutroLength = chapterPrefs.getFloat(prefix + "outro", 0f).takeIf { it > 0 }?.toDouble()
+                clearMarks.visibility = if (manualIntro != null || manualOutroLength != null) View.VISIBLE else View.GONE
                 openingSeek.clear()
                 observedOpening = false
                 learnedChapters = ChapterMarks()
@@ -1095,34 +1105,10 @@ class PlayerScreen(
         val currentEpisode = playingEpisode ?: return
         if (!screenShown || playbackData?.builtIn != true || notifiedEpisode == currentEpisode) return
         notifiedEpisode = currentEpisode
-        hideSourceNotice()
-        val unconstrained = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
-        sourceNotice.measure(unconstrained, unconstrained)
-        val width = sourceNotice.measuredWidth
-        val playerWidth = root.width.takeIf { it > 0 } ?: m.screenW
-        sourceNotice.layoutParams = sourceNotice.layoutParams.apply { this.width = width }
-        sourceNotice.translationX = playerWidth.toFloat()
-        sourceNotice.visibility = View.VISIBLE
-        val animation = ObjectAnimator.ofFloat(sourceNotice, View.TRANSLATION_X, playerWidth.toFloat(), -width.toFloat()).apply {
-            duration = 13_000L
-            interpolator = LinearInterpolator()
-            addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: Animator) {
-                    if (sourceNoticeAnimation !== animation) return
-                    sourceNoticeAnimation = null
-                    sourceNotice.visibility = View.INVISIBLE
-                }
-            })
-        }
-        sourceNoticeAnimation = animation
-        animation.start()
+        sourceNotice.start()
     }
 
-    private fun hideSourceNotice() {
-        sourceNoticeAnimation?.cancel()
-        sourceNoticeAnimation = null
-        sourceNotice.visibility = View.INVISIBLE
-    }
+    private fun hideSourceNotice() = sourceNotice.stop()
 
     private fun watchStartup() {
         pauseStartupWatch()
@@ -1184,6 +1170,8 @@ class PlayerScreen(
     }
 
     private fun showError(t: Throwable) {
+        picture.close()
+        danmu.clear()
         hideSourceNotice()
         startedPlayback = false
         sourceStarted = false
@@ -1291,6 +1279,7 @@ class PlayerScreen(
                 if (errorBox.visibility == View.VISIBLE || playbackData == null) continue
                 val durMs = p.duration.takeIf { it > 0L } ?: 0L
                 val posMs = p.currentPosition.coerceAtLeast(0L)
+                if (screenShown && sourceStarted && !userSeeking && pendingRemoteSeekMs == null) danmu.updatePosition(posMs)
                 val nowMs = android.os.SystemClock.elapsedRealtime()
                 val monitoring = screenShown && sourceStarted && playRequested && p.playWhenReady && !userSeeking && pendingRemoteSeekMs == null &&
                     p.playbackState != Player.STATE_IDLE && p.playbackState != Player.STATE_ENDED
@@ -1400,7 +1389,7 @@ class PlayerScreen(
                         }
                     }
                     val up = Rules.upNextSeconds(posSec, end, hasNextEpisode(), settings.autoNext, upNextCancelled)
-                    if (up != null && panelMode == null) {
+                    if (up != null && panelMode == null && !picture.isOpen) {
                         val wasGone = upNextBox.visibility != View.VISIBLE
                         upNextBox.visibility = View.VISIBLE
                         upNextLabelTv.text = Copy.fmt(Copy.Player.UP_NEXT, "n" to up)
@@ -1432,36 +1421,17 @@ class PlayerScreen(
         (speedBtn.getChildAt(1) as? TextView)?.text = if (speed == 1.0) Copy.Player.SPEED else Rules.speedLabel(speed)
 
         val pb = playbackData
-        val qs = pb?.qualities ?: emptyList()
-        val shownQuality = actualQuality ?: pb?.quality
-        if (qs.size > 1) {
+        if (pb?.qualities.orEmpty().size > 1) {
             qualityBtn.visibility = View.VISIBLE
-            (qualityBtn.getChildAt(1) as? TextView)?.text = (shownQuality ?: quality).label
-            qualityBadgeTv.visibility = View.GONE
+            (qualityBtn.getChildAt(1) as? TextView)?.text = (actualQuality ?: pb?.quality ?: quality).label
         } else {
             qualityBtn.visibility = View.GONE
-            if (shownQuality != null) {
-                qualityBadgeTv.text = shownQuality.label
-                qualityBadgeTv.visibility = View.VISIBLE
-            } else {
-                qualityBadgeTv.visibility = View.GONE
-            }
         }
 
-        syncPlayerTools()
         val srcs = playSources
         lineBtn.visibility = if (srcs != null && srcs.list.size > 1) View.VISIBLE else View.GONE
         val curName = srcs?.list?.firstOrNull { it.key == srcs.current }?.name
         (lineBtn.getChildAt(1) as? TextView)?.text = if (curName != null) "${Copy.Extra.LINE}: $curName" else Copy.Extra.LINE
-    }
-
-    private fun seekablePlayer(): ExoPlayer? = exoPlayer?.takeIf {
-        sourceStarted && activeMediaId != null && it.currentMediaItem?.mediaId == activeMediaId &&
-            it.duration > 0L && it.isCurrentMediaItemSeekable
-    }
-
-    private fun syncPlayerTools() {
-        chaptersBtn.visibility = if (seekablePlayer() != null) View.VISIBLE else View.GONE
     }
 
     private fun togglePlayPause() {
@@ -1643,14 +1613,149 @@ class PlayerScreen(
         nav.saveUser(StateAction.RecordHistory(entry))
     }
 
+    private fun syncDanmu() {
+        Theme.setPillSelected(danmuBtn, danmu.mode != DanmuMode.OFF)
+        if (panelMode == Panel.DANMU) panelCaption.text = danmu.status
+    }
+
+    private fun loadDanmu(retry: Boolean = false) {
+        val item = mediaItem ?: return
+        if (sourceStarted && playingEpisode == episode) danmu.load(item, episode, retry)
+    }
+
+    private fun stepDanmuSize(delta: Int, wrap: Boolean = false) {
+        val sizes = DanmuSize.entries
+        val nextIndex = danmu.size.ordinal + delta
+        val target = when {
+            nextIndex in sizes.indices -> sizes[nextIndex]
+            wrap -> sizes.first()
+            else -> return
+        }
+        danmu.chooseSize(target)
+        if (panelMode == Panel.DANMU) {
+            val row = sideGrid.findViewHolderForAdapterPosition(DanmuMode.entries.size)?.itemView as? LinearLayout
+            if (row != null) bindDanmuSizeRow(row)
+            else sideGrid.adapter?.notifyItemChanged(DanmuMode.entries.size)
+        }
+    }
+
+    private fun danmuSizeRowView(): LinearLayout = LinearLayout(ctx).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        isFocusable = true
+        isFocusableInTouchMode = true
+        isClickable = true
+        setPadding(Theme.dp(ctx, 14), Theme.dp(ctx, 8), Theme.dp(ctx, 14), Theme.dp(ctx, 8))
+        background = Theme.focusBox(
+            ctx,
+            normalBg = Theme.FILL,
+            focusedBg = Theme.INK_850,
+            normalStroke = 0,
+            focusedStroke = Theme.BAMBOO_400,
+            radiusDp = 12,
+        )
+        layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        Theme.focusScale(this, 1.012f)
+    }
+
+    private fun bindDanmuSizeRow(row: LinearLayout) {
+        row.removeAllViews()
+        val sizes = DanmuSize.entries
+        val current = danmu.size
+        val smaller = sizes.getOrNull(current.ordinal - 1)
+        val larger = sizes.getOrNull(current.ordinal + 1)
+        row.addView(
+            Theme.label(ctx, "字号", sp = 14.5f, color = Theme.PAPER_100),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = Theme.dp(ctx, 12)
+            },
+        )
+        val value = Theme.label(ctx, current.label, sp = 14f, bold = true, maxLines = 1).apply {
+            gravity = Gravity.CENTER
+            minWidth = Theme.sp(ctx, 56f)
+        }
+        val arrows = LinearLayout(ctx).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            val iconSize = Theme.dp(ctx, 20)
+            val arrowPad = Theme.dp(ctx, 6)
+            val leftArrow = FrameLayout(ctx).apply {
+                isFocusable = false
+                isClickable = smaller != null
+                setPadding(arrowPad, arrowPad, arrowPad, arrowPad)
+                addView(TvIconView(ctx, TvIcon.CHEVRON_LEFT, if (smaller != null) Theme.BAMBOO_400 else Theme.PAPER_32), FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER))
+                setOnClickListener { if (panelMode == Panel.DANMU) stepDanmuSize(-1) }
+            }
+            val rightArrow = FrameLayout(ctx).apply {
+                isFocusable = false
+                isClickable = larger != null
+                setPadding(arrowPad, arrowPad, arrowPad, arrowPad)
+                addView(TvIconView(ctx, TvIcon.CHEVRON_RIGHT, if (larger != null) Theme.BAMBOO_400 else Theme.PAPER_32), FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER))
+                setOnClickListener { if (panelMode == Panel.DANMU) stepDanmuSize(1) }
+            }
+            addView(leftArrow)
+            addView(value)
+            addView(rightArrow)
+        }
+        val dots = LinearLayout(ctx).apply {
+            val diameter = Theme.dp(ctx, 6)
+            val gap = Theme.dp(ctx, 3)
+            for (option in sizes) {
+                val active = option == current
+                val dot = View(ctx).apply {
+                    background = Theme.box(if (active) Theme.BAMBOO_400 else Theme.PAPER_32, radiusDp = 999, ctx = ctx)
+                }
+                addView(dot, LinearLayout.LayoutParams(diameter, diameter).apply {
+                    setMargins(gap, 0, gap, 0)
+                })
+            }
+        }
+        val control = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+            addView(arrows, LinearLayout.LayoutParams(wrap, wrap))
+            addView(dots, LinearLayout.LayoutParams(wrap, wrap).apply { topMargin = Theme.dp(ctx, 4) })
+        }
+        row.addView(control)
+        row.setOnClickListener {
+            if (panelMode == Panel.DANMU) stepDanmuSize(1, wrap = true)
+        }
+    }
+
     private fun openPanel(mode: Panel, anchor: View) {
         val title: String
-        val count: Int
+        var count: Int
         val selected: Int
         val label: (Int) -> String
         val pick: (Int) -> Unit
         panelColumns = 1
         when (mode) {
+            Panel.DANMU -> {
+                val modes = DanmuMode.entries
+                selected = danmu.mode.ordinal
+                count = modes.size + if (danmu.mode == DanmuMode.OFF) 0 else 2
+                title = "弹幕"
+                label = { index ->
+                    when {
+                        index < modes.size -> modes[index].label
+                        else -> "重新匹配"
+                    }
+                }
+                pick = { index ->
+                    if (index < modes.size) {
+                        danmu.choose(modes[index])
+                        loadDanmu(retry = false)
+                        count = modes.size + if (danmu.mode == DanmuMode.OFF) 0 else 2
+                        panelCaption.text = danmu.status
+                        sideGrid.adapter?.notifyDataSetChanged()
+                        sideGrid.selectedPosition = index.coerceIn(0, count - 1)
+                        sideGrid.post { if (!destroyed && panelMode == Panel.DANMU) sideGrid.requestFocus() }
+                    } else {
+                        loadDanmu(retry = true)
+                        panelCaption.text = danmu.status
+                    }
+                }
+            }
             Panel.EPISODES -> {
                 val item = mediaItem ?: return
                 val numbers = Rules.playableEpisodes(item)
@@ -1690,25 +1795,6 @@ class PlayerScreen(
                 label = { qualities[it].label }
                 pick = { changeQuality(qualities[it]) }
             }
-            Panel.CHAPTERS -> {
-                val source = playbackData?.sourceKey ?: return
-                val mediaId = activeMediaId ?: return
-                val player = seekablePlayer() ?: return
-                val position = player.currentPosition / 1000.0
-                val duration = player.duration / 1000.0
-                val at = Rules.clock(position)
-                val labels = mutableListOf("片头结束于 $at", "片尾开始于 $at")
-                if (manualIntro != null || manualOutroLength != null) labels.add("清除手动标记")
-                title = "本线路的片头片尾标记"
-                count = labels.size
-                selected = -1
-                label = { labels[it] }
-                pick = { index ->
-                    if (activeMediaId == mediaId && seekablePlayer() === player) {
-                        saveChapterMark(source, index, position, duration)
-                    }
-                }
-            }
             Panel.SPEED -> {
                 count = Constants.SPEEDS.size
                 selected = Constants.SPEEDS.indexOf(requestedSpeed)
@@ -1725,26 +1811,38 @@ class PlayerScreen(
         osdBox.visibility = View.GONE
         topShade.visibility = View.INVISIBLE
         bottomShade.visibility = View.INVISIBLE
+        if (mode == Panel.DANMU) danmu.showControls(false)
         panelScrim.visibility = View.VISIBLE
         sideTitleTv.text = title
-        panelCaption.text = if (mode == Panel.EPISODES) "${mediaItem?.title.orEmpty()}  ·  共 $count ${mediaItem?.unit ?: "集"}" else titleTv.text
+        panelCaption.text = when (mode) {
+            Panel.EPISODES -> "${mediaItem?.title.orEmpty()}  ·  共 $count ${mediaItem?.unit ?: "集"}"
+            Panel.DANMU -> danmu.status
+            else -> titleTv.text
+        }
         sidePanel.layoutParams = sidePanel.layoutParams.apply {
             width = Theme.dp(ctx, if (mode == Panel.EPISODES) 405 else 356)
         }
         sideGrid.setNumColumns(panelColumns)
         sideGrid.adapter = object : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
             override fun getItemCount(): Int = count
+            override fun getItemViewType(position: Int): Int =
+                if (mode == Panel.DANMU && danmu.mode != DanmuMode.OFF && position == DanmuMode.entries.size) 1 else 0
+
             override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder =
-                object : RecyclerView.ViewHolder(panelRowView(panelColumns > 1)) {}
+                object : RecyclerView.ViewHolder(if (viewType == 1) danmuSizeRowView() else panelRowView(panelColumns > 1)) {}
 
             override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+                if (holder.itemViewType == 1) {
+                    bindDanmuSizeRow(holder.itemView as LinearLayout)
+                    return
+                }
                 val row = holder.itemView as TextView
-                row.isSelected = position == selected
+                row.isSelected = if (mode == Panel.DANMU) position == danmu.mode.ordinal else position == selected
                 val name = label(position)
                 row.text = if (row.isSelected && mode != Panel.EPISODES) "$name ✓" else name
                 row.setOnClickListener {
                     if (panelMode == mode) {
-                        closePanel()
+                        if (mode != Panel.DANMU) closePanel()
                         pick(position)
                     }
                 }
@@ -1761,36 +1859,6 @@ class PlayerScreen(
         sideGrid.requestFocus()
         sideGrid.post {
             if (!destroyed && panelMode == mode && !sideGrid.hasFocus()) sideGrid.requestFocus()
-        }
-    }
-
-    private fun saveChapterMark(source: String, index: Int, position: Double, duration: Double) {
-        val prefix = "$itemId:$source:"
-        if (index == 2) {
-            chapterPrefs.edit().remove(prefix + "intro").remove(prefix + "outro").apply()
-            manualIntro = null
-            manualOutroLength = null
-            nav.toast("手动标记已清除")
-            return
-        }
-        if (position <= 0.0 || position >= duration ||
-            (index == 0 && position >= duration - (manualOutroLength ?: 0.0)) ||
-            (index == 1 && position <= (manualIntro ?: 0.0))) {
-            nav.toast("请在有效的片头或片尾位置设置")
-            return
-        }
-        if (index == 0) {
-            chapterPrefs.edit().putFloat(prefix + "intro", position.toFloat()).apply()
-            manualIntro = position
-            openingSeek.clear()
-            introSkipped = true
-            nav.toast("已记住片头结束时间 " + Rules.clock(position))
-        } else {
-            val length = duration - position
-            chapterPrefs.edit().putFloat(prefix + "outro", length.toFloat()).apply()
-            manualOutroLength = length
-            outroSkipped = true
-            nav.toast("已记住片尾时长 " + Rules.clock(length))
         }
     }
 
@@ -1817,7 +1885,7 @@ class PlayerScreen(
     }
 
     private fun showOverlay(focusTarget: View? = null) {
-        if (panelMode != null) return
+        if (panelMode != null || picture.isOpen) return
         val wasVisible = overlayVisible
         val controlsHaveFocus = topShade.hasFocus() || bottomShade.hasFocus() || upNextBox.hasFocus()
         val target = focusTarget ?: if (!wasVisible || !controlsHaveFocus) defaultControl() else null
@@ -1830,6 +1898,7 @@ class PlayerScreen(
     private fun setOverlayVisible(visible: Boolean, focusTarget: View? = if (visible) defaultControl() else null) {
         if (!visible && overlayVisible) lastControl = topShade.findFocus() ?: bottomShade.findFocus() ?: lastControl
         overlayVisible = visible
+        danmu.showControls(visible)
         val vis = if (visible) View.VISIBLE else View.GONE
         val wasVisible = bottomShade.visibility == View.VISIBLE
         topShade.visibility = vis

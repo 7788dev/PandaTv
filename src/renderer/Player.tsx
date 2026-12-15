@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import { Dialog } from '@base-ui/react/dialog'
 import { Slider } from '@base-ui/react/slider'
 import type Hls from 'hls.js'
 import type { DanmuColorMode, MediaItem, Playback, Quality, Speed } from '../contract/types'
 import type { IconName } from './icons/names'
-import { DANMU_AREAS, DANMU_COLOR_MODES, DANMU_MAX_BLOCK_WORD_LENGTH, DANMU_MAX_BLOCK_WORDS, DANMU_SPEEDS, DEFAULT_DANMU, HISTORY_SAVE_SECONDS, OSD_MS, PLAYER_IDLE_MS, QUALITIES, SEEK_STEP_SECONDS, SPEEDS, UNMUTE_VOLUME, VOLUME_STEP } from '../contract/constants'
+import { DANMU_AREAS, DANMU_COLOR_MODES, DANMU_MAX_BLOCK_WORD_LENGTH, DANMU_MAX_BLOCK_WORDS, DANMU_SPEEDS, DEFAULT_DANMU, HISTORY_SAVE_SECONDS, OSD_MS, PLAYER_IDLE_MS, QUALITIES, SEARCH_QUERY_MAX, SEEK_STEP_SECONDS, SPEEDS, UNMUTE_VOLUME, VOLUME_STEP } from '../contract/constants'
 import { clock, endPosition, episodeHeading, episodeToPlay, nextEpisode, resumePosition, showSkipIntro, speedButtonLabel, speedLabel, startPosition, upNextSeconds, volumeIcon } from '../contract/rules'
 import { fmt, t } from '../contract/copy'
 import { extra } from '../copy.extra'
@@ -14,7 +14,7 @@ import type { PlaybackRuntimeRules } from '../shared/api'
 import { evaluateSwitch } from '../shared/rules/switch-budget'
 import { shouldTakeOver } from '../shared/rules/buffer'
 import type { BufferSample, BufferScene, FrameSample, SwitchEvent } from '../shared/rules/types'
-import { dataAttr, EpisodeCells, Icon, IconButton, MediaImage, SelectMenu } from './components'
+import { dataAttr, Icon, IconButton, MediaImage, SelectMenu } from './components'
 import { EpisodePicker } from './MobileEpisodes'
 import { DanmuOverlay } from './DanmuOverlay'
 import { AirPlayCasting, DlnaCasting } from './PlayerCasting'
@@ -106,9 +106,11 @@ export default function Player({
     if (initial.number === requested && initial.key === key) return
     setInitial({ number: requested, key, catalogue: availability.data ?? initial.catalogue })
   }, [embedded, initial, requested, requestedKey, availability.data])
+  const currentNumber = initial?.key && availability.data?.episodeKeys?.includes(initial.key)
+    ? episodeToPlay(availability.data, initial.number, initial.key) : initial?.number
   useEffect(() => {
-    if (initial) onEpisodeChange?.(initial.number, initial.key)
-  }, [initial?.number, initial?.key])
+    if (currentNumber) onEpisodeChange?.(currentNumber, initial?.key)
+  }, [currentNumber, initial?.key])
   const leaveLoading = () => {
     if (embedded) {
       void window.panda.window.getState().then(s => {
@@ -276,6 +278,8 @@ function PlayerMedia({
   const [dragPosition, setDragPosition] = useState<number | null>(null)
   const [hover, setHover] = useState(0)
   const [panelOpen, setPanelOpen] = useState(false)
+  const legacyPicker = typeof WeakRef === 'undefined'
+  const pickerButton = useRef<HTMLButtonElement>(null)
   const [danmuOpen, setDanmuOpen] = useState(false)
   const [danmuLoading, setDanmuLoading] = useState(false)
   const [danmuData, setDanmuData] = useState<DanmuFetchResult | null>(null)
@@ -598,7 +602,7 @@ function PlayerMedia({
     const playerRoot = root.current
     const removeFlush = window.panda.app.onBeforeClose(async () => { await controls.current.save(); await controls.current.saveVolume() })
     const removeWindow = window.panda.window.subscribe(value => setFullscreen(value.fullscreen))
-    void window.panda.window.getState().then(value => setFullscreen(value.fullscreen))
+    void window.panda.window.getState().then(value => setFullscreen(value.fullscreen)).catch(error => notify(errorText(error)))
     let lastXY = ''
     const move = (event: globalThis.PointerEvent) => {
       if (mobile && event.pointerType !== 'mouse') return
@@ -609,7 +613,7 @@ function PlayerMedia({
       if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || latest.current.panelOpen || document.querySelector('.menu[data-open], .cast-dialog, .episode-sheet')) return
       const target = event.target as HTMLElement
       const onSlider = Boolean(target.closest('.slider'))
-      if (!onSlider && target.matches('input,textarea,[contenteditable=true]')) return
+      if (!onSlider && target.matches('input,textarea,[contenteditable=true]') && !(event.key === 'Escape' && latest.current.danmuOpen)) return
       const key = event.key.length === 1 ? event.key.toLowerCase() : event.key
       if (key !== 'Escape' && (dlnaActive.current || dlnaConnecting.current || (latest.current.casting && ![' ', 'k', 'ArrowLeft', 'ArrowRight'].includes(key)))) return
       if (key === ' ' && target.closest('button,a')) return
@@ -631,7 +635,12 @@ function PlayerMedia({
       else if (key === 'f') actions.toggleFullscreen()
       else if (key === 'n') actions.next()
       else if (key === 'Escape') {
-        if (latest.current.danmuOpen) { setDanmuOpen(false); event.preventDefault(); return }
+        if (latest.current.danmuOpen) {
+          setDanmuOpen(false)
+          playerRoot?.querySelector<HTMLButtonElement>('.player__danmu-cfg')?.focus({ preventScroll: true })
+          event.preventDefault()
+          return
+        }
         void window.panda.window.getState().then(value => {
           if (!value.fullscreen) actions.leave()
           else return window.panda.window.fullscreen(false)
@@ -672,11 +681,16 @@ function PlayerMedia({
 
   useEffect(() => {
     if (!panelOpen) return
-    return registerBackHandler(() => {
+    if (legacyPicker) (panel.current?.querySelector<HTMLElement>('[data-current]') ?? panelClose.current)?.focus()
+    const unregister = registerBackHandler(() => {
       setPanelOpen(false)
       return true
     })
-  }, [panelOpen])
+    return () => {
+      unregister()
+      if (legacyPicker) pickerButton.current?.focus()
+    }
+  }, [panelOpen, legacyPicker])
 
   useEffect(() => {
     if (casting) {
@@ -1236,6 +1250,7 @@ function PlayerMedia({
     video, idle: hideControls, enabled: mobileFullscreen && ready && !casting && !danmuOpen && !panelOpen && !error,
     onToggle: play, onSeek: seekTo, onReveal: wake, onHide: hide,
   })
+  const legacyTouch = mobile && typeof window.PointerEvent === 'undefined'
   const onVideoClick = (event: React.MouseEvent<HTMLVideoElement>) => {
     // Releasing a fullscreen hold after Back can still synthesize a click on
     // the same video element, now inline. Only accept a tap begun inline.
@@ -1243,14 +1258,14 @@ function PlayerMedia({
     inlinePress.current = false
     if (danmuOpen) setDanmuOpen(false)
     else if (!mobile) play()
-    else if (inlineTap && mini && !casting && !busy && !error) {
+    else if ((legacyTouch || (inlineTap && mini)) && !casting && !busy && !error) {
       if (hideControls) wake()
       else hide()
     }
   }
   const position = gestures.preview?.position ?? dragPosition ?? time.position
 
-  const ratio = (event: PointerEvent<HTMLElement>) => {
+  const ratio = (event: React.MouseEvent<HTMLElement>) => {
     const bounds = event.currentTarget.getBoundingClientRect()
     return bounds.width ? clamp((event.clientX - bounds.left) / bounds.width) : 0
   }
@@ -1312,12 +1327,12 @@ function PlayerMedia({
       <span className="danmu-pop__label">{extra.danmuSource}</span>
       <div className="danmu-pop__sources">{danmuData.candidates.slice(0, 6).map(cand => (
         <button key={cand.id} type="button" className="chip" aria-pressed={danmuData.candidateId === cand.id} onClick={() => setDanmuQuery(q => ({ ...q, candidateId: cand.id, revision: q.revision + 1 }))}>
-          {cand.platformLabel} · {cand.title.slice(0, 14)}{cand.year ? ` (${cand.year})` : ''}
+          <span title={cand.title}>{cand.platformLabel} · {cand.title}{cand.year ? ` (${cand.year})` : ''}</span>
         </button>
       ))}</div>
     </div>}
     <form className="danmu-pop__search" onSubmit={e => { e.preventDefault(); const kw = danmuKeyword.trim(); if (kw) setDanmuQuery(q => ({ keyword: kw, candidateId: undefined, revision: q.revision + 1 })) }}>
-      <input className="danmu-pop__input" type="text" value={danmuKeyword} placeholder={extra.danmuSearchPlaceholder} aria-label={extra.danmuSearchPlaceholder} onChange={e => setDanmuKeyword(e.target.value)} />
+      <input className="danmu-pop__input" type="text" value={danmuKeyword} maxLength={SEARCH_QUERY_MAX} placeholder={extra.danmuSearchPlaceholder} aria-label={extra.danmuSearchPlaceholder} onChange={e => setDanmuKeyword(e.target.value)} />
       <button type="submit" className="btn btn--sm btn--primary">{extra.danmuRematch}</button>
     </form>
   </div> : null
@@ -1325,7 +1340,12 @@ function PlayerMedia({
   const shade = <div className="player__shade" />
   const showingSourceNotice = sourceNotice === noticeKey && !error && !casting
   const mobileError = mobile && Boolean(error)
-  return <Dialog.Root open={panelOpen} onOpenChange={setPanelOpen}><Shell className="player" ref={root} data-embedded={dataAttr(embedded)} data-mini={dataAttr(mini)} data-paused={dataAttr(paused)} data-waiting={dataAttr(busy && !error)} data-error={dataAttr(error)} data-casting={dataAttr(casting)} data-idle={dataAttr(hideControls)}
+  const pickEpisode = (ep: number, key?: string) => {
+    setPanelOpen(false)
+    if (embedded && onSelectEpisode) onSelectEpisode(ep, key)
+    else if (ep !== episode || key !== episodeKey) go(episodePath(item.id, ep, key), { replace: true })
+  }
+  return <Dialog.Root open={!legacyPicker && panelOpen} onOpenChange={legacyPicker ? undefined : setPanelOpen}><Shell className="player" ref={root} data-embedded={dataAttr(embedded)} data-mini={dataAttr(mini)} data-paused={dataAttr(paused)} data-waiting={dataAttr(busy && !error)} data-error={dataAttr(error)} data-casting={dataAttr(casting)} data-idle={dataAttr(hideControls)}
     data-choosing-episode={dataAttr(mobile && panelOpen)} data-gesturing={dataAttr(mobile && (gestures.boosting || gestures.preview || dragPosition !== null))}
     onPointerDown={mobile ? undefined : wake} onFocus={wake} onKeyDown={wake}>
     <video className="player__video" ref={video} playsInline preload="auto" crossOrigin="anonymous" poster={embedded ? undefined : (item.backdrop ?? undefined)}
@@ -1373,6 +1393,7 @@ function PlayerMedia({
     <div className="player__bottom" data-has-next={dataAttr(mobileFullscreen && hasNext)} hidden={casting || mobileError} inert={casting || hideControls || mobileError} onPointerDown={mobile ? wake : undefined}>
       <div className="seek" role="slider" tabIndex={ready ? 0 : -1} aria-label={t.player.seek} aria-disabled={!ready} aria-valuemin={0} aria-valuemax={time.duration} aria-valuenow={Math.floor(position)} aria-valuetext={clock(position)} data-dragging={dataAttr(dragPosition !== null)}
         style={{ '--p': (time.duration ? 100 * position / time.duration : 0) + '%', '--h': hover * 100 + '%' } as CSSProperties}
+        onClick={legacyTouch && ready ? event => seekTo(ratio(event) * time.duration) : undefined}
         onPointerDown={event => {
           if (!ready || !event.isPrimary || event.button !== 0) return
           event.currentTarget.setPointerCapture(event.pointerId)
@@ -1430,7 +1451,9 @@ function PlayerMedia({
           <button type="button" className="btn btn--ghost player__danmu-cfg" aria-label={extra.danmuSettings} aria-expanded={danmuOpen} onClick={() => setDanmuOpen(v => !v)}>{extra.danmu}</button>
           {!embedded && danmuPanel}
         </div>
-        {!mini && item.episodes && <Dialog.Trigger className="btn btn--ghost player__episodes">{t.player.episodes}</Dialog.Trigger>}
+        {!mini && item.episodes && (legacyPicker
+          ? <button ref={pickerButton} className="btn btn--ghost player__episodes" aria-expanded={panelOpen} onClick={() => setPanelOpen(true)}>{t.player.episodes}</button>
+          : <Dialog.Trigger className="btn btn--ghost player__episodes">{t.player.episodes}</Dialog.Trigger>)}
         {!mini && <SelectMenu className="btn btn--ghost" label={t.player.speed} side="top" value={speed} items={SPEEDS.map(value => ({ value, label: speedLabel(value) }))} onChange={changeSpeed}>{speedButtonLabel(speed)}</SelectMenu>}
         {!mini && choices.length > 1 && <SelectMenu className="btn btn--ghost" label={t.player.quality} side="top" value={actualQuality ?? currentMedia?.quality ?? quality} items={choices.map(value => ({ value, label: value }))} onChange={changeQuality}>{actualQuality ?? currentMedia?.quality ?? t.player.quality}</SelectMenu>}
         {!mini && lines && lines.list.length > 1 && <SelectMenu className="btn btn--ghost" label={extra.line} side="top" value={lines.current ?? ''} items={lines.list.map(entry => ({ value: entry.key, label: entry.name }))} onChange={changeLine}>{extra.line}</SelectMenu>}
@@ -1442,25 +1465,26 @@ function PlayerMedia({
       {fullscreen && <div className="danmu-sheet__scrim" onClick={() => setDanmuOpen(false)} />}
       {danmuPanel}
     </>, appHost)}
-    {item.episodes && <Dialog.Portal container={root}>
+    {item.episodes && legacyPicker && panelOpen && <>
+      <div className="player__panel-scrim" onClick={() => setPanelOpen(false)} />
+      <div className="player__panel player__panel--dialog" data-open="" ref={panel} role="dialog" aria-label={t.player.episodes}
+        onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); setPanelOpen(false) } }}>
+        <EpisodePicker item={item} current={episode} onSelect={pickEpisode}
+          title={<h2 className="player__panel-title">{t.player.episodes}</h2>}
+          close={<button ref={panelClose} className="icon-btn" aria-label={t.action.close} onClick={() => setPanelOpen(false)}><Icon name="close" /></button>} />
+      </div>
+    </>}
+    {item.episodes && !legacyPicker && <Dialog.Portal container={root}>
       <Dialog.Backdrop className="player__panel-scrim" />
       <Dialog.Popup className="player__panel player__panel--dialog" ref={panel} initialFocus={() => {
         const current = panel.current?.querySelector<HTMLElement>('[data-current]')
         if (!embedded) current?.scrollIntoView({ block: 'center' })
         return current ?? panelClose.current ?? true
       }}>
-        {embedded && onSelectEpisode ? <EpisodePicker item={item} current={episode}
+        <EpisodePicker item={item} current={episode}
           title={<Dialog.Title className="player__panel-title">{t.player.episodes}</Dialog.Title>}
           close={<Dialog.Close ref={panelClose} className="icon-btn" aria-label={t.action.close}><Icon name="close" /></Dialog.Close>}
-          onSelect={(ep, key) => { setPanelOpen(false); onSelectEpisode(ep, key) }} /> : <>
-          <div className="player__panel-head">
-            <Dialog.Title className="player__panel-title">{t.player.episodes}</Dialog.Title>
-            <Dialog.Close ref={panelClose} className="icon-btn" aria-label={t.action.close}><Icon name="close" /></Dialog.Close>
-          </div>
-          <div className="player__panel-body"><div className={item.episodeTitles?.length ? 'eplist' : 'eps'}>
-            <EpisodeCells item={item} current={episode} replace />
-          </div></div>
-        </>}
+          onSelect={pickEpisode} />
       </Dialog.Popup>
     </Dialog.Portal>}
   </Shell></Dialog.Root>

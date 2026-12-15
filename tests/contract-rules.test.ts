@@ -1,8 +1,12 @@
 import { expect, it } from 'vitest'
-import { episodeRanges, episodeToPlay, historyRecord, nextEpisode, playableEpisodes } from '../src/contract/rules'
+import { episodeRanges, episodeToPlay, historyRecord, nextEpisode, playableEpisodes, progressText } from '../src/contract/rules'
 
 it('records a finished episode as the next episode with unknown duration', () => {
-  expect(historyRecord('db-1', 3, 2700, 2700, true)).toEqual({ id: 'db-1', episode: 4, position: 0, duration: 0 })
+  const next = historyRecord('db-1', 3, 2700, 2700, true)
+  expect(next).toEqual({ id: 'db-1', episode: 4, position: 0, duration: 0 })
+  const item = { id: 'db-1', title: '综艺', type: 'variety' as const, genres: [], poster: null, backdrop: null }
+  expect(progressText(item, { ...next, at: 1 })).toBe('第4期')
+  expect(progressText({ ...item, type: 'tv' }, { ...next, at: 1 })).toBe('第4集')
 })
 
 it('keeps the current episode and duration when it is not finished', () => {

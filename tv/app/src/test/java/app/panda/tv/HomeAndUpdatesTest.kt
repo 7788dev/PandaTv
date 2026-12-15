@@ -23,7 +23,8 @@ class HomeAndUpdatesTest {
     private fun homeSource(gate: CompletableDeferred<Unit>, missingMovies: Boolean = false) = DoubanDataSource(
         fetcher = MetadataFetcher { raw, _ ->
             val url = URLDecoder.decode(raw, "UTF-8")
-            if (url.contains("subject_collection/tv_hot/")) gate.await()
+            // A single delayed chart can still leave the rank shelf visible via the other two.
+            if (url.contains("综艺")) gate.await()
             if (url.contains("movie_latest") && missingMovies) return@MetadataFetcher HttpReply(404, "{}")
             val chart = url.contains("subject_collection/")
             val type = if (url.contains("movie")) "movie" else "tv"
@@ -47,6 +48,7 @@ class HomeAndUpdatesTest {
         }
         val finalIds = feed.shelves.map { it.id }
         assertEquals(setOf("continue","hot-tv","new-movie","rank","variety","anime","doc"), finalIds.toSet())
+        assertFalse("variety" in snapshots.first())
         assertTrue(snapshots.first().size < finalIds.size)
         assertTrue(snapshots.zipWithNext().all { (a,b) -> b.containsAll(a) })
         assertEquals(finalIds, snapshots.last())
@@ -137,6 +139,24 @@ class HomeAndUpdatesTest {
         assertEquals("https://img1.doubanio.com/view/tv-still-1.jpg", feed.hero.first { it.id == "db-101" }.backdrop)
         val heroMovie = feed.hero.firstOrNull { it.id == "db-200" }
         assertEquals("https://img1.doubanio.com/view/mv-200-wide.jpg", heroMovie?.backdrop)
+    }
+
+    @Test fun finishedChannelLaneKeepsTheOtherLanePageable() = runBlocking {
+        val data = DoubanDataSource(fetcher = MetadataFetcher { raw, _ ->
+            val uri = URI(raw)
+            val movie = uri.path.endsWith("/movie/recommend")
+            val start = uri.query.substringAfter("start=").substringBefore('&').toInt()
+            val items = (1..30).map { index ->
+                val id = (if (movie) 100 else 0) + start + index
+                mapOf("id" to id.toString(), "title" to "动画$id", "genres" to listOf("动画"))
+            }
+            val count = if (movie) 10001 else 30
+            HttpReply(200, Json.stringify(mapOf("total" to 20000, "count" to count, "items" to items)))
+        })
+        val first = data.channel(MediaType.ANIME, ChannelQuery())
+        assertEquals(60, first.items.size)
+        val second = data.channel(MediaType.ANIME, ChannelQuery(), requireNotNull(first.next))
+        assertEquals((31..60).map { "db-$it" }, second.items.map { it.id })
     }
 
     @Test fun channelCombinesGenresAndYearsWithCountriesAndKeepsTheirOwnPageOffsets() = runBlocking {

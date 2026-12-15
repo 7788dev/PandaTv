@@ -42,7 +42,7 @@ export async function qualityNetwork() {
   if (!statSync(join(media, '720/playback.mp4')).isFile()) throw new Error('Run scripts/generate-fixture-hls.py before fixture E2E')
   const calls: NetworkCall[] = []
   const state = {
-    metadataOffline: false, metadataDelayMs: 0, sources: { a: 'json', b: 'normal', c: 'normal' } as Record<Source, Behaviour>,
+    metadataOffline: false, metadataDelayMs: 0, searchUnavailable: false, sources: { a: 'json', b: 'normal', c: 'normal' } as Record<Source, Behaviour>,
     holdPlayback: false, shortPlaylist: '', segmentDelayMs: 0, extendedCatalogue: '', chapters: false,
     episodeNumbers: undefined as number[] | undefined, undecodableSources: 0, damagedSegments: [] as string[],
   }
@@ -306,6 +306,7 @@ export async function qualityNetwork() {
     if (/\/recommendations$/.test(path)) { json(res, rows); return }
     const subject = /^(movie|tv)\/(\d+)$/.exec(path)
     if (subject) { const id = Number(subject[2]); json(res, card(id, id >= 2000 && id < 3000 ? 'tv' : 'movie')); return }
+    if (state.searchUnavailable && path === 'search/movie') { record.status = 404; json(res, {}, 404); return }
     if (/search|suggest/.test(path)) { json(res, { total: 2, count: 50, items: [card(2001, 'tv'), card(1001)] }); return }
     if (host === 'top.baidu.com') { json(res, { success: true, data: { cards: [] } }); return }
     json(res, { total: 60, count, items: rows, subjects: rows, subject_collection_items: rows })

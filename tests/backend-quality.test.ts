@@ -8,6 +8,36 @@ import { loadSourceRules } from '../scripts/local-source-rules'
 import { initialQuery, suggestedSubjectIds, titleSearchScore, type InitialsDictionary } from '../src/shared/title-search'
 
 const endpoint = 'https://m.douban.com/rexxar/api/v2/movie/41'
+it('keeps verified hot searches when one chart is down and reports a total outage', async () => {
+  const source = new DoubanDataSource({ imageUrl: url => url, fetch: async input => {
+    if (String(input).endsWith('tab=movie')) return new Response('{}', { status: 404 })
+    const entry = { title: '三体', Sa: 'fyb_teleplay', hotScore: { value: 100, desc: '热搜指数' } }
+    return Response.json({ success: true, data: { cards: [{ component: 'tabImgInfoList', content: [{ content: [entry] }] }] } })
+  } })
+  expect(await source.hotSearches()).toEqual(['三体'])
+  const offline = new DoubanDataSource({ imageUrl: url => url, fetch: async () => new Response('{}', { status: 404 }) })
+  await expect(offline.hotSearches()).rejects.toMatchObject({ code: 'NOT_FOUND' })
+})
+
+it('reports missing search pages per request and recovers on retry without duplicating titles', async () => {
+  let missing = true
+  const source = new DoubanDataSource({ imageUrl: url => url, onWarning: () => {}, fetch: async input => {
+    const offset = new URL(String(input)).searchParams.get('start')
+    const item = { id: '41', title: '浮生', type: 'movie' }
+    if (offset === '0') return Response.json({ total: 52, items: [item, item] })
+    if (missing) return new Response('{}', { status: 404 })
+    return Response.json({ total: 52, items: [item, { ...item, id: '42' }] })
+  } })
+  const partial = await source.searchResults('浮生')
+  expect(partial.items.map(item => item.id)).toEqual(['db-41'])
+  expect(partial.warning).toBeDefined()
+  missing = false
+  const complete = await source.searchResults('浮生')
+  expect(complete.items.map(item => item.id)).toEqual(['db-41', 'db-42'])
+  expect(complete.warning).toBeUndefined()
+  expect((await source.suggest('浮生')).map(item => item.id)).toEqual(['db-41'])
+})
+
 it('keeps the first usable TV shelf when the new-movie collection is missing on a cold start', async () => {
   const item = { id: '41', title: '浮生', type: 'tv', genres: ['剧情'], cover_url: 'https://img1.doubanio.com/view/41.jpg' }
   const source = new DoubanDataSource({ imageUrl: url => url, homeRetryMs: [], fetch: async input => {
@@ -56,6 +86,26 @@ it('accepts stable warm Douban listings that omit a few filtered titles and enri
   const heroMovie = feed.hero.find(h => h.id === 'db-200')
   expect(heroMovie?.backdrop).toBe('https://img1.doubanio.com/view/mv-200-wide.jpg')
 })
+it('keeps channel cursors reusable across multiple lanes when one lane reaches the final offset', async () => {
+  const source = new DoubanDataSource({ imageUrl: url => url, fetch: async input => {
+    const url = new URL(String(input))
+    const start = Number(url.searchParams.get('start'))
+    const type = url.pathname.endsWith('/movie/recommend') ? 'movie' : 'tv'
+    const items = Array.from({ length: 30 }, (_, index) => ({ id: String(start + index + 1), title: String(index), type, genres: ['动画'] }))
+    return Response.json({ items, total: 20000, count: 30 })
+  } })
+  const cursor = (offsets: number[], done: boolean[]) => Buffer.from(JSON.stringify({
+    fingerprint: JSON.stringify(['anime', 'hot', '', '', '']), offsets, done,
+  })).toString('base64url')
+  const first = await source.channel('anime', { sort: 'hot' }, cursor([9990, 0], [false, false]))
+  expect(first.items).toHaveLength(60)
+  const second = await source.channel('anime', { sort: 'hot' }, first.next!)
+  expect(second.items).toHaveLength(30)
+  expect(second.items[0].id).toBe('db-31')
+  await expect(source.channel('anime', { sort: 'hot' }, cursor([-1, 0], [false, false]))).rejects.toMatchObject({ code: 'INVALID_INPUT' })
+  await expect(source.channel('anime', { sort: 'hot' }, cursor([0, 0], [false]))).rejects.toMatchObject({ code: 'INVALID_INPUT' })
+})
+
 it('secondary channels retry patient timeouts, keep partial filtered pages, and fall back to subject_collection when recommend times out', async () => {
   const movieRows = Array.from({ length: 17 }, (_, i) => ({
     id: String(300 + i), title: `动作片${i}`, type: 'movie', genres: ['动作'],

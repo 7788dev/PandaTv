@@ -346,6 +346,7 @@ async function createWindow() {
   })
   mainWindow.on('closed', () => {
     services.libraryRequests?.forEach(controller => controller.abort())
+    services.danmuStarts?.forEach(controller => controller.abort())
     danmu?.clear()
     danmu = undefined
     mainWindow = undefined

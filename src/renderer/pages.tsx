@@ -7,7 +7,7 @@ import { fmt, t } from '../contract/copy'
 import logo from './brand/logo-mark.svg?url'
 import type { Detail, SearchResults } from '../shared/api'
 import { extra } from '../copy.extra'
-import { Cast, ContinueCard, dataAttr, EmptyState, EpisodeCells, ErrorState, FavoriteButton, Icon, IconButton, MediaCard, MediaImage, MetaRow, PosterBox, SelectMenu, Shelf, SkeletonCard, SkeletonGrid, Spinner, Tabs } from './components'
+import { Cast, ContinueCard, dataAttr, EmptyState, EpisodeCells, EpisodeRangeBar, ErrorState, FavoriteButton, HistoryRemoveButton, Icon, IconButton, MediaCard, MediaImage, MetaRow, PosterBox, SelectMenu, Shelf, SkeletonCard, SkeletonGrid, Spinner, Tabs } from './components'
 import { EpisodePicker, EpisodePreview } from './MobileEpisodes'
 import { errorText, useCatalogueRevision, useConfirm, useNotify, useRemote, useUser } from './state'
 import { back, go, registerBackHandler, useRoute } from './router'
@@ -328,7 +328,7 @@ function PagedGrid({ load, cacheKey, empty }: { load: (cursor?: string) => Promi
   }, [next, load, loading, cacheKey])
   useEffect(() => {
     if (!next || moreError || moreLoading || !sentinel.current) return
-    const observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) void loadMore() }, { rootMargin: '300px' })
+    const observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting ?? entry.intersectionRatio > 0)) void loadMore() }, { rootMargin: '300px' })
     observer.observe(sentinel.current)
     return () => observer.disconnect()
   }, [next, moreError, moreLoading, loadMore])
@@ -431,7 +431,7 @@ function EpisodeSection({ item, current }: { item: MediaItem; current?: number }
       <div className="section__title-row">
         <h2 className="section__title">{t.detail.episodes}</h2>
       </div>
-      {ranges.length > 1 && <Tabs variant="plain" value={String(range.from)} items={ranges.map(entry => ({ value: String(entry.from), label: entry.label }))} onChange={value => setSelected(Number(value))} />}
+      <EpisodeRangeBar ranges={ranges} activeFrom={range.from} onSelect={setSelected} />
     </header>
     <div className="section__body">
       <div className={`${item.episodeTitles?.length ? 'eplist eplist--cols' : 'eps'} fade-in`} key={range.from}>
@@ -662,16 +662,18 @@ export function SearchPage({ query }: { query: string }) {
     if (!query) return { items: [] }
     const { data } = window.panda
     return data.searchResults ? data.searchResults(query) : { items: await data.search(query) }
-  }, [query], false, query)
+  }, [query], true, query)
   const formFactor = useDeviceLayout(window.panda?.app.platform ?? 'win32')
   const isPhone = formFactor === 'phone'
-  const [type, setType] = useState('')
+  const [selectedType, setType] = useState('')
   const { dispatch } = useUser()
   const notify = useNotify()
-  useEffect(() => { setType(''); if (query.trim()) void dispatch({ type: 'search:add', query: query.trim() }).catch(error => notify(errorText(error))) }, [query, dispatch])
+  useEffect(() => { void dispatch({ type: 'search:add', query }).catch(error => notify(errorText(error))) }, [query, dispatch])
   const present = mediaTypes.filter(value => result.data?.items.some(item => item.type === value))
+  const type = present.find(value => value === selectedType) ?? ''
   const rows = (result.data?.items ?? []).filter(item => !type || item.type === type)
   const best = rows[0]
+  const warning = result.error && best ? errorText(result.error) : result.data?.warning?.message
   const exact = best && best.title.toLowerCase().includes(query.trim().toLowerCase())
   const cards = exact ? rows.slice(1) : rows
   return <main className="page">
@@ -679,11 +681,11 @@ export function SearchPage({ query }: { query: string }) {
       <h1 className="sr-only">{query || t.search.label}</h1>
       {present.length > 1 && <div className="m-search-tabs"><Tabs variant="plain" value={type} items={[{ value: '', label: t.search.all }, ...present.map(value => ({ value, label: t.nav[value] }))]} onChange={setType} /></div>}
     </> : <header className="page__head"><div className="page__heading"><div className="page__kicker">{t.search.results}</div><h1 className="page__title">{query || t.search.label}</h1></div>{present.length > 1 && <div className="page__tools"><Tabs variant="plain" value={type} items={[{ value: '', label: t.search.all }, ...present.map(value => ({ value, label: t.nav[value] }))]} onChange={setType} /></div>}</header>}
-    {!result.loading && result.data?.warning && <div className="setrow search-warning" role="status">
-      <span className="setrow__label">{extra.partialSearch} · {result.data.warning.message}</span>
-      <button className="btn btn--sm" onClick={result.reload}>{t.action.retry}</button>
+    {warning && <div className="setrow search-warning" role="status" aria-busy={result.loading}>
+      <span className="setrow__label">{result.loading ? extra.loading : `${extra.partialSearch} · ${warning}`}</span>
+      <button className="btn btn--sm" onClick={result.reload} disabled={result.loading}>{t.action.retry}</button>
     </div>}
-    {result.loading ? <SkeletonGrid /> : result.error ? <ErrorState error={result.error} retry={result.reload} context={extra.searchIncomplete} /> : !rows.length ? !result.data?.warning && <EmptyState icon="search-x" text={t.search.empty} /> : <div className="fade-in" key={`${query}:${type}`}>
+    {!best ? result.loading ? <SkeletonGrid /> : result.error ? <ErrorState error={result.error} retry={result.reload} context={extra.searchIncomplete} /> : <EmptyState icon="search-x" text={t.search.empty} /> : <div className="fade-in" key={`${query}:${type}`}>
       {exact && <div className="feature"><a className="poster feature__poster" href={`#/detail/${best.id}`} tabIndex={-1}><MediaImage src={best.poster} fallback={<span className="card__fallback">{best.title}</span>} /></a><div><h2 className="feature__title"><a href={`#/detail/${best.id}`} title={best.title}>{best.title}</a></h2><MetaRow item={best} className="feature__meta" region />{(best.synopsis || best.tagline) && <p className="feature__tagline">{best.synopsis || best.tagline}</p>}<div className="feature__actions"><a className="btn btn--primary" href={`#/play/${best.id}`}><Icon name="play" />{t.action.play}</a><a className="btn" href={`#/detail/${best.id}`}>{t.action.detail}</a></div></div></div>}
       {cards.length > 0 && <div className="grid grid--poster">{cards.map(item => <MediaCard key={item.id} item={item} />)}</div>}
     </div>}
@@ -701,7 +703,7 @@ export function LibraryPage({ historyTab }: { historyTab: boolean }) {
     try { await dispatch({ type: 'history:clear' }); notify(t.toast.cleared) } catch (error) { notify(errorText(error)) }
   }
   return <main className="page"><h1 className="sr-only">{historyTab ? t.me.history : t.me.favorites}</h1><header className="page__head"><Tabs variant="title" value={historyTab ? 'history' : 'favorites'} items={[{ value: 'favorites', label: t.me.favorites }, { value: 'history', label: t.me.history }]} onChange={value => go(value === 'history' ? '/me/history' : '/me', { replace: true })} /><div className="page__tools">{historyTab && state.history.length > 0 && <button className="text-btn" onClick={() => void clear()}>{t.action.clear}</button>}</div></header>
-    <LibraryResults key={`${route.path}:${ids.join(',')}`} cacheKey={pageMemoryKey(route.path, route.query)} ids={ids} historyTab={historyTab} history={state.history} />
+    <LibraryResults key={route.key} cacheKey={pageMemoryKey(route.path, route.query)} ids={ids} historyTab={historyTab} history={state.history} />
   </main>
 }
 
@@ -725,23 +727,30 @@ function LibraryResults({ ids, historyTab, history, cacheKey }: { ids: string[];
   }, [result.items])
   useEffect(() => {
     if (!result.hasMore || result.loading || result.error || !sentinel.current) return
-    const observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) more.current() }, { rootMargin: '300px' })
+    const observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting ?? entry.intersectionRatio > 0)) more.current() }, { rootMargin: '300px' })
     observer.observe(sentinel.current)
     return () => observer.disconnect()
   }, [result.hasMore, result.loading, result.error])
   const byId = new Map(result.items.map(item => [item.id, item]))
+  const positions = new Map(ids.map((id, index) => [id, index]))
   const failureText = (code: string) => code === 'NOT_FOUND' ? extra.notFound : code === 'TIMEOUT' ? extra.timeout : code === 'NETWORK' ? t.state.offline : code === 'RATE_LIMITED' ? extra.rateLimited : extra.unavailable
   return <>
     {!result.loaded && result.loading ? <SkeletonGrid wide={historyTab} /> : result.items.length ? historyTab ? groupHistory(history.filter(entry => byId.has(entry.id))).map(group => <section className="group" key={group.label}><h2 className="group__label">{group.label}</h2><div className="grid grid--wide">{group.items.map(entry => <ContinueCard history={entry} item={byId.get(entry.id)!} key={entry.id} />)}</div></section>) : <div className="grid grid--poster">{result.items.map(item => <MediaCard item={item} key={item.id} />)}</div> : !ids.length ? <EmptyState icon={historyTab ? 'history' : 'bookmark'} text={historyTab ? t.me.emptyHistory : t.me.emptyFavorites} /> : null}
-    {result.failures.length > 0 && <section className="setgroup"><h2 className="setgroup__label">{extra.partialMetadata}</h2>{result.failures.map(failure => <div className="setrow" key={failure.id}>
-      <span className="setrow__label">{fmt(extra.libraryItem, { index: ids.indexOf(failure.id) + 1 })} · {failureText(failure.code)}</span>
-      <div className="setrow__side">
-        <button className="btn btn--sm" disabled={result.loading} aria-label={fmt(extra.retryLibraryItem, { index: ids.indexOf(failure.id) + 1 })} onClick={() => { retryTarget.current = failure.id; result.retry(failure.id) }}>{t.action.retry}</button>
-        {!historyTab && <button className="btn btn--sm" onClick={() => void removeFavorite(failure.id)}>{extra.removeFavorite}</button>}
+    {result.failures.length > 0 && <section className="setgroup library-failures"><h2 className="setgroup__label">{extra.partialMetadata}</h2>{result.failures.map(failure => {
+      const position = positions.get(failure.id)
+      if (position === undefined) return null
+      const index = position + 1
+      return <div className="setrow" key={failure.id}>
+        <span className="setrow__label">{fmt(extra.libraryItem, { index })} · {failureText(failure.code)}</span>
+        <div className="setrow__side">
+          <button className="btn btn--sm" disabled={result.loading} aria-label={fmt(extra.retryLibraryItem, { index })} onClick={() => { retryTarget.current = failure.id; result.retry(failure.id) }}>{t.action.retry}</button>
+          {historyTab ? <HistoryRemoveButton history={history[position]} label={fmt(extra.removeLibraryItem, { index })} />
+            : <button className="btn btn--sm" onClick={() => void removeFavorite(failure.id)}>{extra.removeFavorite}</button>}
+        </div>
       </div>
-    </div>)}</section>}
+    })}</section>}
     {Boolean(result.error) && <ErrorState error={result.error} retry={result.more} />}
-    {result.loaded && result.loading ? <Spinner /> : result.hasMore ? <div ref={sentinel}><button className="btn" onClick={result.more}>{extra.loadMore}</button></div> : ids.length > 0 && result.loaded && !result.error && result.failures.length === 0 ? <p className="list-end">{t.channel.end}</p> : null}
+    {result.loaded && result.loading ? <Spinner /> : result.hasMore && !result.error ? <div className="library-more" ref={sentinel}><button className="btn" onClick={result.more}>{extra.loadMore}</button></div> : ids.length > 0 && result.loaded && !result.error && result.failures.length === 0 ? <p className="list-end">{t.channel.end}</p> : null}
   </>
 }
 

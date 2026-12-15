@@ -198,18 +198,21 @@ export function proxyImageUrl(rawUrl: string | null | undefined): string | null 
   return `${cfg.origin}/__panda/img/${cfg.token}?u=${encodeURIComponent(toBase64Url(rawUrl))}`
 }
 
-export function proxyMediaUrl(rawUrl: string, referer?: string, customHeaders?: Record<string, string>, nativeBase?: string): string {
-  if (nativeBase) rawUrl = nativeMediaUrl(rawUrl, nativeBase).href
+export function createMediaProxy(referer: string, customHeaders: Record<string, string>, nativeBase?: string) {
   const cfg = getNativeConfigSync()
-  if (!cfg.token) return rawUrl
   const r = referer ? `&r=${encodeURIComponent(toBase64Url(referer))}` : ''
   const headers = apiHeaders(customHeaders)
-  const scoped = customHeaders && !nativeBase ? '&public=1' : ''
+  const scoped = nativeBase ? '' : '&public=1'
   const agent = headers['user-agent']
   const userAgent = agent ? `&a=${encodeURIComponent(toBase64Url(agent))}` : ''
   const accept = headers.accept ? `&accept=${encodeURIComponent(toBase64Url(headers.accept))}` : ''
   const h = Object.keys(headers).length ? `&h=${encodeURIComponent(toBase64Url(JSON.stringify(headers)))}` : ''
-  return `${cfg.origin}/__panda/seg/${cfg.token}?u=${encodeURIComponent(toBase64Url(rawUrl))}${r}${scoped}${userAgent}${accept}${h}`
+  const suffix = r + scoped + userAgent + accept + h
+  return (rawUrl: string) => {
+    const url = nativeBase ? nativeMediaUrl(rawUrl, nativeBase).href : rawUrl
+    if (!cfg.token) return url
+    return `${cfg.origin}/__panda/seg/${cfg.token}?u=${encodeURIComponent(toBase64Url(url))}${suffix}`
+  }
 }
 
 export async function registerPlaylist(m3u8Text: string, signal?: AbortSignal): Promise<string> {

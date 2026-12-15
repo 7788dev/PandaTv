@@ -41,6 +41,8 @@ class PartialPage(val rows: Int, val total: Int, val response: Map<String, Any?>
 
 data class LibraryFailure(val id: String, val code: DataErrorCode)
 data class LibraryPage(val items: List<MediaItem>, val next: String?, val failures: List<LibraryFailure>, val pending: List<String>)
+data class SearchResults(val items: List<MediaItem>, val incomplete: Boolean = false)
+private data class SearchRows(val values: List<Normalized>, val warning: Throwable? = null)
 
 class DoubanDataSource(
     private val cacheDir: File? = null,
@@ -639,8 +641,9 @@ class DoubanDataSource(
             )
             val rows = Normalize.requiredArray(response, "items")
             val total = Json.positiveInt(response["total"])
-            state.offsets[index] += Json.positiveInt(response["count"]) ?: PAGE_SIZE
-            state.done[index] = rows.isEmpty() || total == null || state.offsets[index] >= total
+            val next = state.offsets[index].toLong() + (Json.positiveInt(response["count"]) ?: PAGE_SIZE)
+            state.offsets[index] = minOf(next, MAX_CHANNEL_OFFSET.toLong()).toInt()
+            state.done[index] = rows.isEmpty() || total == null || next >= total || next > MAX_CHANNEL_OFFSET
             return rows.mapNotNull { Normalize.normalize(it, lane.kind) }.filter { value ->
                 val it = value.item
                 val typeOk = if (type == MediaType.MOVIE) value.kind == "movie" else it.type == type
@@ -737,7 +740,7 @@ class DoubanDataSource(
             if (offsetsRaw.size != laneCount || doneRaw.size != laneCount) error("size")
             val offsets = offsetsRaw.map { n ->
                 val v = (n as? Number)?.toInt() ?: error("offset")
-                if (v < 0 || v > 10000 || n.toDouble() != v.toDouble()) error("range")
+                if (v !in 0..MAX_CHANNEL_OFFSET || n.toDouble() != v.toDouble()) error("range")
                 v
             }.toMutableList()
             val done = doneRaw.map { it as? Boolean ?: error("done") }.toMutableList()
@@ -919,10 +922,10 @@ class DoubanDataSource(
 
     suspend fun libraryPage(ids: List<String>, cursor: String? = null, cachedOnly: Boolean = false): LibraryPage = coroutineScope {
         if (ids.size > 10000) throw DataError(DataErrorCode.INVALID_INPUT, "Too many metadata IDs")
-        val checked = ids.map { "db-${Normalize.subjectId(it)}" }
         val start = cursor?.toIntOrNull() ?: 0
-        if (cursor != null && (!Regex("^\\d{1,5}$").matches(cursor) || start % PAGE_SIZE != 0 || start >= checked.size)) throw DataError(DataErrorCode.INVALID_INPUT, "Invalid library cursor")
-        val chunk = checked.drop(start).take(PAGE_SIZE)
+        if (cursor != null && (!Regex("^\\d{1,5}$").matches(cursor) || start % PAGE_SIZE != 0 || start >= ids.size)) throw DataError(DataErrorCode.INVALID_INPUT, "Invalid library cursor")
+        val end = minOf(start + PAGE_SIZE, ids.size)
+        val chunk = ids.subList(start, end).map { "db-${Normalize.subjectId(it)}" }
         val rows = arrayOfNulls<MediaItem>(chunk.size)
         val errors = arrayOfNulls<LibraryFailure>(chunk.size)
         val pending = arrayOfNulls<String>(chunk.size)
@@ -953,7 +956,7 @@ class DoubanDataSource(
         currentCoroutineContext().ensureActive()
         val failures = errors.filterNotNull()
         if (failures.isNotEmpty()) warn(DataWarning("PARTIAL", "library", "Some saved titles could not be read", System.currentTimeMillis()))
-        LibraryPage(rows.filterNotNull(), if (start + PAGE_SIZE < checked.size) (start + PAGE_SIZE).toString() else null, failures, pending.filterNotNull())
+        LibraryPage(rows.filterNotNull(), if (end < ids.size) end.toString() else null, failures, pending.filterNotNull())
     }
 
     private suspend fun searchPage(q: String, start: Int, count: Int): Map<String, Any?> {
@@ -965,9 +968,9 @@ class DoubanDataSource(
         })
     }
 
-    private suspend fun searchRows(q: String, count: Int, paginate: Boolean): List<Normalized> {
+    private suspend fun searchRows(q: String, count: Int, paginate: Boolean): SearchRows {
         val fallbackFailure = searchFallbackFailure
-        if (fallbackFailure != null && fallbackFailure.until > System.currentTimeMillis()) return searchFallback(q, count, fallbackFailure.error)
+        if (!paginate && fallbackFailure != null && fallbackFailure.until > System.currentTimeMillis()) return searchFallback(q, count, fallbackFailure.error)
         val first = try { searchPage(q, 0, count) }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (e: DataError) {
@@ -976,25 +979,25 @@ class DoubanDataSource(
             diagnostic("search:primary", e)
             return searchFallback(q, count, e)
         }
+        synchronized(lock) {
+            if (searchFallbackFailure === fallbackFailure) searchFallbackFailure = null
+        }
         val total = Json.positiveInt(first["total"]) ?: 0
         val extraStarts = if (paginate) listOf(count, count * 2, count * 3).filter { it < total } else emptyList()
-        val pages = if (extraStarts.isEmpty()) {
-            listOf(first)
-        } else {
-            val rest = supervisorScope {
-                extraStarts.map { s -> async {
-                    try { Result.success(searchPage(q, s, count)) }
-                    catch (cancelled: CancellationException) { throw cancelled }
-                    catch (e: Exception) { Result.failure<Map<String, Any?>>(e) }
-                } }.map { it.await() }
-            }
-            for (reply in rest) reply.exceptionOrNull()?.let { diagnostic("search:page", it) }
-            listOf(first) + rest.mapNotNull { it.getOrNull() }
+        val rest = supervisorScope {
+            extraStarts.map { s -> async {
+                try { Result.success(searchPage(q, s, count)) }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (e: Exception) { Result.failure<Map<String, Any?>>(e) }
+            } }.map { it.await() }
         }
-        return pages.flatMap { Normalize.requiredArray(it, "items") }.mapNotNull { Normalize.normalize(it) }
+        for (reply in rest) reply.exceptionOrNull()?.let { diagnostic("search:page", it) }
+        val pages = listOf(first) + rest.mapNotNull { it.getOrNull() }
+        val values = pages.flatMap { Normalize.requiredArray(it, "items") }.mapNotNull { Normalize.normalize(it) }
+        return SearchRows(values, rest.firstNotNullOfOrNull { it.exceptionOrNull() })
     }
 
-    private suspend fun searchFallback(q: String, count: Int, primaryError: DataError): List<Normalized> {
+    private suspend fun searchFallback(q: String, count: Int, primaryError: DataError): SearchRows {
         try {
             val hints = fallbackHttp.json("https://movie.douban.com/j/subject_suggest?q=${URLEncoder.encode(q, "UTF-8")}", SEARCH_TTL, { Normalize.requiredArray(it) }, emptyTtlMs = 1000L)
             var ids = TitleSearchIndex.suggestedSubjectIds(hints).take(count)
@@ -1015,7 +1018,7 @@ class DoubanDataSource(
             val values = replies.mapNotNull { it.getOrNull() }
             if (values.isEmpty()) throw requireNotNull(replies.first().exceptionOrNull())
             for (reply in replies) reply.exceptionOrNull()?.let { diagnostic("search:subject", it) }
-            return values
+            return SearchRows(values, primaryError)
         } catch (error: Exception) {
             synchronized(lock) {
                 if (searchFallbackFailure?.error === primaryError) searchFallbackFailure = null
@@ -1024,7 +1027,7 @@ class DoubanDataSource(
         }
     }
 
-    private suspend fun searchTitlesRows(q: String, suggestions: Boolean): List<Normalized> = withContext(Dispatchers.IO) {
+    private suspend fun searchTitlesRows(q: String, suggestions: Boolean): SearchRows = withContext(Dispatchers.IO) {
         val count = if (suggestions) 20 else 50
         if (TitleSearchIndex.initialQuery(q) == null) return@withContext searchRows(q, if (suggestions) 8 else count, !suggestions)
         val vocabulary = try { searchTitles } catch (e: Exception) { diagnostic("search:initials", e); null }
@@ -1037,33 +1040,31 @@ class DoubanDataSource(
             (listOf(q) + terms).map { term -> async {
                 try { Result.success(searchRows(term, count, !suggestions)) }
                 catch (cancelled: CancellationException) { throw cancelled }
-                catch (e: Exception) { Result.failure<List<Normalized>>(e) }
+                catch (e: Exception) { Result.failure<SearchRows>(e) }
             } }.map { it.await() }
         }
-        val values = responses.flatMap { response -> response.getOrNull().orEmpty().filter { terms.isEmpty() || score(it).isFinite() } }
+        val values = responses.flatMap { response -> response.getOrNull()?.values.orEmpty().filter { terms.isEmpty() || score(it).isFinite() } }
         onSearchDiagnostic("results returned=${values.size}")
-        val failure = responses.firstOrNull { it.isFailure }?.exceptionOrNull()
-        if (values.isEmpty() && saved.isEmpty() && failure != null) throw failure
+        val failure = responses.firstNotNullOfOrNull { it.exceptionOrNull() ?: it.getOrNull()?.warning }
         if (saved.isNotEmpty() && responses.all { it.isFailure }) warn(DataWarning("CACHED", "search:initials", "Showing saved title matches while metadata queries are unavailable", System.currentTimeMillis()))
         val merged = LinkedHashMap<String, Normalized>()
         for (value in saved + values) merged[value.item.id] = value
-        merged.values.sortedBy { score(it) }.take(if (suggestions) 8 else 200)
+        SearchRows(merged.values.sortedBy { score(it) }.take(if (suggestions) 8 else 200), failure)
     }
 
-    suspend fun search(query: String): List<MediaItem> {
+    suspend fun searchResults(query: String, suggestions: Boolean = false): SearchResults {
         if (query.length > 100) throw DataError(DataErrorCode.INVALID_INPUT, "Invalid search query")
         val q = query.trim()
-        if (q.isEmpty()) return emptyList()
-        val seen = HashSet<String>()
-        return keep(searchTitlesRows(q, false).filter { seen.add(it.item.id) })
+        if (q.isEmpty()) return SearchResults(emptyList())
+        val rows = searchTitlesRows(q, suggestions)
+        if (rows.values.isEmpty() && rows.warning != null) throw rows.warning
+        val items = keep(rows.values.distinctBy { it.item.id }.take(if (suggestions) 8 else 200))
+        return SearchResults(items, incomplete = rows.warning != null)
     }
 
-    suspend fun suggest(query: String): List<MediaItem> {
-        if (query.length > 100) throw DataError(DataErrorCode.INVALID_INPUT, "Invalid search query")
-        val q = query.trim()
-        if (q.isEmpty()) return emptyList()
-        return keep(searchTitlesRows(q, true).take(8))
-    }
+    suspend fun search(query: String): List<MediaItem> = searchResults(query).items
+
+    suspend fun suggest(query: String): List<MediaItem> = searchResults(query, suggestions = true).items
 
     suspend fun titleHints(query: String): List<String> = withContext(Dispatchers.IO) {
         if (query.length > 100) throw DataError(DataErrorCode.INVALID_INPUT, "Invalid search query")
@@ -1071,13 +1072,20 @@ class DoubanDataSource(
     }
 
     suspend fun hotSearches(): List<String> = coroutineScope {
-        val movie = async {
-            http.json("https://top.baidu.com/api/board?platform=wise&tab=movie", HOT_TTL, { HotSearch.hotQueries(it, "movie") })
-        }
-        val teleplay = async {
-            http.json("https://top.baidu.com/api/board?platform=wise&tab=teleplay", HOT_TTL, { HotSearch.hotQueries(it, "teleplay") })
-        }
-        HotSearch.combineHotQueries(listOf(movie.await(), teleplay.await()))
+        val replies = listOf("movie", "teleplay").map { board ->
+            async {
+                try {
+                    Result.success(http.json("https://top.baidu.com/api/board?platform=wise&tab=$board", HOT_TTL, { HotSearch.hotQueries(it, board) }))
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    Result.failure(error)
+                }
+            }
+        }.map { it.await() }
+        val boards = replies.mapNotNull { it.getOrNull() }
+        if (boards.isEmpty()) throw requireNotNull(replies.first().exceptionOrNull())
+        HotSearch.combineHotQueries(boards)
     }
 
     companion object {
@@ -1087,6 +1095,7 @@ class DoubanDataSource(
         private const val SEARCH_TTL = 2 * 60_000L
         private const val HOT_TTL = 15 * 60_000L
         private const val PAGE_SIZE = 30
+        private const val MAX_CHANNEL_OFFSET = 10000
         private const val PAGE_TARGET = 18
         private const val PAGE_ROUNDS = 4
         private const val CHANNEL_BATCH = 4

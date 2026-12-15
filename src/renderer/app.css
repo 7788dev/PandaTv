@@ -27,7 +27,6 @@
     .topbar .search:focus-within, .topbar .search[data-open] { width: 300px; }
     .topbar .search__panel { width: min(400px, calc(100vw - var(--gutter) * 2)); }
   }
-  .toast[data-limited] { pointer-events: none; }
   .player__handoff { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; opacity: 0; transition: opacity var(--dur-2) var(--ease-out); }
   .player__handoff[data-visible] { opacity: 1; transition: none; }
   .filters__expand { height: var(--control-sm); padding-inline: var(--sp-3); }
@@ -159,5 +158,4 @@
     transition: translate var(--dur-3) var(--ease-out);
   }
   .player .player__panel--dialog:is([data-starting-style], [data-ending-style]) { translate: 100% 0; }
-  .player .player__panel-body { scroll-padding-block: var(--sp-2); }
 }

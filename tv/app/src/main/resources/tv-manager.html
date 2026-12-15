@@ -224,7 +224,8 @@ function renderRoutes() {
 }
 function renderLives() {
   const rows = (statusData.liveSources || []).map(entry => item(entry.name,
-    (entry.enabled ? '已启用' : '已禁用') + ' · ' + entry.channelCount + ' 个频道', [viewButton('live',entry),toggle('live',entry)]));
+    (entry.builtIn ? '电视内置' : entry.enabled ? '已启用' : '已禁用') + ' · ' + entry.channelCount + ' 个频道',
+    entry.builtIn ? [] : [viewButton('live',entry),toggle('live',entry)]));
   $('liveList').replaceChildren(...(rows.length ? rows : [element('p','添加直播源后，即可在电视上观看','empty')]));
 }
 function openSheet(title) {

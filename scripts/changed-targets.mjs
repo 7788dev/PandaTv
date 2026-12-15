@@ -9,7 +9,7 @@ const playbackAssets = /^resources\/(?:play-sources\.json|rule-calibration\.json
 const notices = /^(?:LICENSE$|THIRD_PARTY_NOTICES\.md$|resources\/(?:licenses\/|(?:LICENSE-lucide\.txt|dependency-licenses\.json|third-party-sources\.txt)$))/
 const nodeBuild = /^(?:package(?:-lock)?\.json|\.npmrc|tsconfig\.json)$/
 const mobileWeb = /^src\/(?:mobile\/|renderer\/|shared\/|contract\/|main\/(?:data\/|danmu\/|playback\/|adult\.ts$)|copy[^/]*\.ts$)|^(?:vite\.mobile\.config\.ts|playwright(?:\.mobile)?\.config\.ts)$|^e2e\/mobile\./
-const tvRules = /^src\/(?:contract\/|shared\/(?:rules\/|(?:custom-route-address|hls|playback-rules|source-rules|title-search)\.ts$)|main\/(?:adult\.ts$|data\/(?:normalize|taxonomy|hot-search)\.ts$|playback\/))/
+const tvRules = /^src\/(?:contract\/|shared\/(?:rules\/|(?:custom-route-address|hash|hls|playback-rules|source-rules|title-search)\.ts$)|main\/(?:adult\.ts$|data\/(?:normalize|taxonomy|hot-search)\.ts$|playback\/|danmu\/)|mobile\/danmu-(?:http|codec)\.ts$)/
 const androidRuntime = new Set(JSON.parse(readFileSync(new URL('../android/tvbox-runtime-sources.json', import.meta.url), 'utf8'))
   .map(source => `tv/app/src/main/java/${source}`))
 
@@ -51,7 +51,8 @@ export function changedTargets(paths, { allowEmpty = false, readVersionFile } = 
       /^(?:src\/|resources\/|e2e\/|tests\/|(?:vite\.mobile|electron\.vite|playwright(?:\.mobile)?|vitest)\.config\.ts$|scripts\/(?:asar-check|check-rule-literals|generate-fixture-hls))/.test(path)),
     tv: globalChange || nodeChange || localSourceRules || versionsChanged.has('tv') || inputs.some(path => tvRules.test(path) || playbackAssets.test(path) ||
       /^(?:tv\/|src\/tvbox-runtime\/|src\/copy\.extra\.ts$|src\/shared\/(?:js-spiders|tvbox-js-assets|tvbox-dom|request-deadline)\.ts$|vite\.tvbox\.config\.ts$|scripts\/export-tv-vectors\b|docs\/evidence\/manifest-)/.test(path)),
-    android: mobile || versionsChanged.has('android') || inputs.some(path => path.startsWith('android/') || androidRuntime.has(path)),
+    android: mobile || versionsChanged.has('android') || inputs.some(path =>
+      path.startsWith('android/') || androidRuntime.has(path) || path === 'tv/app/src/main/assets/cacerts.pem'),
     ios: mobile || versionsChanged.has('ios') || inputs.some(path => path.startsWith('ios/') || path.startsWith('scripts/ios-') || path === 'scripts/install-xcodegen.sh'),
   }
 }

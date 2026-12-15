@@ -1,12 +1,11 @@
-import wasmUrl from '@jitl/quickjs-wasmfile-release-sync/wasm?url'
-import RELEASE_SYNC from '@jitl/quickjs-wasmfile-release-sync'
-import { newQuickJSWASMModuleFromVariant, newVariant } from 'quickjs-emscripten-core'
-import { JsSpiders, type SyncRouteRead } from '../shared/js-spiders'
 import type { CustomSource } from '../shared/custom-routes'
 import type { SpiderCall } from '../shared/local-spiders'
+import type { DanmuFetchRequest } from '../main/danmu/types'
+import type { DanmuRange } from '../main/danmu/segments'
 
 interface NativeBridge {
   request(url: string, options: string): string
+  requestAsync(id: string, url: string, options: string): void
   complete(id: string, text: string, error: string): void
   ready(): void
 }
@@ -15,27 +14,46 @@ declare global {
     pandaJs: NativeBridge
     pandaJsRun(id: string, source: CustomSource, call: SpiderCall): void
     pandaJsCancel(id: string): void
+    pandaDanmuRun(id: string, request: DanmuFetchRequest & { range?: DanmuRange }): void
+    pandaDanmuWarmup(id: string): void
   }
 }
 
-const read: SyncRouteRead = (url, options) => {
-  if (options?.signal?.aborted) throw new Error('TVBox 请求已取消')
-  const result = JSON.parse(window.pandaJs.request(url.href, JSON.stringify({ ...options, signal: undefined }))) as {
-    text: string; url: string; status: number; headers: Record<string, string>; error?: string
-  }
-  if (result.error) throw new Error(result.error)
-  return { ...result, url: new URL(result.url) }
-}
-const engine = new JsSpiders(async (url, options) => read(url, options), async () => {
-  const module = await newQuickJSWASMModuleFromVariant(newVariant(RELEASE_SYNC, { wasmLocation: wasmUrl }))
-  return module.newContext()
-}, {}, read)
 const calls = new Map<string, AbortController>()
-window.pandaJsRun = (id, source, call) => {
+async function run(id: string, task: (signal: AbortSignal) => Promise<string>) {
   const controller = new AbortController()
   calls.set(id, controller)
-  void engine.run(source, call, controller.signal).then(result => window.pandaJs.complete(id, result.text, ''),
-    error => window.pandaJs.complete(id, '', error instanceof Error ? error.message : String(error))).finally(() => calls.delete(id))
+  try {
+    const text = await task(controller.signal)
+    if (!controller.signal.aborted) window.pandaJs.complete(id, text, '')
+  } catch (error) {
+    window.pandaJs.complete(id, '', error instanceof Error ? error.message : String(error))
+  } finally {
+    calls.delete(id)
+  }
 }
-window.pandaJsCancel = id => calls.get(id)?.abort()
+// The optional JS engine needs WebAssembly and newer syntax than the danmu providers.
+window.pandaJsRun = (id, source, call) => run(id, async signal => {
+  const { engine } = await import('./js-spider')
+  if (signal.aborted) return ''
+  return (await engine.run(source, call, signal)).text
+})
+let danmu: import('../main/danmu/service').DanmuService | undefined
+window.pandaDanmuRun = (id, request) => run(id, async signal => {
+  const { DanmuService } = await import('../main/danmu/service')
+  if (signal.aborted) return ''
+  danmu ??= new DanmuService()
+  const { range, ...query } = request
+  return JSON.stringify(await danmu.fetch({ ...query, requestKey: id }, range))
+})
+window.pandaDanmuWarmup = id => run(id, async signal => {
+  const { DanmuService } = await import('../main/danmu/service')
+  if (signal.aborted) return ''
+  danmu ??= new DanmuService()
+  return 'ready'
+})
+window.pandaJsCancel = id => {
+  calls.get(id)?.abort()
+  danmu?.cancel(id)
+}
 window.pandaJs.ready()

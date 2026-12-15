@@ -202,6 +202,15 @@
     padding: var(--sp-1) 10px;
   }
 
+  .search__chips .chip {
+    max-width: 100%;
+  }
+
+  .search__chips .chip > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
   /* 热搜：两列，先上后下 */
   .hotlist {
     display: grid;

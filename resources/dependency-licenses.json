@@ -112,11 +112,27 @@
     ]
   },
   {
+    "name": "abortcontroller-polyfill",
+    "version": "1.7.8",
+    "license": "MIT",
+    "files": [
+      "licenses/abortcontroller-polyfill/LICENSE"
+    ]
+  },
+  {
     "name": "boolbase",
     "version": "2.0.0",
     "license": "ISC",
     "files": [
       "licenses/boolbase/LICENSE"
+    ]
+  },
+  {
+    "name": "core-js",
+    "version": "3.51.0",
+    "license": "MIT",
+    "files": [
+      "licenses/core-js/LICENSE"
     ]
   },
   {
@@ -312,6 +328,14 @@
     ]
   },
   {
+    "name": "regenerator-runtime",
+    "version": "0.14.1",
+    "license": "MIT",
+    "files": [
+      "licenses/regenerator-runtime/LICENSE"
+    ]
+  },
+  {
     "name": "reselect",
     "version": "5.3.0",
     "license": "MIT",
@@ -320,11 +344,27 @@
     ]
   },
   {
+    "name": "resize-observer-polyfill",
+    "version": "1.5.1",
+    "license": "MIT",
+    "files": [
+      "licenses/resize-observer-polyfill/LICENSE"
+    ]
+  },
+  {
     "name": "scheduler",
     "version": "0.28.0",
     "license": "MIT",
     "files": [
       "licenses/scheduler/LICENSE"
+    ]
+  },
+  {
+    "name": "systemjs",
+    "version": "6.15.1",
+    "license": "MIT",
+    "files": [
+      "licenses/systemjs/LICENSE"
     ]
   },
   {

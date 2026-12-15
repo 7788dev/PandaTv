@@ -17,19 +17,20 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.annotation.OptIn
-import androidx.media3.common.MediaItem as Media3Item
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.recyclerview.widget.RecyclerView
 import app.panda.tv.model.Copy
+import app.panda.tv.model.Rules
 import app.panda.tv.tvbox.LiveChannel
+import app.panda.tv.tvbox.LiveGuide
+import app.panda.tv.tvbox.LiveProgramme
+import app.panda.tv.tvbox.LiveStreamLine
 import app.panda.tv.tvbox.ParsedLivePlaylist
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -53,6 +54,7 @@ class LivePlayerScreen(
     nav: Navigator,
     private val startChannelId: String? = null,
     private val restored: Bundle? = null,
+    private val initialReplay: LiveProgramme? = null,
 ) : Screen(ctx, nav) {
     override val showTopBar: Boolean = false
 
@@ -75,8 +77,9 @@ class LivePlayerScreen(
         gravity = Gravity.CENTER_VERTICAL
         clipChildren = false
         clipToPadding = false
-        setPadding(m.pageH, m.safeV + Theme.dp(ctx, 4), m.pageH, Theme.dp(ctx, 20))
-        background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0xE00E0D0B.toInt(), Color.TRANSPARENT))
+        setPadding(m.pageH, m.safeV + Theme.dp(ctx, 4), m.pageH, Theme.dp(ctx, 46))
+        background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(0xF2070908.toInt(), 0xDA070908.toInt(), 0xB0070908.toInt(), Color.TRANSPARENT))
     }
     private val titleTv = Theme.label(ctx, "", sp = 21f, color = Theme.PAPER_100, bold = true, maxLines = 1)
     private val subtitleTv = Theme.label(ctx, "", sp = 13f, color = Theme.PAPER_70, maxLines = 1)
@@ -85,10 +88,23 @@ class LivePlayerScreen(
         orientation = LinearLayout.VERTICAL
         clipChildren = false
         clipToPadding = false
-        setPadding(m.pageH, Theme.dp(ctx, 20), m.pageH, m.safeV + Theme.dp(ctx, 4))
-        background = GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP, intArrayOf(0xEB0E0D0B.toInt(), Color.TRANSPARENT))
+        setPadding(m.pageH, Theme.dp(ctx, 44), m.pageH, m.safeV + Theme.dp(ctx, 4))
+        background = GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,
+            intArrayOf(0xF2070908.toInt(), 0xD0070908.toInt(), 0x96070908.toInt(), Color.TRANSPARENT))
     }
     private val hintTv = Theme.label(ctx, Copy.Live.PLAYER_HINT, sp = 13f, color = Theme.PAPER_70, maxLines = 1)
+    private val programmeTv = Theme.label(ctx, sp = 16f, bold = true)
+    private val progress = View(ctx).apply { background = Theme.box(Theme.BAMBOO_400, ctx = ctx) }
+    private val rail = FrameLayout(ctx).apply {
+        background = Theme.box(Theme.FILL_2, ctx = ctx)
+        addView(progress, FrameLayout.LayoutParams(1, -1))
+        visibility = View.GONE
+    }
+    private val scheduleBtn = Theme.pillButton(ctx, "节目单", icon = TvIcon.EPISODES, padH = 10, padV = 6)
+    private val toLive = Theme.pillButton(ctx, "返回直播", icon = TvIcon.PLAY, padH = 10, padV = 6).apply {
+        visibility = View.GONE
+        setOnClickListener { closeDrawer(); playChannel(channelIndex, 0) }
+    }
     private val osdBox = LinearLayout(ctx).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
@@ -115,7 +131,7 @@ class LivePlayerScreen(
         visibility = View.GONE
         setBackgroundColor(Theme.GLASS_STRONG)
         setPadding(Theme.dp(ctx, 22), m.safeV + Theme.dp(ctx, 10), Theme.dp(ctx, 18), m.safeV + Theme.dp(ctx, 10))
-        layoutParams = FrameLayout.LayoutParams(Theme.dp(ctx, 510), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START)
+        layoutParams = FrameLayout.LayoutParams(Theme.dp(ctx, if (Theme.fontScale(ctx) > 1f) 610 else 530), -1, Gravity.START)
     }
     private val drawerTitle = Theme.label(ctx, Copy.Live.CHANNEL_LIST, sp = 18f, color = Theme.PAPER_100, bold = true)
     private val drawerGroups = LinearLayout(ctx).apply {
@@ -137,6 +153,7 @@ class LivePlayerScreen(
     private var channels: List<LiveChannel> = emptyList()
     private var channelIndex = -1
     private var lineIndex = 0
+    private var attemptedLines = 0
     private var playRequested = true
     private var destroyed = false
     private var screenShown = false
@@ -151,7 +168,15 @@ class LivePlayerScreen(
     private var osdJob: Job? = null
     private var idleJob: Job? = null
     private var loadJob: Job? = null
-    private var lastVideoSize: VideoSize? = null
+    private val picture = PictureControl(root, surfaceView, "live")
+    private var guide: ProgrammePanel? = null
+    private var programmeJob: Job? = null
+    private var replayJob: Job? = null
+    private var replay: LiveProgramme? = null
+    private var replayLines: List<LiveStreamLine> = emptyList()
+    private var schedule: List<LiveProgramme> = emptyList()
+    private var resumeReplayMs = 0L
+    private val sourceId = restored?.getString("sourceId") ?: nav.app.tvBox.liveStore.get().activeSourceId
 
     override val view: View get() = root
 
@@ -165,11 +190,7 @@ class LivePlayerScreen(
         loadJob?.cancel()
         loadJob = scope.launch {
             try {
-                val loaded = withContext(Dispatchers.IO) {
-                    val store = nav.app.tvBox.liveStore
-                    val wanted = restored?.getString("sourceId") ?: store.get().activeSourceId
-                    nav.app.tvBox.loadLivePlaylist(wanted)
-                }
+                val loaded = nav.app.tvBox.loadLivePlaylist(sourceId)
                 if (destroyed) return@launch
                 if (loaded == null || loaded.channels.isEmpty()) {
                     showError(Copy.Live.SOURCE_UNAVAILABLE)
@@ -183,7 +204,12 @@ class LivePlayerScreen(
                     ?: channels.indexOfFirst { it.id == nav.app.tvBox.liveStore.get().lastChannelId }.takeIf { it >= 0 }
                     ?: 0
                 buildDrawer(loaded)
-                playChannel(index, 0)
+                val programme = initialReplay ?: restored?.getString("programmeTitle")?.let { title ->
+                    LiveProgramme(title, restored.getLong("start"), restored.getLong("end"), restored.getString("column"))
+                }
+                if (programme != null && channels[index].id == wantedChannel) {
+                    playReplay(index, programme, restored?.getLong("position") ?: 0L)
+                } else playChannel(index, 0)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -195,11 +221,19 @@ class LivePlayerScreen(
     override fun saveRoute(): Bundle = super.saveRoute().apply {
         putString("page", "liveplayer")
         putString("channelId", currentChannel()?.id)
-        putString("sourceId", nav.app.tvBox.liveStore.get().activeSourceId)
+        putString("sourceId", sourceId)
+        replay?.let {
+            putString("programmeTitle", it.title)
+            putString("column", it.column)
+            putLong("start", it.start)
+            putLong("end", it.end)
+            putLong("position", if (activeMediaId == null) resumeReplayMs else exoPlayer?.currentPosition ?: resumeReplayMs)
+        }
     }
 
     override fun onShown() {
         screenShown = true
+        updateProgramme()
         exoPlayer?.let { player ->
             if (playRequested && activeMediaId != null) player.play()
             watchPlayback(player)
@@ -208,6 +242,7 @@ class LivePlayerScreen(
 
     override fun onHidden() {
         screenShown = false
+        programmeJob?.cancel()
         watchJob?.cancel()
         exoPlayer?.pause()
     }
@@ -226,18 +261,28 @@ class LivePlayerScreen(
     }
 
     override fun onBackPressed(): Boolean {
+        guide?.let { it.close(); return true }
+        if (picture.isOpen) { picture.close(); return true }
         if (drawerOpen) {
             closeDrawer()
             return true
         }
-        nav.back()
+        if (replay != null) playChannel(channelIndex, 0) else nav.back()
         return true
     }
 
     override fun dispatchRemoteKey(event: KeyEvent): Boolean {
+        guide?.let { return it.key(event) }
+        if (picture.isOpen) return false
         if (event.action != KeyEvent.ACTION_DOWN) return false
+        if (event.keyCode == KeyEvent.KEYCODE_GUIDE) {
+            if (event.repeatCount == 0) openGuide()
+            return true
+        }
         if (event.keyCode == KeyEvent.KEYCODE_MENU) {
-            if (event.repeatCount == 0) toggleDrawer()
+            if (event.repeatCount == 0) {
+                if (errorBox.isShown) toggleDrawer() else openPicture()
+            }
             return true
         }
         if (drawerOpen && drawerGrid.hasFocus() && event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
@@ -245,6 +290,17 @@ class LivePlayerScreen(
             return true
         }
         if (drawerOpen) return false
+        if (replay != null && !errorBox.isShown) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> { seekReplay(-10_000); return true }
+                KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { seekReplay(10_000); return true }
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                    if (event.repeatCount == 0) setPlaying(!playRequested)
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> { openDrawer(); return true }
+            }
+        }
         when (event.keyCode) {
             KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
                 zap(-1)
@@ -286,9 +342,6 @@ class LivePlayerScreen(
     private fun buildLayout() {
         root.addView(surfaceView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
         root.addView(videoShutter, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        root.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
-            if (r - l != or - ol || b - t != ob - ot) lastVideoSize?.let { adjustVideoAspect(it) }
-        }
         root.addView(centerSpinner, FrameLayout.LayoutParams(Theme.dp(ctx, 46), Theme.dp(ctx, 46), Gravity.CENTER))
 
         osdBox.addView(osdIcon)
@@ -318,10 +371,31 @@ class LivePlayerScreen(
         topShade.addView(channelBtn)
         root.addView(topShade, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
 
+        bottomShade.addView(programmeTv)
+        bottomShade.addView(rail, LinearLayout.LayoutParams(-1, Theme.dp(ctx, 3)).apply {
+            topMargin = Theme.dp(ctx, 8)
+            bottomMargin = Theme.dp(ctx, 10)
+        })
         bottomShade.addView(hintTv)
         root.addView(bottomShade, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
 
-        drawerPanel.addView(drawerTitle)
+        val drawerHeader = LinearLayout(ctx).apply { gravity = Gravity.CENTER_VERTICAL }
+        drawerHeader.addView(drawerTitle, LinearLayout.LayoutParams(0, -2, 1f))
+        val pictureBtn = Theme.pillButton(ctx, "画面比例", icon = TvIcon.ASPECT, padH = 10, padV = 6).apply {
+            setOnClickListener { openPicture() }
+        }
+        scheduleBtn.setOnClickListener { openGuide() }
+        for (button in listOf(toLive, scheduleBtn, pictureBtn)) {
+            button.setOnKeyListener { _, code, event ->
+                event.action == KeyEvent.ACTION_DOWN && when (code) {
+                    KeyEvent.KEYCODE_DPAD_DOWN -> drawerGrid.requestFocus()
+                    KeyEvent.KEYCODE_DPAD_UP -> true
+                    else -> false
+                }
+            }
+            drawerHeader.addView(button, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = Theme.dp(ctx, 6) })
+        }
+        drawerPanel.addView(drawerHeader)
         val drawerBody = LinearLayout(ctx)
         drawerBody.addView(ScrollView(ctx).apply {
             isFocusable = false
@@ -333,8 +407,8 @@ class LivePlayerScreen(
         drawerPanel.addView(Theme.label(ctx, Copy.Live.DRAWER_HINT, sp = 11f, color = Theme.PAPER_52))
         drawerGrid.setOnKeyInterceptListener { event ->
             event.action == KeyEvent.ACTION_DOWN && when (event.keyCode) {
-                KeyEvent.KEYCODE_DPAD_RIGHT -> true
-                KeyEvent.KEYCODE_DPAD_UP -> drawerGrid.selectedPosition <= 0
+                KeyEvent.KEYCODE_DPAD_RIGHT -> { openGuide(); true }
+                KeyEvent.KEYCODE_DPAD_UP -> drawerGrid.selectedPosition <= 0 && (toLive.takeIf { it.isShown } ?: scheduleBtn.takeIf { it.isShown } ?: pictureBtn).requestFocus()
                 KeyEvent.KEYCODE_DPAD_DOWN -> drawerGrid.selectedPosition >= drawerChannels.lastIndex
                 else -> false
             }
@@ -356,12 +430,12 @@ class LivePlayerScreen(
         player.setVideoSurfaceView(surfaceView)
         player.addListener(object : Player.Listener {
             override fun onVideoSizeChanged(videoSize: VideoSize) {
-                lastVideoSize = videoSize
-                adjustVideoAspect(videoSize)
+                picture.update(videoSize)
             }
 
             override fun onRenderedFirstFrame() {
                 if (!isActiveLine(player)) return
+                currentChannel()?.let { nav.app.tvBox.rememberChannel(it.id) }
                 sourceStarted = true
                 videoShutter.visibility = View.GONE
                 centerSpinner.visibility = View.GONE
@@ -373,7 +447,7 @@ class LivePlayerScreen(
                 when (playbackState) {
                     Player.STATE_BUFFERING -> centerSpinner.visibility = View.VISIBLE
                     Player.STATE_READY -> centerSpinner.visibility = View.GONE
-                    Player.STATE_ENDED -> failLine(player)
+                    Player.STATE_ENDED -> if (replay != null) playChannel(channelIndex, 0) else failLine(player)
                     else -> Unit
                 }
             }
@@ -389,87 +463,158 @@ class LivePlayerScreen(
         exoPlayer = player
     }
 
-    private fun adjustVideoAspect(size: VideoSize) {
-        if (size.width <= 0 || size.height <= 0) return
-        val parentW = root.width
-        val parentH = root.height
-        if (parentW <= 0 || parentH <= 0) return
-        val videoAspect = (size.width * size.pixelWidthHeightRatio) / size.height.toFloat()
-        val viewAspect = parentW.toFloat() / parentH.toFloat()
-        val lp = surfaceView.layoutParams as FrameLayout.LayoutParams
-        if (videoAspect > viewAspect) {
-            lp.width = parentW
-            lp.height = (parentW / videoAspect).toInt()
-        } else {
-            lp.width = (parentH * videoAspect).toInt()
-            lp.height = parentH
-        }
-        lp.gravity = Gravity.CENTER
-        surfaceView.layoutParams = lp
-    }
-
     private fun currentChannel(): LiveChannel? = channels.getOrNull(channelIndex)
 
     private fun playChannel(index: Int, line: Int) {
         val channel = channels.getOrNull(index) ?: return
         if (channel.lines.isEmpty()) return
+        replayJob?.cancel()
+        replayLines = emptyList()
+        replay = null
+        resumeReplayMs = 0
+        picture.selectChannel("live:$sourceId:${channel.id}")
+        toLive.visibility = View.GONE
+        hintTv.text = if (channel.lines.size > 1) Copy.Live.PLAYER_HINT else Copy.Live.SINGLE_LINE_HINT
         channelIndex = index
         playRequested = true
         lineIndex = line.coerceIn(0, channel.lines.size - 1)
-        nav.app.tvBox.rememberChannel(channel.id)
+        attemptedLines = 0
         titleTv.text = channel.name
-        subtitleTv.text = channel.group + if (channel.lines.size > 1) " · ${channel.lines.size} ${Copy.Live.LINES}" else ""
+        schedule = emptyList()
+        updateProgramme()
         exoPlayer?.let(::startLine)
-        if (drawerOpen) {
-            drawerGrid.selectedPosition = drawerChannels.indexOfFirst { it.id == channel.id }.coerceAtLeast(0)
-            drawerGrid.adapter?.notifyDataSetChanged()
+        if (drawerOpen) filterDrawer(drawerGroup?.takeIf { channel.group == it })
+    }
+
+    private fun playReplay(index: Int, programme: LiveProgramme, positionMs: Long = 0L) {
+        val channel = channels.getOrNull(index) ?: return
+        replayJob?.cancel()
+        programmeJob?.cancel()
+        watchJob?.cancel()
+        activeMediaId = null
+        exoPlayer?.stop()
+        exoPlayer?.clearMediaItems()
+        channelIndex = index
+        picture.selectChannel("live:$sourceId:${channel.id}")
+        replay = programme
+        replayLines = emptyList()
+        resumeReplayMs = positionMs
+        playRequested = true
+        lineIndex = 0
+        attemptedLines = 0
+        titleTv.text = programme.title
+        subtitleTv.text = listOf("回放", channel.name, LiveGuide.time(programme.start, "MM/dd HH:mm")).joinToString("  ·  ")
+        hintTv.text = "左右快进快退   确认播放或暂停   上下选台   返回看直播"
+        toLive.visibility = View.VISIBLE
+        errorBox.visibility = View.GONE
+        videoShutter.visibility = View.VISIBLE
+        centerSpinner.visibility = View.VISIBLE
+        showOverlay()
+        replayJob = scope.launch {
+            replayLines = withContext(Dispatchers.IO) { runCatching { LiveGuide.replay(channel, programme) }.getOrDefault(emptyList()) }
+            if (replayLines.isEmpty()) showError("回放暂不可用") else exoPlayer?.let(::startLine)
         }
+    }
+
+    private fun updateProgramme() {
+        programmeJob?.cancel()
+        val channel = currentChannel() ?: return
+        if (!screenShown || replay != null || !LiveGuide.available(channel)) return
+        programmeJob = scope.launch {
+            delay(220)
+            while (true) {
+                schedule = withContext(Dispatchers.IO) { runCatching { LiveGuide.currentSchedule(channel, LiveGuide.now()) }.getOrDefault(emptyList()) }
+                if (overlayVisible) updateRail()
+                delay(30_000)
+            }
+        }
+    }
+
+    private fun updateRail() {
+        val player = exoPlayer ?: return
+        val now = LiveGuide.now()
+        val live = schedule.firstOrNull { it.playing(now) }
+        val fraction = when {
+            replay != null && player.duration > 0 -> {
+                programmeTv.text = listOf(player.currentPosition, player.duration).joinToString(" / ") { Rules.clock(it / 1000.0) }
+                player.currentPosition.toDouble() / player.duration
+            }
+            replay == null && live != null -> {
+                programmeTv.text = listOf(live.timeRange(), live.title).joinToString("    ")
+                (now - live.start).toDouble() / (live.end - live.start)
+            }
+            else -> null
+        }
+        rail.visibility = if (fraction == null) View.GONE else View.VISIBLE
+        programmeTv.visibility = rail.visibility
+        if (fraction != null) progress.layoutParams = FrameLayout.LayoutParams((m.innerW * fraction.coerceIn(0.0, 1.0)).toInt(), -1)
+    }
+
+    private fun seekReplay(offset: Long) {
+        val player = exoPlayer ?: return
+        if (player.duration > 0 && player.isCurrentMediaItemSeekable) {
+            player.seekTo((player.currentPosition + offset).coerceIn(0L, player.duration))
+            watchPlayback(player)
+        }
+        showOverlay()
+    }
+
+    private fun openGuide() {
+        val channel = if (drawerOpen) drawerChannels.getOrNull(drawerGrid.selectedPosition) else currentChannel()
+        if (channel == null || guide != null) return
+        if (!LiveGuide.available(channel)) { nav.toast("暂无节目单"); return }
+        val index = channels.indexOfFirst { it.id == channel.id }
+        val inDrawer = drawerOpen
+        if (inDrawer) drawerPanel.visibility = View.GONE
+        setOverlayVisible(false)
+        osdBox.visibility = View.GONE
+        guide = ProgrammePanel(root, scope, channel, dismiss = {
+            guide = null
+            if (inDrawer) {
+                drawerPanel.visibility = View.VISIBLE
+                drawerGrid.requestFocus()
+            } else showOverlay()
+        }, play = { programme ->
+            closeDrawer()
+            if (programme == null) playChannel(index, 0) else playReplay(index, programme)
+        }).also { it.show() }
     }
 
     private fun startLine(player: ExoPlayer) {
         val channel = currentChannel() ?: return
-        val line = channel.lines.getOrNull(lineIndex) ?: return
-        val mediaId = "${channel.id}:$lineIndex:${++playbackGeneration}"
-        activeMediaId = mediaId
+        val lines = if (replay != null) replayLines else channel.lines
+        activeMediaId = null
         recoveredLiveWindow = false
         sourceStarted = false
         videoShutter.visibility = View.VISIBLE
         centerSpinner.visibility = View.VISIBLE
         errorBox.visibility = View.GONE
 
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(30_000)
-            .setUserAgent(line.userAgent.ifBlank { "Mozilla/5.0 (Linux; Android 11; TV) PandaTV/1.0" })
-        val requestHeaders = LinkedHashMap<String, String>()
-        requestHeaders.putAll(line.headers)
-        if (line.referer.isNotBlank()) requestHeaders["Referer"] = line.referer
-        if (requestHeaders.isNotEmpty()) httpFactory.setDefaultRequestProperties(requestHeaders)
-        val source = DefaultMediaSourceFactory(httpFactory).createMediaSource(
-            Media3Item.Builder()
-                .setUri(line.url)
-                .setMediaId(mediaId)
-                .build()
-        )
-        player.setMediaSource(source)
-        player.prepare()
-        player.playWhenReady = playRequested && screenShown
-        watchPlayback(player)
-        showOsd(buildString {
-            append(String.format(java.util.Locale.US, "%03d", channel.number))
-            append("  ")
-            append(channel.name)
-            if (channel.lines.size > 1) {
-                append(" · ")
-                append(Copy.Live.LINE)
-                append(" ")
-                append(lineIndex + 1)
-                append("/")
-                append(channel.lines.size)
+        while (attemptedLines < lines.size) {
+            val line = lines[lineIndex]
+            val mediaId = "${channel.id}:$lineIndex:${++playbackGeneration}"
+            attemptedLines++
+            val source = try {
+                liveMediaSource(line, mediaId)
+            } catch (_: RuntimeException) {
+                lineIndex = (lineIndex + 1) % lines.size
+                continue
             }
-        })
-        showOverlay()
+            if (replay == null) subtitleTv.text = listOfNotNull(
+                channel.group.takeIf { it.isNotBlank() }, line.label.takeIf { it.isNotBlank() },
+                if (lines.size > 1) "${Copy.Live.LINE} ${lineIndex + 1}/${lines.size}" else null,
+            ).joinToString("  ·  ")
+            activeMediaId = mediaId
+            if (replay != null) player.setMediaSource(source, resumeReplayMs) else player.setMediaSource(source)
+            player.prepare()
+            player.playWhenReady = playRequested && screenShown
+            watchPlayback(player)
+            showOverlay()
+            return
+        }
+        watchJob?.cancel()
+        player.stop()
+        showError(if (replay != null) "回放暂不可用" else Copy.Live.SOURCE_UNAVAILABLE)
     }
 
     private fun isActiveLine(player: ExoPlayer): Boolean =
@@ -486,6 +631,7 @@ class LivePlayerScreen(
             while (true) {
                 delay(1_000)
                 if (activeMediaId != mediaId || !isActiveLine(player) || !player.playWhenReady) return@launch
+                if (overlayVisible) updateRail()
                 val now = SystemClock.elapsedRealtime()
                 if (player.isPlaying) {
                     val previous = progress
@@ -518,34 +664,32 @@ class LivePlayerScreen(
 
     private fun failLine(player: ExoPlayer) {
         if (!isActiveLine(player)) return
-        activeMediaId = null
-        watchJob?.cancel()
+        if (replay != null) resumeReplayMs = player.currentPosition.coerceAtLeast(0L)
         val channel = currentChannel() ?: return
-        if (lineIndex + 1 < channel.lines.size) {
-            lineIndex += 1
-            showOsd("${Copy.Live.LINE} ${lineIndex + 1}/${channel.lines.size}")
-            startLine(player)
-            return
-        }
-        player.stop()
-        showError(Copy.Live.SOURCE_UNAVAILABLE)
+        val total = if (replay == null) channel.lines.size else replayLines.size
+        lineIndex = (lineIndex + 1) % total
+        startLine(player)
     }
 
     private fun showError(message: String) {
+        picture.close()
         centerSpinner.visibility = View.GONE
         videoShutter.visibility = View.VISIBLE
         errorBox.removeAllViews()
-        val box = Theme.emptyOrErrorBox(ctx, message, Copy.Action.RETRY, focusRetry = !drawerOpen) {
-            if (channels.isEmpty()) {
+        val box = Theme.emptyOrErrorBox(ctx, message, Copy.Action.RETRY, focusRetry = !drawerOpen && guide == null) {
+            val programme = replay
+            if (programme != null) playReplay(channelIndex, programme, resumeReplayMs)
+            else if (channels.isEmpty()) {
                 errorBox.visibility = View.GONE
                 startPlaylistLoad()
             } else {
                 lineIndex = 0
+                attemptedLines = 0
                 errorBox.visibility = View.GONE
                 exoPlayer?.let(::startLine)
             }
         }
-        box.addView(Theme.label(ctx, Copy.Live.ERROR_HINT, sp = 13f, color = Theme.PAPER_70, maxLines = 2).apply {
+        box.addView(Theme.label(ctx, if (replay == null) Copy.Live.ERROR_HINT else "按返回键观看直播", sp = 13f, color = Theme.PAPER_70, maxLines = 2).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
                 topMargin = Theme.dp(ctx, 12)
@@ -558,22 +702,24 @@ class LivePlayerScreen(
     private fun setPlaying(value: Boolean) {
         val player = exoPlayer ?: return
         playRequested = value
-        if (playRequested && activeMediaId != null) player.play() else player.pause()
+        if (playRequested && activeMediaId != null && screenShown) player.play() else player.pause()
         watchPlayback(player)
+        showOverlay()
         showOsd(if (playRequested) Copy.Player.PLAY else Copy.Player.PAUSE)
     }
 
     private fun zap(delta: Int) {
         if (channels.isEmpty()) return
-        val next = Math.floorMod(channelIndex + delta, channels.size)
+        val next = (channelIndex + delta + channels.size) % channels.size
         playChannel(next, 0)
         showOverlay()
     }
 
     private fun switchLine(delta: Int) {
         val channel = currentChannel() ?: return
-        if (channel.lines.size <= 1) return
-        lineIndex = Math.floorMod(lineIndex + delta, channel.lines.size)
+        if (replay != null || channel.lines.size <= 1) return
+        lineIndex = (lineIndex + delta + channel.lines.size) % channel.lines.size
+        attemptedLines = 0
         exoPlayer?.let(::startLine)
     }
 
@@ -607,13 +753,12 @@ class LivePlayerScreen(
         drawerChannels = if (group == null) channels else channels.filter { it.group == group }
         drawerGrid.adapter = object : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
             override fun getItemCount(): Int = drawerChannels.size
-            override fun getItemId(position: Int): Long = drawerChannels[position].id.hashCode().toLong()
             override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder =
                 object : RecyclerView.ViewHolder(drawerRow()) {}
             override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
                 val channel = drawerChannels[position]
                 val row = holder.itemView as TextView
-                row.text = "${String.format(java.util.Locale.US, "%03d", channel.number)}  ${channel.name}"
+                row.text = channel.name
                 row.isSelected = channel.id == currentChannel()?.id
                 row.setOnClickListener {
                     closeDrawer()
@@ -647,12 +792,21 @@ class LivePlayerScreen(
         if (drawerOpen) closeDrawer() else openDrawer()
     }
 
+    private fun openPicture() {
+        closeDrawer()
+        setOverlayVisible(false)
+        osdBox.visibility = View.GONE
+        picture.open { showOverlay() }
+    }
+
     private fun openDrawer() {
         if (playlist == null) return
+        setOverlayVisible(false)
+        osdBox.visibility = View.GONE
         drawerOpen = true
         errorBox.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
         drawerTitle.text = Copy.Live.CHANNEL_LIST
-        filterDrawer(currentChannel()?.group?.takeIf { drawerGroupButtons.containsKey(it) })
+        filterDrawer(drawerGroup?.takeIf { currentChannel()?.group == it })
         drawerScrim.visibility = View.VISIBLE
         drawerPanel.visibility = View.VISIBLE
         drawerPanel.animate().cancel()
@@ -676,7 +830,7 @@ class LivePlayerScreen(
     }
 
     private fun showOverlay() {
-        if (drawerOpen) return
+        if (drawerOpen || picture.isOpen || guide != null) return
         setOverlayVisible(true)
     }
 
@@ -686,6 +840,7 @@ class LivePlayerScreen(
         topShade.visibility = vis
         bottomShade.visibility = vis
         if (value) {
+            updateRail()
             Theme.reveal(topShade, -Theme.dp(ctx, 4))
             Theme.reveal(bottomShade, Theme.dp(ctx, 4))
             scheduleIdleHide()
@@ -708,6 +863,7 @@ class LivePlayerScreen(
 
     private fun showOsd(text: String) {
         if (destroyed) return
+        osdIcon.setIcon(if (playRequested) TvIcon.PLAY else TvIcon.PAUSE)
         osdTv.text = text
         osdBox.visibility = View.VISIBLE
         osdJob?.cancel()

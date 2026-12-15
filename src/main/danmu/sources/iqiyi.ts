@@ -1,8 +1,8 @@
 import { decompressBrotli, md5, parseIqiyiDecompressedPayload } from '../codec'
 import { buildQueryString, danmuGetJson, danmuRequest, runPool } from '../http'
 import { extractEpisodeNumberFromTitle } from '../matcher'
+import { segmentIndices, type DanmuRange } from '../segments'
 import {
-  MAX_SEGMENTS_PER_EPISODE,
   PLATFORM_LABELS,
   type DanmuCandidate,
   type DanmuEpisodeLink,
@@ -150,7 +150,10 @@ export async function searchIqiyi(keyword: string, signal?: AbortSignal): Promis
             type: mediaType,
             episodeCount: videos.length || undefined,
             mediaId: linkId,
-            extra: { qipuId: album.qipuId ? String(album.qipuId) : undefined },
+            extra: {
+              playQipuId: album.playQipuId ? String(album.playQipuId) : undefined,
+              qipuId: album.qipuId ? String(album.qipuId) : undefined,
+            },
           })
         }
       }
@@ -167,12 +170,6 @@ export async function getIqiyiEpisodes(candidate: DanmuCandidate, signal?: Abort
       const qipuId = candidate.mediaId.slice(6)
       return [{ number: 1, title: '正片', url: `https://www.iqiyi.com/v_${qipuId}.html` }]
     }
-
-    const extra = candidate.extra as { qipuId?: string } | undefined
-    const decodedId = await decodeIqiyiTvid(candidate.mediaId, signal)
-    const fallbackId = extra?.qipuId && /^\d+$/.test(extra.qipuId) ? extra.qipuId : null
-    const entityIds = [...new Set([decodedId, fallbackId].filter((id): id is string => Boolean(id && /^\d+$/.test(id))))]
-    if (!entityIds.length) return []
 
     const fetchEpisodesByEntityId = async (entityId: string): Promise<DanmuEpisodeLink[]> => {
       const params: Record<string, string> = {
@@ -222,9 +219,9 @@ export async function getIqiyiEpisodes(candidate: DanmuCandidate, signal?: Abort
       const pushEpisode = (epData: Record<string, unknown>) => {
         if (epData.content_type !== 1) return
         const playUrl = String(epData.play_url ?? '')
-        const tvidMatch = playUrl.match(/tvid=(\d+)/)
+        const numericId = playUrl.match(/tvid=(\d+)/)?.[1] ?? String(epData.qipu_id ?? '').match(/^\d+$/)?.[0]
         const pageUrl = String(epData.page_url ?? '')
-        const id = tvidMatch?.[1] ?? pageUrl.match(/v_(\w+)/)?.[1]
+        const id = numericId ?? pageUrl.match(/v_(\w+)/)?.[1]
         if (!id || seen.has(id)) return
         seen.add(id)
         const title = String(epData.short_display_name || epData.title || '')
@@ -233,7 +230,7 @@ export async function getIqiyiEpisodes(candidate: DanmuCandidate, signal?: Abort
         out.push({
           number: num,
           title: title || (num ? `第${num}集` : `第${out.length + 1}集`),
-          url: pageUrl || `https://www.iqiyi.com/v_${id}.html`,
+          url: numericId ? `https://www.iqiyi.com/v_${numericId}.html` : pageUrl,
         })
       }
 
@@ -259,8 +256,16 @@ export async function getIqiyiEpisodes(candidate: DanmuCandidate, signal?: Abort
       return out
     }
 
-    for (const entityId of entityIds) {
-      const episodes = await fetchEpisodesByEntityId(entityId)
+    // The play ID points at a video. The album ID can return metadata without an episode list.
+    const extra = candidate.extra as { playQipuId?: string; qipuId?: string } | undefined
+    const tried = new Set<string>()
+    for (const id of [extra?.playQipuId, candidate.mediaId, extra?.qipuId]) {
+      if (signal?.aborted) return []
+      if (!id) continue
+      const entityId = await decodeIqiyiTvid(id, signal)
+      if (!entityId || tried.has(entityId)) continue
+      tried.add(entityId)
+      const episodes = await fetchEpisodesByEntityId(entityId).catch(() => [])
       if (episodes.length > 0) return episodes
     }
     return []
@@ -269,7 +274,7 @@ export async function getIqiyiEpisodes(candidate: DanmuCandidate, signal?: Abort
   }
 }
 
-export async function fetchIqiyiComments(episodeUrl: string, signal?: AbortSignal): Promise<RawDanmuComment[]> {
+export async function fetchIqiyiComments(episodeUrl: string, signal?: AbortSignal, range?: DanmuRange): Promise<RawDanmuComment[]> {
   const idMatch = episodeUrl.match(/v_(\w+)/)
   if (!idMatch?.[1]) return []
   const originalId = idMatch[1]
@@ -293,8 +298,8 @@ export async function fetchIqiyiComments(episodeUrl: string, signal?: AbortSigna
     if (!duration || info?.displayBarrage === false) return []
 
     const segmentDuration = 60
-    const pages = Math.min(Math.ceil(duration / segmentDuration), MAX_SEGMENTS_PER_EPISODE)
-    const urls = Array.from({ length: pages }, (_, i) => buildIqiyiSegmentUrl(tvid, i + 1, segmentDuration))
+    const pages = segmentIndices(Math.ceil(duration / segmentDuration), segmentDuration * 1000, range)
+    const urls = pages.map(i => buildIqiyiSegmentUrl(tvid, i + 1, segmentDuration))
 
     const chunks = await runPool(urls, 6, async url => {
       try {

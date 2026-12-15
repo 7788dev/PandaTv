@@ -6,6 +6,8 @@ import { CustomRoutes } from '../src/shared/custom-routes'
 
 const mocks = vi.hoisted(() => ({
   proxyFetch: vi.fn(),
+  proxyMediaUrl: vi.fn((url: string) => `http://127.0.0.1/media?u=${encodeURIComponent(url)}`),
+  createMediaProxy: vi.fn((_referer: string, _headers: Record<string, string>) => mocks.proxyMediaUrl),
   registerPlaylist: vi.fn(async (content: string) => `http://127.0.0.1/pl/${content.length}.m3u8`),
   storageRead: vi.fn(async () => null),
   storageWrite: vi.fn(async () => {}),
@@ -14,7 +16,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../src/mobile/native-bridge', () => ({
   getNativeConfigSync: () => ({ token: 'tok', platform: 'android', version: '1.0.0', arch: 'arm64', origin: 'http://127.0.0.1' }),
   proxyFetch: mocks.proxyFetch,
-  proxyMediaUrl: (url: string) => `http://127.0.0.1/media?u=${encodeURIComponent(url)}`,
+  createMediaProxy: mocks.createMediaProxy,
   registerPlaylist: mocks.registerPlaylist,
   storageRead: mocks.storageRead,
   storageWrite: mocks.storageWrite,
@@ -467,6 +469,35 @@ describe('MobilePlaybackService regressions', () => {
       expect(sources.list[0].key).toBe('mixed')
       expect(sources.current).toBe('num')
     } finally { clock.mockRestore() }
+  })
+
+  it('only proxies the first playable segment of each HLS candidate before choosing a line', async () => {
+    const playlist = [
+      '#EXTM3U', '#EXT-X-KEY:METHOD=AES-128,URI="key.bin"',
+      '#EXTINF:6,', '#EXT-X-BYTERANGE:188@32', 'first.ts',
+      '#EXTINF:6,', 'second.ts', '#EXT-X-ENDLIST',
+    ].join('\n')
+    mocks.proxyFetch.mockImplementation(async (url: string) => {
+      if (url === SOURCE_RULES_URL) return { status: 200, url, text: rulesManifest }
+      if (url.endsWith('.m3u8')) return { status: 200, url, text: playlist }
+      return vodResponse(url, [`第1集$https://${new URL(url).host}/list.m3u8`])
+    })
+    const probes: string[] = []
+    stubFetch(async (url, options) => {
+      probes.push(new URL(url).searchParams.get('u')!)
+      expect(new Headers(options?.headers).get('Range')).toBe('bytes=32-219')
+      return new Response(new Uint8Array(256).fill(0x47), { status: url.includes('mixed') ? 404 : 200 })
+    })
+    const playback = await makeService().playback(show.id, 1)
+    expect(playback.sourceKey).toBe('num')
+    expect(probes.sort()).toEqual(['https://mixed.example.org/first.ts', 'https://num.example.org/first.ts'])
+    expect(mocks.proxyMediaUrl.mock.calls.map(([url]) => url).filter(url => url.includes('mixed')))
+      .toEqual(['https://mixed.example.org/first.ts'])
+    expect(mocks.registerPlaylist).toHaveBeenCalledTimes(1)
+    const published = mocks.registerPlaylist.mock.calls[0]![0]
+    for (const path of ['key.bin', 'first.ts', 'second.ts']) expect(published).toContain(encodeURIComponent(`https://num.example.org/${path}`))
+    expect(published).toContain('#EXT-X-BYTERANGE:188@32')
+    expect(playback.duration).toBe(12)
   })
 
   it.each(['full', 'short', 'wrong offset'] as const)('validates the HLS range in a %s response', async mode => {

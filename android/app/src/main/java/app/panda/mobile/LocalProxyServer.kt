@@ -1,5 +1,6 @@
 package app.panda.mobile
 
+import app.panda.tv.net.TlsCompat
 import com.google.gson.Gson
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
@@ -39,6 +40,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import javax.net.ssl.SSLContext
 
 data class NativeAction(val name: String, val payload: JsonObject)
 
@@ -73,26 +75,40 @@ class LocalProxyServer(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 32
     }
 
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .build()
-    private val publicClient = httpClient.newBuilder()
-        .dns(object : Dns {
-            override fun lookup(hostname: String): List<InetAddress> {
-                val allowFakeIp = !isIpLiteral(hostname)
-                return Dns.SYSTEM.lookup(hostname).also { addresses ->
-                    if (addresses.isEmpty() || addresses.any { !isPublicAddress(it, allowFakeIp) }) {
-                        throw UnknownHostException("Non-public upstream address")
+    // Initialize on the first proxy worker, so reading the CA bundle stays off the UI thread.
+    private val httpClient by lazy {
+        val builder = OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+        val assets = context?.assets
+        if (assets != null && Build.VERSION.SDK_INT in Build.VERSION_CODES.N..Build.VERSION_CODES.N_MR1) {
+            // Android 7 lacks roots used by some media CDNs. Use the same trust anchors as TV.
+            runCatching {
+                val trust = assets.open("cacerts.pem").use { TlsCompat.buildCompositeTrustManager(it).first }
+                val tls = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }
+                builder.sslSocketFactory(tls.socketFactory, trust)
+            }
+        }
+        builder.build()
+    }
+    private val publicClient by lazy {
+        httpClient.newBuilder()
+            .dns(object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> {
+                    val allowFakeIp = !isIpLiteral(hostname)
+                    return Dns.SYSTEM.lookup(hostname).also { addresses ->
+                        if (addresses.isEmpty() || addresses.any { !isPublicAddress(it, allowFakeIp) }) {
+                            throw UnknownHostException("Non-public upstream address")
+                        }
                     }
                 }
-            }
-        })
-        .followRedirects(false)
-        .build()
+            })
+            .followRedirects(false)
+            .build()
+    }
 
     @Volatile
     var port: Int = 0

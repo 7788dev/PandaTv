@@ -25,11 +25,15 @@ function showBootError(error: unknown) {
   retry.type = 'button'
   retry.textContent = '重试'
   retry.addEventListener('click', () => location.reload())
-  panel.append(title, message, detail, retry)
-  container.replaceChildren(panel)
+  for (const node of [title, message, detail, retry]) panel.appendChild(node)
+  container.textContent = ''
+  container.appendChild(panel)
 }
 
 async function boot() {
+  if (typeof window.ResizeObserver === 'undefined') {
+    window.ResizeObserver = (await import('resize-observer-polyfill')).default
+  }
   // Keep initialization failures inside this promise, including failed module evaluation.
   const [{ StrictMode, createElement }, { createRoot }, { App }, { installMobileBridge }] = await Promise.all([
     import('react'), import('react-dom/client'), import('../renderer/App'), import('./bridge'),

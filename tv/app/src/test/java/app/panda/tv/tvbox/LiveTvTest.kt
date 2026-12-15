@@ -14,8 +14,43 @@ import java.net.URL
 import java.util.Base64
 
 class LiveTvTest {
+    @Test fun `bundled channels coexist with imports and restore the selected source after upgrades`() {
+        val file = File(tempFolder.root, "live-sources.json")
+        fun load() = LiveSourceStore(file, builtIn = CctvChannels.source)
+        assertEquals(CctvChannels.source, load().get().activeSource())
+        val channels = CctvChannels.playlist.channels
+        assertEquals((1..17).toList(), channels.map { it.number })
+        assertEquals(channels.size, channels.distinctBy { it.id }.size)
+        assertTrue(channels.all { it.lines.isNotEmpty() && it.lines.all { line -> line.url.endsWith(".m3u8") } })
+        val imported = LiveSourceStore(file).upsertSource("收藏", "https://example.org/test.m3u", channelCount = 3)
+        val upgraded = load()
+        assertEquals(imported, upgraded.get().activeSource())
+        upgraded.setActive(CctvChannels.ID)
+        assertEquals(CctvChannels.source, load().get().activeSource())
+        upgraded.setActive(imported.id)
+        upgraded.setEnabled(imported.id, false)
+        assertEquals(CctvChannels.source, load().get().activeSource())
+        assertTrue(runCatching { upgraded.deleteSource(CctvChannels.ID) }.isFailure)
+        upgraded.deleteSource(imported.id)
+        assertEquals(listOf(CctvChannels.source), load().get().sources)
+    }
+
     @get:Rule
     val tempFolder = TemporaryFolder()
+
+    @Test fun `a late refresh never replaces an edited source or resurrects a removed source`() {
+        val file = File(tempFolder.root, "live.json")
+        val store = LiveSourceStore(file)
+        val original = store.upsertSource("直播", "https://example.org/a", cacheJson = "original")
+        val edited = store.upsertSource("直播", "https://example.org/b", sourceId = original.id, cacheJson = "edited")
+        assertNull(store.updateCounts(original, 7, 1, "stale"))
+        assertEquals("edited", LiveSourceStore(file).readCache(original.id))
+        assertNotNull(store.updateCounts(edited, 3, 1, "new"))
+        assertEquals("new", LiveSourceStore(file).readCache(original.id))
+        store.deleteSource(original.id)
+        assertNull(store.updateCounts(edited, 8, 1, "late"))
+        assertNull(store.readCache(original.id))
+    }
 
     @Test
     fun `parses m3u attributes, vlc headers, pipe headers, and merges duplicate channels`() {

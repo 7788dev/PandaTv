@@ -42,7 +42,7 @@ class TvBoxManager(
     private val builtInSourceNames: () -> List<String> = { emptyList() },
 ) : CustomRouteResolver {
     val routeStore = TvBoxStore(File(baseDir, "tvbox-routes.json"))
-    val liveStore = LiveSourceStore(File(baseDir, "live-sources.json"), File(baseDir, "live-cache"))
+    val liveStore = LiveSourceStore(File(baseDir, "live-sources.json"), builtIn = CctvChannels.source)
     private val viewedChannels = Channel<String>(Channel.CONFLATED)
     val cloudStore = CloudDriveStore(File(baseDir, "cloud-drives.json"))
     val cloudAuth = CloudDriveAuth()
@@ -391,7 +391,7 @@ class TvBoxManager(
 
     fun importLiveBlocking(name: String, url: String, rawText: String? = null, editingId: String? = null): LiveSourceEntry {
         val previous = editingId?.let { id ->
-            liveStore.get().sources.firstOrNull { it.id == id } ?: error("直播源已删除")
+            liveStore.get().sources.firstOrNull { it.id == id && it.id != CctvChannels.ID } ?: error("直播源已删除")
         }
         val address = if (url.isBlank() && previous != null && rawText != null && previous.rawText?.trim() == rawText.trim()) {
             previous.url
@@ -605,6 +605,7 @@ class TvBoxManager(
     fun loadLivePlaylistBlocking(sourceId: String? = null): ParsedLivePlaylist? {
         val state = liveStore.get()
         val source = sourceId?.let { id -> state.sources.firstOrNull { it.id == id && it.enabled } } ?: state.activeSource() ?: return null
+        if (source.id == CctvChannels.ID) return CctvChannels.playlist
         liveStore.readCache(source.id)?.let { cached ->
             LivePlaylistParser.fromCacheJson(cached)?.let { if (it.channels.isNotEmpty()) return it }
         }
@@ -619,13 +620,16 @@ class TvBoxManager(
         withContext(Dispatchers.IO) { loadLivePlaylistBlocking(sourceId) }
 
     fun refreshLiveSourceBlocking(sourceId: String): ParsedLivePlaylist? {
+        if (sourceId == CctvChannels.ID) return CctvChannels.playlist
         val source = liveStore.get().sources.firstOrNull { it.id == sourceId } ?: return null
         val playlist = if (source.kind == "playlist" && source.url.isNotBlank() && source.rawText != null) {
             // Older imports could keep downloaded text alongside the address.
             runCatching { buildLivePlaylistBlocking(source.url) }
                 .getOrElse { buildLivePlaylistBlocking(source.url, source.rawText) }
         } else buildLivePlaylistBlocking(source.url, source.rawText)
-        liveStore.updateCounts(source.id, playlist.channelCount, playlist.groupCount, LivePlaylistParser.toCacheJson(playlist))
+        if (liveStore.updateCounts(source, playlist.channelCount, playlist.groupCount, LivePlaylistParser.toCacheJson(playlist)) == null) {
+            return liveStore.readCache(source.id)?.let(LivePlaylistParser::fromCacheJson)
+        }
         onLiveSourcesChanged?.invoke()
         return playlist
     }

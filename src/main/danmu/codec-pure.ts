@@ -82,16 +82,17 @@ export function normalizeMode(mode: number): 1 | 4 | 5 {
 }
 
 function readVarint(bytes: Uint8Array, offset: number): [number, number] {
-  let result = 0n
-  let shift = 0n
+  // Only numeric fields are consumed. Skip all ten bytes of large IDs even on pre-BigInt WebViews.
+  let result = 0
+  let factor = 1
   let pos = offset
-  while (pos < bytes.length && shift < 64n) {
+  while (pos < bytes.length && pos - offset < 10) {
     const b = bytes[pos++]!
-    result |= BigInt(b & 0x7f) << shift
+    result += (b & 0x7f) * factor
     if ((b & 0x80) === 0) break
-    shift += 7n
+    factor *= 128
   }
-  return [Number(result), pos]
+  return [result, pos]
 }
 
 function readLengthDelimited(bytes: Uint8Array, offset: number): [Uint8Array, number] {
