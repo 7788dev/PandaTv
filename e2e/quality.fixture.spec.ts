@@ -421,7 +421,9 @@ test('a long catalogue keeps the active range accessible in the compact detail a
   const active = page.getByRole('tab', { selected: true })
   await expect(active).toHaveText('851-873')
   await active.scrollIntoViewIfNeeded()
-  await expect(active).toBeInViewport({ ratio: 1 })
+  // At 150% zoom Chromium rounds intersection edges to physical pixels.
+  // Allow only 0.1% area loss from that rounding in this compact layout.
+  await expect(active).toBeInViewport({ ratio: 0.999 })
   expect(await page.locator('.section__head').first().evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
   await active.press('Home')
   await expect(active).toHaveText('1-50')
@@ -435,7 +437,7 @@ test('a long catalogue keeps the active range accessible in the compact detail a
   await clickPlayerControl(page, '选集')
   const panel = page.locator('.player__panel')
   await expect(panel.locator('a.ep')).toHaveCount(23)
-  await expect(panel.locator('.ep[data-current]')).toBeInViewport({ ratio: 1 })
+  await expect(panel.locator('.ep[data-current]')).toBeInViewport({ ratio: 0.999 })
   await panel.getByRole('tab', { selected: true }).press('ArrowLeft')
   await expect(panel.locator('a.ep')).toHaveCount(50)
   await expect(panel.locator('a.ep').first()).toHaveText('801')
@@ -452,7 +454,7 @@ test('a long catalogue keeps the active range accessible in the compact detail a
   await close.click()
   await expect(panel).toBeHidden()
   await clickPlayerLocator(page, page.locator('.player__danmu-cfg'))
-  await expect(page.locator('.danmu-pop')).toBeInViewport({ ratio: 1 })
+  await expect(page.locator('.danmu-pop')).toBeInViewport({ ratio: 0.999 })
   if (controls) expect((await page.locator('.danmu-pop').boundingBox())!.y).toBeGreaterThanOrEqual(controls.y + controls.height)
   const opacity = page.locator('.danmu-pop__range')
   const initial = Number(await opacity.inputValue())
