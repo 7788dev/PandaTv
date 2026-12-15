@@ -328,6 +328,7 @@ class TvBoxLanServer(
                             "name" to source.name,
                             "url" to source.url,
                             "channelCount" to source.channelCount,
+                            "builtIn" to (source.id == CctvChannels.ID),
                             "groupCount" to source.groupCount,
                             "enabled" to source.enabled,
                         )

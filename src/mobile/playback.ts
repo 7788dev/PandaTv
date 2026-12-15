@@ -36,7 +36,7 @@ import { align } from '../shared/rules/switch-alignment'
 import type { AlignInput, AlignmentResult, FailureKind, SourceHealthSnapshot } from '../shared/rules/types'
 import { resolveAlignmentConfig, resolveBudgetConfig, resolveBufferConfig, resolveHealthConfig,
   type AlignmentConfig, type BudgetConfig, type BufferConfig, type HealthConfig } from '../shared/rules/config'
-import { getNativeConfigSync, proxyFetch, proxyMediaUrl, registerPlaylist } from './native-bridge'
+import { createMediaProxy, getNativeConfigSync, proxyFetch, registerPlaylist } from './native-bridge'
 import { nativeMediaUrl } from '../shared/tvbox-service'
 import { readRoute } from './custom-routes'
 import type { LocalSpiders } from '../shared/local-spiders'
@@ -645,7 +645,15 @@ export class MobilePlaybackService {
     const referer = headers?.referer ?? new URL(custom?.custom.type === 3 ? target.url : opt.source.api).origin + '/'
     const requestHeaders = { accept: PLAYBACK_HEADERS.Accept, 'user-agent': PLAYBACK_HEADERS['User-Agent'], referer, ...headers }
     const scopedHeaders = (address: URL | string) => headersForTarget(target.url, address, requestHeaders)
-    const wrapMedia = (url: URL) => proxyMediaUrl(mediaAddress(url.href).href, referer, scopedHeaders(url), nativeBase)
+    // Reuse encoded headers across adjacent segments, never across origins.
+    let proxy: { origin: string; wrap: ReturnType<typeof createMediaProxy> } | undefined
+    const wrapMedia = (url: URL) => {
+      const address = mediaAddress(url.href)
+      if (proxy?.origin !== address.origin) {
+        proxy = { origin: address.origin, wrap: createMediaProxy(referer, scopedHeaders(address), nativeBase) }
+      }
+      return proxy.wrap(address.href)
+    }
     if (target.format === 'mp4') {
       const url = wrapMedia(new URL(target.url))
       return {
@@ -663,6 +671,8 @@ export class MobilePlaybackService {
         signal: requestSignal,
         publicOnly: !nativeBase,
       })
+      // Older WebViews can complete a fetch after its signal has been aborted.
+      checkAbort(requestSignal)
       if (res.status < 200 || res.status >= 300 || !res.text.trimStart().startsWith('#EXTM3U')) throw new Error(extra.sourceUnavailable)
       return { text: res.text, url: mediaAddress(res.url || url) }
     }
@@ -697,13 +707,11 @@ export class MobilePlaybackService {
     }
 
     const filtered = filterPlaylist(manifest.text, manifest.url, opt.source, opt.rules, masters.length > 0)
-    const meta = hlsPlaylistDuration(filtered.text)
-    const rewriteMedia = (text: string, base: URL) => {
+    const mediaPlaylist = (text: string) => {
       if (/^\s*#EXT-X-STREAM-INF:/m.test(text)) throw new Error(extra.sourceUnavailable)
-      return rewritePlaylist(text.replace(/^[\t ]*#EXT-X-(?:MEDIA|I-FRAME-STREAM-INF|IMAGE-STREAM-INF|RENDITION-REPORT|CONTENT-STEERING|SESSION-DATA):[^\r\n]*/gm, ''),
-        base, wrapMedia)
+      return text.replace(/^[\t ]*#EXT-X-(?:MEDIA|I-FRAME-STREAM-INF|IMAGE-STREAM-INF|RENDITION-REPORT|CONTENT-STEERING|SESSION-DATA):[^\r\n]*/gm, '')
     }
-    const rewritten = rewriteMedia(filtered.text, manifest.url)
+    const media = mediaPlaylist(filtered.text)
 
     // The native hosts retain 32 playlists. Reserve one slot for the video and
     // one for each master before registering distinct alternate playlists.
@@ -715,26 +723,30 @@ export class MobilePlaybackService {
       if (!task && tracks.size + masters.length + 1 < 32) {
         const limit = optional ? deadline(publishSignal, OPTIONAL_TRACK_TIMEOUT_MS) : undefined
         task = readManifest(address, limit?.signal ?? publishSignal)
-          .then(track => ({ text: rewriteMedia(track.text, track.url) }))
+          .then(track => ({ text: rewritePlaylist(mediaPlaylist(track.text), track.url, wrapMedia) }))
           .catch(() => undefined)
           .finally(() => limit?.dispose())
         tracks.set(address, task)
       }
       return task
     }
-    const lines = rewritten.split(/\r?\n/).map(line => line.trim())
+    // Racing full playlist rewrites can exhaust the probe deadline on older WebViews.
+    // Probe the first segment after filtering; only publish the winning timeline.
+    const lines = media.split(/\r?\n/).map(line => line.trim())
     const first = lines.findIndex(line => line && !line.startsWith('#'))
     if (first < 0) throw new Error(extra.sourceUnavailable)
     const tags = lines.slice(0, first)
     const duration = tags.find(line => line.startsWith('#EXTINF:'))?.slice(8).split(',')[0]
     const range = tags.find(line => line.startsWith('#EXT-X-BYTERANGE:'))
     return {
-      firstMedia: lines[first]!,
+      firstMedia: wrapMedia(new URL(lines[first]!, manifest.url)),
       mediaRange: range ? hlsFirstByteRange(range.slice('#EXT-X-BYTERANGE:'.length)) : undefined,
       mediaSeconds: duration ? Number(duration) : undefined,
       format: 'hls',
       shown: chosenQuality,
       publish: async publishSignal => {
+        const rewritten = rewritePlaylist(media, manifest.url, wrapMedia)
+        const meta = hlsPlaylistDuration(filtered.text)
         const selected = await Promise.all(masters.map(async master => ({
           ...master,
           renditions: await Promise.all(master.renditions.map(async rendition => ({
@@ -826,12 +838,13 @@ export class MobilePlaybackService {
           try {
             checkAbort(attempt.signal)
             const prepared = await this.prepareOption(candidate, quality, pool, attempt.signal)
+            checkAbort(attempt.signal)
             finishProbe('ready', { format: prepared.format })
             finishSegment = beginPlaybackMetric('first-segment', { workId, episode, sourceKey: candidate.source.key, format: prepared.format })
             failureKind = 'first-segment'
             const margin = await probeMedia(prepared, attempt.signal)
-            finishSegment('ready')
             checkAbort(attempt.signal)
+            finishSegment('ready')
             const picture = prepared.shown ? Math.min(qualityRank[prepared.shown], enough) : 1.5
             ready.push({ source: candidate.source, prepared, score: { picture, margin }, elapsed: performance.now() - started })
             signalReady?.()

@@ -1,5 +1,6 @@
 import { brotliCompressSync } from 'node:zlib'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { invokeData, type Services } from '../src/main/ipc'
 import {
   decodeHtmlEntities,
   normalizeAndThinDanmu,
@@ -18,9 +19,11 @@ import {
   titleMatches,
 } from '../src/main/danmu/matcher'
 import { DanmuService } from '../src/main/danmu/service'
-import { buildIqiyiSegmentUrl, parseIqiyiSegmentBuffer } from '../src/main/danmu/sources/iqiyi'
+import { segmentIndices } from '../src/main/danmu/segments'
+import * as danmuHttp from '../src/main/danmu/http'
+import { buildIqiyiSegmentUrl, getIqiyiEpisodes, parseIqiyiSegmentBuffer, searchIqiyi } from '../src/main/danmu/sources/iqiyi'
 import { parseMangoItems } from '../src/main/danmu/sources/mango'
-import { extractTencentVid, parseTencentBarrageList } from '../src/main/danmu/sources/tencent'
+import { extractTencentVid, fetchTencentComments, parseTencentBarrageList } from '../src/main/danmu/sources/tencent'
 import { extractYoukuVideoId, parseYoukuDanmuList } from '../src/main/danmu/sources/youku'
 import type { DanmuCandidate, RawDanmuComment } from '../src/main/danmu/types'
 
@@ -69,6 +72,26 @@ describe('danmu core parsers & codecs (adapted from huangxd-/danmu_api)', () => 
       { time: 12.5, mode: 5, color: 0xff6600, text: '前方高能！', likes: 42 },
       { time: 30, mode: 1, color: 0xffffff, text: '神作留名', likes: 0 },
     ])
+  })
+
+  it('uses numeric iQiyi playback and episode IDs when the page ID decoder is unavailable', async () => {
+    const albumInfo = {
+      title: '两京十五日', channel: '电视剧', pageUrl: 'https://www.iqiyi.com/v_encoded.html',
+      qipuId: '100', playQipuId: '123',
+    }
+    const video = { content_type: 1, album_order: 1, qipu_id: '456', page_url: 'https://www.iqiyi.com/v_other.html' }
+    const blocks = [{ bk_type: 'album_episodes', data: { data: [{ videos: { feature_paged: { first: [video] } } }] } }]
+    const request = vi.spyOn(danmuHttp, 'danmuGetJson').mockRejectedValue(new Error('unavailable'))
+    try {
+      request.mockResolvedValueOnce({ status: 200, headers: {}, data: { data: { templates: [{ template: 101, albumInfo }] } } })
+      request.mockResolvedValueOnce({ status: 200, headers: {}, data: { status_code: 0, data: { template: { tabs: [{ blocks }] } } } })
+      const [match] = await searchIqiyi(albumInfo.title)
+      expect(await getIqiyiEpisodes(match!)).toEqual([{ number: 1, title: '第1集', url: 'https://www.iqiyi.com/v_456.html' }])
+      expect(request).toHaveBeenCalledTimes(2)
+      expect(new URL(request.mock.calls[1]![0]).searchParams.get('entity_id')).toBe('123')
+    } finally {
+      request.mockRestore()
+    }
   })
 
   it('decodes iQiyi Brotli XML and Protobuf segments and builds signed URLs', () => {
@@ -122,6 +145,55 @@ describe('danmu core parsers & codecs (adapted from huangxd-/danmu_api)', () => 
     expect(timeToSeconds('01:02:03')).toBe(3723)
   })
 
+  it('selects only the overlapping provider segments even beyond the whole-episode limit', async () => {
+    const range = { startMs: 7_200_000, endMs: 7_320_000 }
+    expect(segmentIndices(347, 30_000)).toHaveLength(180)
+    expect(segmentIndices(347, 30_000, range)).toEqual([240, 241, 242, 243])
+    expect(segmentIndices(121, 60_000, range)).toEqual([120])
+    expect(segmentIndices(Infinity, 360_000, range, 25)).toEqual([20])
+    const segment_index = Array.from({ length: 347 }, (_, i) => ({
+      segment_name: `part-${i}`, segment_start: String(i * 30_000),
+    }))
+    const request = vi.spyOn(danmuHttp, 'danmuGetJson')
+    try {
+      request.mockResolvedValueOnce({ status: 200, headers: {}, data: { segment_span: '30000', segment_index } })
+        .mockResolvedValue({ status: 200, headers: {}, data: { barrage_list: [] } })
+      await fetchTencentComments('https://v.qq.com/x/cover/movie/vid123.html', undefined, range)
+      expect(request.mock.calls.map(([url]) => url.split('/').at(-1))).toEqual([
+        'vid123', 'part-240', 'part-241', 'part-242', 'part-243',
+      ])
+    } finally {
+      request.mockRestore()
+    }
+  })
+
+  it('keeps adjacent TV windows and the full episode separate when one segment spans both windows', async () => {
+    const comments = vi.fn(async () => [119.99, 120, 121, 240].map(time => ({
+      time, text: String(time), mode: 1 as const, color: 0xffffff,
+    })))
+    const service = new DanmuService({ adapters: {
+      tencent: {
+        platform: 'tencent',
+        search: async title => [{ id: 'tencent:1', platform: 'tencent', platformLabel: '腾讯视频', title, mediaId: '1' }],
+        episodes: async () => [{ number: 1, title: '正片', url: 'movie' }],
+        comments,
+      },
+      iqiyi: { platform: 'iqiyi', search: async () => [], episodes: async () => [], comments: async () => [] },
+      youku: { platform: 'youku', search: async () => [], episodes: async () => [], comments: async () => [] },
+      mango: { platform: 'mango', search: async () => [], episodes: async () => [], comments: async () => [] },
+      bilibili: { platform: 'bilibili', search: async () => [], episodes: async () => [], comments: async () => [] },
+    } })
+    const request = { title: '流浪地球2', episode: 1 }
+    const first = { startMs: 0, endMs: 120_000 }
+    const second = { startMs: 120_000, endMs: 240_000 }
+    expect((await service.fetch(request, first)).comments.map(row => row[0])).toEqual([119.99])
+    expect((await service.fetch(request, second)).comments.map(row => row[0])).toEqual([120, 121])
+    expect(comments).toHaveBeenLastCalledWith('movie', expect.any(AbortSignal), second)
+    expect((await service.fetch(request)).comments).toHaveLength(4)
+    expect((await service.fetch(request, first)).comments).toHaveLength(1)
+    expect(comments).toHaveBeenCalledTimes(3)
+  })
+
   it('deduplicates within 30s buckets and caps total comments without losing chronological order', () => {
     const raw: RawDanmuComment[] = [
       { time: 12, mode: 1, color: 0xffffff, text: '重复弹幕', likes: 1 },
@@ -163,6 +235,245 @@ describe('danmu core parsers & codecs (adapted from huangxd-/danmu_api)', () => 
       { number: 5, title: '第5集', url: 'https://v.qq.com/5' },
     ], 5)
     expect(ep?.url).toBe('https://v.qq.com/5')
+  })
+
+  it('discards cancelled and superseded desktop requests while they are waiting for metadata', async () => {
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    const fetch = vi.fn(async () => ({ comments: [], candidates: [], totalRaw: 0 }))
+    const services = {
+      data: { subject: (id: string) => id === 'db-1' ? pending.then(() => ({ title: '过期片名' })) : Promise.resolve({ title: '当前片名' }), getMetadata: () => undefined },
+      danmu: { fetch, cancel: vi.fn() },
+    } as unknown as Services
+    const start = (id: string, requestKey: string) => invokeData('danmu.fetch', [{ id, requestKey, episode: 1 }], services)
+    const obsolete = start('db-1', 'player')
+    const cancelled = start('db-1', 'other')
+    await invokeData('danmu.cancel', ['other'], services)
+    await start('db-2', 'player')
+    release()
+    await expect(obsolete).rejects.toMatchObject({ name: 'AbortError' })
+    await expect(cancelled).rejects.toMatchObject({ name: 'AbortError' })
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(fetch).toHaveBeenCalledWith(expect.objectContaining({ workId: 'db-2' }))
+  })
+
+  it('tries the next danmu source on a provider failure and lets an explicit retry recover', async () => {
+    let failing = true
+    const service = new DanmuService({ adapters: {
+      tencent: {
+        platform: 'tencent',
+        search: async title => ['1', '2'].map(mediaId => ({ id: `tencent:${mediaId}`, platform: 'tencent', platformLabel: '腾讯视频', title, mediaId })),
+        episodes: async candidate => [{ number: 1, title: '第1集', url: candidate.mediaId }],
+        comments: async url => {
+          if (failing && url === '1') throw new Error('unavailable')
+          return [{ time: 1, mode: 1, text: '成功', color: 0xffffff }]
+        },
+      },
+      iqiyi: { platform: 'iqiyi', search: async () => [], episodes: async () => [], comments: async () => [] },
+      youku: { platform: 'youku', search: async () => [], episodes: async () => [], comments: async () => [] },
+      mango: { platform: 'mango', search: async () => [], episodes: async () => [], comments: async () => [] },
+      bilibili: { platform: 'bilibili', search: async () => [], episodes: async () => [], comments: async () => [] },
+    } })
+    const request = { workId: 'db-41', title: '三体', episode: 1 }
+    expect((await service.fetch(request)).candidateId).toBe('tencent:2')
+    const manual = { ...request, candidateId: 'tencent:1' }
+    expect((await service.fetch(manual)).comments).toEqual([])
+    failing = false
+    expect((await service.fetch(manual)).candidateId).toBe('tencent:1')
+  })
+
+  it('uses an exact TV candidate without waiting for slower platform searches', async () => {
+    let slowSignal: AbortSignal | undefined
+    const slowSearch = vi.fn(async (_title: string, signal?: AbortSignal) => {
+      slowSignal = signal
+      if (signal?.aborted) throw new Error('aborted')
+      await new Promise<void>((_, reject) => {
+        signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+      })
+      return []
+    })
+    const service = new DanmuService({ adapters: {
+      tencent: {
+        platform: 'tencent',
+        search: async title => [{
+          id: 'tencent:exact', platform: 'tencent', platformLabel: '腾讯视频',
+          title, year: 2023, type: '电视剧', mediaId: 'exact',
+        }],
+        episodes: async () => [{ number: 1, title: '第1集', url: 'episode' }],
+        comments: async () => [{ time: 1, mode: 1, text: '快速弹幕', color: 0xffffff }],
+      },
+      iqiyi: { platform: 'iqiyi', search: slowSearch, episodes: async () => [], comments: async () => [] },
+      youku: { platform: 'youku', search: slowSearch, episodes: async () => [], comments: async () => [] },
+      mango: { platform: 'mango', search: slowSearch, episodes: async () => [], comments: async () => [] },
+      bilibili: { platform: 'bilibili', search: slowSearch, episodes: async () => [], comments: async () => [] },
+    } })
+
+    const result = await service.fetch(
+      { workId: 'db-fast', title: '三体', year: 2023, type: 'tv', episode: 1 },
+      { startMs: 0, endMs: 120_000 },
+    )
+    expect(result.candidateId).toBe('tencent:exact')
+    expect(result.comments).toEqual([[1, 1, 0xffffff, '快速弹幕']])
+    expect(slowSearch).toHaveBeenCalledTimes(4)
+    expect(slowSignal?.aborted).toBe(true)
+  })
+
+  it('races similarly ranked TV candidates and keeps the first usable source', async () => {
+    let slowCommentSignal: AbortSignal | undefined
+    const service = new DanmuService({ adapters: {
+      tencent: {
+        platform: 'tencent',
+        search: async () => ['one', 'two'].map(mediaId => ({
+          id: `tencent:${mediaId}`, platform: 'tencent' as const, platformLabel: '腾讯视频',
+          title: mediaId === 'one' ? '三体 动画版' : '三体 特别版',
+          year: 2023, type: '电视剧', mediaId,
+        })),
+        episodes: async candidate => [{ number: 1, title: '第1集', url: candidate.mediaId ?? 'missing' }],
+        comments: async (url, signal) => {
+          if (url === 'one') {
+            slowCommentSignal = signal
+            await new Promise<void>((_, reject) => {
+              if (signal?.aborted) reject(new Error('aborted'))
+              else signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+            })
+          }
+          return [{ time: 2, mode: 1, text: url, color: 0xffffff }]
+        },
+      },
+      iqiyi: { platform: 'iqiyi', search: async () => [], episodes: async () => [], comments: async () => [] },
+      youku: { platform: 'youku', search: async () => [], episodes: async () => [], comments: async () => [] },
+      mango: { platform: 'mango', search: async () => [], episodes: async () => [], comments: async () => [] },
+      bilibili: { platform: 'bilibili', search: async () => [], episodes: async () => [], comments: async () => [] },
+    } })
+
+    const result = await service.fetch(
+      { workId: 'db-race', title: '三体', year: 2023, type: 'tv', episode: 1 },
+      { startMs: 0, endMs: 120_000 },
+    )
+    expect(result.candidateId).toBe('tencent:two')
+    expect(result.comments[0]?.[3]).toBe('two')
+    expect(slowCommentSignal?.aborted).toBe(true)
+  })
+
+  it.each(['empty', 'episodes', 'comments', 'outside range'] as const)('falls back after an exact TV candidate returns %s', async failure => {
+    const candidate = (platform: 'tencent' | 'iqiyi'): DanmuCandidate => ({
+      id: `${platform}:exact`, platform, platformLabel: platform,
+      title: '三体', year: 2023, type: '电视剧', mediaId: 'exact',
+    })
+    const tencentEpisodes = vi.fn(async () => {
+      if (failure === 'episodes') throw new Error('episodes unavailable')
+      return [{ number: 1, title: '第1集', url: 'tencent-episode' }]
+    })
+    const tencentComments = vi.fn(async (): Promise<RawDanmuComment[]> => {
+      if (failure === 'comments') throw new Error('comments unavailable')
+      return failure === 'outside range' ? [{ time: 180, mode: 1, color: 0xffffff, text: '其他时段' }] : []
+    })
+    const iqiyiSearch = vi.fn(async (_title: string, signal?: AbortSignal) => {
+      await new Promise(resolve => setTimeout(resolve, 10))
+      return signal?.aborted ? [] : [candidate('iqiyi')]
+    })
+    const iqiyiComments = vi.fn(async (): Promise<RawDanmuComment[]> => [{ time: 2, mode: 1, color: 0xffffff, text: '回退弹幕' }])
+    const service = new DanmuService({ adapters: {
+      tencent: { platform: 'tencent', search: async () => [candidate('tencent')], episodes: tencentEpisodes, comments: tencentComments },
+      iqiyi: { platform: 'iqiyi', search: iqiyiSearch, episodes: async () => [{ number: 1, title: '第1集', url: 'iqiyi-episode' }], comments: iqiyiComments },
+      youku: { platform: 'youku', search: async () => [], episodes: async () => [], comments: async () => [] },
+      mango: { platform: 'mango', search: async () => [], episodes: async () => [], comments: async () => [] },
+      bilibili: { platform: 'bilibili', search: async () => [], episodes: async () => [], comments: async () => [] },
+    } })
+    try {
+      const result = await service.fetch(
+        { workId: 'db-fallback', title: '三体', year: 2023, type: 'tv', episode: 1 },
+        { startMs: 0, endMs: 120_000 },
+      )
+      expect(result.candidateId).toBe('iqiyi:exact')
+      expect(result.comments).toEqual([[2, 1, 0xffffff, '回退弹幕']])
+      expect(result.candidates.map(value => value.id)).toEqual(['tencent:exact', 'iqiyi:exact'])
+      expect(tencentEpisodes).toHaveBeenCalledTimes(1)
+      expect(iqiyiComments).toHaveBeenCalledTimes(1)
+      expect(iqiyiSearch).toHaveBeenCalledTimes(2)
+    } finally { service.clear() }
+  })
+
+  it('falls back when a pinned TV candidate has no comments for the current window', async () => {
+    const tencentCandidate: DanmuCandidate = {
+      id: 'tencent:stale', platform: 'tencent', platformLabel: '腾讯视频',
+      title: '三体', year: 2023, type: '电视剧', mediaId: 'stale',
+    }
+    const iqiyiCandidate: DanmuCandidate = {
+      id: 'iqiyi:fallback', platform: 'iqiyi', platformLabel: '爱奇艺',
+      title: '三体', year: 2023, type: '电视剧', mediaId: 'fallback',
+    }
+    const iqiyiComments = vi.fn(async (): Promise<RawDanmuComment[]> => [
+      { time: 121, mode: 1, color: 0xffffff, text: '回退弹幕' },
+    ])
+    const service = new DanmuService({ adapters: {
+      tencent: {
+        platform: 'tencent', search: async () => [tencentCandidate],
+        episodes: async () => [{ number: 1, title: '第1集', url: 'tencent-episode' }],
+        comments: async () => [],
+      },
+      iqiyi: {
+        platform: 'iqiyi', search: async () => [iqiyiCandidate],
+        episodes: async () => [{ number: 1, title: '第1集', url: 'iqiyi-episode' }],
+        comments: iqiyiComments,
+      },
+      youku: { platform: 'youku', search: async () => [], episodes: async () => [], comments: async () => [] },
+      mango: { platform: 'mango', search: async () => [], episodes: async () => [], comments: async () => [] },
+      bilibili: { platform: 'bilibili', search: async () => [], episodes: async () => [], comments: async () => [] },
+    } })
+    try {
+      await service.searchCandidates('三体', 'tv')
+      const result = await service.fetch(
+        {
+          title: '三体', year: 2023, type: 'tv', episode: 1, candidateId: tencentCandidate.id,
+        },
+        { startMs: 120_000, endMs: 240_000 },
+      )
+      expect(result.candidateId).toBe(iqiyiCandidate.id)
+      expect(result.comments).toEqual([[121, 1, 0xffffff, '回退弹幕']])
+      expect(iqiyiComments).toHaveBeenCalledTimes(1)
+    } finally { service.clear() }
+  })
+
+  it('cancels the full TV fallback search without starting another candidate', async () => {
+    let fallbackStarted!: () => void
+    const started = new Promise<void>(resolve => { fallbackStarted = resolve })
+    let searches = 0
+    let fallbackSignal: AbortSignal | undefined
+    const iqiyiComments = vi.fn(async () => [])
+    const service = new DanmuService({ adapters: {
+      tencent: {
+        platform: 'tencent',
+        search: async () => [{ id: 'tencent:exact', platform: 'tencent', platformLabel: '腾讯视频', title: '三体', year: 2023, type: '电视剧', mediaId: 'exact' }],
+        episodes: async () => [{ number: 1, title: '第1集', url: 'episode' }], comments: async () => [],
+      },
+      iqiyi: {
+        platform: 'iqiyi',
+        search: async (_title, signal) => {
+          if (++searches === 2) { fallbackSignal = signal; fallbackStarted() }
+          return new Promise((_, reject) => {
+            const abort = () => reject(new Error('cancelled'))
+            if (signal?.aborted) abort()
+            else signal?.addEventListener('abort', abort, { once: true })
+          })
+        },
+        episodes: async () => [], comments: iqiyiComments,
+      },
+      youku: { platform: 'youku', search: async () => [], episodes: async () => [], comments: async () => [] },
+      mango: { platform: 'mango', search: async () => [], episodes: async () => [], comments: async () => [] },
+      bilibili: { platform: 'bilibili', search: async () => [], episodes: async () => [], comments: async () => [] },
+    } })
+    try {
+      const pending = service.fetch(
+        { title: '三体', year: 2023, type: 'tv', episode: 1, requestKey: 'fallback' },
+        { startMs: 0, endMs: 120_000 },
+      )
+      await Promise.race([started, pending.then(() => { throw new Error('No fallback search was started') })])
+      service.cancel('fallback')
+      expect((await pending).comments).toEqual([])
+      expect(fallbackSignal?.aborted).toBe(true)
+      expect(iqiyiComments).not.toHaveBeenCalled()
+    } finally { service.clear() }
   })
 
   it('enforces bounded LRU cache and request cancellation in DanmuService', async () => {

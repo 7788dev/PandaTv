@@ -3,7 +3,7 @@ import { resolve, join } from 'node:path'
 
 const root = resolve(import.meta.dirname, '..')
 const lock = JSON.parse(await readFile(join(root, 'package-lock.json'), 'utf8'))
-const packages = Object.entries(lock.packages).filter(([name, info]) => name && !info.dev)
+const packages = Object.entries(lock.packages).filter(([name, info]) => name && !info.dev && !info.link)
 const output = join(root, 'resources/licenses')
 await mkdir(output, { recursive: true })
 const inventory = []

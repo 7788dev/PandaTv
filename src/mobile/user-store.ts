@@ -40,10 +40,10 @@ export function mobileUserStore(): PandaBridge['user'] {
     } catch { return undefined }
   }
 
-  async function persist(next: UserState, beforeWrite: () => Promise<void>): Promise<UserState> {
+  async function persist(next: UserState, beforeWrite: (encoded: string) => Promise<void>): Promise<UserState> {
     const encoded = JSON.stringify(next)
     try {
-      await beforeWrite()
+      await beforeWrite(encoded)
       await storageWrite(primaryKey, encoded)
     } catch { throw new Error(extra.saveError) }
     saved = encoded
@@ -63,9 +63,7 @@ export function mobileUserStore(): PandaBridge['user'] {
     }),
     dispatch: action => run(async () => {
       const next = reduceUser(await load(), action)
-      return persist(next, async () => {
-        if (saved !== null) await storageWrite(backupKey, saved)
-      })
+      return persist(next, encoded => storageWrite(backupKey, saved ?? encoded))
     }),
     subscribe: listener => {
       listeners.add(listener)

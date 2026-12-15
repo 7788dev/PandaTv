@@ -100,6 +100,7 @@ object Copy {
         const val RECENT = "最近搜索"
         const val HOT = "热搜"
         const val RESULTS = "搜索结果"
+        const val PARTIAL = "部分搜索结果未能加载"
         const val EMPTY = "没有找到相关内容"
     }
 
@@ -181,10 +182,11 @@ object Copy {
         const val LINES = "条线路"
         const val CHANNEL_COUNT = "{n} 个频道"
         const val GROUP_COUNT = "{n} 个分组"
-        const val PLAYER_HINT = "上下 换台 · 左右 换线路 · 确认 / 菜单 选频道 · 返回 退出播放"
+        const val PLAYER_HINT = "上下换台   左右切换线路   确认选台   菜单调整画面"
+        const val SINGLE_LINE_HINT = "上下换台   确认选台   菜单调整画面"
         const val SOURCE_HINT = "上下 选择直播源 · 确认 切换 · 返回 关闭"
-        const val DRAWER_HINT = "左右 切换分类 / 频道 · 确认 播放 · 返回 关闭"
-        const val ERROR_HINT = "确认 重试 · 上下 换台 · 菜单 选频道 · 返回 退出播放"
+        const val DRAWER_HINT = "向左切换分类   向右查看节目单"
+        const val ERROR_HINT = "上下换台   菜单选台"
         const val SOURCE_UNAVAILABLE = "直播源加载失败"
         const val NO_CHANNEL = "该分组暂无频道"
         const val IMPORTING = "正在添加直播源"

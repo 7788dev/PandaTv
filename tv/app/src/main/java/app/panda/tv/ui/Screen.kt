@@ -12,6 +12,7 @@ import app.panda.tv.model.MediaType
 import app.panda.tv.model.StateAction
 import app.panda.tv.model.TvFontSize
 import app.panda.tv.model.UserState
+import app.panda.tv.tvbox.LiveProgramme
 
 interface Navigator {
     val app: PandaTvApp
@@ -28,7 +29,7 @@ interface Navigator {
     fun openPerson(id: String, nameHint: String? = null, photoHint: String? = null)
     fun openPlayer(id: String, episode: Int? = null, episodeKey: String? = null)
     fun openLive()
-    fun openLivePlayer(channelId: String? = null)
+    fun openLivePlayer(channelId: String? = null, replay: LiveProgramme? = null)
     fun back()
     fun toast(text: String)
     fun confirm(title: String, confirmText: String, destructive: Boolean = false, onConfirm: () -> Unit)

@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import { SEARCH_QUERY_MAX } from '../contract/constants'
 
 type NavigationState = { pandaIndex: number }
 let index = typeof history.state?.pandaIndex === 'number' ? history.state.pandaIndex : 0
@@ -67,8 +68,13 @@ export function back(fallback = '/') {
   else go(fallback, { replace: true })
 }
 
+export function searchTerm(query: string) {
+  // A legacy search chip or a pasted URL can exceed the native input limit.
+  return query.trim().slice(0, SEARCH_QUERY_MAX).replace(/[\uD800-\uDBFF]$/, '').trimEnd()
+}
+
 export function searchPath(query: string) {
-  return '/search?q=' + encodeURIComponent(query)
+  return '/search?q=' + encodeURIComponent(searchTerm(query))
 }
 
 export function submitSearch(query: string) {

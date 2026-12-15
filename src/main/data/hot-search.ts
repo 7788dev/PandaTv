@@ -3,6 +3,12 @@ import { list, positive, row, text } from './normalize'
 
 export interface HotQuery { title: string; score: number }
 
+export async function loadHotSearches(read: (board: 'movie' | 'teleplay') => Promise<HotQuery[]>): Promise<string[]> {
+  const [movies, series] = await Promise.allSettled([read('movie'), read('teleplay')])
+  if (movies.status === 'rejected' && series.status === 'rejected') throw movies.reason
+  return combineHotQueries([movies, series].flatMap(result => result.status === 'fulfilled' ? [result.value] : []))
+}
+
 /** Baidu's film/TV search chart, not a film-rating or social-topic chart. */
 export function hotQueries(raw: unknown, board: 'movie' | 'teleplay'): HotQuery[] {
   const root = row(raw), data = row(root.data)

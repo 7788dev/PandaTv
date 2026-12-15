@@ -43,8 +43,10 @@ object Rules {
         return Copy.fmt(Copy.Status.MINUTES, "n" to rt)
     }
 
+    private fun episodeUnit(it: MediaItem) = it.unit ?: if (it.type == MediaType.VARIETY) "期" else "集"
+
     fun episodeLabel(it: MediaItem, n: Int): String =
-        Copy.fmt(Copy.Status.EPISODE, "n" to n, "unit" to (it.unit ?: "集"))
+        Copy.fmt(Copy.Status.EPISODE, "n" to n, "unit" to episodeUnit(it))
 
     fun episodeHeading(it: MediaItem, n: Int): String? {
         if (!isSeries(it)) return null
@@ -97,14 +99,18 @@ object Rules {
     fun progressPercent(h: HistoryEntry): Int = progressPercent(h.position, h.duration)
 
     fun progressText(it: MediaItem, h: HistoryEntry): String {
+        val showEpisode = isSeries(it) || h.episode > 1 || h.episodeKey != null
+        val index = h.episodeKey?.let { key -> it.episodeKeys?.indexOf(key) } ?: -1
+        val episode = if (showEpisode) episodeLabel(it, if (index >= 0) index + 1 else h.episode) else ""
+        if (h.duration <= 0) return episode
         val minutes = max(1L, ((h.duration - h.position) / 60.0).roundToLong())
         val rest = if (isFinished(h)) Copy.Status.FINISHED else Copy.fmt(Copy.Status.REMAINING, "n" to minutes)
-        return if (isSeries(it)) "${episodeLabel(it, h.episode)} · $rest" else rest
+        return if (showEpisode) "$episode · $rest" else rest
     }
 
     fun playLabel(it: MediaItem, h: HistoryEntry?): String {
         if (h == null) return Copy.Action.PLAY
-        if (isSeries(it)) return Copy.fmt(Copy.Action.RESUME_EPISODE, "n" to episodeToPlay(it, h.episode, h.episodeKey), "unit" to (it.unit ?: "集"))
+        if (isSeries(it)) return Copy.fmt(Copy.Action.RESUME_EPISODE, "n" to episodeToPlay(it, h.episode, h.episodeKey), "unit" to episodeUnit(it))
         return if (isFinished(h)) Copy.Action.PLAY else Copy.Action.RESUME
     }
 
@@ -138,11 +144,12 @@ object Rules {
             set(Calendar.MILLISECOND, 0)
         }
         val today = cal.timeInMillis
-        val day = 86_400_000L
+        cal.add(Calendar.DAY_OF_MONTH, -1)
+        val yesterday = cal.timeInMillis
         return listOf(
             HistoryGroup(Copy.Me.TODAY, history.filter { it.at >= today }),
-            HistoryGroup(Copy.Me.YESTERDAY, history.filter { it.at < today && it.at >= today - day }),
-            HistoryGroup(Copy.Me.EARLIER, history.filter { it.at < today - day }),
+            HistoryGroup(Copy.Me.YESTERDAY, history.filter { it.at < today && it.at >= yesterday }),
+            HistoryGroup(Copy.Me.EARLIER, history.filter { it.at < yesterday }),
         ).filter { it.items.isNotEmpty() }
     }
 

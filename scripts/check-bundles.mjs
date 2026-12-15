@@ -7,8 +7,8 @@ const platform = process.argv[2]
 if (!['mobile', 'tv'].includes(platform)) throw new Error('Expected mobile or tv')
 const directory = join(root, platform === 'mobile' ? 'dist-mobile' : 'dist-tvbox')
 const manifest = JSON.parse(readFileSync(join(directory, 'bundle-manifest.json'), 'utf8'))
-const entry = Object.entries(manifest).find(([, chunk]) => chunk.isEntry)
-if (!entry) throw new Error('Missing bundle entry')
+const entry = manifest['index.html']
+if (!entry?.isEntry) throw new Error('Missing bundle entry')
 const reached = new Set()
 function visit(key) {
   if (reached.has(key)) return
@@ -16,7 +16,10 @@ function visit(key) {
   if (!manifest[key]) throw new Error('Missing static import: ' + key)
   for (const imported of manifest[key].imports ?? []) visit(imported)
 }
-visit(entry[0])
+visit('index.html')
+for (const [key, chunk] of Object.entries(manifest)) {
+  if (chunk.isEntry && chunk.file.startsWith('assets/polyfills-') && !chunk.file.includes('-legacy-')) visit(key)
+}
 const staticBytes = [...reached].reduce((total, key) => total + statSync(join(directory, manifest[key].file)).size, 0)
 function filesIn(path) {
   return readdirSync(path).flatMap(name => {
@@ -29,7 +32,7 @@ if (platform === 'mobile') {
   if (staticBytes > 700_000) throw new Error('Mobile static JavaScript exceeds 700 KB: ' + staticBytes)
   if ([...reached].some(key => /(?:playback|js-spider|tvbox-page|custom-routes)/.test(key))) throw new Error('Mobile capability leaked into startup imports')
 } else if (wasm.length !== 1 || wasm[0].includes('asyncify')) throw new Error('TV must include only the synchronous QuickJS WASM')
-const metrics = { platform, entry: manifest[entry[0]].file, staticBytes, staticChunks: reached.size,
+const metrics = { platform, entry: entry.file, staticBytes, staticChunks: reached.size,
   dynamicChunks: Object.keys(manifest).length - reached.size, wasmBytes: wasm.map(path => statSync(path).size) }
 if (!existsSync(join(root, '.tmp'))) mkdirSync(join(root, '.tmp'))
 writeFileSync(join(root, '.tmp/' + platform + '-bundle-metrics.json'), JSON.stringify(metrics, null, 2) + '\n')

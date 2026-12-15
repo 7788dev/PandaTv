@@ -1,6 +1,7 @@
 import { decodeHtmlEntities, md5, parseBilibiliDanmakuBytes } from '../codec'
 import { danmuGetJson, danmuRequest, runPool } from '../http'
 import { extractEpisodeNumberFromTitle } from '../matcher'
+import { segmentIndices, type DanmuRange } from '../segments'
 import {
   PLATFORM_LABELS,
   type DanmuCandidate,
@@ -178,7 +179,7 @@ export async function getBilibiliEpisodes(candidate: DanmuCandidate, signal?: Ab
   }
 }
 
-export async function fetchBilibiliComments(episodeUrl: string, signal?: AbortSignal): Promise<RawDanmuComment[]> {
+export async function fetchBilibiliComments(episodeUrl: string, signal?: AbortSignal, range?: DanmuRange): Promise<RawDanmuComment[]> {
   try {
     const parsed = new URL(episodeUrl)
     let cid = parsed.searchParams.get('cid') ?? ''
@@ -202,13 +203,14 @@ export async function fetchBilibiliComments(episodeUrl: string, signal?: AbortSi
     }
     if (!cid) return []
 
-    // Bilibili seg.so splits into 6-minute (360s) protobuf segments; cap at 25 segments (2.5 hours).
-    const maxSegments = duration > 0 ? Math.min(25, Math.max(1, Math.ceil(duration / 360))) : 12
+    // seg.so uses one-based, six-minute protobuf segments.
+    const count = duration > 0 ? Math.ceil(duration / 360) : range ? Infinity : 12
+    const segments = segmentIndices(count, 360_000, range, 25)
     const out: RawDanmuComment[] = []
     const batchSize = 4
-    for (let start = 1; start <= maxSegments; start += batchSize) {
+    for (let start = 0; start < segments.length; start += batchSize) {
       if (signal?.aborted) break
-      const indices = Array.from({ length: Math.min(batchSize, maxSegments - start + 1) }, (_, i) => start + i)
+      const indices = segments.slice(start, start + batchSize).map(i => i + 1)
       const results = await runPool(indices, batchSize, async segIndex => {
         const url = aid
           ? `https://api.bilibili.com/x/v2/dm/web/seg.so?type=1&oid=${encodeURIComponent(cid)}&pid=${encodeURIComponent(aid)}&segment_index=${segIndex}`

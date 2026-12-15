@@ -112,7 +112,8 @@ class GoldenParityTest {
         )
         assertEquals(
             Json.list(r["progressText"]),
-            listOf(Rules.progressText(base, sampleH), Rules.progressText(film, finishedH)),
+            listOf(Rules.progressText(base, sampleH), Rules.progressText(film, finishedH),
+                Rules.progressText(base.copy(type = MediaType.VARIETY, episodes = null, unit = null), sampleH.copy(position = 0.0, duration = 0.0))),
         )
         assertEquals(
             Json.list(r["playLabel"]),

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
 import { Menu } from '@base-ui/react/menu'
 import { Tooltip } from '@base-ui/react/tooltip'
 import type { IconName } from './icons/names'
@@ -9,7 +9,7 @@ import { t } from '../contract/copy'
 import sprite from './icons/sprite.svg?url'
 import type { Credit } from '../shared/api'
 import { errorText, useNotify, useUser } from './state'
-import { episodePath, go, registerBackHandler } from './router'
+import { episodePath, registerBackHandler } from './router'
 import { extra } from '../copy.extra'
 
 export const dataAttr = (on: unknown) => on ? '' : undefined
@@ -102,25 +102,33 @@ export function MediaCard({ item, wide = false }: { item: MediaItem; wide?: bool
   </div>
 }
 
-export function ContinueCard({ item, history }: { item: MediaItem; history: HistoryEntry }) {
+export function HistoryRemoveButton({ history, label, compact = false }: { history: HistoryEntry; label: string; compact?: boolean }) {
   const { dispatch } = useUser()
   const notify = useNotify()
   const [removing, setRemoving] = useState(false)
   async function remove() {
     setRemoving(true)
     try {
-      await dispatch({ type: 'history:remove', id: item.id })
+      await dispatch({ type: 'history:remove', id: history.id })
       notify(t.toast.removed, { label: t.action.undo, onClick: () => { void dispatch({ type: 'history:restore', entry: history }).catch(error => notify(errorText(error))) } })
     } catch (error) { notify(errorText(error)); setRemoving(false) }
   }
+  const button = <button type="button" className={compact ? 'card__remove' : 'btn btn--sm'} aria-label={label} disabled={removing} onClick={() => void remove()}>
+    {compact ? <Icon name="close" size="sm" /> : t.action.remove}
+  </button>
+  return compact ? <Tip label={t.action.remove}>{button}</Tip> : button
+}
+
+export function ContinueCard({ item, history }: { item: MediaItem; history: HistoryEntry }) {
+  const progress = progressText(item, history)
   return <div className="card card--wide" data-id={item.id}>
     <a className="card__link" href={`#/play/${item.id}`}>
       <div className="card__media"><MediaImage src={wideImage(item)} className="card__img" fallback={<span className="card__fallback">{item.title}</span>} />
         {history.duration > 0 && <span className="card__progress"><i style={{ '--p': `${progressPercent(history)}%` } as CSSProperties} /></span>}
       </div>
-      <div className="card__title" title={item.title}>{item.title}</div>{history.duration > 0 && <div className="card__sub">{progressText(item, history)}</div>}
+      <div className="card__title" title={item.title}>{item.title}</div>{progress && <div className="card__sub">{progress}</div>}
     </a>
-    <div className="card__over"><span className="card__play card__play--center" aria-hidden="true"><Icon name="play" /></span><Tip label={t.action.remove}><button className="card__remove" aria-label={`${t.action.remove} ${item.title}`} disabled={removing} onClick={() => void remove()}><Icon name="close" size="sm" /></button></Tip></div>
+    <div className="card__over"><span className="card__play card__play--center" aria-hidden="true"><Icon name="play" /></span><HistoryRemoveButton history={history} compact label={`${t.action.remove} ${item.title}`} /></div>
   </div>
 }
 
@@ -173,6 +181,15 @@ export function Shelf({ title, more, wide = false, children }: { title: string; 
   </section>
 }
 
+function navigateTabs(event: KeyboardEvent<HTMLDivElement>, index: number, count: number, select: (index: number) => void) {
+  if (!count || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+  event.preventDefault()
+  const step = event.key === 'ArrowRight' ? 1 : -1
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? count - 1 : (index + step + count) % count
+  select(next)
+  event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus()
+}
+
 export function Tabs({ items, value, onChange, variant = '' }: { items: readonly { value: string; label: string }[]; value: string; onChange: (value: string) => void; variant?: '' | 'plain' | 'title' }) {
   const el = useRef<HTMLDivElement>(null)
   const indicator = useRef<HTMLSpanElement>(null)
@@ -191,12 +208,7 @@ export function Tabs({ items, value, onChange, variant = '' }: { items: readonly
     return () => observer.disconnect()
   }, [value, items])
   return <div ref={el} className={`tabs${variant ? ` tabs--${variant}` : ''}`} role="tablist" onKeyDown={event => {
-    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
-    event.preventDefault()
-    const index = items.findIndex(item => item.value === value)
-    const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + items.length) % items.length
-    onChange(items[next].value)
-    el.current?.querySelectorAll<HTMLButtonElement>('button')[next]?.focus()
+    navigateTabs(event, items.findIndex(item => item.value === value), items.length, next => onChange(items[next].value))
   }}>
     {items.map(item => <button className="tabs__tab" key={item.value} role="tab" tabIndex={value === item.value ? 0 : -1} aria-selected={value === item.value} data-active={dataAttr(value === item.value)} onClick={() => onChange(item.value)}>{item.label}</button>)}
     {variant !== 'plain' && <span className="tabs__indicator" ref={indicator} />}
@@ -214,6 +226,20 @@ export function SelectMenu<T extends string | number>({ items, value, onChange, 
       return true
     })
   }, [open])
+  // Older WebViews lack the weak references used by the popover focus manager.
+  if (typeof WeakRef === 'undefined') {
+    const selected = items.findIndex(item => item.value === value)
+    return <label className={className} style={{ position: 'relative' }}>
+      {children}
+      <select aria-label={label} disabled={disabled} value={selected} onChange={event => {
+        const item = items[Number(event.currentTarget.value)]
+        if (item) onChange(item.value)
+      }} style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', opacity: 0 }}>
+        {selected < 0 && <option value={-1} disabled>{label}</option>}
+        {items.map((item, index) => <option key={item.value} value={index}>{item.label}</option>)}
+      </select>
+    </label>
+  }
   return <Menu.Root open={open} onOpenChange={setOpen}>
     <Menu.Trigger className={className} aria-label={label} disabled={disabled}>{children}</Menu.Trigger>
     <Menu.Portal><Menu.Positioner className="layer-popover" side={side} align={align} sideOffset={POPUP_OFFSET_PX} collisionPadding={POPUP_OFFSET_PX}>
@@ -239,7 +265,8 @@ export function EpisodeRangeBar({ ranges, activeFrom, onSelect }: {
     if (!active) return
     const center = (animate: boolean) => {
       const left = active.offsetLeft - (el.clientWidth - active.offsetWidth) / 2
-      el.scrollTo({ left, behavior: animate ? 'smooth' : 'auto' })
+      if (typeof el.scrollTo === 'function') el.scrollTo({ left, behavior: animate ? 'smooth' : 'auto' })
+      else el.scrollLeft = left
     }
     center(mounted.current && !matchMedia('(prefers-reduced-motion: reduce)').matches)
     mounted.current = true
@@ -253,7 +280,9 @@ export function EpisodeRangeBar({ ranges, activeFrom, onSelect }: {
     return () => observer.disconnect()
   }, [activeFrom, ranges.length])
   if (ranges.length <= 1) return null
-  return <div className="eps-ranges" role="tablist" aria-label={t.detail.episodes} ref={listRef}>
+  return <div className="eps-ranges" role="tablist" aria-label={t.detail.episodes} ref={listRef} onKeyDown={event => {
+    navigateTabs(event, ranges.findIndex(entry => entry.from === activeFrom), ranges.length, next => onSelect(ranges[next].from))
+  }}>
     {ranges.map(entry => {
       const active = entry.from === activeFrom
       return <button
@@ -261,6 +290,7 @@ export function EpisodeRangeBar({ ranges, activeFrom, onSelect }: {
         key={entry.from}
         className="eps-ranges__tab"
         role="tab"
+        tabIndex={active ? 0 : -1}
         aria-selected={active}
         data-active={dataAttr(active)}
         onClick={() => onSelect(entry.from)}
@@ -269,7 +299,7 @@ export function EpisodeRangeBar({ ranges, activeFrom, onSelect }: {
   </div>
 }
 
-export function EpisodeCells({ item, current, from = 1, to = item.episodes ?? 1, replace = false, onSelect }: { item: MediaItem; current?: number; from?: number; to?: number; replace?: boolean; onSelect?: (episode: number, key?: string) => void }) {
+export function EpisodeCells({ item, current, from = 1, to = item.episodes ?? 1, onSelect }: { item: MediaItem; current?: number; from?: number; to?: number; onSelect?: (episode: number, key?: string) => void }) {
   return playableEpisodes(item, from, to).map(number => {
     const state = episodeState(number, current)
     const episodeKey = item.episodeKeys?.[number - 1]
@@ -277,7 +307,6 @@ export function EpisodeCells({ item, current, from = 1, to = item.episodes ?? 1,
     return <a className={item.episodeTitles?.length ? 'eplist__item' : 'ep'} href={`#${path}`} key={number} aria-label={episodeLabel(item, number)} aria-current={state === 'current' ? 'true' : undefined}
       data-current={dataAttr(state === 'current')} data-watched={dataAttr(state === 'watched')} onClick={event => {
         if (onSelect) { event.preventDefault(); onSelect(number, episodeKey) }
-        else if (replace) { event.preventDefault(); go(path, { replace: true }) }
       }}>
       {item.episodeTitles?.length ? <><span className="eplist__num">{episodeLabel(item, number)}</span><span className="eplist__title">{item.episodeTitles[number - 1]}</span></> : number}
     </a>

@@ -45,9 +45,18 @@ val tvBoxRuntime = tasks.register<CopyTvBoxRuntime>("copyTvBoxRuntime") {
     outputDirectory.set(layout.buildDirectory.dir("generated/tvbox-runtime"))
 }
 
+val tvCertificates = tasks.register<CopyTvBoxRuntime>("copyTvCertificates") {
+    val assets = rootProject.file("../tv/app/src/main/assets")
+    sourceRoot.set(assets)
+    sources.from(assets.resolve("cacerts.pem"))
+    patterns.set(listOf("cacerts.pem"))
+    outputDirectory.set(layout.buildDirectory.dir("generated/tv-certificates"))
+}
+
 androidComponents.onVariants { variant ->
     variant.sources.java?.addGeneratedSourceDirectory(tvBoxRuntime, CopyTvBoxRuntime::outputDirectory)
     variant.sources.kotlin?.addGeneratedSourceDirectory(tvBoxRuntime, CopyTvBoxRuntime::outputDirectory)
+    variant.sources.assets?.addGeneratedSourceDirectory(tvCertificates, CopyTvBoxRuntime::outputDirectory)
 }
 
 android {

@@ -23,6 +23,8 @@ enum class AboutDocument(val title: String, val assets: List<String>) {
         "legal/OkHttp-Public-Suffix-NOTICE.txt",
         "legal/MPL-2.0.txt",
         "tvbox-js/legal/runtime-licenses.txt",
+        "tvbox-js/legal/licenses/Brotli-MIT.txt",
+        "tvbox-js/legal/licenses/AGPL-3.0.txt",
         "fonts/OFL.txt",
         "LICENSE-pinyin-pro.txt",
     )),

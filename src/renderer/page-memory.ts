@@ -1,7 +1,7 @@
 import type { MediaItem, Page } from '../contract/types'
 import type { LibraryFailure } from '../shared/api'
 
-export type LibraryMemory = { ids: string; items: MediaItem[]; failures: LibraryFailure[]; cursor?: string; more: boolean; settled: boolean }
+export type LibraryMemory = { items: MediaItem[]; failures: LibraryFailure[]; nextId?: string }
 type Memory = { top: number; href?: string; pages?: Page<MediaItem>[]; library?: LibraryMemory; rebuild?: boolean }
 
 export function pageMemoryKey(path: string, query = new URLSearchParams()) {
@@ -46,7 +46,7 @@ class PageMemory {
   }
   saveLibrary(key: string, library: LibraryMemory) {
     const value = this.entry(key)
-    if (library.items.length > 600) { value.library = undefined; value.top = 0; value.href = undefined; value.rebuild = true }
+    if (library.items.length + library.failures.length > 600) { value.library = undefined; value.top = 0; value.href = undefined; value.rebuild = true }
     else { value.library = library; value.rebuild = false }
     this.trim()
   }

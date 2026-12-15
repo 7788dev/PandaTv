@@ -47,6 +47,8 @@ export const DEFAULT_SETTINGS: Settings = {
 
 // ───────────────────────── 列表 ─────────────────────────
 
+export const SEARCH_QUERY_MAX = 100
+
 /** 选集超过这个数就分段显示（1-50 / 51-100 …） */
 export const EPISODE_RANGE_SIZE = 50
 

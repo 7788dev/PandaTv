@@ -120,20 +120,21 @@ export function parseUserState(text: string): UserState {
     throw new Error('STATE_CORRUPT')
   }
   saved.favorites.forEach(validId)
-  const history = saved.history
-    .flatMap(entry => {
-      try {
-        return [validateHistory(entry, Number.MAX_SAFE_INTEGER)]
-      } catch {
-        return []
-      }
-    })
-    .slice(0, 10000)
+  const latest = new Map<string, HistoryEntry>()
+  for (const raw of saved.history) {
+    try {
+      const entry = validateHistory(raw, Number.MAX_SAFE_INTEGER)
+      const previous = latest.get(entry.id)
+      if (!previous || previous.at < entry.at) latest.set(entry.id, entry)
+    } catch { /* Keep the other playable records. */ }
+  }
+  const history = [...latest.values()].sort((a, b) => b.at - a.at).slice(0, 10000)
+  const searches = saved.searches.filter(q => typeof q === 'string' && q.length <= 200).map(q => q.trim()).filter(Boolean)
   const settings = loadSettings(saved.settings)
   return {
     favorites: [...new Set(saved.favorites)].slice(0, 10000),
     history,
-    searches: saved.searches.filter(q => typeof q === 'string' && q.length <= 200).slice(0, 8),
+    searches: [...new Set(searches)].slice(0, 8),
     settings: { ...DEFAULT_SETTINGS, ...settings },
   }
 }

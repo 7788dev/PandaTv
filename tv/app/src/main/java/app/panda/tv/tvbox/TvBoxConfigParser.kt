@@ -272,7 +272,11 @@ object TvBoxConfigParser {
         if (t.startsWith("//")) return "https:$t"
         if (baseUrl.isBlank()) return t
         return try {
-            URI(baseUrl).resolve(t).toString()
+            if ('{' in t) {
+                // Resolve relative guide and catch-up templates before substituting station and time.
+                URI(baseUrl).resolve(t.replace("{", "%7B").replace("}", "%7D")).toString()
+                    .replace("%7B", "{").replace("%7D", "}")
+            } else URI(baseUrl).resolve(t).toString()
         } catch (_: Exception) {
             t
         }
@@ -308,6 +312,14 @@ object TvBoxConfigParser {
             val row = Json.row(entry)
             val name = Json.text(row["name"]).orEmpty()
             val groupName = Json.text(row["group"]).orEmpty()
+            val spec = TvBoxLiveSpec(
+                name = name.ifBlank { groupName },
+                type = Json.text(row["type"]).orEmpty(),
+                userAgent = Json.text(row["ua"]) ?: Json.text(row["userAgent"]).orEmpty(),
+                headers = parseLiveHeaderMap(row["header"] ?: row["headers"]),
+                epg = resolveUrl(baseUrl, Json.text(row["epg"]).orEmpty()),
+                logo = resolveUrl(baseUrl, Json.text(row["logo"]).orEmpty()),
+            )
             val channels = Json.list(row["channels"])
             if (channels.isNotEmpty()) {
                 val seeds = ArrayList<TvBoxLiveSeed>()
@@ -327,7 +339,7 @@ object TvBoxConfigParser {
                     )
                 }
                 if (seeds.isNotEmpty()) {
-                    out.add(TvBoxLiveSpec(name = name.ifBlank { groupName }, inlineChannels = seeds))
+                    out.add(spec.copy(inlineChannels = seeds))
                 }
                 continue
             }
@@ -336,14 +348,8 @@ object TvBoxConfigParser {
             val inline = Json.list(row["urls"]).mapNotNull { Json.text(it)?.let { resolveLiveUrl(baseUrl, it) } }
             if (url.isBlank() && inline.isEmpty()) continue
             out.add(
-                TvBoxLiveSpec(
-                    name = name.ifBlank { groupName },
-                    type = Json.text(row["type"]).orEmpty(),
+                spec.copy(
                     url = if (url.isNotBlank()) resolveLiveUrl(baseUrl, url) else "",
-                    userAgent = Json.text(row["ua"]) ?: Json.text(row["userAgent"]).orEmpty(),
-                    headers = parseLiveHeaderMap(row["header"] ?: row["headers"]),
-                    epg = Json.text(row["epg"]).orEmpty(),
-                    logo = resolveUrl(baseUrl, Json.text(row["logo"]).orEmpty()),
                     inlineChannels = if (inline.isNotEmpty()) listOf(TvBoxLiveSeed(name = name.ifBlank { groupName }, urls = inline)) else emptyList(),
                 )
             )

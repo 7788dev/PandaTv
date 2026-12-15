@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import cascadeLayers from '@csstools/postcss-cascade-layers'
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
+import legacy from '@vitejs/plugin-legacy'
 import licenseInventory from './resources/dependency-licenses.json'
 
 const rootDir = resolve(__dirname)
@@ -45,7 +46,11 @@ function copyMobileResources(): Plugin {
 export default defineConfig({
   root: mobileRoot,
   base: './',
-  plugins: [react(), copyMobileResources()],
+  plugins: [react(), legacy({
+    targets: ['Chrome >= 52'],
+    additionalLegacyPolyfills: ['abortcontroller-polyfill/dist/abortcontroller-polyfill-only'],
+    modernPolyfills: true,
+  }), copyMobileResources()],
   css: { postcss: { plugins: [cascadeLayers()] } },
   resolve: {
     alias: [
@@ -75,7 +80,7 @@ export default defineConfig({
     outDir,
     manifest: 'bundle-manifest.json',
     emptyOutDir: true,
-    target: ['safari15', 'chrome87'],
+    cssTarget: ['safari15', 'chrome52'],
     minify: 'esbuild',
     assetsInlineLimit: 0,
     rollupOptions: {

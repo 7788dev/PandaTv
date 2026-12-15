@@ -1,5 +1,5 @@
 import type { ChannelQuery, MediaType, Quality } from '../contract/types'
-import { QUALITIES } from '../contract/constants'
+import { QUALITIES, SEARCH_QUERY_MAX } from '../contract/constants'
 import { t } from '../contract/copy'
 import type { RpcResult } from '../shared/rpc'
 import type { StateAction } from '../shared/api'
@@ -33,6 +33,7 @@ export interface Services {
   user: () => UserStore
   changed: () => void
   libraryRequests?: Map<string, AbortController>
+  danmuStarts?: Map<string, AbortController>
   recovery?: () => import('../shared/api').StateRecovery
   recover?: (restoreBackup: boolean) => import('../contract/types').UserState
 }
@@ -55,7 +56,7 @@ function episodeKey(value: unknown): string | undefined {
   if (value === undefined) return undefined
   return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value) ? value : invalid()
 }
-function string(value: unknown, max = 100): string {
+function string(value: unknown, max = SEARCH_QUERY_MAX): string {
   if (typeof value !== 'string' || value.length > max) return invalid()
   return value
 }
@@ -188,6 +189,7 @@ async function invokeDataImpl(method: string, args: unknown[], services: Service
       return
     }
     case 'data.search': return data.search(string(args[0]))
+    case 'data.searchResults': return data.searchResults(string(args[0]))
     case 'data.titleHints': return data.titleHints(string(args[0]))
     case 'data.suggest': return data.suggest(string(args[0]))
     case 'data.hotSearches': return data.hotSearches()
@@ -281,13 +283,24 @@ async function invokeDataImpl(method: string, args: unknown[], services: Service
       const workId = id(input.id)
       const episode = number(input.episode)
       const episodeTitle = input.episodeTitle === undefined ? undefined : string(input.episodeTitle, 120)
-      const keyword = input.keyword === undefined ? undefined : string(input.keyword, 100)
+      const keyword = input.keyword === undefined ? undefined : string(input.keyword)
       const platform = input.platform === undefined ? undefined
         : typeof input.platform === 'string' && danmuPlatforms.includes(input.platform as DanmuPlatform)
           ? input.platform as DanmuPlatform : invalid()
       const candidateId = input.candidateId === undefined ? undefined : string(input.candidateId, 120)
-      const requestKey = input.requestKey === undefined ? undefined : string(input.requestKey, 80)
-      const item = await data.subject(workId)
+      const requestKey = input.requestKey === undefined ? 'default' : string(input.requestKey, 80) || 'default'
+      const starts = services.danmuStarts ??= new Map<string, AbortController>()
+      starts.get(requestKey)?.abort()
+      services.danmu.cancel(requestKey)
+      const controller = new AbortController()
+      starts.set(requestKey, controller)
+      let item
+      try {
+        item = await data.subject(workId, controller.signal)
+        controller.signal.throwIfAborted()
+      } finally {
+        if (starts.get(requestKey) === controller) starts.delete(requestKey)
+      }
       const meta = data.getMetadata(workId)
       return services.danmu.fetch({
         workId,
@@ -305,7 +318,8 @@ async function invokeDataImpl(method: string, args: unknown[], services: Service
       })
     }
     case 'danmu.cancel': {
-      const requestKey = args[0] === undefined ? undefined : string(args[0], 80)
+      const requestKey = args[0] === undefined ? 'default' : string(args[0], 80) || 'default'
+      services.danmuStarts?.get(requestKey)?.abort()
       services.danmu?.cancel(requestKey)
       return
     }

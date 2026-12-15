@@ -19,6 +19,7 @@ import app.panda.tv.model.Rules
 import app.panda.tv.model.StateAction
 import app.panda.tv.model.TvFontSize
 import app.panda.tv.model.UserState
+import app.panda.tv.tvbox.LiveProgramme
 import app.panda.tv.tvbox.TvBoxRemoteEvent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -49,9 +50,6 @@ class MainActivity : Activity(), Navigator {
     private var lastChannel = MediaType.TV
 
     private val navPills = LinkedHashMap<String, TextView>()
-    private lateinit var navDock: LinearLayout
-    private var livePill: TextView? = null
-    private var liveStoreListener: (() -> Unit)? = null
     private val launchers = HashMap<String, View>()
     private val stack = ArrayList<Screen>()
     private val rootCache = LinkedHashMap<String, Screen>(4, .75f, true)
@@ -143,10 +141,6 @@ class MainActivity : Activity(), Navigator {
         }
         if (needsRecovery) openRecovery()
         else if (!restoreNavigation(savedInstanceState?.getBundle("navigation"))) openHome()
-        liveStoreListener = app.tvBox.liveStore.subscribe {
-            runOnUiThread { if (!isFinishing && !isDestroyed) refreshLiveTab() }
-        }
-        refreshLiveTab()
         if (app.firstLaunch && savedInstanceState == null && !needsRecovery && LaunchIntro.enabled(this)) {
             intro = LaunchIntro(this, ::dismissIntro).also { rootLayout.addView(it) }
         }
@@ -185,10 +179,7 @@ class MainActivity : Activity(), Navigator {
                 i == 0 && type != null -> replaceRoot(key) { ChannelScreen(this, this, type, saved = route) }
                 i == 0 && key == "home" -> replaceRoot(key) { HomeScreen(this, this, route) }
                 i == 0 && key == "me" -> replaceRoot(key) { MeScreen(this, this, route.getString("tab")) }
-                i == 0 && key == "live" -> {
-                    if (app.tvBox.liveStore.get().sources.none { it.enabled && it.channelCount > 0 }) return false
-                    replaceRoot("live") { LiveScreen(this, this, route) }
-                }
+                i == 0 && key == "live" -> replaceRoot("live") { LiveScreen(this, this, route) }
                 i == 0 -> return false
                 key == "detail" -> pushScreen(DetailScreen(this, this, route.getString("id") ?: break, route))
                 key == "person" -> openPerson(route.getString("id") ?: break, route.getString("name"), route.getString("photo"))
@@ -202,7 +193,6 @@ class MainActivity : Activity(), Navigator {
                     break
                 }
                 key == "liveplayer" -> {
-                    if (app.tvBox.liveStore.get().sources.none { it.enabled && it.channelCount > 0 }) break
                     pushScreen(LivePlayerScreen(this, this, route.getString("channelId"), route))
                     break
                 }
@@ -235,8 +225,6 @@ class MainActivity : Activity(), Navigator {
     override fun onDestroy() {
         super.onDestroy()
         app.tvBox.onRemoteEvent = null
-        liveStoreListener?.invoke()
-        liveStoreListener = null
         cancelPlayerCheck()
         scope.cancel()
         toastHideRunnable?.let { handler.removeCallbacks(it) }
@@ -280,16 +268,20 @@ class MainActivity : Activity(), Navigator {
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount > 0 &&
             (event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER || event.keyCode == KeyEvent.KEYCODE_ENTER || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)
         ) return true
-        if (playerCheckOverlay != null || modalOverlay != null || channelMenu != null) return super.dispatchKeyEvent(event)
+        if (playerCheckOverlay != null || modalOverlay != null) return super.dispatchKeyEvent(event)
         if (event.action == KeyEvent.ACTION_DOWN && topBarWrap.hasFocus()) {
             when {
+                event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN && channelMenu != null -> {
+                    channelMenu?.focusChannel()
+                    return true
+                }
                 event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT && currentFocus === navPills["home"] ->
                     return event.repeatCount > 0 || launchers.getValue("settings").requestFocus()
                 event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT && currentFocus === launchers["settings"] ->
                     return event.repeatCount > 0 || navPills.getValue("home").requestFocus()
             }
         }
-        if (stack.lastOrNull()?.dispatchRemoteKey(event) == true) return true
+        if (channelMenu == null && stack.lastOrNull()?.dispatchRemoteKey(event) == true) return true
         return super.dispatchKeyEvent(event)
     }
 
@@ -361,7 +353,7 @@ class MainActivity : Activity(), Navigator {
         bar.addView(logo)
         bar.addView(brand)
 
-        navDock = LinearLayout(this).apply {
+        val navDock = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             clipChildren = false
@@ -389,7 +381,7 @@ class MainActivity : Activity(), Navigator {
                         resumeRootContent = false
                         if (screen.restoreContentFocus()) return@setOnKeyListener true
                     }
-                    (screen as? ChannelScreen)?.focusFilter() == true
+                    if (screen is LiveScreen) screen.focusGuide() else (screen as? ChannelScreen)?.focusFilter() == true
                 }
             }
             navPills[key] = pill
@@ -398,6 +390,7 @@ class MainActivity : Activity(), Navigator {
 
         addTab("home", Copy.Nav.HOME) { openHome() }
         addTab("channels", Copy.Nav.CHANNELS) { showChannels() }
+        addTab("live", Copy.Nav.LIVE) { openLive() }
         addTab("me", Copy.Nav.ME, last = true) { openMe() }
         bar.addView(navDock)
 
@@ -428,11 +421,11 @@ class MainActivity : Activity(), Navigator {
     }
 
     private fun showChannels() {
-        if (channelMenu != null) return
-        val menu = ChannelMenu(this, lastChannel, ::closeChannels, ::openChannel)
+        channelMenu?.let { it.focusChannel(); return }
+        val menu = ChannelMenu(this, lastChannel, { navPills.getValue("channels").requestFocus() }, ::closeChannels, ::openChannel)
         channelMenu = menu
-        mainCol.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-        mainCol.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        contentFrame.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        contentFrame.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         rootLayout.addView(menu, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT).apply {
             topMargin = topBarWrap.height
         })
@@ -444,8 +437,8 @@ class MainActivity : Activity(), Navigator {
     private fun closeChannels() {
         val menu = channelMenu ?: return
         channelMenu = null
-        mainCol.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
-        mainCol.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        contentFrame.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+        contentFrame.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
         navPills["channels"]?.requestFocus()
         rootLayout.removeView(menu)
         stack.lastOrNull()?.let(::syncChrome)
@@ -526,47 +519,11 @@ class MainActivity : Activity(), Navigator {
     }
 
     override fun openLive() {
-        if (app.tvBox.liveStore.get().sources.none { it.enabled && it.channelCount > 0 }) {
-            toast("请先导入直播源")
-            return
-        }
         replaceRoot("live") { LiveScreen(this, this) }
     }
 
-    override fun openLivePlayer(channelId: String?) {
-        if (app.tvBox.liveStore.get().sources.none { it.enabled && it.channelCount > 0 }) {
-            toast("请先导入直播源")
-            return
-        }
-        pushScreen(LivePlayerScreen(this, this, channelId))
-    }
-
-    /** The live tab only exists while the user has at least one imported live source. */
-    private fun refreshLiveTab() {
-        val hasLive = app.tvBox.liveStore.get().sources.any { it.enabled && it.channelCount > 0 }
-        val existing = livePill
-        if (hasLive && existing == null) {
-            val pill = Theme.topTab(this, Copy.Nav.LIVE).apply {
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    rightMargin = Theme.dp(this@MainActivity, 2)
-                }
-                setOnClickListener { openLive() }
-                setOnKeyListener { _, code, event ->
-                    event.action == KeyEvent.ACTION_DOWN && code == KeyEvent.KEYCODE_DPAD_DOWN &&
-                        stack.size == 1 && (stack.lastOrNull() as? LiveScreen)?.restoreContentFocus() == true
-                }
-            }
-            val meIndex = navDock.indexOfChild(navPills["me"])
-            navDock.addView(pill, if (meIndex >= 0) meIndex else navDock.childCount)
-            navPills["live"] = pill
-            livePill = pill
-            stack.lastOrNull()?.let { syncChrome(it) }
-        } else if (!hasLive && existing != null) {
-            navDock.removeView(existing)
-            navPills.remove("live")
-            livePill = null
-            if (stack.lastOrNull() is LiveScreen || stack.lastOrNull() is LivePlayerScreen) openHome()
-        }
+    override fun openLivePlayer(channelId: String?, replay: LiveProgramme?) {
+        pushScreen(LivePlayerScreen(this, this, channelId, initialReplay = replay))
     }
 
     override fun openSearch(initialQuery: String?) {

@@ -29,6 +29,7 @@ const bridge: PandaBridge = {
     cancelLibrary: request => call('data.cancelLibrary', request),
     person: id => call('data.person', id), personWorks: (id, cursor) => call('data.personWorks', id, cursor),
     byIds: ids => call('data.byIds', ids), search: q => call('data.search', q),
+    searchResults: q => call('data.searchResults', q),
     suggest: q => call('data.suggest', q), hotSearches: () => call('data.hotSearches'),
     titleHints: q => call('data.titleHints', q),
     playback: (id, episode, quality, key) => call('data.playback', id, episode, quality, key),

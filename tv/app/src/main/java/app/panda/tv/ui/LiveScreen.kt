@@ -2,436 +2,437 @@ package app.panda.tv.ui
 
 import android.content.Context
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
-import android.widget.ProgressBar
 import android.widget.TextView
-import androidx.leanback.widget.VerticalGridView
+import androidx.annotation.OptIn
+import androidx.leanback.widget.BaseGridView
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.recyclerview.widget.RecyclerView
 import app.panda.tv.model.Copy
 import app.panda.tv.tvbox.LiveChannel
-import app.panda.tv.tvbox.LiveSourceState
+import app.panda.tv.tvbox.LiveGuide
+import app.panda.tv.tvbox.LiveProgramme
 import app.panda.tv.tvbox.LiveSourceEntry
+import app.panda.tv.tvbox.LiveStreamLine
 import app.panda.tv.tvbox.ParsedLivePlaylist
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Categories stay in reach of the D-pad; enabled sources can be selected in a separate picker. */
-class LiveScreen(ctx: Context, nav: Navigator, private val restored: Bundle? = null) : Screen(ctx, nav) {
-    override val activeTab = "live"
-    override val chromeFocusKey = "live"
+@OptIn(UnstableApi::class)
+internal fun liveMediaSource(line: LiveStreamLine, id: String): androidx.media3.exoplayer.source.MediaSource {
+    val headers = line.headers.toMutableMap()
+    if (line.referer.isNotBlank()) headers["Referer"] = line.referer
+    val factory = DefaultHttpDataSource.Factory()
+        .setAllowCrossProtocolRedirects(true)
+        .setConnectTimeoutMs(10_000)
+        .setReadTimeoutMs(20_000)
+        .setUserAgent(line.userAgent.ifBlank { "Mozilla/5.0 (Linux; Android 11; TV) PandaTV/1.0" })
+        .setDefaultRequestProperties(headers)
+    return DefaultMediaSourceFactory(factory).createMediaSource(MediaItem.Builder().setUri(line.url).setMediaId(id).build())
+}
 
+/** A single muted preview follows the focused station, with the same artwork fades as Home. */
+@OptIn(UnstableApi::class)
+class LiveScreen(ctx: Context, nav: Navigator, restored: Bundle? = null) : Screen(ctx, nav) {
+    override val activeTab = "live"
     private val m = Theme.metrics(ctx)
+    private val large = Theme.fontScale(ctx) > 1f
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val root = FrameLayout(ctx).apply { setBackgroundColor(Theme.INK_950) }
+    override val view: View get() = root
     private val content = LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(m.pageH, Theme.dp(ctx, 10), m.pageH, Theme.dp(ctx, 14))
+        visibility = View.INVISIBLE
+        setPadding(0, 0, 0, m.safeV)
     }
-    private val sourceBtn = Theme.navPill(ctx, Copy.Live.SOURCES).apply { maxWidth = Theme.dp(ctx, 240); maxLines = 1 }
-    private val groupBox = LinearLayout(ctx).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(Theme.dp(ctx, 4), Theme.dp(ctx, 4), Theme.dp(ctx, 4), Theme.dp(ctx, 12))
+    private val video = TextureView(ctx).apply { alpha = 0f }
+    private val station = Theme.label(ctx, sp = 15f, color = Theme.BAMBOO_300, bold = true)
+    private val title = Theme.label(ctx, sp = if (large) 22f else 30f, color = Theme.PAPER_50, bold = true, maxLines = 2)
+    private val schedule = Theme.label(ctx, sp = 14f, color = Theme.PAPER_100)
+    private val track = View(ctx).apply { background = Theme.box(Theme.BAMBOO_400, ctx = ctx) }
+    private val progress = FrameLayout(ctx).apply {
+        background = Theme.box(Theme.FILL_2, ctx = ctx)
+        addView(track, FrameLayout.LayoutParams(1, -1))
     }
-    private val groupButtons = linkedMapOf<String?, LinearLayout>()
-    private val titleTv = Theme.label(ctx, Copy.Live.ALL_GROUPS, sp = 19f, color = Theme.PAPER_100, bold = true)
-    private val countTv = Theme.label(ctx, "", sp = 12f, color = Theme.PAPER_52)
-    private val gridBox = FrameLayout(ctx).apply { clipChildren = true; clipToPadding = true }
-    private val grid = Theme.verticalGrid(ctx, gridBox).apply {
-        setHorizontalSpacing(Theme.dp(ctx, 12))
-        setVerticalSpacing(Theme.dp(ctx, 12))
-        setPadding(Theme.dp(ctx, 6), Theme.dp(ctx, 6), Theme.dp(ctx, 6), Theme.dp(ctx, 24))
-        Theme.bindGridHeaderNavigation(this, columns = 4) {
-            if (sourceBtn.isShown) sourceBtn else {
-                nav.focusTopBar()
-                null
-            }
-        }
-    }
-    private val retryBtn = Theme.pillButton(ctx, Copy.Action.RETRY).apply {
-        setOnClickListener { if (!loading) load(activeSourceId, refresh = true) }
-    }
-    private val statusBox = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; visibility = View.GONE }
-    private val statusTv = Theme.label(ctx, "", sp = 14f, color = Theme.PAPER_52, maxLines = 3).apply {
-        gravity = Gravity.CENTER
-        visibility = View.GONE
-    }
-    private val loadingBox = LinearLayout(ctx).apply {
-        orientation = LinearLayout.VERTICAL
-        gravity = Gravity.CENTER
-        visibility = View.GONE
-        addView(ProgressBar(ctx).apply {
-            indeterminateTintList = android.content.res.ColorStateList.valueOf(Theme.BAMBOO_400)
-        }, LinearLayout.LayoutParams(Theme.dp(ctx, 38), Theme.dp(ctx, 38)))
-        addView(Theme.label(ctx, Copy.Live.LOADING, sp = 14f, color = Theme.PAPER_70).apply {
-            setPadding(0, Theme.dp(ctx, 12), 0, 0)
-        })
-    }
-    private var playlist: ParsedLivePlaylist? = null
-    private var visibleChannels: List<LiveChannel> = emptyList()
-    private var activeSourceId: String? = nav.app.tvBox.liveStore.get().activeSource()?.id
-    private var loadedSource: LiveSourceEntry? = null
-    private var selectedGroup: String? = restored?.getString("group")
+    private val next = Theme.label(ctx, sp = 13f, color = Theme.PAPER_70)
+    private val watch = Theme.pillButton(ctx, "观看直播", primary = true, icon = TvIcon.PLAY, sp = 14f)
+    private val guide = Theme.pillButton(ctx, "节目单", icon = TvIcon.EPISODES, sp = 14f)
+    private val groups = LinearLayout(ctx).apply { gravity = Gravity.CENTER_VERTICAL }
+    private val tabs = linkedMapOf<String?, TextView>()
+    private val row = Theme.horizontalGrid(ctx).apply { setHorizontalSpacing(m.gridGapH) }
     private val groupFocus = mutableMapOf<String?, String>()
-    private var loading = false
-    private var loadGeneration = 0
+    private val loading = Theme.label(ctx, Copy.Live.LOADING, 15f, Theme.PAPER_70)
+    private val retry = Theme.pillButton(ctx, Copy.Action.RETRY).apply {
+        visibility = View.GONE
+        setOnClickListener { load(nav.app.tvBox.liveStore.get().activeSource(), retry = true) }
+    }
+    private var source: LiveSourceEntry? = null
+    private var playlist: ParsedLivePlaylist? = null
+    private var selectedGroup = restored?.getString("group")
+    private var channels = emptyList<LiveChannel>()
+    private var selected: LiveChannel? = null
+    private var shown = false
+    private var unsubscribe: (() -> Unit)? = null
     private var loadJob: Job? = null
-    private var unsubscribeLive: (() -> Unit)? = null
-    private var sourcePicker: View? = null
-    private var sourceGrid: VerticalGridView? = null
-    private var sourceClose: View? = null
-    override val view: View get() = root
+    private var programmeJob: Job? = null
+    private var panel: ProgrammePanel? = null
+    private var preview: ExoPlayer? = null
+    private var previewJob: Job? = null
+    private var previewLine = 0
+    private var offAir = false
 
     init {
         restored?.getString("channelId")?.let { groupFocus[selectedGroup] = it }
-        buildLayout()
-        updateSource(nav.app.tvBox.liveStore.get())
-        unsubscribeLive = nav.app.tvBox.liveStore.subscribe { state -> root.post { onStoreChanged(state) } }
+        content.addView(buildHero(), LinearLayout.LayoutParams(-1, 0, 1f))
+        content.addView(HorizontalScrollView(ctx).apply {
+            isFocusable = false
+            isHorizontalScrollBarEnabled = false
+            addView(groups)
+        }, LinearLayout.LayoutParams(-1, -2).apply { leftMargin = m.pageH; rightMargin = m.pageH })
+        content.addView(Theme.framedHorizontalRow(ctx, row, Theme.dp(ctx, if (large) 110 else 104), Theme.dp(ctx, 10), Theme.dp(ctx, 6)))
+        row.setWindowAlignment(BaseGridView.WINDOW_ALIGN_BOTH_EDGE)
+        root.addView(content, FrameLayout.LayoutParams(-1, -1))
+        root.addView(LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            addView(loading)
+            addView(retry, LinearLayout.LayoutParams(-2, -2).apply { topMargin = Theme.dp(ctx, 12) })
+        }, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        watch.setOnClickListener { selected?.let { nav.openLivePlayer(it.id) } }
+        guide.setOnClickListener { openGuide() }
+    }
+
+    private fun buildHero(): View {
+        val hero = FrameLayout(ctx)
+        val width = (m.screenW * 0.6f).toInt()
+        hero.addView(video, FrameLayout.LayoutParams(width, width * 9 / 16, Gravity.END or Gravity.CENTER_VERTICAL))
+        fun fade(orientation: GradientDrawable.Orientation, colors: IntArray, height: Int, gravity: Int) {
+            hero.addView(View(ctx).apply { background = GradientDrawable(orientation, colors) }, FrameLayout.LayoutParams(-1, height, gravity))
+        }
+        fade(GradientDrawable.Orientation.LEFT_RIGHT,
+            intArrayOf(Theme.INK_950, Theme.INK_950, Theme.INK_950, 0xDF0E0D0B.toInt(), 0x240E0D0B, Color.TRANSPARENT, Color.TRANSPARENT), -1, Gravity.TOP)
+        fade(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(Theme.INK_950, Color.TRANSPARENT), Theme.dp(ctx, 45), Gravity.TOP)
+        fade(GradientDrawable.Orientation.BOTTOM_TOP, intArrayOf(Theme.INK_950, Color.TRANSPARENT), Theme.dp(ctx, 85), Gravity.BOTTOM)
+        val details = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            setPadding(m.pageH, 0, 0, Theme.dp(ctx, 6))
+        }
+        fun add(view: View, top: Int) {
+            details.addView(view, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Theme.dp(ctx, top) })
+        }
+        add(station, 0)
+        add(title, if (large) 3 else 6)
+        add(schedule, if (large) 4 else 8)
+        details.addView(progress, LinearLayout.LayoutParams(Theme.dp(ctx, 220), Theme.dp(ctx, 3)).apply { topMargin = Theme.dp(ctx, 8) })
+        add(next, 8)
+        add(LinearLayout(ctx).apply {
+            clipChildren = false
+            gravity = Gravity.CENTER_VERTICAL
+            addView(watch)
+            addView(guide, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = Theme.dp(ctx, 12) })
+        }, if (large) 12 else 16)
+        hero.addView(details, FrameLayout.LayoutParams((m.screenW * 0.53f).toInt(), -2, Gravity.CENTER_VERTICAL))
+        return hero
     }
 
     override fun saveRoute(): Bundle = super.saveRoute().apply {
         putString("page", "live")
-        putString("sourceId", activeSourceId)
+        putString("sourceId", source?.id)
         putString("group", selectedGroup)
-        putString("channelId", groupFocus[selectedGroup])
+        putString("channelId", selected?.id)
     }
 
     override fun onShown() {
-        val current = nav.app.tvBox.liveStore.get().activeSource()
-        if (!loading && (playlist == null || current != loadedSource)) {
-            activeSourceId = current?.id
-            load(activeSourceId)
+        if (shown) return
+        shown = true
+        val store = nav.app.tvBox.liveStore
+        unsubscribe = store.subscribe {
+            scope.launch {
+                val active = store.get().activeSource()
+                if (shown && source != active && (loadJob?.isActive != true || active?.id != source?.id)) load(active)
+            }
         }
-        // Remembering a playing channel must not rebuild categories or reset grid focus.
-        for (index in 0 until grid.childCount) {
-            val card = grid.getChildAt(index)
-            val position = grid.getChildAdapterPosition(card)
-            card.isSelected = visibleChannels.getOrNull(position)?.id == nav.app.tvBox.liveStore.get().lastChannelId
-        }
+        val active = store.get().activeSource()
+        if (active != source || playlist == null) load(active) else selected?.let { select(it, force = true) }
     }
 
-    override fun onDestroy() { unsubscribeLive?.invoke(); scope.cancel() }
+    override fun onHidden() {
+        shown = false
+        unsubscribe?.invoke()
+        unsubscribe = null
+        loadJob?.cancel()
+        programmeJob?.cancel()
+        stopPreview()
+    }
+
+    override fun onDestroy() {
+        onHidden()
+        scope.cancel()
+    }
 
     override fun onBackPressed(): Boolean {
-        if (sourcePicker == null) return false
-        closeSourcePicker()
-        return true
-    }
-
-    override fun dispatchRemoteKey(event: KeyEvent): Boolean {
-        if (event.action != KeyEvent.ACTION_DOWN) return false
-        sourceGrid?.let { picker ->
-            return when (event.keyCode) {
-                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> true
-                KeyEvent.KEYCODE_DPAD_UP -> picker.hasFocus() && picker.selectedPosition <= 0
-                KeyEvent.KEYCODE_DPAD_DOWN -> if (picker.hasFocus() && picker.selectedPosition >= (picker.adapter?.itemCount ?: 0) - 1) {
-                    sourceClose?.requestFocus()
-                    true
-                } else false
-                else -> false
-            }
-        }
-        if (grid.hasFocus() && event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
-            val position = grid.findFocus()?.let { grid.findContainingViewHolder(it)?.bindingAdapterPosition } ?: grid.selectedPosition
-            if (position >= 0 && position % 4 == 0) {
-                groupButtons[selectedGroup]?.requestFocus()
-                return true
-            }
-        }
+        panel?.let { it.close(); return true }
         return false
     }
 
-    private fun buildLayout() {
-        val header = LinearLayout(ctx).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            clipChildren = false
-            setPadding(0, 0, 0, Theme.dp(ctx, 16))
-        }
-        header.addView(Theme.label(ctx, Copy.Live.TITLE, sp = 24f, color = Theme.PAPER_100, bold = true), LinearLayout.LayoutParams(0, -2, 1f))
-        sourceBtn.setOnClickListener { openSourcePicker() }
-        header.addView(sourceBtn, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = Theme.dp(ctx, 8) })
-        sourceBtn.setOnKeyListener { _, key, event ->
-            if (event.action != KeyEvent.ACTION_DOWN) false
-            else when (key) {
-                KeyEvent.KEYCODE_DPAD_DOWN -> {
-                    if (visibleChannels.isNotEmpty()) focusChannels() else retryBtn.requestFocus()
-                    true
-                }
-                KeyEvent.KEYCODE_DPAD_UP -> { nav.focusTopBar(); true }
-                else -> false
+    override fun dispatchRemoteKey(event: KeyEvent): Boolean {
+        panel?.let { return it.key(event) }
+        if (event.action != KeyEvent.ACTION_DOWN || !content.hasFocus()) return false
+        return when (event.keyCode) {
+            KeyEvent.KEYCODE_GUIDE, KeyEvent.KEYCODE_MENU -> { if (event.repeatCount == 0) openGuide(); true }
+            KeyEvent.KEYCODE_DPAD_UP -> when {
+                row.hasFocus() -> tabs[selectedGroup]?.requestFocus() == true
+                groups.hasFocus() -> watch.requestFocus()
+                else -> { nav.focusTopBar(); true }
             }
+            KeyEvent.KEYCODE_DPAD_DOWN -> when {
+                row.hasFocus() -> true
+                groups.hasFocus() -> row.requestFocus()
+                else -> tabs[selectedGroup]?.requestFocus() == true
+            }
+            else -> false
         }
-        content.addView(header)
-        content.addView(View(ctx).apply { setBackgroundColor(Theme.LINE) }, LinearLayout.LayoutParams(-1, Theme.dp(ctx, 1)))
-        val row = LinearLayout(ctx)
-        row.setPadding(0, Theme.dp(ctx, 14), 0, 0)
-        val categories = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-        categories.addView(Theme.label(ctx, Copy.Live.GROUPS, sp = 12f, color = Theme.PAPER_52).apply {
-            setPadding(Theme.dp(ctx, 16), Theme.dp(ctx, 8), 0, Theme.dp(ctx, 10))
-        })
-        categories.addView(Theme.focusScrollView(ctx).apply {
-            isFocusable = false
-            isVerticalScrollBarEnabled = false
-            addView(groupBox)
-        }, LinearLayout.LayoutParams(-1, 0, 1f))
-        row.addView(categories, LinearLayout.LayoutParams(Theme.dp(ctx, 166), -1).apply { rightMargin = Theme.dp(ctx, 16) })
-        row.addView(View(ctx).apply { setBackgroundColor(Theme.LINE) }, LinearLayout.LayoutParams(Theme.dp(ctx, 1), -1).apply { rightMargin = Theme.dp(ctx, 16) })
-        val channels = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-        val heading = LinearLayout(ctx).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(Theme.dp(ctx, 6), 0, Theme.dp(ctx, 6), Theme.dp(ctx, 10))
-        }
-        heading.addView(titleTv, LinearLayout.LayoutParams(0, -2, 1f))
-        heading.addView(countTv)
-        channels.addView(heading)
-        gridBox.addView(grid, FrameLayout.LayoutParams(-1, -1))
-        statusTv.visibility = View.VISIBLE
-        statusBox.addView(statusTv)
-        statusBox.addView(retryBtn, LinearLayout.LayoutParams(-2, -2).apply { topMargin = Theme.dp(ctx, 16) })
-        gridBox.addView(statusBox, FrameLayout.LayoutParams(-1, -1))
-        gridBox.addView(loadingBox, FrameLayout.LayoutParams(-1, -1))
-        channels.addView(gridBox, LinearLayout.LayoutParams(-1, 0, 1f))
-        row.addView(channels, LinearLayout.LayoutParams(0, -1, 1f))
-        content.addView(row, LinearLayout.LayoutParams(-1, 0, 1f))
-        root.addView(content, FrameLayout.LayoutParams(-1, -1))
     }
 
-    private fun onStoreChanged(state: LiveSourceState) {
-        if (state.sources.none { it.enabled && it.channelCount > 0 }) {
-            if (root.isAttachedToWindow) nav.openHome()
-            return
-        }
-        updateSource(state)
-        val source = state.activeSource()
-        if (source?.id != activeSourceId) {
-            activeSourceId = source?.id
-            selectedGroup = null
-            groupFocus.clear()
-            closeSourcePicker()
-            load(activeSourceId)
-        } else if (!loading && source != loadedSource) load(activeSourceId)
-    }
+    fun focusGuide(): Boolean = if (retry.isShown) retry.requestFocus() else watch.requestFocus()
 
-    private fun updateSource(state: LiveSourceState) {
-        sourceBtn.visibility = if (state.enabledSources().size > 1) View.VISIBLE else View.GONE
-        sourceBtn.text = "${state.activeSource()?.name ?: Copy.Live.SOURCES} ▾"
-        sourceBtn.contentDescription = "${Copy.Live.SOURCES}：${state.activeSource()?.name.orEmpty()}"
-    }
-
-    private fun load(sourceId: String?, refresh: Boolean = false) {
-        val generation = ++loadGeneration
+    private fun load(active: LiveSourceEntry?, retry: Boolean = false) {
+        panel?.close()
         loadJob?.cancel()
-        loading = true
-        val previous = if (refresh) playlist else null
-        if (previous == null) {
-            playlist = null
-            visibleChannels = emptyList()
-            grid.adapter = null
-            groupButtons.clear()
-            groupBox.removeAllViews()
-            countTv.text = ""
+        programmeJob?.cancel()
+        stopPreview()
+        if (source != null && source?.id != active?.id) {
+            groupFocus.clear()
+            selectedGroup = null
         }
-        statusBox.visibility = View.GONE
-        loadingBox.visibility = if (previous == null) View.VISIBLE else View.GONE
+        source = active
+        selected = null
+        playlist = null
+        content.visibility = View.INVISIBLE
+        this.retry.visibility = View.GONE
+        loading.visibility = View.VISIBLE
+        loading.text = Copy.Live.LOADING
         loadJob = scope.launch {
-            try {
-                val loaded = withContext(Dispatchers.IO) {
-                    if (refresh && sourceId != null) nav.app.tvBox.refreshLiveSource(sourceId)
-                    else nav.app.tvBox.loadLivePlaylist(sourceId)
+            val loaded = withContext(Dispatchers.IO) {
+                runCatching {
+                    if (retry && active != null) nav.app.tvBox.refreshLiveSourceBlocking(active.id)
+                    else nav.app.tvBox.loadLivePlaylistBlocking(active?.id)
+                }.getOrNull()
+            }
+            if (loaded == null || loaded.channels.isEmpty()) {
+                loading.text = Copy.Live.SOURCE_UNAVAILABLE
+                this@LiveScreen.retry.visibility = View.VISIBLE
+                this@LiveScreen.retry.requestFocus()
+                return@launch
+            }
+            source = nav.app.tvBox.liveStore.get().activeSource()
+            playlist = loaded
+            loading.visibility = View.GONE
+            if (loaded.groups.none { it.name == selectedGroup }) selectedGroup = null
+            groups.removeAllViews()
+            tabs.clear()
+            val names = listOf(null) + loaded.groups.map { it.name }
+            for (name in names) {
+                val tab = Theme.navPill(ctx, name ?: Copy.Live.ALL_GROUPS).apply {
+                    isSelected = name == selectedGroup
+                    maxWidth = Theme.dp(ctx, 190)
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    setOnFocusChangeListener { _, focused -> if (focused && name != selectedGroup) showGroup(name) }
+                    setOnClickListener { if (name != selectedGroup) showGroup(name); row.requestFocus() }
                 }
-                if (generation != loadGeneration) return@launch
-                if (loaded == null || loaded.channels.isEmpty()) throw IllegalStateException(Copy.Live.EMPTY)
-                playlist = loaded
-                loadedSource = nav.app.tvBox.liveStore.get().activeSource()
-                if (loaded.groups.none { it.name == selectedGroup }) selectedGroup = null
-                groupBox.removeAllViews()
-                groupButtons.clear()
-                renderGroups(loaded)
-                renderChannels()
-                if (refresh) nav.toast(Copy.Live.REFRESHED)
-                else grid.post { if (root.isAttachedToWindow && sourcePicker == null) focusChannels() }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                if (generation == loadGeneration) {
-                    if (previous != null) nav.toast("刷新失败，请稍后重试")
-                    else {
-                        statusTv.text = Copy.Live.SOURCE_UNAVAILABLE
-                        statusBox.visibility = View.VISIBLE
-                    }
-                }
-            } finally {
-                if (generation == loadGeneration) {
-                    loading = false
-                    loadingBox.visibility = View.GONE
-                }
+                groups.addView(tab, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = Theme.dp(ctx, 6) })
+                tabs[name] = tab
+            }
+            showGroup(selectedGroup)
+            content.visibility = View.VISIBLE
+            watch.post { if (shown && !content.hasFocus()) watch.requestFocus() }
+        }
+    }
+
+    private fun showGroup(group: String?) {
+        selectedGroup = group
+        tabs.forEach { (name, button) -> button.isSelected = name == group }
+        val loaded = playlist ?: return
+        channels = if (group == null) loaded.channels else loaded.groups.first { it.name == group }.channels
+        val wanted = groupFocus[group] ?: nav.app.tvBox.liveStore.get().lastChannelId
+        val index = channels.indexOfFirst { it.id == wanted }.coerceAtLeast(0)
+        row.adapter = ChannelAdapter(channels)
+        row.selectedPosition = index
+        select(channels[index])
+    }
+
+    private fun select(channel: LiveChannel, force: Boolean = false) {
+        if (!shown || (!force && channel == selected)) return
+        selected = channel
+        groupFocus[selectedGroup] = channel.id
+        guide.visibility = if (LiveGuide.available(channel)) View.VISIBLE else View.GONE
+        for (i in 0 until row.childCount) {
+            val card = row.getChildAt(i)
+            card.isSelected = channels.getOrNull(row.getChildAdapterPosition(card)) == channel
+        }
+        offAir = false
+        startPreview(channel)
+        programmeJob?.cancel()
+        updateProgramme(channel, emptyList())
+        if (!LiveGuide.available(channel)) return
+        programmeJob = scope.launch {
+            delay(180)
+            while (true) {
+                val now = LiveGuide.now()
+                val shows = withContext(Dispatchers.IO) { runCatching { LiveGuide.currentSchedule(channel, now) }.getOrDefault(emptyList()) }
+                updateProgramme(channel, shows)
+                val remaining = shows.firstOrNull { it.playing(now) }?.let { it.end - now } ?: 30L
+                delay(remaining.coerceIn(1, 30) * 1000)
             }
         }
     }
 
-    private fun renderGroups(loaded: ParsedLivePlaylist) {
-        val groups = listOf(null to loaded.channels.size) + loaded.groups.filter { it.channels.isNotEmpty() }.map { it.name to it.channels.size }
-        for ((name, count) in groups) {
-            val button = LinearLayout(ctx).apply {
-                gravity = Gravity.CENTER_VERTICAL
+    private fun updateProgramme(channel: LiveChannel, shows: List<LiveProgramme>) {
+        val now = LiveGuide.now()
+        val onAir = shows.firstOrNull { it.playing(now) }
+        val upcoming = shows.firstOrNull { it.start > now }
+        station.text = if (onAir == null) channel.group else channel.name
+        title.text = onAir?.title ?: channel.name
+        val paused = onAir?.offAir == true
+        if (paused != offAir) {
+            offAir = paused
+            if (paused) stopPreview() else startPreview(channel)
+        }
+        schedule.visibility = if (onAir == null || paused) View.GONE else View.VISIBLE
+        progress.visibility = schedule.visibility
+        if (onAir != null && !paused) {
+            schedule.text = onAir.timeRange()
+            val width = Theme.dp(ctx, 220) * (now - onAir.start) / (onAir.end - onAir.start)
+            track.layoutParams = FrameLayout.LayoutParams(width.toInt().coerceAtLeast(1), -1)
+        }
+        next.visibility = if (upcoming == null) View.GONE else View.VISIBLE
+        next.text = upcoming?.let {
+            val label = if (paused) "开播" else "接下来"
+            "$label   ${LiveGuide.time(it.start)}   ${it.title}"
+        }
+    }
+
+    private fun openGuide() {
+        val channel = selected ?: return
+        if (!LiveGuide.available(channel) || panel != null) return
+        val prior = content.findFocus()
+        content.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        panel = ProgrammePanel(root, scope, channel, dismiss = {
+            panel = null
+            content.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+            if (prior?.requestFocus() != true) guide.requestFocus()
+        }, play = { nav.openLivePlayer(channel.id, it) }).also { it.show() }
+    }
+
+    private fun startPreview(channel: LiveChannel) {
+        previewJob?.cancel()
+        video.animate().cancel()
+        video.alpha = 0f
+        preview?.stop()
+        previewLine = 0
+        previewJob = scope.launch {
+            delay(420)
+            val player = preview ?: ExoPlayer.Builder(ctx).build().also {
+                preview = it
+                it.volume = 0f
+                it.setVideoTextureView(video)
+                it.addListener(object : Player.Listener {
+                    override fun onRenderedFirstFrame() {
+                        if (preview === it && it.currentMediaItem?.mediaId == selected?.id) {
+                            video.animate().alpha(1f).setDuration(if (TvMotion.enabled(ctx)) 180L else 0L).start()
+                        }
+                    }
+                    override fun onPlayerError(error: PlaybackException) {
+                        val current = selected ?: return
+                        if (preview !== it || it.currentMediaItem?.mediaId != current.id) return
+                        video.animate().cancel()
+                        video.alpha = 0f
+                        playPreviewLine(it, current)
+                    }
+                })
+            }
+            playPreviewLine(player, channel)
+        }
+    }
+
+    private fun playPreviewLine(player: ExoPlayer, channel: LiveChannel) {
+        while (previewLine < channel.lines.size) {
+            val line = channel.lines[previewLine++]
+            try {
+                player.setMediaSource(liveMediaSource(line, channel.id))
+                player.prepare()
+                player.play()
+                return
+            } catch (_: RuntimeException) {
+                // Unsupported imported line. Try the next address for this channel.
+            }
+        }
+    }
+
+    private fun stopPreview() {
+        previewJob?.cancel()
+        video.animate().cancel()
+        video.alpha = 0f
+        preview?.release()
+        preview = null
+    }
+
+    private inner class ChannelCard : RecyclerView.ViewHolder(LinearLayout(ctx)) {
+        val code = Theme.label(ctx, sp = 18f, color = Theme.PAPER_50, bold = true).apply { gravity = Gravity.CENTER }
+        val label = Theme.label(ctx, sp = 13f, color = Theme.PAPER_70).apply { gravity = Gravity.CENTER }
+        var bound: LiveChannel? = null
+        init {
+            (itemView as LinearLayout).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                val columns = if (large) 5 else 6
+                layoutParams = RecyclerView.LayoutParams((m.innerW - (columns - 1) * m.gridGapH) / columns, -1)
+                setPadding(Theme.dp(ctx, 8), 0, Theme.dp(ctx, 8), 0)
                 isFocusable = true
                 isFocusableInTouchMode = true
-                isClickable = true
-                isSelected = name == selectedGroup
-                contentDescription = "${name ?: Copy.Live.ALL_GROUPS}，$count 个频道"
-                background = Theme.focusBox(ctx, Color.TRANSPARENT, Theme.FILL_2, normalStroke = 0, radiusDp = 8)
-                setPadding(Theme.dp(ctx, 12), Theme.dp(ctx, 12), Theme.dp(ctx, 12), Theme.dp(ctx, 12))
-                addView(Theme.label(ctx, name ?: Copy.Live.ALL_GROUPS, sp = 14f, maxLines = 1), LinearLayout.LayoutParams(0, -2, 1f))
-                addView(Theme.label(ctx, count.toString(), sp = 12f, color = Theme.PAPER_52).apply { setPadding(Theme.dp(ctx, 8), 0, 0, 0) })
-                setOnFocusChangeListener { _, focused ->
-                    if (focused) { rememberControlFocus(this); selectGroup(name) }
-                }
-                setOnClickListener { selectGroup(name); focusChannels() }
-                setOnKeyListener { _, key, event ->
-                    if (event.action != KeyEvent.ACTION_DOWN) false
-                    else when (key) {
-                        KeyEvent.KEYCODE_DPAD_RIGHT -> { focusChannels(); true }
-                        KeyEvent.KEYCODE_DPAD_LEFT -> true
-                        KeyEvent.KEYCODE_DPAD_UP -> if (name == null) {
-                            if (sourceBtn.isShown) sourceBtn.requestFocus() else nav.focusTopBar()
-                            true
-                        } else false
-                        else -> false
-                    }
-                }
-            }
-            groupButtons[name] = button
-            groupBox.addView(button, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = Theme.dp(ctx, 4) })
-        }
-    }
-
-    private fun selectGroup(name: String?) {
-        if (selectedGroup == name) return
-        selectedGroup = name
-        groupButtons.forEach { (group, button) -> button.isSelected = group == name }
-        renderChannels()
-    }
-
-    private fun renderChannels() {
-        val loaded = playlist ?: return
-        visibleChannels = if (selectedGroup == null) loaded.channels else loaded.groups.firstOrNull { it.name == selectedGroup }?.channels.orEmpty()
-        titleTv.text = selectedGroup ?: Copy.Live.ALL_GROUPS
-        countTv.text = Copy.fmt(Copy.Live.CHANNEL_COUNT, "n" to visibleChannels.size)
-        grid.adapter = ChannelAdapter(visibleChannels)
-        val wanted = groupFocus[selectedGroup] ?: nav.app.tvBox.liveStore.get().lastChannelId
-        grid.selectedPosition = visibleChannels.indexOfFirst { it.id == wanted }.coerceAtLeast(0)
-    }
-
-    private fun focusChannels() { if (visibleChannels.isNotEmpty()) grid.requestFocus() }
-
-    private fun openSourcePicker() {
-        if (sourcePicker != null) return
-        val sources = nav.app.tvBox.liveStore.get().enabledSources()
-        val scrim = FrameLayout(ctx).apply { setBackgroundColor(Theme.SCRIM); isClickable = true }
-        val panel = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(Theme.dp(ctx, 24), Theme.dp(ctx, 22), Theme.dp(ctx, 24), Theme.dp(ctx, 18))
-            background = Theme.box(Theme.GLASS_STRONG, Theme.LINE_2, radiusDp = 16, ctx = ctx)
-        }
-        panel.addView(Theme.label(ctx, Copy.Live.SOURCES, sp = 21f, color = Theme.PAPER_100, bold = true))
-        val list = Theme.verticalGrid(ctx).apply {
-            setNumColumns(1)
-            setVerticalSpacing(Theme.dp(ctx, 6))
-            setPadding(Theme.dp(ctx, 4), Theme.dp(ctx, 16), Theme.dp(ctx, 4), Theme.dp(ctx, 12))
-        }
-        list.adapter = object : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
-            override fun getItemCount() = sources.size
-            override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = object : RecyclerView.ViewHolder(Theme.navPill(ctx, "").apply {
-                gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                maxLines = 1
-                layoutParams = RecyclerView.LayoutParams(-1, -2)
-            }) {}
-            override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
-                val source = sources[position]
-                (holder.itemView as TextView).apply {
-                    text = "${source.name} · ${Copy.fmt(Copy.Live.CHANNEL_COUNT, "n" to source.channelCount)}"
-                    isSelected = source.id == activeSourceId
-                    setOnClickListener {
-                        closeSourcePicker()
-                        if (source.id != activeSourceId) nav.app.tvBox.liveStore.setActive(source.id)
-                    }
-                }
-            }
-        }
-        panel.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
-        val close = Theme.pillButton(ctx, Copy.Action.CLOSE).apply {
-            setOnClickListener { closeSourcePicker() }
-            setOnKeyListener { _, key, event ->
-                if (key == KeyEvent.KEYCODE_DPAD_UP && event.action == KeyEvent.ACTION_DOWN) { list.requestFocus(); true } else false
-            }
-        }
-        panel.addView(close, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.END; topMargin = Theme.dp(ctx, 10) })
-        sourceClose = close
-        scrim.addView(panel, FrameLayout.LayoutParams(Theme.dp(ctx, 500), Theme.dp(ctx, 330), Gravity.CENTER))
-        root.addView(scrim, FrameLayout.LayoutParams(-1, -1))
-        content.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-        sourcePicker = scrim
-        sourceGrid = list
-        list.selectedPosition = sources.indexOfFirst { it.id == activeSourceId }.coerceAtLeast(0)
-        list.requestFocus()
-    }
-
-    private fun closeSourcePicker() {
-        val picker = sourcePicker ?: return
-        root.removeView(picker)
-        sourcePicker = null
-        sourceGrid = null
-        sourceClose = null
-        content.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
-        if (sourceBtn.isShown) sourceBtn.requestFocus() else nav.focusTopBar()
-    }
-
-    private inner class ChannelAdapter(private val channels: List<LiveChannel>) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
-        override fun getItemCount() = channels.size
-        override fun getItemId(position: Int) = channels[position].id.hashCode().toLong()
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = object : RecyclerView.ViewHolder(buildChannelCard()) {}
-        override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
-            val channel = channels[position]
-            val row = holder.itemView as LinearLayout
-            (row.getChildAt(0) as TextView).text = String.format(java.util.Locale.US, "%03d", channel.number)
-            val labels = row.getChildAt(1) as LinearLayout
-            (labels.getChildAt(0) as TextView).text = channel.name
-            (labels.getChildAt(1) as TextView).apply {
-                text = if (channel.lines.size > 1) "${channel.lines.size} ${Copy.Live.LINES}" else if (selectedGroup == null) channel.group else ""
-                visibility = if (text.isBlank()) View.GONE else View.VISIBLE
-            }
-            row.isSelected = channel.id == nav.app.tvBox.liveStore.get().lastChannelId
-            row.setOnClickListener { nav.openLivePlayer(channel.id) }
-            row.setOnFocusChangeListener { _, focused ->
-                if (focused) { groupFocus[selectedGroup] = channel.id; rememberGridFocus(grid, position) }
+                background = Theme.focusBox(ctx, Theme.INK_850, Theme.INK_800, normalStroke = 0, radiusDp = 12)
+                addView(code)
+                addView(label, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Theme.dp(ctx, 4) })
+                Theme.focusScale(this, 1.04f) { focused -> if (focused) bound?.let { select(it) } }
+                setOnClickListener { bound?.let { nav.openLivePlayer(it.id) } }
             }
         }
     }
 
-    private fun buildChannelCard(): LinearLayout = LinearLayout(ctx).apply {
-        gravity = Gravity.CENTER_VERTICAL
-        isFocusable = true
-        isFocusableInTouchMode = true
-        isClickable = true
-        setPadding(Theme.dp(ctx, 12), Theme.dp(ctx, 12), Theme.dp(ctx, 12), Theme.dp(ctx, 12))
-        background = Theme.focusBox(ctx, Theme.INK_900, Theme.INK_850, Theme.LINE, radiusDp = 12)
-        layoutParams = RecyclerView.LayoutParams(-1, Theme.dp(ctx, 72))
-        addView(Theme.label(ctx, "000", sp = 11f, color = Theme.PAPER_52), LinearLayout.LayoutParams(Theme.dp(ctx, 30), -2))
-        addView(LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(Theme.label(ctx, "", sp = 15f, color = Theme.PAPER_100, bold = true, maxLines = 1))
-            addView(Theme.label(ctx, "", sp = 11f, color = Theme.PAPER_52, maxLines = 1).apply { setPadding(0, Theme.dp(ctx, 4), 0, 0) })
-        }, LinearLayout.LayoutParams(0, -2, 1f))
+    private inner class ChannelAdapter(private val entries: List<LiveChannel>) : RecyclerView.Adapter<ChannelCard>() {
+        override fun getItemCount() = entries.size
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = ChannelCard()
+        override fun onBindViewHolder(holder: ChannelCard, position: Int) {
+            val channel = entries[position]
+            holder.bound = channel
+            val split = LiveGuide.station(channel) != null && ' ' in channel.name
+            holder.code.text = if (split) channel.name.substringBefore(' ') else channel.name
+            holder.label.text = if (split) channel.name.substringAfter(' ') else channel.group
+            holder.itemView.contentDescription = channel.name
+            holder.itemView.isSelected = selected == channel
+        }
     }
 }

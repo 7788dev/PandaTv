@@ -16,11 +16,13 @@ import app.panda.tv.model.Rules
 
 internal class ChannelMenu(
     ctx: MainActivity,
-    private val initial: MediaType,
+    initial: MediaType,
+    focusNavigation: () -> Unit,
     close: () -> Unit,
     select: (MediaType) -> Unit,
 ) : FrameLayout(ctx) {
     private val row = LinearLayout(ctx)
+    private var highlighted = initial
     private val art = FixedSizeImageView(ctx).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
     private val heading = Theme.label(ctx, sp = 13f, color = Theme.BAMBOO_300, bold = true)
     private val title = Theme.label(ctx, sp = 32f, color = Theme.PAPER_50, bold = true, maxLines = 2)
@@ -76,8 +78,8 @@ internal class ChannelMenu(
                 setOnKeyListener { _, code, event ->
                     if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
                     when (code) {
-                        KeyEvent.KEYCODE_DPAD_UP -> close()
-                        KeyEvent.KEYCODE_DPAD_DOWN -> if (event.repeatCount == 0) select(type)
+                        KeyEvent.KEYCODE_DPAD_UP -> focusNavigation()
+                        KeyEvent.KEYCODE_DPAD_DOWN -> Unit
                         KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
                             val next = index + if (code == KeyEvent.KEYCODE_DPAD_LEFT) -1 else 1
                             if (next in types.indices || event.repeatCount == 0) {
@@ -119,9 +121,10 @@ internal class ChannelMenu(
         }
     }
 
-    fun focusChannel() = row.getChildAt(initial.ordinal).requestFocus()
+    fun focusChannel() = row.getChildAt(highlighted.ordinal).requestFocus()
 
     private fun preview(type: MediaType) {
+        highlighted = type
         val item = previews[type]
         heading.text = if (item != null) "${Copy.Nav.of(type)}精选" else ""
         title.text = item?.title ?: Copy.Nav.of(type)

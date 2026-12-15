@@ -6,8 +6,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import tempfile
 import time
+import uuid
 
 import uiautomator2 as u2
 import tv_runtime_helpers as helper
@@ -21,7 +21,7 @@ def main():
     parser.add_argument("--serial", required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--apk", type=Path, required=True)
-    parser.add_argument("--case", choices=["bezel", "channel_memory", "channel_filters", "channel_grid_viewport", "detail_return", "channel_eviction",
+    parser.add_argument("--case", choices=["bezel", "live_navigation", "channel_memory", "channel_filters", "channel_grid_viewport", "detail_return", "channel_eviction",
                                            "channel_eviction_aux_click", "library_root_memory", "confirmation", "keypad_back"], action="append")
     args = parser.parse_args()
     helper.SERIAL = args.serial
@@ -87,13 +87,42 @@ def main():
         move("首页")
         key("dpad_down")
         tree = snap("home-bezel")
-        tabs = {"首页", "频道", "我的", "搜索", "设置"}
+        tabs = {"首页", "频道", "直播", "我的", "搜索", "设置"}
         nav = [node for node in tree if node["focusable"] and node["cx"] > 0 and node["cy"] < report["viewport"][1] * .13
                and tabs.intersection(node["childTexts"])]
         assert len(nav) == len(tabs), f"Missing or clipped top navigation tabs: {nav}"
         for node in nav:
             safe_box(node["bounds"], node["childTexts"])
         safe_box(focused(tree)["bounds"], "home focus")
+
+    def live_navigation():
+        helper.focus_top_bar(device)
+        move("直播")
+        key("enter")
+        helper.wait_for(device, lambda tree: "观看直播" in labels(tree))
+        move("观看直播")
+        tree = snap("live-preview")
+        assert "管理直播源" not in labels(tree)
+        safe_box(focused(tree)["bounds"], "live controls")
+        if "节目单" in labels(tree):
+            key("dpad_right")
+            assert focused(nodes())["childTexts"] == ["节目单"]
+            key("enter")
+            helper.wait_for(device, lambda tree: "今天" in labels(tree))
+            key("dpad_left")
+            assert focused(snap("live-guide"))["childTexts"] == ["今天"]
+            key("back")
+            assert focused(nodes())["childTexts"] == ["节目单"]
+        key("dpad_down")
+        assert focused(nodes())["childTexts"] == ["全部频道"]
+        key("dpad_down")
+        card = focused(snap("live-channel"))
+        safe_box(card["bounds"], "live channel")
+        assert card["clickable"] and card["childTexts"]
+        key("dpad_up")
+        key("dpad_up")
+        key("dpad_up")
+        assert focused(nodes())["childTexts"] == ["直播"]
 
     def channel_memory():
         helper.focus_top_bar(device)
@@ -315,35 +344,47 @@ def main():
         tree = snap("search-back")
         assert not any(node["class"] == "android.widget.EditText" for node in tree) and "搜索" in focused(tree)["childTexts"], "Second Back did not restore the Search launcher"
 
-    with tempfile.TemporaryDirectory(prefix="panda-tv-audit-") as scratch:
-        backup = Path(scratch) / "user-state.json"
+    helper.run_adb("shell", "am", "force-stop", PACKAGE)
+    # Debug builds can take the snapshot as the app user, including on an unrooted emulator.
+    shell = ["shell"] if helper.run_adb("shell", "id", "-u").strip() == "0" else ["shell", "run-as", PACKAGE]
+    suffix = ".audit-" + uuid.uuid4().hex
+    snapshots = {}
+    try:
+        for path in [STATE, STATE + ".bak"]:
+            files = helper.run_adb(*shell, "ls", path.rsplit("/", 1)[0]).splitlines()
+            if path.rsplit("/", 1)[1] in files:
+                helper.run_adb(*shell, "cp", path, path + suffix)
+                snapshots[path] = helper.run_adb(*shell, "sha256sum", path + suffix).split()[0]
+            else:
+                snapshots[path] = None
+        for case in (bezel, live_navigation, channel_memory, channel_filters, channel_grid_viewport, detail_return, channel_eviction,
+                     channel_eviction_aux_click, library_root_memory, confirmation, keypad_back):
+            if args.case and case.__name__ not in args.case:
+                continue
+            try:
+                restart()
+                case()
+                navigation_logs(case.__name__)
+                report["cases"].append({"case": case.__name__, "pass": True})
+                print(f"PASS {case.__name__}", flush=True)
+            except Exception as error:
+                report["cases"].append({"case": case.__name__, "pass": False, "error": str(error)})
+                snap(f"failure-{case.__name__}")
+                navigation_logs(case.__name__)
+                print(f"FAIL {case.__name__}: {error}", flush=True)
+    finally:
         helper.run_adb("shell", "am", "force-stop", PACKAGE)
-        helper.run_adb("pull", STATE, str(backup))
-        before = helper.run_adb("shell", "sha256sum", STATE).split()[0]
-        try:
-            for case in (bezel, channel_memory, channel_filters, channel_grid_viewport, detail_return, channel_eviction,
-                         channel_eviction_aux_click, library_root_memory, confirmation, keypad_back):
-                if args.case and case.__name__ not in args.case:
-                    continue
-                try:
-                    restart()
-                    case()
-                    navigation_logs(case.__name__)
-                    report["cases"].append({"case": case.__name__, "pass": True})
-                    print(f"PASS {case.__name__}", flush=True)
-                except Exception as error:
-                    report["cases"].append({"case": case.__name__, "pass": False, "error": str(error)})
-                    snap(f"failure-{case.__name__}")
-                    navigation_logs(case.__name__)
-                    print(f"FAIL {case.__name__}: {error}", flush=True)
-        finally:
-            helper.run_adb("shell", "am", "force-stop", PACKAGE)
-            remote = f"/data/local/tmp/{Path(scratch).name}.json"
-            helper.run_adb("push", str(backup), remote)
-            helper.run_adb("shell", "cp", remote, STATE)
-            helper.run_adb("shell", "rm", remote)
-            report["userStateRestored"] = helper.run_adb("shell", "sha256sum", STATE).split()[0] == before
-            (out / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        report["userStateRestored"] = True
+        for path, digest in snapshots.items():
+            if digest is None:
+                helper.run_adb(*shell, "rm", "-f", path)
+            else:
+                helper.run_adb(*shell, "cp", path + suffix, path)
+                if helper.run_adb(*shell, "sha256sum", path).split()[0] == digest:
+                    helper.run_adb(*shell, "rm", path + suffix)
+                else:
+                    report["userStateRestored"] = False
+        (out / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     assert report["userStateRestored"] and all(item["pass"] for item in report["cases"]), "TV surface audit failed; see report.json"
 
 

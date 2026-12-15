@@ -2,7 +2,6 @@ package app.panda.tv.tvbox
 
 import app.panda.tv.model.Base64Codec
 import app.panda.tv.model.Json
-import java.net.URI
 import java.net.URLDecoder
 import java.util.Locale
 import java.util.UUID
@@ -41,6 +40,8 @@ object LivePlaylistParser {
         var group = ""
         var logo = ""
         var tvgId = ""
+        var defaults = emptyMap<String, String>()
+        var attributes = defaults
         var headerLines = LinkedHashMap<String, String>()
 
         fun commit(urlLine: String) {
@@ -51,6 +52,12 @@ object LivePlaylistParser {
             headers.putAll(headerLines)
             headers.putAll(pipeHeaders)
             val channelName = name.ifBlank { tvgId.ifBlank { "频道" } }
+            val template = attributes["catchup-source"].orEmpty()
+            val catchup = when {
+                template.isBlank() -> ""
+                attributes["catchup"] == "append" -> resolved + template
+                else -> resolveUrl(baseUrl, template)
+            }
             val lines = listOf(
                 LiveStreamLine(
                     url = resolved,
@@ -58,6 +65,8 @@ object LivePlaylistParser {
                     userAgent = headerValue(headers, "user-agent"),
                     referer = headerValue(headers, "referer") + headerValue(headers, "referrer"),
                     headers = headersWithoutIdentity(headers),
+                    catchupSource = catchup,
+                    catchupDays = attributes["catchup-days"]?.toIntOrNull()?.coerceIn(0, 7) ?: 7,
                 )
             )
             mergeInto(
@@ -68,6 +77,7 @@ object LivePlaylistParser {
                     group = group.ifBlank { "未分组" },
                     logo = logo,
                     tvgId = tvgId,
+                    epg = resolveUrl(baseUrl, attributes["x-tvg-url"] ?: attributes["url-tvg"] ?: attributes["tvg-url"].orEmpty()),
                     lines = lines,
                 ),
             )
@@ -81,9 +91,13 @@ object LivePlaylistParser {
             val line = rawLine.trim()
             if (line.isEmpty()) continue
             when {
-                line.startsWith("#EXTM3U", ignoreCase = true) -> Unit
+                line.startsWith("#EXTM3U", ignoreCase = true) -> {
+                    defaults = parseExtInf(line.drop(7)).attributes
+                    attributes = defaults
+                }
                 line.startsWith("#EXTINF:", ignoreCase = true) -> {
                     val info = parseExtInf(line.substringAfter(':'))
+                    attributes = defaults + info.attributes
                     name = info.name
                     group = info.attributes["group-title"] ?: info.attributes["group"] ?: ""
                     logo = info.attributes["tvg-logo"] ?: info.attributes["logo"] ?: ""
@@ -200,6 +214,8 @@ object LivePlaylistParser {
                             "userAgent" to line.userAgent,
                             "referer" to line.referer,
                             "headers" to line.headers,
+                            "catchupSource" to line.catchupSource,
+                            "catchupDays" to line.catchupDays,
                         )
                     },
                 )
@@ -227,6 +243,8 @@ object LivePlaylistParser {
                         userAgent = Json.text(line["userAgent"]).orEmpty(),
                         referer = Json.text(line["referer"]).orEmpty(),
                         headers = headers,
+                        catchupSource = Json.text(line["catchupSource"]).orEmpty(),
+                        catchupDays = (line["catchupDays"] as? Number)?.toInt()?.coerceIn(0, 7) ?: 7,
                     )
                 }
                 if (lines.isEmpty()) return@mapNotNull null
@@ -349,6 +367,7 @@ object LivePlaylistParser {
         output[existingIndex] = existing.copy(
             logo = existing.logo.ifBlank { incoming.logo },
             tvgId = existing.tvgId.ifBlank { incoming.tvgId },
+            epg = existing.epg.ifBlank { incoming.epg },
             lines = existing.lines + extra,
         )
     }
@@ -393,9 +412,7 @@ object LivePlaylistParser {
                     .ifBlank { spec.userAgent }
                     .ifBlank { headerValue(spec.headers, "user-agent") }
                 val referer = line.referer.ifBlank { headerValue(headers, "referer") + headerValue(headers, "referrer") }
-                LiveStreamLine(
-                    url = line.url,
-                    label = line.label,
+                line.copy(
                     userAgent = ua,
                     referer = referer,
                     headers = headersWithoutIdentity(headers),
@@ -411,18 +428,7 @@ object LivePlaylistParser {
         return finalize(channels, playlist.format)
     }
 
-    private fun resolveUrl(baseUrl: String, target: String): String {
-        val value = target.trim()
-        if (value.isEmpty()) return ""
-        if (value.startsWith("http://", true) || value.startsWith("https://", true)) return value
-        if (value.startsWith("//")) return "https:$value"
-        if (baseUrl.isBlank()) return value
-        return try {
-            URI(baseUrl).resolve(value).toString()
-        } catch (_: Exception) {
-            value
-        }
-    }
+    private fun resolveUrl(baseUrl: String, target: String) = TvBoxConfigParser.resolveUrl(baseUrl, target)
 
     private fun isUsableLiveUrl(url: String): Boolean =
         url.startsWith("http://", true) || url.startsWith("https://", true) ||

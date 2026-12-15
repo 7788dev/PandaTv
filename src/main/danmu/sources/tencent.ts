@@ -1,6 +1,7 @@
 import { parseColorInt } from '../codec'
 import { danmuGetJson, danmuPostJson, runPool } from '../http'
 import { extractEpisodeNumberFromTitle } from '../matcher'
+import type { DanmuRange } from '../segments'
 import {
   MAX_SEGMENTS_PER_EPISODE,
   PLATFORM_LABELS,
@@ -300,17 +301,24 @@ export async function getTencentEpisodes(candidate: DanmuCandidate, signal?: Abo
   }
 }
 
-export async function fetchTencentComments(episodeUrl: string, signal?: AbortSignal): Promise<RawDanmuComment[]> {
+export async function fetchTencentComments(episodeUrl: string, signal?: AbortSignal, range?: DanmuRange): Promise<RawDanmuComment[]> {
   const vid = extractTencentVid(episodeUrl)
   if (!vid) return []
   try {
     const { data } = await danmuGetJson<{
+      segment_span?: string | number
       segment_index?: Record<string, { segment_name?: string; segment_start?: string | number }>
     }>(`https://dm.video.qq.com/barrage/base/${encodeURIComponent(vid)}`, {
       signal,
       timeoutMs: 6000,
     })
+    const spanMs = Number(data?.segment_span) || 30_000
     const entries = Object.values(data?.segment_index ?? {})
+      .filter((entry, i) => {
+        if (!range) return true
+        const start = Number(entry?.segment_start ?? i * spanMs)
+        return start < range.endMs && start + spanMs > range.startMs
+      })
       .filter(s => typeof s?.segment_name === 'string' && s.segment_name)
       .slice(0, MAX_SEGMENTS_PER_EPISODE)
     if (!entries.length) return []

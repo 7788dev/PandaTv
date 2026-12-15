@@ -3,6 +3,7 @@ package app.panda.tv.ui
 import android.content.Context
 import android.graphics.Color
 import android.text.Editable
+import android.text.InputFilter
 import android.text.TextUtils
 import android.text.TextWatcher
 import android.util.TypedValue
@@ -16,6 +17,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.leanback.widget.BaseGridView
 import androidx.recyclerview.widget.RecyclerView
 import app.panda.tv.model.Copy
 import app.panda.tv.model.MediaItem
@@ -58,6 +60,7 @@ class SearchScreen(
         setTextColor(Theme.PAPER_100)
         setTextSize(TypedValue.COMPLEX_UNIT_PX, Theme.textPx(ctx, 17f))
         isSingleLine = true
+        filters = arrayOf(InputFilter.LengthFilter(100))
         Theme.applyTypeface(this)
         // Search uses the in-app D-pad keyboard below the field. Do not let a TV ROM
         // replace it with its vendor/system IME when the field receives focus.
@@ -99,7 +102,12 @@ class SearchScreen(
         rowHeightPx = Theme.dp(ctx, 46),
         padTopPx = Theme.dp(ctx, 2),
         padBottomPx = Theme.dp(ctx, 8),
-    ).apply { visibility = View.GONE }
+    ).apply {
+        visibility = View.GONE
+        // A short filter row should stay anchored even when the last type gains focus.
+        typeFilterRow.setWindowAlignment(BaseGridView.WINDOW_ALIGN_BOTH_EDGE)
+        typeFilterRow.setWindowAlignmentPreferKeyLineOverHighEdge(false)
+    }
 
     private val bodyBox = FrameLayout(ctx).apply {
         clipChildren = true
@@ -109,9 +117,18 @@ class SearchScreen(
         setHorizontalSpacing(m.gridGapH)
         setVerticalSpacing(m.gridGapV)
         setPadding(m.pageH, Theme.dp(ctx, 12), m.pageH, Theme.dp(ctx, 40))
-        Theme.bindGridHeaderNavigation(this, columns = 6) {
+        Theme.bindGridHeaderNavigation(this, columns = 6, onReachEnd = ::onGridEnd) {
             if (typeFilterFrame.visibility == View.VISIBLE) typeFilterRow else input
         }
+    }
+
+    private val searchFooter = PosterPageFooter(ctx, resultsGrid) {
+        completedQuery?.let { submit(it, remember = false, filter = activeTypeFilter, position = resultsGrid.selectedPosition) }
+    }
+    private var incomplete = false
+
+    private fun onGridEnd(position: Int, isNewPress: Boolean) {
+        if (incomplete) searchFooter.onGridEnd(position, isNewPress) {}
     }
 
     private var hotTerms: List<String> = emptyList()
@@ -149,16 +166,17 @@ class SearchScreen(
         headerWrap.addView(typeFilterFrame)
         root.addView(headerWrap)
         root.addView(bodyBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(searchFooter)
         showDiscovery()
         loadHot()
         val query = initialQuery?.trim()?.takeIf { it.isNotEmpty() } ?: saved?.getString("query").orEmpty()
         if (query.isNotEmpty()) {
             input.setText(query)
-            input.setSelection(query.length)
+            input.setSelection(input.text.length)
             if (!initialQuery.isNullOrBlank()) {
-                submit(query, remember = true)
+                submit(input.text.toString(), remember = true)
             } else if (saved?.getBoolean("results") == true) {
-                submit(query, remember = false,
+                submit(input.text.toString(), remember = false,
                     filter = MediaType.fromWire(saved.getString("type")), position = saved.getInt("position", 0))
             }
         }
@@ -192,7 +210,7 @@ class SearchScreen(
         restoringQuery = true
         if (saved != null) {
             input.setText(saved)
-            input.setSelection(saved.length)
+            input.setSelection(input.text.length)
         }
         restoringQuery = false
         suggestions.removeAllViews()
@@ -329,38 +347,53 @@ class SearchScreen(
             return
         }
         if (!keyboardShown && searchJob?.isActive == true && input.text.toString().trim() == q) return
+        val refreshing = incomplete && completedQuery == q && !keyboardShown && allResults.isNotEmpty()
         hideIme()
         displayedSearches = null
-        if (bodyBox.hasFocus() || typeFilterFrame.hasFocus()) input.requestFocus()
+        if (!refreshing && (bodyBox.hasFocus() || typeFilterFrame.hasFocus())) input.requestFocus()
         keyboardShown = false
         editingKeypad = false
         keypad = null
         editingSavedQuery = null
-        completedQuery = null
         searchError = null
         suggestJob?.cancel()
         suggestions.removeAllViews()
         if (remember) nav.saveUser(StateAction.AddSearch(q))
         searchJob?.cancel()
         val generation = ++searchGeneration
-        activeTypeFilter = null
-        typeFilterFrame.visibility = View.GONE
-        bodyBox.removeAllViews()
-        bodyBox.addView(Theme.loadingBox(ctx))
+        if (refreshing) {
+            searchFooter.show(Copy.Extra.LOADING)
+        } else {
+            completedQuery = null
+            activeTypeFilter = null
+            incomplete = false
+            searchFooter.show()
+            typeFilterFrame.visibility = View.GONE
+            bodyBox.removeAllViews()
+            bodyBox.addView(Theme.loadingBox(ctx))
+        }
         val data = nav.app.douban
         searchJob = scope.launch {
             try {
-                val found = awaitScreenRequest(scope) { data.search(q) }
+                val result = awaitScreenRequest(scope) { data.searchResults(q) }
                 if (destroyed || generation != searchGeneration || input.text.toString().trim() != q) return@launch
-                allResults = found
+                val selected = if (refreshing) activeTypeFilter else filter
+                val restore = if (refreshing) resultsGrid.selectedPosition else position
+                incomplete = result.incomplete
+                allResults = result.items
                 completedQuery = q
-                activeTypeFilter = filter
+                activeTypeFilter = selected?.takeIf { type -> allResults.any { it.type == type } }
                 applyTypeFilter(focusGrid = true)
-                if (position in filteredResults.indices) resultsGrid.selectedPosition = position
+                if (restore in filteredResults.indices) resultsGrid.selectedPosition = restore
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (t: Throwable) {
                 if (!destroyed && generation == searchGeneration && input.text.toString().trim() == q) {
+                    if (refreshing) {
+                        searchFooter.show(Copy.Search.PARTIAL, retryable = true)
+                        nav.toast(Copy.errorText(t))
+                        return@launch
+                    }
                     completedQuery = q
                     allResults = emptyList()
                     searchError = t
@@ -387,6 +420,7 @@ class SearchScreen(
         }
 
         filteredResults = if (activeTypeFilter == null) allResults else allResults.filter { it.type == activeTypeFilter }
+        searchFooter.show(Copy.Search.PARTIAL.takeIf { incomplete }, retryable = incomplete)
         if (filteredResults.isEmpty()) {
             bodyBox.removeAllViews()
             bodyBox.addView(Theme.emptyOrErrorBox(ctx, Copy.Search.EMPTY))
@@ -422,6 +456,7 @@ class SearchScreen(
     }
 
     private fun showDiscovery(focusPad: Boolean = false, showPad: Boolean = true) {
+        searchFooter.show()
         val focusedKey = keypad?.findFocus()?.tag as? String
         keyboardShown = showPad
         typeFilterFrame.visibility = View.GONE
@@ -502,9 +537,9 @@ class SearchScreen(
                         input.requestFocus()
                         restoringQuery = true
                         input.setText(term)
-                        input.setSelection(term.length)
+                        input.setSelection(input.text.length)
                         restoringQuery = false
-                        submit(term)
+                        submit(input.text.toString())
                     }
                 }
                 val accent = if (index < 3) Theme.BAMBOO_300 else Theme.PAPER_52

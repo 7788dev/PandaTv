@@ -1,5 +1,17 @@
-// Vite lowers syntax, while dependencies still need Safari 15.0-15.3 runtime APIs.
+// Vite lowers syntax, while dependencies still need missing WebView and Safari APIs.
 export function installMobileCompat(): void {
+  if (typeof Node !== 'undefined' && typeof Node.prototype.getRootNode !== 'function') {
+    Object.defineProperty(Node.prototype, 'getRootNode', {
+      configurable: true,
+      writable: true,
+      value: function getRootNode(this: Node): Node {
+        let root = this
+        while (root.parentNode) root = root.parentNode
+        return root
+      },
+    })
+  }
+
   if (typeof Object.hasOwn !== 'function') {
     Object.defineProperty(Object, 'hasOwn', {
       configurable: true,

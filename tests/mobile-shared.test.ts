@@ -61,6 +61,16 @@ describe('mobile & tablet form-factor detection', () => {
 })
 
 describe('shared user state reducer', () => {
+  it('opens older duplicate records with the latest progress and unique, nonempty searches', () => {
+    const entry = { id: 'db-41', episode: 1, position: 20, duration: 100, at: 100 }
+    const state = parseUserState(JSON.stringify({
+      ...initialUserState(), searches: [' 浮生 ', '', '浮生', '三体', '  '],
+      history: [entry, { ...entry, id: 'db-42', at: 200 }, { ...entry, position: 45, at: 300 }],
+    }))
+    expect(state.history.map(item => [item.id, item.position])).toEqual([['db-41', 45], ['db-42', 20]])
+    expect(state.searches).toEqual(['浮生', '三体'])
+  })
+
   it('round-trips favorites, history, searches, and settings cleanly', () => {
     let state = initialUserState()
     state = reduceUser(state, { type: 'favorite', id: 'db-1292052' })
