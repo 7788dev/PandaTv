@@ -211,7 +211,7 @@ npm run build:mobile
 
 # 2. Gradle 自动校验并同步当前 Web 包，再运行原生检查和 APK 构建
 cd android
-.`gradlew.bat testDebugUnitTest lintRelease assembleRelease
+./gradlew.bat testDebugUnitTest lintRelease assembleRelease
 
 # 3. 返回仓库根目录，核对 APK 中的全部 Web 资产
 cd ..
@@ -245,7 +245,7 @@ bash ios/ci/package.sh release/ios
 ```powershell
 npm run build:tvbox
 cd tv
-.`gradlew.bat testDebugUnitTest lintRelease assembleDebug
+./gradlew.bat testDebugUnitTest lintRelease assembleDebug
 ```
 
 生成的调试包位于 `tv/app/build/outputs/apk/debug/app-debug.apk`。
@@ -261,7 +261,7 @@ cd tv
 | **共享数据与播放核心** | [主进程与跨端共享服务](src/main/) 与 [共享纯逻辑](src/shared/) 负责片库规范化、弹幕聚合、用户状态、片源探测与 HLS 广告过滤。使用 `npm test` 与 `npm run check:rules` 验证。 |
 | **Android 手机 / 平板壳** | [Kotlin 轻量 WebView + 本地代理外壳](android/app/src/main/java/app/panda/mobile/)，承载 `npm run build:mobile` 产物，提供防盗链代理、Brotli 弹幕解压、安全区注入与全屏控制。 |
 | **iPhone & iPad 通用壳** | [Swift 轻量 WKWebView + NWListener 本地代理外壳](ios/App/)，承载 `npm run build:mobile` 产物，支持 iOS / iPadOS 15.0+（`UIDeviceFamily = [1, 2]`），包含 `PandaTests` 单元测试。 |
-| **Android TV 客户端** | [Kotlin 原生客户端](tv/app/src/main/java/app/panda/tv/) 基于原生 Views、Leanback、Media3 与 TVBox 运行时，弹幕采用 [DanmakuFlameMaster](https://github.com/bilibili/DanmakuFlameMaster)。在 `tv/` 目录运行 `.`gradlew.bat testDebugUnitTest lintRelease assembleRelease`。 |
+| **Android TV 客户端** | [Kotlin 原生客户端](tv/app/src/main/java/app/panda/tv/) 基于原生 Views、Leanback、Media3 与 TVBox 运行时，弹幕采用 [DanmakuFlameMaster](https://github.com/bilibili/DanmakuFlameMaster)。在 `tv/` 目录运行 `./gradlew.bat testDebugUnitTest lintRelease assembleRelease`。 |
 | **跨端共享规则** | 修改 [规则校准参数](resources/rule-calibration.json) 或 [共享规则](src/shared/rules/) 后，需执行 `node scripts/export-tv-vectors.mjs` 同步测试向量并运行两端测试。 |
 
 </details>
