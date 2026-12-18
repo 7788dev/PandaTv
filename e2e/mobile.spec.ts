@@ -54,6 +54,7 @@ async function mobileFixture(page: Page, platform: 'android' | 'ios' | 'ipados',
   const registeredPlaylists = new Map<string, string>()
   const subject = { beforeRead: async () => {} }
   const requests: string[] = []
+  const contentRequests: string[] = []
   await page.route('**/*', async route => {
     const request = route.request()
     const url = new URL(request.url())
@@ -91,6 +92,7 @@ async function mobileFixture(page: Page, platform: 'android' | 'ios' | 'ipados',
         if (failures.sourceManifest) return route.fulfill({ status: 503 })
         return route.fulfill({ json: { version: bundledRules.version + 1, verifiedAt: '2026-11-24', maxDropRatio: 0.15, foreignBlockMaxSeconds: 60, sources } })
       }
+      contentRequests.push(upstream.host)
       if (upstream.hostname === 'top.baidu.com') {
         const board = upstream.searchParams.get('tab') === 'teleplay' ? 'teleplay' : 'movie'
         return route.fulfill({ json: { success: true, data: { cards: [{ component: 'tabImgInfoList', content: [{ content: Array.from({ length: 6 }, (_, i) => ({
@@ -208,7 +210,7 @@ async function mobileFixture(page: Page, platform: 'android' | 'ios' | 'ipados',
     const file = path === '/' ? 'index.html' : path.substring(1)
     return route.fulfill({ path: join(mobileBundle, file) })
   })
-  return { files, failures, writes, playlist, subject, requests, sources, customCatalogue }
+  return { files, failures, writes, playlist, subject, requests, contentRequests, sources, customCatalogue }
 }
 
 // A generated, silent 30-second clip for exercising real media loads and seeks.
@@ -625,6 +627,9 @@ for (const legacy of [false, true]) test(`long mobile series keep the current ep
     await touchSwipe(page, left, right)
     await expect(strip.locator('[data-current]')).toBeInViewport({ ratio: 1 })
   }
+  const frames = () => page.evaluate(async id => (await window.panda.sources.metrics(id)).events
+    .filter(event => event.stage === 'first-frame').map(event => [event.episode, event.outcome]), work)
+  await expect.poll(frames, { timeout: 15_000 }).toEqual([[308, 'ready']])
   await strip.getByRole('link', { name: '第309集' }).tap()
   const video = page.locator('video')
   const heading = page.locator('.player__ep')
@@ -634,15 +639,16 @@ for (const legacy of [false, true]) test(`long mobile series keep the current ep
   // start in both directions, including the player's own first-frame verdict.
   await expect.poll(() => page.evaluate(async id => (await window.panda.sources.metrics(id)).events.some(event =>
     event.episode === 310 && event.stage === 'resolve' && event.outcome === 'ready'), work)).toBe(true)
+  const expected = [[308, 'ready'], [309, 'ready']]
+  await expect.poll(frames).toEqual(expected)
   for (const number of [310, 309]) {
     await strip.getByRole('link', { name: `第${number}集`, exact: true }).tap()
     await expect(heading).toHaveText(`第${number}集`)
     await expect.poll(() => video.evaluate((node: HTMLVideoElement) => !node.paused && node.currentTime > 0.1)).toBe(true)
     await expect(page.locator('.player__error')).toBeHidden()
+    expected.push([number, 'ready'])
+    await expect.poll(frames).toEqual(expected)
   }
-  const frames = await page.evaluate(async id => (await window.panda.sources.metrics(id)).events
-    .filter(event => event.stage === 'first-frame').map(event => [event.episode, event.outcome]), work)
-  expect(frames).toEqual([[308, 'ready'], [309, 'ready'], [310, 'ready'], [309, 'ready']])
   const sheet = page.locator('.episode-sheet')
   await page.getByRole('button', { name: extra.allEpisodes }).tap()
   await expect(sheet.getByRole('tab', { selected: true })).toHaveText('301-350')
@@ -1422,6 +1428,7 @@ test('mobile danmu runs through danmu.js and follows playback, pause, and seek',
     await expect(video).toHaveJSProperty('seeking', false)
     await expect.poll(() => bullets.count()).toBe(0)
     await watch.locator('.player__play').tap()
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.currentTime)).toBeGreaterThan(12)
     await expect.poll(() => bullets.count(), { timeout: 8_000 }).toBeGreaterThan(0)
     await expect.poll(async () => (await bullets.allTextContents()).some(text => {
       const match = text.match(/^移动端弹幕 (\d+)$/)
@@ -2932,7 +2939,7 @@ test('mobile switch alignment rejects a candidate with a suspect duration', asyn
 })
 
 test('mobile danmu cancellation stops a request waiting for subject metadata', async ({ page, browserName }) => {
-  const { subject, requests } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
+  const { subject, contentRequests } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
   const metadata = gate()
   const requested = gate()
   subject.beforeRead = () => {
@@ -2950,7 +2957,7 @@ test('mobile danmu cancellation stops a request waiting for subject metadata', a
   try { await page.evaluate(() => window.panda.danmu!.cancel('mobile-cancel')) }
   finally { metadata.open() }
   expect(await danmu).toBe('AbortError')
-  expect(requests).toEqual(['m.douban.com'])
+  expect(contentRequests).toEqual(['m.douban.com'])
 })
 
 test('an older mobile playback response or switch proposal cannot overwrite an accepted source', async ({ page, browserName }) => {

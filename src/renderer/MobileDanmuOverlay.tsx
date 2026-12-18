@@ -212,7 +212,7 @@ export const MobileDanmuOverlay = memo(function MobileDanmuOverlay({
       if (engine.status === 'playing') engine.pause()
     }
     const startEngine = () => {
-      if (disposed || document.hidden || video.paused || video.ended || video.readyState < 2) return
+      if (disposed || document.hidden || video.paused || video.ended || video.seeking || video.readyState < 2) return
       if (engine.status === 'playing') return
       if (engine.status === 'paused') engine.play()
       else engine.start()
@@ -228,7 +228,12 @@ export const MobileDanmuOverlay = memo(function MobileDanmuOverlay({
     const onPlaying = () => startEngine()
     const onPause = () => pauseEngine()
     const onWaiting = () => pauseEngine()
-    const onStalled = () => pauseEngine()
+    const onStalled = () => { if (video.readyState < 3) pauseEngine() }
+    let lastPosition = video.currentTime
+    const onTimeUpdate = () => {
+      if (video.currentTime > lastPosition && engine.status !== 'playing') startEngine()
+      lastPosition = video.currentTime
+    }
     const onEnded = () => pauseEngine()
     const onSeeking = () => pauseEngine()
     const onSeeked = () => resetTimeline()
@@ -267,6 +272,7 @@ export const MobileDanmuOverlay = memo(function MobileDanmuOverlay({
     video.addEventListener('pause', onPause)
     video.addEventListener('waiting', onWaiting)
     video.addEventListener('stalled', onStalled)
+    video.addEventListener('timeupdate', onTimeUpdate)
     video.addEventListener('ended', onEnded)
     video.addEventListener('seeking', onSeeking)
     video.addEventListener('seeked', onSeeked)
@@ -291,6 +297,7 @@ export const MobileDanmuOverlay = memo(function MobileDanmuOverlay({
       video.removeEventListener('pause', onPause)
       video.removeEventListener('waiting', onWaiting)
       video.removeEventListener('stalled', onStalled)
+      video.removeEventListener('timeupdate', onTimeUpdate)
       video.removeEventListener('ended', onEnded)
       video.removeEventListener('seeking', onSeeking)
       video.removeEventListener('seeked', onSeeked)
