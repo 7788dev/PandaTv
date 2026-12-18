@@ -295,3 +295,75 @@ test('invalid playback headers retain source defaults and direct media fallback 
   const fallback = await resolveCustomEpisode(source, episode, async () => { throw new Error('Offline') })
   expect(fallback).toMatchObject({ url: episode.url, format: 'mp4', headers: source.custom.headers })
 })
+
+test('rejects Android JAR TVBox routes on clients without JAR support while keeping runnable CMS/JS sites', async () => {
+  const jarConfig = JSON.stringify({
+    spider: 'https://cdn.example.org/spider.jpg;md5;0123456789abcdef0123456789abcdef',
+    sites: [
+      { key: 'WexAiDuBoKu', name: '独播', type: 3, api: 'csp_WexAiDuBoKuGuard' },
+      { key: 'WexAiGuaZi', name: '瓜子', type: 3, api: 'csp_WexAiGuaZiGuard' },
+    ],
+  })
+  const mixedConfig = JSON.stringify({
+    spider: 'https://cdn.example.org/spider.jar',
+    sites: [
+      { key: 'WexAiDuBoKu', name: '独播', type: 3, api: 'csp_WexAiDuBoKuGuard' },
+      { key: 'cms', name: '标准站点', type: 1, api: base + 'vod' },
+      { key: 'js', name: 'JS 站点', type: 3, api: base + 'spider.js' },
+    ],
+  })
+  const deadMixedConfig = JSON.stringify({
+    spider: 'https://cdn.example.org/spider.jar',
+    sites: [
+      { key: 'WexAiDuBoKu', name: '独播', type: 3, api: 'csp_WexAiDuBoKuGuard' },
+      { key: 'dead', name: '失效站点', type: 1, api: base + 'missing' },
+    ],
+  })
+  const read: RouteRead = async url => {
+    switch (url.href) {
+      case base + 'newwex.json': return { url, text: jarConfig }
+      case base + 'mixed.json': return { url, text: mixedConfig }
+      case base + 'dead-mixed.json': return { url, text: deadMixedConfig }
+      case base + 'multi-jar.json': return { url, text: JSON.stringify({ urls: [{ name: '王二小', url: base + 'newwex.json' }] }) }
+      case base + 'multi-mixed.json': return { url, text: JSON.stringify({ urls: [{ name: '王二小', url: base + 'newwex.json' }, { name: '混合', url: base + 'mixed.json' }] }) }
+      case base + 'vod': return { url, text: JSON.stringify(cmsJson) }
+      case base + 'missing': throw new RouteHttpError(404)
+      default:
+        if (url.pathname.endsWith('/vod')) return { url, text: JSON.stringify(cmsJson) }
+        if (url.pathname.endsWith('/missing')) throw new RouteHttpError(404)
+        throw new Error(`Unexpected request ${url.href}`)
+    }
+  }
+  const appleOptions = { jarUnsupportedMessage: extra.customRouteJarUnsupportedApple }
+  const apple = new CustomRoutes({ read: () => null, write: () => {} }, read, undefined, appleOptions)
+
+  // Pure JAR route rejected on URL import and pasted JSON import.
+  await expect(apple.add('newwex', base + 'newwex.json')).rejects.toThrow(extra.customRouteJarUnsupportedApple)
+  await expect(apple.add('newwex', jarConfig)).rejects.toThrow(extra.customRouteJarUnsupportedApple)
+  // Mixed route whose non-JAR sites are dead still surfaces the JAR unsupported reason.
+  await expect(apple.add('dead-mixed', base + 'dead-mixed.json')).rejects.toThrow(extra.customRouteJarUnsupportedApple)
+  // Mixed route with working CMS + JS sites drops JAR sites and imports the runnable ones.
+  const { routes: [mixed] } = await apple.add('混合', base + 'mixed.json')
+  await apple.setEnabled(mixed!.id, true)
+  expect((await apple.pool()).sources.map(source => source.name)).toEqual(['标准站点', 'JS 站点'])
+
+  // Multi-repo with JAR-only child rejects child selection and enablement with the Apple message.
+  const { routes: [, multiJar] } = await apple.add('全插件仓', base + 'multi-jar.json')
+  await expect(apple.selectChild(multiJar!.id, base + 'newwex.json')).rejects.toThrow(extra.customRouteJarUnsupportedApple)
+  await expect(apple.setEnabled(multiJar!.id, true)).rejects.toThrow(extra.customRouteJarUnsupportedApple)
+
+  // Multi-repo with a JAR child followed by a usable child skips the JAR child when enabled.
+  const { routes: [, , multiMixed] } = await apple.add('混合多仓', base + 'multi-mixed.json')
+  await expect(apple.selectChild(multiMixed!.id, base + 'newwex.json')).rejects.toThrow(extra.customRouteJarUnsupportedApple)
+  const enabledMulti = await apple.setEnabled(multiMixed!.id, true)
+  expect(enabledMulti.routes.find(route => route.id === multiMixed!.id)?.childUrl).toBe(base + 'mixed.json')
+
+  // Previously saved JAR-only route (from before upgrade) remains readable, does not enter pool, and warns when enabled.
+  let saved: string | null = null
+  const legacyAndroid = new CustomRoutes({ read: () => saved, write: value => { saved = value } }, read)
+  const { routes: [legacyRoute] } = await legacyAndroid.add('旧插件路线', base + 'newwex.json')
+  const upgradedApple = new CustomRoutes({ read: () => saved, write: value => { saved = value } }, read, undefined, appleOptions)
+  expect((await upgradedApple.get()).routes).toHaveLength(1)
+  await expect(upgradedApple.setEnabled(legacyRoute!.id, true)).rejects.toThrow(extra.customRouteJarUnsupportedApple)
+  expect((await upgradedApple.pool()).sources).toEqual([])
+})

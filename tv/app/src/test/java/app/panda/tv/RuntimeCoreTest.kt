@@ -118,6 +118,13 @@ class RuntimeCoreTest {
         assertTrue(PublicNetwork.isPublicAddress("223.5.5.5", allowFakeIp = false))
         assertFalse(PublicNetwork.isPublicAddress("::1", allowFakeIp = true))
 
+        val fakeIp = java.net.InetAddress.getByName("198.18.0.1")
+        assertEquals(listOf(fakeIp), PublicNetwork.checkedAddresses("media.example.org", listOf(fakeIp)))
+        assertThrows(Exception::class.java) { PublicNetwork.checkedAddresses("198.18.0.1", listOf(fakeIp)) }
+        assertThrows(Exception::class.java) {
+            PublicNetwork.checkedAddresses("media.example.org", listOf(fakeIp, java.net.InetAddress.getByName("127.0.0.1")))
+        }
+
         assertTrue(PublicNetwork.allowedPort(65))
         assertTrue(PublicNetwork.allowedPort(18443))
         assertFalse(PublicNetwork.allowedPort(22))

@@ -264,7 +264,7 @@ export async function storageWrite(key: string, value: string): Promise<void> {
   if (!res.ok) throw new Error(`Storage write failed (${res.status})`)
 }
 
-export async function nativeAction(name: 'fullscreen' | 'open-url', payload: Record<string, unknown>): Promise<void> {
+export async function nativeAction(name: 'fullscreen' | 'fullscreen-orientation' | 'open-url', payload: Record<string, unknown>): Promise<void> {
   const cfg = getNativeConfigSync()
   if (!cfg.token) {
     if (name === 'open-url' && typeof payload.url === 'string') window.open(payload.url, '_blank', 'noopener,noreferrer')
@@ -284,7 +284,7 @@ export async function nativeAction(name: 'fullscreen' | 'open-url', payload: Rec
     })
     if (!response.ok && name === 'fullscreen') throw new Error('全屏切换未完成，请重试')
   } catch (error) {
-    if (name === 'fullscreen') throw error
+    if (name === 'fullscreen' || name === 'fullscreen-orientation') throw error
   } finally {
     clearTimeout(timer)
   }

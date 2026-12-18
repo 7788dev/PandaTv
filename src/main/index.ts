@@ -12,7 +12,9 @@ import { DanmuService } from './danmu/service'
 import { MediaProxy } from './playback/proxy'
 import { PlaybackService } from './playback/service'
 import { desktopCustomRoutes } from './playback/custom-routes'
+import { desktopDrpyRoutes } from './playback/drpy-routes'
 import { desktopSourceRules } from './playback/sources'
+import { CombinedPlaybackRoutes } from '../shared/playback-routes'
 import { loadRuleCalibration } from './health/config'
 import { SourceHealthStore } from './health/store'
 import { OffsetCache } from './playback/offset-cache'
@@ -23,7 +25,8 @@ import type { DesktopPlatform } from '../shared/api'
 
 if (process.env.PANDA_USER_DATA_DIR) app.setPath('userData', resolve(process.env.PANDA_USER_DATA_DIR))
 app.setName('Panda')
-if (process.platform === 'win32') app.setAppUserModelId('com.panda.desktop')
+// Development must not resolve taskbar icons through an installed app's shortcut.
+if (process.platform === 'win32') app.setAppUserModelId(app.isPackaged ? 'com.panda.desktop' : 'com.panda.desktop.dev')
 
 const desktopPlatform: DesktopPlatform = process.platform === 'darwin' ? 'darwin' : process.platform === 'linux' ? 'linux' : 'win32'
 const minimumWindowSize = desktopPlatform === 'win32' ? { minWidth: 720, minHeight: 480 } : { minWidth: 1080, minHeight: 640 }
@@ -201,11 +204,20 @@ async function createWindow() {
   void data.home().catch(() => { /* The page's own request reports the failure. */ })
   const userPath = join(app.getPath('userData'), 'user-v1.json')
   const getUser = () => user ??= new UserStore(userPath)
-  const routes = desktopCustomRoutes(join(app.getPath('userData'), 'custom-routes-v1.json'))
+  const customRoutes = desktopCustomRoutes(join(app.getPath('userData'), 'custom-routes-v1.json'))
+  const drpy = desktopDrpyRoutes(join(app.getPath('userData'), 'drpy-routes-v1.json'))
+  const routes = new CombinedPlaybackRoutes(customRoutes, drpy)
+  const routeSettings: Omit<import('../shared/custom-routes').CustomRoutesApi, 'builtInSources'> = {
+    get: () => customRoutes.get(),
+    setEnabled: (id, enabled) => id === null
+      ? customRoutes.setEnabled(null, enabled)
+      : Promise.reject(new Error(extra.customRouteUnsupportedDevice)),
+  }
   danmu = new DanmuService()
   const services: Services = {
     data,
-    routes,
+    routes: routeSettings,
+    drpy,
     playback: new PlaybackService({ proxy, loadDefaultRules: () => sourceRules.load(), health, routes,
       onSourceFailure: (source, reason, ms) => console.info('[source]', source, reason, ms + 'ms'),
       onCatalogueUpdate: id => mainWindow?.webContents.send('panda:catalogue', id),

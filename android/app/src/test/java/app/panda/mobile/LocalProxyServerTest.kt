@@ -105,6 +105,8 @@ class LocalProxyServerTest {
         assertFalse(LocalProxyServer.isPublicAddress(fakeIp, allowFakeIp = false))
         assertTrue(LocalProxyServer.isPublicAddress(fakeIp, allowFakeIp = true))
         assertTrue(LocalProxyServer.isPublicAddress(InetAddress.getByName("198.19.255.254"), allowFakeIp = true))
+        assertFalse(LocalProxyServer.isPublicAddress(InetAddress.getByName("2001:2::1"), allowFakeIp = false))
+        assertTrue(LocalProxyServer.isPublicAddress(InetAddress.getByName("2001:2::1"), allowFakeIp = true))
 
         for (blocked in listOf("127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1", "169.254.1.1", "100.64.0.1", "::1", "fc00::1", "fe80::1", "64:ff9b::127.0.0.1", "64:ff9b::192.168.1.1")) {
             assertFalse("expected $blocked to stay blocked", LocalProxyServer.isPublicAddress(InetAddress.getByName(blocked), allowFakeIp = true))
@@ -198,6 +200,34 @@ class LocalProxyServerTest {
         assertEquals(500, request("PUT", path, testKey, "{}").first)
         assertEquals("preserved", marker.readText())
         assertEquals(listOf(target.name), target.parentFile!!.list()!!.toList())
+    }
+
+    @Test
+    fun rejectsOversizedAndIncompleteBodiesWithoutWritingStorage() {
+        val path = "/__panda/storage/user-state"
+        val original = "{\"favorites\":[\"keep\"]}"
+        assertEquals(204, request("PUT", path, testKey, original).first)
+
+        assertEquals(413, rawRequest(storagePutHead(path, 8L * 1024 * 1024 + 1)).first)
+        assertEquals(413, rawRequest(storagePutHead(path, Long.MAX_VALUE)).first)
+        assertEquals(200 to original, request("GET", path, testKey))
+
+        val partial = "{\"favorites\":[".toByteArray(StandardCharsets.UTF_8)
+        assertEquals(400, rawRequest(storagePutHead(path, partial.size + 16L), partial).first)
+        assertEquals(200 to original, request("GET", path, testKey))
+
+        val missingPath = "/__panda/storage/drpy-routes"
+        assertEquals(400, rawRequest(storagePutHead(missingPath, 64L), "{}".toByteArray()).first)
+        assertEquals(404, request("GET", missingPath, testKey).first)
+        assertEquals(listOf("user-state.json"), File(tempDir, "storage").list()!!.toList())
+    }
+
+    @Test
+    fun acceptsStorageBodyAtLoopbackLimit() {
+        val path = "/__panda/storage/large-config"
+        val body = ByteArray(8 * 1024 * 1024) { 'x'.code.toByte() }
+        assertEquals(204, rawRequest(storagePutHead(path, body.size.toLong()), body).first)
+        assertEquals(body.size.toLong(), File(tempDir, "storage/large-config.json").length())
     }
 
     @Test
@@ -338,5 +368,27 @@ class LocalProxyServerTest {
         val text = stream?.bufferedReader(StandardCharsets.UTF_8)?.readText() ?: ""
         conn.disconnect()
         return code to text
+    }
+
+    private fun storagePutHead(path: String, contentLength: Long): String =
+        "PUT $path HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nX-Panda-Token: $testKey\r\n" +
+            "Content-Type: application/json; charset=utf-8\r\nContent-Length: $contentLength\r\n\r\n"
+
+    private fun rawRequest(head: String, body: ByteArray = ByteArray(0)): Pair<Int, String> {
+        Socket(InetAddress.getLoopbackAddress(), server.port).use { socket ->
+            socket.soTimeout = 20_000
+            val output = socket.getOutputStream()
+            output.write(head.toByteArray(StandardCharsets.US_ASCII))
+            if (body.isNotEmpty()) output.write(body)
+            output.flush()
+            try {
+                socket.shutdownOutput()
+            } catch (_: IOException) {
+            }
+            val response = socket.getInputStream().bufferedReader(StandardCharsets.UTF_8).readText()
+            val statusLine = response.substringBefore("\r\n").trim()
+            val code = statusLine.split(' ').getOrNull(1)?.toIntOrNull() ?: error("Invalid HTTP response: $statusLine")
+            return code to response.substringAfter("\r\n\r\n", "")
+        }
     }
 }

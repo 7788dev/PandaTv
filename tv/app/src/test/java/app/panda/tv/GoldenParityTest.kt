@@ -90,6 +90,14 @@ class GoldenParityTest {
             Json.list(r["statusText"]),
             listOf(Rules.statusText(base), Rules.statusText(film), Rules.statusText(film.copy(runtime = null))),
         )
+        assertEquals(Json.list(r["episodeCountText"]), listOf(
+            Rules.episodeCountText(base.copy(episodes = 24, totalEpisodes = 50)), Rules.episodeCountText(base.copy(totalEpisodes = 30)),
+            Rules.episodeCountText(base.copy(episodes = 50, totalEpisodes = 50, episodeNumbers = listOf(1, 2, 50))),
+        ))
+        assertEquals(Json.list(r["seriesStatusText"]), listOf(
+            Rules.seriesStatusText(base.copy(episodes = 24, totalEpisodes = 50)), Rules.seriesStatusText(base.copy(totalEpisodes = 30)),
+            Rules.seriesStatusText(base.copy(episodes = 50, totalEpisodes = 50, episodeNumbers = listOf(1, 2, 50))), Rules.seriesStatusText(base),
+        ))
         assertEquals(
             Json.list(r["episodeLabel"]),
             listOf(Rules.episodeLabel(base, 5), Rules.episodeLabel(base.copy(unit = "期"), 3)),

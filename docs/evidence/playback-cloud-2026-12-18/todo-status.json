@@ -1,0 +1,62 @@
+[
+  {
+    "Number": 14,
+    "Title": "提交前请读｜PandaTv 片源说明与反馈指南",
+    "Url": "https://github.com/7788dev/PandaTv/issues/14",
+    "Status": "Backlog"
+  },
+  {
+    "Number": 26,
+    "Title": "[建议]通过webdav同步多端收藏、历史、设置等",
+    "Url": "https://github.com/7788dev/PandaTv/issues/26",
+    "Status": "Backlog"
+  },
+  {
+    "Number": 33,
+    "Title": "[问题] iPad 和iPhone添加其他线路显示未找到可用片源",
+    "Url": "https://github.com/7788dev/PandaTv/issues/33",
+    "Status": "Todo"
+  },
+  {
+    "Number": 34,
+    "Title": "【公告】近期更新进度放缓说明",
+    "Url": "https://github.com/7788dev/PandaTv/issues/34",
+    "Status": "Backlog"
+  },
+  {
+    "Number": 35,
+    "Title": "[问题] 昨日提交建议适配华为平板M3青春版问题二次验证问题",
+    "Url": "https://github.com/7788dev/PandaTv/issues/35",
+    "Status": "Todo"
+  },
+  {
+    "Number": 36,
+    "Title": "[问题] 王小二tvbox接口无法使用",
+    "Url": "https://github.com/7788dev/PandaTv/issues/36",
+    "Status": "Todo"
+  },
+  {
+    "Number": 37,
+    "Title": "[建议] 剧集添加集数",
+    "Url": "https://github.com/7788dev/PandaTv/issues/37",
+    "Status": "Todo"
+  },
+  {
+    "Number": 38,
+    "Title": "[建议]创建drpy js源模版及编写说明",
+    "Url": "https://github.com/7788dev/PandaTv/issues/38",
+    "Status": "Backlog"
+  },
+  {
+    "Number": 39,
+    "Title": "[建议]",
+    "Url": "https://github.com/7788dev/PandaTv/issues/39",
+    "Status": "Backlog"
+  },
+  {
+    "Number": 40,
+    "Title": "安卓版 1.2.12 在路由器 Fake-IP 代理下仍找不到源（#19 修复未覆盖全？）",
+    "Url": "https://github.com/7788dev/PandaTv/issues/40",
+    "Status": "Todo"
+  }
+]

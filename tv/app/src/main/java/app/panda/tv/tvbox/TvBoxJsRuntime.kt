@@ -17,22 +17,44 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import okhttp3.Dns
 import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.brotli.dec.BrotliInputStream
 import java.io.ByteArrayInputStream
 import java.io.IOException
-import java.net.Proxy
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
-internal fun TvBoxSite.isJavaScript() = type == 3 && Regex("\\.m?js(?:$|[?#])", RegexOption.IGNORE_CASE).containsMatchIn(api)
+private val EXTERNAL_JS_API = Regex("\\.m?js(?:$|[?#])", RegexOption.IGNORE_CASE)
+private val HTTP_JS_API = Regex("^https?://", RegexOption.IGNORE_CASE)
+private val LOCAL_JS_HOST_SUFFIX = Regex("(?:^|\\.)(?:localhost|local|internal|home|lan|test|invalid|onion)$", RegexOption.IGNORE_CASE)
+
+internal fun TvBoxSite.isJavaScript(): Boolean {
+    if (type != 3) return false
+    val value = api.trim()
+    if (value == BUNDLED_DRPY_JS_API) return true
+    if (value.startsWith("csp_", ignoreCase = true) || !HTTP_JS_API.containsMatchIn(value) || !EXTERNAL_JS_API.containsMatchIn(value)) return false
+    val clean = value.substringBefore('#').trim()
+    if (clean.isEmpty() || !EXTERNAL_JS_API.containsMatchIn(clean)) return false
+    val uri = runCatching { PublicNetwork.validatePublicUrl(clean) }.getOrNull() ?: return false
+    val host = uri.host?.lowercase(Locale.US)?.trimEnd('.') ?: return false
+    if (LOCAL_JS_HOST_SUFFIX.containsMatchIn(host)) return false
+    val bareHost = host.trimStart('[').trimEnd(']')
+    return bareHost.contains(':') || host.contains('.')
+}
+
+/** Type-3 script-looking sites that must never fall back to a TVBox JAR. */
+internal fun TvBoxSite.isUnsupportedScriptSite(): Boolean {
+    if (type != 3 || isJavaScript()) return false
+    val value = api.trim()
+    if (value.startsWith("assets:", ignoreCase = true)) return true
+    return !value.startsWith("csp_", ignoreCase = true) && EXTERNAL_JS_API.containsMatchIn(value)
+}
 
 /** The WebView loads only bundled host code. Downloaded scripts execute inside QuickJS WASM. */
 internal class TvBoxJsRuntime(private val context: Context) {
@@ -69,12 +91,9 @@ internal class TvBoxJsRuntime(private val context: Context) {
     private val pending = ConcurrentHashMap<String, PendingReply>()
     private val requests = ConcurrentHashMap<Call, Boolean>()
     private val downloads = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+    private val client = PublicNetwork.publicHttpClientBuilder()
         .callTimeout(15, TimeUnit.SECONDS)
-        .proxy(Proxy.NO_PROXY)
-        .dns(object : Dns {
-            override fun lookup(hostname: String) = PublicNetwork.checkedAddresses(hostname, Dns.SYSTEM.lookup(hostname))
-        }).build()
+        .build()
 
     class Bridge(private val owner: TvBoxJsRuntime, private val loaded: CountDownLatch) {
         @JavascriptInterface fun ready() { synchronized(owner.lock) { if (!owner.closed && owner.ready === loaded) loaded.countDown() } }

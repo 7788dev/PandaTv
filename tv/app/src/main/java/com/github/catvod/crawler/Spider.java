@@ -24,7 +24,13 @@ public abstract class Spider {
     private static volatile OkHttpClient sClient;
 
     public static void setSafeDns(Dns dns) {
-        sSafeDns = dns != null ? dns : Dns.SYSTEM;
+        Dns next = dns != null ? dns : Dns.SYSTEM;
+        synchronized (Spider.class) {
+            if (sSafeDns != next) {
+                sSafeDns = next;
+                sClient = null;
+            }
+        }
     }
 
     public static Dns safeDns() {
@@ -40,7 +46,7 @@ public abstract class Spider {
                         .connectTimeout(15, TimeUnit.SECONDS)
                         .readTimeout(20, TimeUnit.SECONDS)
                         .writeTimeout(20, TimeUnit.SECONDS)
-                        .dns(safeDns())
+                        .dns(sSafeDns)
                         .build();
             }
             return sClient;

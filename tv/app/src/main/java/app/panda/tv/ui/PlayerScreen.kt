@@ -963,9 +963,9 @@ class PlayerScreen(
                             lastError = error
                             val message = error.message.orEmpty()
                             val finalAnswer = message in listOf(
-                                Copy.Extra.SOURCE_UNAVAILABLE, Copy.Extra.NO_ENABLED_ROUTES, Copy.Extra.NO_EPISODE,
-                                Copy.Extra.NOT_FOUND, Copy.Extra.INVALID_INPUT, Copy.Extra.UNSUPPORTED_PLAYBACK,
-                                Copy.Extra.LINES_EXHAUSTED,
+                                Copy.Extra.SOURCE_UNAVAILABLE, Copy.Extra.NO_ENABLED_ROUTES, Copy.Extra.PLUGIN_APPROVAL_REQUIRED,
+                                Copy.Extra.NO_EPISODE, Copy.Extra.NOT_FOUND, Copy.Extra.INVALID_INPUT,
+                                Copy.Extra.UNSUPPORTED_PLAYBACK, Copy.Extra.LINES_EXHAUSTED,
                             )
                             if (finalAnswer || attempt == maxTries - 1) break
                             delay(800L)

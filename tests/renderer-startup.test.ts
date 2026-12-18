@@ -1,9 +1,19 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { StartupWatchdog } from '../src/renderer/startup-watchdog'
-import { playbackHistory, playbackProgress } from '../src/renderer/player-model'
+import { needsStartupSeek, playbackHistory, playbackProgress } from '../src/renderer/player-model'
 
 beforeEach(() => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] }))
 afterEach(() => vi.useRealTimers())
+
+it('accepts the first decodable desktop MP4 frame after zero without weakening resume or replacement seeks', () => {
+  const initial = { initial: true, appleMobile: false, paused: false, reattaching: false }
+  expect(needsStartupSeek(1.4, 0, 'mp4', initial)).toBe(false)
+  expect(needsStartupSeek(1.4, 234, 'mp4', initial)).toBe(true)
+  expect(needsStartupSeek(1.4, 0, 'hls', initial)).toBe(true)
+  expect(needsStartupSeek(1.4, 0, 'mp4', { ...initial, initial: false })).toBe(true)
+  expect(needsStartupSeek(1.4, 0, 'mp4', { ...initial, appleMobile: true })).toBe(true)
+  expect(needsStartupSeek(0.5, 0, 'mp4', { ...initial, reattaching: true, paused: true })).toBe(true)
+})
 
 it('excludes a long pause from startup and resumes with the remaining active deadline', async () => {
   const fail = vi.fn(), watch = new StartupWatchdog(15000, fail)

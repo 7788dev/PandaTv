@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type PointerEvent, type RefObject } from 'react'
 import { SPEEDS } from '../contract/constants'
+import { isPlayerRotated } from './player-coordinates'
 
 const HOLD_MS = 400
 const MOVE_THRESHOLD = 12
@@ -10,6 +11,7 @@ type Contact = {
   pointer: number
   element: HTMLVideoElement
   bounds: DOMRect
+  rotated: boolean
   x: number
   y: number
   start: number
@@ -84,6 +86,7 @@ export function usePlayerGestures({ video, enabled, idle, onReveal, onHide, onTo
     clearTimeout(lastTap.current?.timer)
     const current: Contact = {
       element, pointer: event.pointerId, bounds: element.getBoundingClientRect(),
+      rotated: isPlayerRotated(element),
       x: event.clientX, y: event.clientY, start: element.currentTime, time: Date.now(),
     }
     contact.current = current
@@ -106,8 +109,8 @@ export function usePlayerGestures({ video, enabled, idle, onReveal, onHide, onTo
     const { clientX: x, clientY: y } = event
     if (x < bounds.left || x > bounds.right || y < bounds.top || y > bounds.bottom) return cancel()
     if (current.restoreRate !== undefined) return
-    const dx = x - current.x
-    const dy = y - current.y
+    const dx = current.rotated ? y - current.y : x - current.x
+    const dy = current.rotated ? current.x - x : y - current.y
     if (current.target === undefined) {
       if (Math.max(Math.abs(dx), Math.abs(dy)) < MOVE_THRESHOLD) return
       if (Math.abs(dx) < Math.abs(dy) * 1.4 || !Number.isFinite(element.duration) || element.duration <= 0) return cancel()
@@ -115,7 +118,8 @@ export function usePlayerGestures({ video, enabled, idle, onReveal, onHide, onTo
       clearTap()
     }
     // A full swipe covers at most two minutes, and never more than the clip itself.
-    const offset = Math.round(dx / bounds.width * Math.min(120, element.duration))
+    const width = current.rotated ? bounds.height : bounds.width
+    const offset = Math.round(dx / width * Math.min(120, element.duration))
     const position = Math.max(0, Math.min(current.start + offset, element.duration - 0.1))
     if (position === current.target) return
     current.target = position

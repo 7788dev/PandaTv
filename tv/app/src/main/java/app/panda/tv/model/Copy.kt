@@ -216,6 +216,7 @@ object Copy {
         const val UNAVAILABLE = "暂时无法连接，请重试"
         const val SOURCE_UNAVAILABLE = "未找到可用片源"
         const val NO_ENABLED_ROUTES = "请先到「线路与直播」启用点播线路"
+        const val PLUGIN_APPROVAL_REQUIRED = "请在线路页确认 TVBox 插件"
         const val DEFAULT_SOURCES_UNAVAILABLE = "无法下载默认片源，请检查网络后重试"
         const val NO_SOURCE_YET = "该影片没有片源，请稍后再试"
         const val CHECKING_SOURCES = "正在查找片源"
@@ -248,7 +249,8 @@ object Copy {
         const val LIBRARY_ITEM = "第 {index} 个条目"
 
         val ALL_SAFE = setOf(
-            LOADING, LOAD_MORE, SAVE_ERROR, UNAVAILABLE, SOURCE_UNAVAILABLE, NO_ENABLED_ROUTES, DEFAULT_SOURCES_UNAVAILABLE,
+            LOADING, LOAD_MORE, SAVE_ERROR, UNAVAILABLE, SOURCE_UNAVAILABLE, NO_ENABLED_ROUTES, PLUGIN_APPROVAL_REQUIRED,
+            DEFAULT_SOURCES_UNAVAILABLE,
             NO_SOURCE_YET, CHECKING_SOURCES,
             PAGE_NOT_FOUND, UNKNOWN_ERROR, UPDATE_UNAVAILABLE, INVALID_INPUT,
             NOT_FOUND, TIMEOUT, RATE_LIMITED, PARTIAL_METADATA, CACHED_METADATA,

@@ -12,14 +12,11 @@ import app.panda.tv.net.PublicNetwork
 import okhttp3.Call
 import okhttp3.Cookie
 import okhttp3.CookieJar
-import okhttp3.Dns
 import okhttp3.HttpUrl
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import java.io.ByteArrayInputStream
 import java.io.IOException
-import java.net.Proxy
 import java.net.URI
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -204,11 +201,8 @@ internal class TvBoxSniffer(private val context: Context) {
         private val REDIRECTS = setOf(301, 302, 303, 307, 308)
         private val BLOCKED_HEADERS = setOf("accept-encoding", "host", "connection", "content-length", "transfer-encoding", "upgrade", "keep-alive", "te", "trailer")
         private val slots = Semaphore(2)
-        private val publicClient = OkHttpClient.Builder().proxy(Proxy.NO_PROXY)
-            .followRedirects(false).followSslRedirects(false).connectTimeout(4, TimeUnit.SECONDS)
-            .dns(object : Dns {
-                override fun lookup(hostname: String) = PublicNetwork.checkedAddresses(hostname, Dns.SYSTEM.lookup(hostname))
-            }).build()
+        private val publicClient = PublicNetwork.publicHttpClientBuilder()
+            .connectTimeout(4, TimeUnit.SECONDS).build()
 
         private val PLAY_VIDEOS = """
             (function(){

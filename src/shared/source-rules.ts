@@ -2,7 +2,8 @@ import { extra } from '../copy.extra'
 import { configRow, routeUrl, validatePublicPort } from './custom-route-address'
 import type { SourceRules } from './playback-rules'
 
-export const SOURCE_RULES_URL = 'https://cdn.jsdelivr.net/gh/7788dev/PandaTv@master/resources/play-sources.json'
+export const SOURCE_RULES_BASE = 'https://cdn.jsdelivr.net/gh/7788dev/PandaTv@master/resources/'
+export const SOURCE_RULES_URL = SOURCE_RULES_BASE + 'play-sources.json'
 export const SOURCE_RULES_CACHE = 'default-sources-v1'
 export const SOURCE_RULES_MAX_BYTES = 512 * 1024
 export const SOURCE_RULES_TIMEOUT_MS = 4_500
@@ -54,25 +55,28 @@ export function parseSourceRules(text: string): SourceRules {
   return validateSourceRules(JSON.parse(text.replace(/^\uFEFF/, '')))
 }
 
-export class RemoteSourceRules {
-  private current?: SourceRules
-  private flight?: Promise<SourceRules>
+export interface ManifestStorage {
+  download(): Promise<string>
+  read(): Promise<string | null>
+  bundled?(): Promise<string>
+  override?(): Promise<string | null>
+  write(text: string): Promise<void>
+  report?(error: unknown): void
+  updated?(): void
+}
+
+export class RemoteManifest<Manifest extends { version: number }> {
+  private current?: Manifest
+  private flight?: Promise<Manifest>
   private retryAt = 0
   private stale = false
 
   get usingFallback(): boolean { return this.stale }
 
-  constructor(private readonly io: {
-    download(): Promise<string>
-    read(): Promise<string | null>
-    bundled?(): Promise<string>
-    override?(): Promise<string | null>
-    write(text: string): Promise<void>
-    report?(error: unknown): void
-    updated?(): void
-  }) {}
+  constructor(private readonly io: ManifestStorage, private readonly parse: (text: string) => Manifest,
+    private readonly serialize?: (rules: Manifest) => string) {}
 
-  load(retryStale = false): Promise<SourceRules> {
+  load(retryStale = false): Promise<Manifest> {
     const force = retryStale && (!this.current || this.stale)
     if (!this.flight && (force || Date.now() >= this.retryAt)) {
       this.flight = this.refresh().finally(() => { this.flight = undefined })
@@ -84,33 +88,57 @@ export class RemoteSourceRules {
     return this.flight ?? Promise.reject(new Error(extra.defaultSourcesUnavailable))
   }
 
-  private async readRules(read: () => Promise<string | null>): Promise<SourceRules | undefined> {
+  latest(): Promise<Manifest> {
+    const available = this.load()
+    return this.flight ?? available
+  }
+
+  private async readRules(read: () => Promise<string | null>) {
     try {
       const text = await read()
-      return text === null ? undefined : parseSourceRules(text)
+      if (text !== null) return { rules: this.parse(text), text }
     } catch (error) {
       this.io.report?.(error)
     }
   }
 
-  private async refresh(): Promise<SourceRules> {
+  private async readManifests(download: boolean) {
+    if (this.current) return { local: this.current, remote: download ? await this.readRules(this.io.download) : undefined }
     const bundled = this.io.bundled && this.readRules(this.io.bundled)
-    if (!this.current && this.io.override) {
-      const local = await this.readRules(this.io.override)
+    if (this.io.override) {
+      const local = (await this.readRules(this.io.override))?.rules
       if (local) {
-        const shipped = await bundled
+        const shipped = (await bundled)?.rules
         if (!shipped || local.version >= shipped.version) {
           this.stale = false
           this.retryAt = Infinity
-          return this.current = local
+          return { local }
         }
         this.io.report?.(new Error(`rules override v${local.version} is older than bundled v${shipped.version}; ignored`))
       }
     }
-    const [remote, cached, shipped] = await Promise.all([this.readRules(this.io.download), this.readRules(this.io.read), bundled])
+    const [cached, shipped, remote] = await Promise.all([
+      this.readRules(this.io.read), bundled, download ? this.readRules(this.io.download) : undefined,
+    ])
+    const local = !cached || (shipped && shipped.rules.version > cached.rules.version) ? shipped?.rules : cached.rules
+    return { local, remote }
+  }
+
+  async loadLocal(): Promise<Manifest | undefined> {
+    if (!this.current) {
+      const { local } = await this.readManifests(false)
+      this.current ??= local
+    }
+    return this.current
+  }
+
+  private async refresh(): Promise<Manifest> {
+    const { local, remote: downloaded } = await this.readManifests(true)
+    if (local && this.retryAt === Infinity) return this.current = local
+    const remote = downloaded?.rules
     // For equal versions prefer a fresh CDN response, then the active or cached copy.
     let best = remote
-    for (const rules of [this.current, cached, shipped]) {
+    for (const rules of [this.current, local]) {
       if (rules && (!best || rules.version > best.version)) best = rules
     }
     this.stale = !remote || best !== remote
@@ -119,7 +147,13 @@ export class RemoteSourceRules {
     const changed = this.current !== undefined && JSON.stringify(this.current) !== JSON.stringify(best)
     if (!this.current || changed) this.current = best
     if (changed) this.io.updated?.()
-    if (remote && best === remote) await this.io.write(JSON.stringify(remote)).catch(error => this.io.report?.(error))
+    if (downloaded && best === remote) await this.io.write(this.serialize?.(best) ?? downloaded.text).catch(error => this.io.report?.(error))
     return this.current
+  }
+}
+
+export class RemoteSourceRules extends RemoteManifest<SourceRules> {
+  constructor(io: ManifestStorage) {
+    super(io, parseSourceRules, rules => JSON.stringify(rules))
   }
 }

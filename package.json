@@ -1,6 +1,6 @@
 {
   "name": "panda-desktop",
-  "version": "1.2.13",
+  "version": "1.2.14",
   "private": true,
   "description": "Panda 影视桌面应用",
   "author": "Panda",
@@ -38,6 +38,7 @@
     "probe:start": "esbuild scripts/probe-start.ts --bundle --platform=node --format=cjs --log-level=warning --outfile=.tmp/probe-start.cjs && node .tmp/probe-start.cjs",
     "probe:health": "esbuild scripts/probe-source-health.ts --bundle --platform=node --format=cjs --log-level=warning --outfile=.tmp/probe-source-health.cjs && node .tmp/probe-source-health.cjs",
     "check:rules": "esbuild scripts/check-rule-literals.ts --bundle --platform=node --format=cjs --log-level=warning --outfile=.tmp/check-rule-literals.cjs && node .tmp/check-rule-literals.cjs",
+    "export:drpy": "node scripts/export-drpy-routes.mjs",
     "probe:sources": "esbuild scripts/probe-sources.ts --bundle --platform=node --format=cjs --log-level=warning --outfile=.tmp/probe-sources.cjs && node .tmp/probe-sources.cjs",
     "probe:startup": "node scripts/probe-startup.mjs",
     "sync:search-titles": "esbuild scripts/sync-search-titles.ts --bundle --platform=node --format=cjs --log-level=warning --outfile=.tmp/sync-search-titles.cjs && node .tmp/sync-search-titles.cjs"
@@ -135,6 +136,7 @@
     "abortcontroller-polyfill": "1.7.8",
     "core-js": "3.51.0",
     "crypto-js": "4.2.0",
+    "danmu.js": "1.2.1",
     "hls.js": "1.7.4",
     "linkedom": "0.18.15",
     "quickjs-emscripten-core": "0.32.0",

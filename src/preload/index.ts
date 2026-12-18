@@ -13,13 +13,18 @@ function subscribe<T>(channel: string, callback: (value: T) => void): () => void
 const bridge: PandaBridge = {
   routes: {
     get: () => call('routes.get'),
-    config: id => call('routes.config', id),
     builtInSources: () => call('routes.builtInSources'),
-    add: (name, input) => call('routes.add', name, input),
-    edit: (id, name, input) => call('routes.edit', id, name, input),
     setEnabled: (id, enabled) => call('routes.setEnabled', id, enabled),
-    selectChild: (id, childUrl) => call('routes.selectChild', id, childUrl),
-    remove: id => call('routes.remove', id),
+  },
+  drpy: {
+    get: () => call('drpy.get'),
+    config: id => call('drpy.config', id),
+    setEnabled: enabled => call('drpy.setEnabled', enabled),
+    setGroupEnabled: (id, enabled) => call('drpy.setGroupEnabled', id, enabled),
+    setSiteEnabled: (id, enabled) => call('drpy.setSiteEnabled', id, enabled),
+    upload: (name, input) => call('drpy.upload', name, input),
+    refresh: id => call('drpy.refresh', id),
+    remove: id => call('drpy.remove', id),
   },
   data: {
     home: () => call('data.home'), filters: type => call('data.filters', type),

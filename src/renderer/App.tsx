@@ -334,7 +334,7 @@ function PageScroll({ children, pageKey, onScroll }: { children: ReactNode; page
       if (event.target !== event.currentTarget || !thumb.current || !viewport.current) return
       const direction = event.clientY < thumb.current.getBoundingClientRect().top ? -1 : 1
       viewport.current.scrollBy({ top: direction * viewport.current.clientHeight * 0.9,
-        behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' })
+        behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
     }}><div className="scroll__thumb" ref={thumb} onPointerDown={event => {
       const el = viewport.current
       if (!el || !bar.current || !thumb.current) return

@@ -18,6 +18,7 @@ export default defineConfig({
   plugins: [legacy({
     targets: ['Chrome >= 39'],
     additionalLegacyPolyfills: ['abortcontroller-polyfill/dist/abortcontroller-polyfill-only'],
+    additionalModernPolyfills: ['abortcontroller-polyfill/dist/abortcontroller-polyfill-only'],
     modernPolyfills: true,
   }), {
     name: 'tvbox-runtime-notices',

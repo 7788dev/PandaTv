@@ -17,8 +17,22 @@ function visit(key) {
   for (const imported of manifest[key].imports ?? []) visit(imported)
 }
 visit('index.html')
+const modernPolyfills = []
+const legacyPolyfills = []
 for (const [key, chunk] of Object.entries(manifest)) {
-  if (chunk.isEntry && chunk.file.startsWith('assets/polyfills-') && !chunk.file.includes('-legacy-')) visit(key)
+  if (!chunk.isEntry || !chunk.file.startsWith('assets/polyfills-')) continue
+  if (chunk.file.includes('-legacy-')) legacyPolyfills.push(chunk.file)
+  else {
+    modernPolyfills.push(chunk.file)
+    visit(key)
+  }
+}
+for (const [label, files] of [['modern', modernPolyfills], ['legacy', legacyPolyfills]]) {
+  if (!files.length) throw new Error(`Missing ${label} polyfills entry in ${platform} bundle`)
+  const combined = files.map(file => readFileSync(join(directory, file), 'utf8')).join('\n')
+  if (!combined.includes('AbortController') || !combined.includes('AbortSignal')) {
+    throw new Error(`Missing AbortController/AbortSignal polyfill in ${platform} ${label} bundle`)
+  }
 }
 const staticBytes = [...reached].reduce((total, key) => total + statSync(join(directory, manifest[key].file)).size, 0)
 function filesIn(path) {

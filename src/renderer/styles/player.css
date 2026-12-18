@@ -592,8 +592,8 @@
     opacity: 1;
   }
 
-  /* ── 进度条：自己实现（需要缓冲段和悬停时间），位置全部用自定义属性驱动
-        --p 已播放  --b 已缓冲  --h 鼠标悬停位置（都是 0%–100%）              ── */
+  /* ── 进度条：自己实现（需要缓冲段和悬停时间），位置由自定义属性驱动
+        --p-ratio 已播放比例(0–1)  --p 已播放百分比  --b 已缓冲  --h 悬停位置  ── */
   .seek {
     position: relative;
     height: 20px;
@@ -629,8 +629,11 @@
   }
 
   .seek__played {
-    width: var(--p, 0%);
+    width: 100%;
     background: var(--c-accent);
+    transform: scaleX(var(--p-ratio, 0));
+    transform-origin: left center;
+    will-change: transform;
   }
 
   .seek__thumb {

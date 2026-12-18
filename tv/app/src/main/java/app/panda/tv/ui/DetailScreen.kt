@@ -332,7 +332,7 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
                 }
             })
         }
-        val mTv = Theme.label(ctx, Rules.metaParts(item, region = true, genres = 3).joinToString(" · "), sp = 14f, color = Theme.PAPER_70, maxLines = 2)
+        val mTv = Theme.label(ctx, Rules.metaParts(item, region = true, genres = 3, completion = true).joinToString(" · "), sp = 14f, color = Theme.PAPER_70, maxLines = 2)
         metaTv = mTv
         scoreRow.addView(mTv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         infoCol.addView(scoreRow)
@@ -466,13 +466,13 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
             tv?.text = if (isFav) Copy.Action.FAVORITED else Copy.Action.FAVORITE
             Theme.setPillSelected(btn, isFav)
         }
-        metaTv?.text = Rules.metaParts(item, region = true, genres = 3).joinToString(" · ")
+        metaTv?.text = Rules.metaParts(item, region = true, genres = 3, completion = true).joinToString(" · ")
     }
 
     private fun renderEpisodes(item: MediaItem) {
         val sec = episodeSection ?: return
         val count = item.episodes ?: 0
-        if (count <= 1) {
+        if (count < 1 || count == 1 && (item.totalEpisodes ?: 1) <= 1) {
             sec.visibility = View.GONE
             return
         }
@@ -480,7 +480,7 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
         val focusedRange = sec.findFocus()?.tag as? app.panda.tv.model.EpisodeRange
         sec.removeAllViews()
         sec.visibility = View.VISIBLE
-        sec.addView(Theme.sectionHeader(ctx, Copy.Detail.EPISODES, m.pageH, Theme.dp(ctx, 8)))
+        sec.addView(Theme.sectionHeader(ctx, listOfNotNull(Copy.Detail.EPISODES, Rules.episodeCountText(item)).joinToString("  "), m.pageH, Theme.dp(ctx, 8)))
 
         val currentEp = nav.app.userStore.get().history.firstOrNull { it.id == item.id }?.let { Rules.episodeToPlay(item, it.episode, it.episodeKey) }
         val ranges = Rules.episodeRanges(count, item.episodeNumbers)

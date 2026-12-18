@@ -9,6 +9,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import app.panda.tv.model.Copy
+import app.panda.tv.tvbox.BUILTIN_DRPY_ID
 import app.panda.tv.tvbox.CctvChannels
 import app.panda.tv.tvbox.QrCodeRenderer
 import app.panda.tv.tvbox.TvBoxLanServer
@@ -69,9 +70,12 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     }
     private var routeSubscription: (() -> Unit)? = null
     private var liveSubscription: (() -> Unit)? = null
+    private var pluginSubscription: (() -> Unit)? = null
     private var pairingObserver: Job? = null
     private var routeChange: Job? = null
     private var pairingChange: Job? = null
+    private var pendingRefresh: Job? = null
+    private var pendingPlugins: Map<String, Int> = emptyMap()
     override val view: View get() = root
 
     init {
@@ -120,16 +124,27 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     override fun onShown() {
         if (routeSubscription == null) {
             routeSubscription = manager.routeStore.subscribe {
-                scope.launch { if (routeSubscription != null) renderRoutes(manager.routeStore.get()) }
+                scope.launch {
+                    if (routeSubscription != null) {
+                        val state = manager.routeStore.get()
+                        renderRoutes(state)
+                        refreshPendingPlugins(state)
+                    }
+                }
             }
             liveSubscription = manager.liveStore.subscribe {
                 scope.launch { if (liveSubscription != null) renderRoutes(manager.routeStore.get()) }
+            }
+            pluginSubscription = manager.subscribePluginChanges {
+                scope.launch { if (pluginSubscription != null) refreshPendingPlugins(manager.routeStore.get()) }
             }
             pairingObserver = scope.launch {
                 manager.phoneManagementAccess.collectLatest(::renderPairing)
             }
         }
-        renderRoutes(manager.routeStore.get())
+        val state = manager.routeStore.get()
+        renderRoutes(state)
+        refreshPendingPlugins(state)
         if (manager.phoneManagementAccess.value == null) updatePairing()
     }
 
@@ -138,6 +153,10 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         routeSubscription = null
         liveSubscription?.invoke()
         liveSubscription = null
+        pluginSubscription?.invoke()
+        pluginSubscription = null
+        pendingRefresh?.cancel()
+        pendingRefresh = null
         pairingObserver?.cancel()
         pairingObserver = null
     }
@@ -157,14 +176,30 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         })
     }
 
+    private fun refreshPendingPlugins(state: TvBoxStoreState) {
+        pendingRefresh?.cancel()
+        pendingRefresh = scope.launch {
+            val counts = withContext(Dispatchers.IO) {
+                state.routes.associate { it.id to manager.pendingPluginCount(it) }
+            }
+            if (counts != pendingPlugins) {
+                pendingPlugins = counts
+                if (routeSubscription != null) renderRoutes(manager.routeStore.get())
+            }
+        }
+    }
+
     private fun renderRoutes(state: TvBoxStoreState) {
         val focused = focusKey(root.findFocus())
         noEnabledRoutes.visibility = if (state.enabledRouteOrder.isEmpty()) View.VISIBLE else View.GONE
         routeList.removeAllViews()
         routeList.addSectionHeading("点播线路")
         routeList.addView(noEnabledRoutes)
-        val buttons = mutableListOf(addRouteRow(null, "默认线路", state.builtInEnabled))
-        state.routes.forEach { buttons.add(addRouteRow(it.id, it.name, it.enabled)) }
+        val rows = mutableListOf(addRouteRow(BUILTIN_DRPY_ID, "内置 DRPY 线路", state.drpyEnabled, state.enabledRouteOrder, 0))
+        rows.add(addRouteRow(null, "内置第三方片源", state.builtInEnabled, state.enabledRouteOrder, 0))
+        state.routes.forEach { route ->
+            rows.add(addRouteRow(route.id, route.name, route.enabled, state.enabledRouteOrder, pendingPlugins[route.id] ?: 0))
+        }
         routeList.addView(View(ctx), LinearLayout.LayoutParams(-1, Theme.dp(ctx, 15)))
         routeList.addSectionHeading("直播源")
         val live = manager.liveStore.get()
@@ -177,26 +212,90 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                 else -> "切换"
             }
             val label = if (refresh) "${entry.name}  ·  使用中" else entry.name
-            buttons.add(addSourceRow(label, action, !active, "live:${entry.id}") {
+            rows.add(listOf(addSourceRow(label, action, !active, "live:${entry.id}") {
                 if (active && !refresh) nav.openLive() else changeLive(entry.id, refresh)
-            })
+            }))
         }
-        val first = buttons.first()
+        val first = rows.first().last()
         back.nextFocusDownId = first.id
         pairingAction.nextFocusLeftId = first.id
-        buttons.forEachIndexed { index, button ->
-            button.nextFocusUpId = buttons.getOrNull(index - 1)?.id ?: back.id
-            button.nextFocusDownId = buttons.getOrNull(index + 1)?.id ?: button.id
-            button.nextFocusRightId = pairingAction.id
+        rows.forEachIndexed { rowIndex, rowButtons ->
+            val prevRow = rows.getOrNull(rowIndex - 1)
+            val nextRow = rows.getOrNull(rowIndex + 1)
+            rowButtons.forEachIndexed { colIndex, button ->
+                val isLast = colIndex == rowButtons.lastIndex
+                button.nextFocusUpId = when {
+                    prevRow == null -> back.id
+                    isLast -> prevRow.last().id
+                    else -> prevRow.first().id
+                }
+                button.nextFocusDownId = when {
+                    nextRow == null -> button.id
+                    isLast -> nextRow.last().id
+                    else -> nextRow.first().id
+                }
+                button.nextFocusLeftId = rowButtons.getOrNull(colIndex - 1)?.id ?: button.id
+                button.nextFocusRightId = rowButtons.getOrNull(colIndex + 1)?.id ?: pairingAction.id
+            }
         }
-        val previous = buttons.firstOrNull { it.tag == focused }
+        val allButtons = rows.flatten()
+        val fallbackKey = focused?.takeIf { it.startsWith("route-primary:") }
+            ?.removePrefix("route-primary:")
+            ?.let { "route:$it" }
+        val previous = allButtons.firstOrNull { it.tag == focused }
+            ?: fallbackKey?.let { key -> allButtons.firstOrNull { it.tag == key } }
         if (previous != null) previous.requestFocus()
-        else if (pendingFocus == null && (!root.hasFocus() || focused?.startsWith("route:") == true)) first.requestFocus()
+        else if (pendingFocus == null && (!root.hasFocus() || focused?.startsWith("route") == true)) first.requestFocus()
     }
 
-    private fun addRouteRow(id: String?, name: String, enabled: Boolean): View {
+    private fun addRouteRow(
+        id: String?,
+        name: String,
+        enabled: Boolean,
+        order: List<String?>,
+        pendingPluginCount: Int,
+    ): List<View> {
+        val pos = if (enabled) order.indexOf(id) else -1
+        val tags = buildList {
+            if (pos == 0) add("首选") else if (pos > 0) add("第${pos + 1}顺位")
+            if (pendingPluginCount > 0) add("待授权插件")
+        }
+        val label = if (tags.isEmpty()) name else "$name  ·  ${tags.joinToString("  ·  ")}"
+        val buttons = mutableListOf<View>()
+        if (enabled && pos > 0) {
+            buttons.add(Theme.pillButton(ctx, "设为首选", primary = false, padH = 14, padV = 7, sp = 13f).apply {
+                this.id = View.generateViewId()
+                tag = "route-primary:${id.orEmpty()}"
+                contentDescription = "将 $name 设为首选"
+                setOnClickListener { promoteRoute(id) }
+            })
+        }
         val action = if (enabled) "停用" else "启用"
-        return addSourceRow(name, action, !enabled, "route:${id.orEmpty()}") { setEnabled(id, !enabled) }
+        val toggle = Theme.pillButton(ctx, action, primary = !enabled, padH = 14, padV = 7, sp = 13f).apply {
+            this.id = View.generateViewId()
+            tag = "route:${id.orEmpty()}"
+            contentDescription = "$action $name"
+            setOnClickListener { setEnabled(id, !enabled) }
+        }
+        buttons.add(toggle)
+        val row = LinearLayout(ctx).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = Theme.dp(ctx, 46)
+            setPadding(0, Theme.dp(ctx, 6), Theme.dp(ctx, 4), Theme.dp(ctx, 6))
+            addView(Theme.label(ctx, label, sp = 14f), LinearLayout.LayoutParams(0, -2, 1f).apply {
+                rightMargin = Theme.dp(ctx, 10)
+            })
+            buttons.forEachIndexed { index, button ->
+                addView(button, LinearLayout.LayoutParams(-2, -2).apply {
+                    if (index > 0) leftMargin = Theme.dp(ctx, 8)
+                })
+            }
+        }
+        if (routeList.getChildAt(routeList.childCount - 1) is LinearLayout) {
+            routeList.addView(divider(), LinearLayout.LayoutParams(-1, Theme.dp(ctx, 1)))
+        }
+        routeList.addView(row, LinearLayout.LayoutParams(-1, -2))
+        return buttons
     }
 
     private fun changeLive(id: String, refresh: Boolean) {
@@ -251,12 +350,26 @@ class TvBoxConfigScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         }
     }
 
+    private fun promoteRoute(id: String?) {
+        if (routeChange?.isActive == true) return
+        routeChange = scope.launch {
+            try {
+                withContext(Dispatchers.IO) { manager.promoteRoute(id) }
+                nav.toast("已设为首选")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                nav.toast(error.message ?: Copy.Extra.SAVE_ERROR)
+            }
+        }
+    }
+
     private suspend fun renderPairing(access: TvBoxLanServer.ManagementAccess?) {
         (pairingAction.getChildAt(0) as TextView).text = if (access == null) "重试连接" else "重新配对"
         address.text = access?.address.orEmpty()
         address.visibility = if (access == null) View.GONE else View.VISIBLE
         pairingStatus.text = if (access == null) "手机管理暂不可用，请检查电视的局域网连接"
-            else "同一网络下扫码添加、推送或管理线路与直播源。配对后可直接打开此地址。"
+            else "手机连接同一网络后扫码，可上传 DRPY 规则文件、管理线路与直播源。"
         val bitmap = access?.let { withContext(Dispatchers.Default) { QrCodeRenderer.render(it.pairingUrl, 480) } }
         qrImage.setImageBitmap(bitmap)
         qrImage.visibility = if (bitmap == null) View.GONE else View.VISIBLE

@@ -20,14 +20,14 @@ test('carries source credentials and custom headers to the native media transpor
   expect(url.searchParams.get('public')).toBe('1')
 })
 
-test('allows issued plugin media resources at the paired host and rejects other private paths', () => {
+test('allows issued Android plugin media resources at the local native host and rejects other private paths', () => {
   nativeHost()
-  const base = 'http://192.168.1.5:9978'
+  const base = 'http://127.0.0.1:9876'
   const path = '/api/spider/media/12345678-1234-1234-1234-123456789abc'
   const proxy = createMediaProxy('', {}, base)
   const url = new URL(proxy(base + path))
   expect(Buffer.from(url.searchParams.get('u')!, 'base64url').toString('utf8')).toBe(base + path)
   expect(url.searchParams.has('public')).toBe(false)
   expect(() => proxy(base + '/api/status')).toThrow()
-  expect(() => proxy('http://192.168.1.6:9978' + path)).toThrow()
+  expect(() => proxy('http://127.0.0.1:9999' + path)).toThrow()
 })

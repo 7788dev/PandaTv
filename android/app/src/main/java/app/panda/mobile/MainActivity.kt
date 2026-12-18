@@ -21,6 +21,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.webkit.ValueCallback
 import android.widget.FrameLayout
 import android.widget.Toast
 import android.window.OnBackInvokedCallback
@@ -46,12 +47,16 @@ class MainActivity : Activity() {
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private var webFullscreen = false
+    private var phoneWebFullscreen = false
+    private var phoneNativeFullscreen = false
     private var orientationBeforeFullscreen: Int? = null
     private var lastInsetsCss: String = ""
     private var backInvokedCallback: Any? = null
     private var backInFlight: Boolean = false
     private var lastBackExitPromptMs: Long = 0L
     private var exitToast: Toast? = null
+    private var cloudLoginDialog: CloudDriveLoginDialog? = null
+    private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -105,7 +110,7 @@ class MainActivity : Activity() {
             val bottom = bars.bottom / density
             val left = bars.left / density
             val right = bars.right / density
-            lastInsetsCss = String.format(
+            val insetsCss = String.format(
                 Locale.US,
                 "if(document.documentElement){" +
                     "document.documentElement.style.setProperty('--android-sat','%.1fpx');" +
@@ -118,7 +123,10 @@ class MainActivity : Activity() {
                 left,
                 right,
             )
-            evaluateJavascript(lastInsetsCss, null)
+            if (insetsCss != lastInsetsCss) {
+                lastInsetsCss = insetsCss
+                evaluateJavascript(insetsCss, null)
+            }
             insets
         }
 
@@ -161,6 +169,8 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        fileChooserCallback?.onReceiveValue(null)
+        fileChooserCallback = null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             (backInvokedCallback as? OnBackInvokedCallback)?.let {
                 onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it)
@@ -170,6 +180,8 @@ class MainActivity : Activity() {
         exitToast?.cancel()
         exitToast = null
         pendingInstallApk = null
+        cloudLoginDialog?.dismiss()
+        cloudLoginDialog = null
         proxyServer?.stop()
         proxyServer = null
         mobileUpdater = null
@@ -187,6 +199,7 @@ class MainActivity : Activity() {
 
     private fun handleBackNavigation() {
         if (isFinishing || isDestroyed) return
+        cloudLoginDialog?.takeIf { it.isShowing }?.let { it.onBackPressed(); return }
         if (customView != null) {
             lastBackExitPromptMs = 0L
             hideCustomView()
@@ -263,6 +276,11 @@ class MainActivity : Activity() {
 
     private fun configureEdgeToEdge() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (isPhone()) {
+            window.attributes = window.attributes.apply {
+                rotationAnimation = WindowManager.LayoutParams.ROTATION_ANIMATION_JUMPCUT
+            }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             window.attributes = window.attributes.apply {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
@@ -309,6 +327,32 @@ class MainActivity : Activity() {
             }
         }
         webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(
+                webView: WebView?,
+                filePathCallback: ValueCallback<Array<Uri>>?,
+                fileChooserParams: FileChooserParams?,
+            ): Boolean {
+                if (filePathCallback == null) return false
+                fileChooserCallback?.onReceiveValue(null)
+                fileChooserCallback = filePathCallback
+                val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                    putExtra(
+                        Intent.EXTRA_MIME_TYPES,
+                        arrayOf("application/json", "text/json", "text/plain", "application/octet-stream"),
+                    )
+                }
+                return try {
+                    startActivityForResult(Intent.createChooser(picker, "选择 JSON 文件"), FILE_CHOOSER_REQUEST)
+                    true
+                } catch (_: Exception) {
+                    fileChooserCallback = null
+                    filePathCallback.onReceiveValue(null)
+                    false
+                }
+            }
+
             override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
                 if (view == null) return
                 customView?.let { rootLayout.removeView(it) }
@@ -328,6 +372,17 @@ class MainActivity : Activity() {
         }
     }
 
+    @Deprecated("Deprecated in Java")
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != FILE_CHOOSER_REQUEST) return
+        val callback = fileChooserCallback
+        fileChooserCallback = null
+        val uri = if (resultCode == RESULT_OK) data?.data ?: data?.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri else null
+        callback?.onReceiveValue(uri?.let { arrayOf(it) })
+    }
+
     private fun hideCustomView() {
         val view = customView ?: return
         val callback = customViewCallback
@@ -340,10 +395,18 @@ class MainActivity : Activity() {
 
     private fun handleNativeAction(action: NativeAction) {
         when (action.name) {
+            "cloud-login" -> {
+                val provider = app.panda.tv.tvbox.CloudDriveProvider.fromId(action.payload.get("provider")?.asString) ?: return
+                cloudLoginDialog?.dismiss()
+                cloudLoginDialog = CloudDriveLoginDialog(this, provider) { credential ->
+                    checkNotNull(proxyServer) { "网盘服务不可用" }.saveCloudLogin(action.payload, credential)
+                }.also { it.show() }
+            }
             "fullscreen" -> {
                 webFullscreen = action.payload.get("enabled")?.asBoolean ?: false
                 updateFullscreenMode()
             }
+            "fullscreen-orientation" -> requestNativeFullscreenOrientation()
             "open-url" -> {
                 val url = action.payload.get("url")?.asString ?: return
                 if (LocalProxyServer.isHttpUrl(url)) {
@@ -354,6 +417,32 @@ class MainActivity : Activity() {
     }
 
     private fun updateFullscreenMode() {
+        if (webFullscreen && customView == null && isPhone()) {
+            if (!phoneWebFullscreen) {
+                phoneWebFullscreen = true
+                phoneNativeFullscreen = false
+                orientationBeforeFullscreen?.let {
+                    requestedOrientation = it
+                    orientationBeforeFullscreen = null
+                }
+                val controller = WindowInsetsControllerCompat(window, window.decorView)
+                controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+            return
+        }
+        if (phoneWebFullscreen) {
+            phoneWebFullscreen = false
+            phoneNativeFullscreen = false
+            orientationBeforeFullscreen?.let {
+                requestedOrientation = it
+                orientationBeforeFullscreen = null
+            }
+            val controller = WindowInsetsControllerCompat(window, window.decorView)
+            controller.show(WindowInsetsCompat.Type.systemBars())
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
         val enabled = webFullscreen || customView != null
         val previousOrientation = orientationBeforeFullscreen
         if (enabled == (previousOrientation != null)) return
@@ -371,6 +460,13 @@ class MainActivity : Activity() {
             controller.show(WindowInsetsCompat.Type.systemBars())
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
+    }
+
+    private fun requestNativeFullscreenOrientation() {
+        if (!phoneWebFullscreen || phoneNativeFullscreen || !webFullscreen || customView != null) return
+        phoneNativeFullscreen = true
+        orientationBeforeFullscreen = requestedOrientation
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE
     }
 
     private fun openExternalUrl(url: String) {
@@ -444,5 +540,6 @@ class MainActivity : Activity() {
 
     companion object {
         private const val BACK_EXIT_WINDOW_MS = 2000L
+        private const val FILE_CHOOSER_REQUEST = 4107
     }
 }

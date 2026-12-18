@@ -268,6 +268,11 @@
     gap: var(--sp-1);
   }
 
+  .route-settings__actions--wrap {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
   .route-settings__viewport {
     grid-template-rows: minmax(0, 1fr);
     padding: clamp(16px, 4vw, 32px);
@@ -293,14 +298,151 @@
     gap: var(--sp-2);
   }
 
+  .app[data-form-factor='desktop'] .setrow__label .cloud-drives__status {
+    margin-left: var(--sp-2);
+  }
+
   .route-settings__sources {
     list-style: none;
+  }
+
+  .drpy-group {
+    border-top: 1px solid var(--c-line);
+  }
+
+  .drpy-list > .drpy-group:first-child {
+    border-top: 0;
+  }
+
+  .drpy-group__head {
+    display: flex;
+    gap: var(--sp-3);
+    align-items: flex-start;
+    justify-content: space-between;
+    padding-block: var(--sp-2);
+  }
+
+  .drpy-group__head > .route-settings__name,
+  .drpy-group__head > div:first-child {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .drpy-group__head .setrow__value {
+    display: block;
+    margin-top: 3px;
+  }
+
+  .drpy-site {
+    min-height: 52px;
+    padding-left: var(--sp-3);
+  }
+
+  .drpy-group__head + .drpy-site {
+    border-top: 1px solid var(--c-line);
+  }
+
+  .drpy-site--single {
+    min-height: 48px;
+    padding-left: 0;
+  }
+
+  .drpy-site:not([data-enabled]) .setrow__label {
+    opacity: .6;
+  }
+
+  .route-settings__file input[type='file'] {
+    width: 100%;
+    min-width: 0;
+    font: inherit;
   }
 
   .route-settings__form {
     display: grid;
     gap: var(--sp-4);
     padding-block: var(--sp-4);
+  }
+
+  .route-settings__form.drpy-list {
+    gap: 0;
+    padding-block: var(--sp-2);
+  }
+
+  .drpy-list > .setrow {
+    min-height: 48px;
+  }
+
+  .route-settings__add {
+    display: grid;
+  }
+
+  .route-settings__add-tabs {
+    padding: var(--sp-3) 0 0;
+    border-bottom: 1px solid var(--c-line);
+  }
+
+  .drpy-detail__head {
+    display: flex;
+    gap: var(--sp-3);
+    align-items: flex-start;
+    justify-content: space-between;
+  }
+
+  .drpy-detail__identity,
+  .drpy-detail__section {
+    display: grid;
+    gap: var(--sp-1);
+    min-width: 0;
+  }
+
+  .drpy-detail__label {
+    font-size: var(--fs-13);
+    font-weight: var(--fw-medium);
+    color: var(--c-text-2);
+  }
+
+  .drpy-upload__primary {
+    display: grid;
+    gap: var(--sp-3);
+    padding: var(--sp-4);
+    background: var(--c-accent-soft);
+    border: 1px solid var(--c-line-2);
+    border-left: 3px solid var(--c-accent);
+    border-radius: var(--r-md);
+  }
+
+  .drpy-upload__copy {
+    display: grid;
+    gap: var(--sp-1);
+  }
+
+  .drpy-upload__kicker {
+    font-size: var(--fs-12);
+    font-weight: var(--fw-semibold);
+    line-height: var(--lh-snug);
+    color: var(--c-accent);
+  }
+
+  .drpy-upload__title {
+    font-size: var(--fs-15);
+    font-weight: var(--fw-semibold);
+    color: var(--c-text);
+  }
+
+  .drpy-upload__hint,
+  .drpy-upload__status {
+    font-size: var(--fs-13);
+    line-height: var(--lh-normal);
+    color: var(--c-text-2);
+  }
+
+  .drpy-upload__action {
+    justify-self: start;
+    padding-inline: var(--sp-5);
+  }
+
+  .drpy-upload__status[data-selected] {
+    color: var(--c-text);
   }
 
   .route-settings__form .dialog__actions {
@@ -349,6 +491,24 @@
 
   .route-settings__feedback--error {
     color: var(--c-danger);
+  }
+
+  .cloud-drives__credential-viewport {
+    background: var(--c-scrim);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .cloud-drives__credential-dialog {
+    max-height: 100%;
+    overflow-y: auto;
+  }
+
+  .cloud-drives__credential-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-3);
   }
 
   /* 关于：标志 + 名称 + 版本 */

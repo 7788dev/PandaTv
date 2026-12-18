@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { frameSample } from '../src/renderer/playback-alignment'
+import { frameSample, switchOffset } from '../src/renderer/playback-alignment'
 import type { ResolvedAlignmentConfig } from '../src/shared/rules/config'
 import {
   durationVerdict,
@@ -41,6 +41,20 @@ const frame = (hash: string, offsetSeconds = 0): ScoredSample => ({
 })
 
 describe('alignment rules', () => {
+  it('keeps the clock only for explicit built-in switches with matching decoded durations when frames disagree', () => {
+    const miss = { layer: 'rejected', verified: false, reason: 'no-match' } as const
+    expect(switchOffset(miss, true, 2729.000008, 2729, cfg)).toBe(0)
+    expect(switchOffset(miss, false, 2729, 2729, cfg)).toBeUndefined()
+    for (const duration of [undefined, 0, NaN, Infinity, 2760, 2700, 2725]) {
+      expect(switchOffset(miss, true, 2729, duration, cfg)).toBeUndefined()
+    }
+    expect(switchOffset(miss, true, 14000, 14006, cfg)).toBeUndefined()
+    expect(switchOffset({ ...miss, reason: 'history-inconsistent' }, true, 2729, 2729, cfg)).toBeUndefined()
+    expect(switchOffset({ ...miss, reason: 'duration-suspect' }, true, 2729, 2729, cfg)).toBeUndefined()
+    expect(switchOffset({ layer: 'frame-check', verified: true, offsetSeconds: -2 }, true, 2729, 2729, cfg)).toBe(-2)
+    expect(switchOffset({ layer: 'offset-cache', verified: false, offsetSeconds: 2 }, false, 2729, undefined, cfg)).toBe(2)
+  })
+
   it('cannot verify an offset using two different solid frames', () => {
     for (const level of [0, 128, 255]) {
       expect(frameSample(new Uint8ClampedArray(9 * 8 * 4).fill(level))).toEqual({ valid: false, hash: '' })

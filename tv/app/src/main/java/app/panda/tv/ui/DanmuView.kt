@@ -1,22 +1,16 @@
 package app.panda.tv.ui
 
 import android.content.Context
-import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
 import android.graphics.Typeface
 import android.os.SystemClock
 import android.util.Log
-import android.util.LruCache
 import android.view.Choreographer
 import android.view.View
 import androidx.media3.common.Player
 import app.panda.tv.model.MediaItem
 import app.panda.tv.playback.DanmuBuffer
 import app.panda.tv.playback.DanmuClock
-import app.panda.tv.playback.DanmuComment
-import app.panda.tv.playback.DanmuTimeline
 import app.panda.tv.playback.DanmuTrack
 import app.panda.tv.tvbox.TvBoxJsRuntime
 import kotlinx.coroutines.CancellationException
@@ -25,7 +19,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.math.ceil
+import kotlin.math.roundToLong
 
 internal enum class DanmuMode(val label: String) {
     OFF("关闭"), LIGHT("精简 · 上方四分之一")
@@ -46,12 +40,6 @@ internal class DanmuView(
     private val noticeBand: () -> IntRange? = { null },
 ) : View(ctx) {
     private val prefs = ctx.getSharedPreferences("danmu", Context.MODE_PRIVATE)
-    private data class SpriteKey(val text: String, val color: Int)
-    private data class TextSprite(
-        val bitmap: Bitmap,
-        val textX: Float,
-        val baseline: Float,
-    )
 
     var mode = when (prefs.getString("mode", null)) {
         DanmuMode.LIGHT.name, "STANDARD" -> DanmuMode.LIGHT
@@ -65,37 +53,15 @@ internal class DanmuView(
     private val outlineWidth = Theme.dp(ctx, 1).toFloat().coerceAtLeast(1f)
     private val shadowRadius = Theme.dp(ctx, 2).toFloat()
     private val shadowDy = Theme.dp(ctx, 1).toFloat() * 0.5f
-    @Volatile
     private var textSizePx = Theme.sp(ctx, size.sp).toFloat()
-    private fun newBaseTextPaint(): Paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        typeface = this@DanmuView.typeface
-        textSize = textSizePx
-        isFakeBoldText = false
-        isSubpixelText = true
-        isDither = true
-    }
-    private val textPaint = newBaseTextPaint()
-    private val measurePaint = newBaseTextPaint()
-    private val fallbackOutlinePaint = newBaseTextPaint().apply {
-        color = Color.BLACK
-        alpha = DANMU_ALPHA
-        style = Paint.Style.STROKE
-        strokeWidth = outlineWidth
-        strokeJoin = Paint.Join.ROUND
-        setShadowLayer(shadowRadius, 0f, shadowDy, Color.BLACK)
-    }
-    private val fallbackFillPaint = newBaseTextPaint().apply {
-        alpha = DANMU_ALPHA
-        style = Paint.Style.FILL
-    }
-    private val spritePaint = Paint(Paint.FILTER_BITMAP_FLAG).apply { alpha = DANMU_ALPHA }
-    private val spriteLock = Any()
-    private val sprites = object : LruCache<SpriteKey, TextSprite>(spriteCacheSizeKb()) {
-        override fun sizeOf(key: SpriteKey, value: TextSprite): Int =
-            (value.bitmap.allocationByteCount / 1024).coerceAtLeast(1)
-    }
-    private val measure: (String) -> Float = { measurePaint.measureText(it) }
-    private var lineHeight = textPaint.textSize * 1.5f
+    private val textCache = DanmuTextCacheStuffer(
+        typeface,
+        outlineWidth,
+        shadowRadius,
+        shadowDy,
+        spriteCacheSizeKb(),
+    )
+    private var lineHeight = textSizePx * 1.5f
     private val inset = Theme.metrics(ctx).safeV.coerceAtLeast(Theme.dp(ctx, 20))
     private val contentClock = DanmuClock()
     private val choreographer = Choreographer.getInstance()
@@ -121,7 +87,7 @@ internal class DanmuView(
     private var warmup: Job? = null
     private var prewarmJob: Job? = null
     private var prewarmCoverageUntil = Long.MIN_VALUE
-    private var timeline: DanmuTimeline? = null
+    private var renderer: DanmuDfmRenderer? = null
     val status: String get() {
         val result = buffer.at(positionMs)
         return when {
@@ -154,15 +120,11 @@ internal class DanmuView(
         size = value
         prefs.edit().putString("size", value.name).apply()
         textSizePx = Theme.sp(context, value.sp).toFloat()
-        textPaint.textSize = textSizePx
-        measurePaint.textSize = textSizePx
-        fallbackOutlinePaint.textSize = textSizePx
-        fallbackFillPaint.textSize = textSizePx
         lineHeight = textSizePx * 1.5f
         prewarmJob?.cancel()
         prewarmJob = null
         prewarmCoverageUntil = Long.MIN_VALUE
-        synchronized(spriteLock) { sprites.evictAll() }
+        textCache.clearAll()
         if (mode != DanmuMode.OFF) resetLanes()
         changed()
     }
@@ -177,7 +139,7 @@ internal class DanmuView(
             }.start()
         } else {
             syncClock()
-            if (timeline != null) visibility = VISIBLE
+            if (renderer != null) visibility = VISIBLE
             animate().alpha(1f).setDuration(160L).start()
             postFrame()
             invalidate()
@@ -252,6 +214,7 @@ internal class DanmuView(
         } else {
             contentClock.observeExact(positionMs, System.nanoTime(), speed)
         }
+        if (jumped) renderer?.resetAt(frameNowMs.roundToLong())
         val start = DanmuBuffer.start(positionMs)
         if (old != start) changed()
         schedulePrewarm()
@@ -292,10 +255,11 @@ internal class DanmuView(
         prewarmCoverageUntil = Long.MIN_VALUE
         query = emptyMap()
         buffer = DanmuBuffer()
-        timeline = null
+        renderer?.release()
+        renderer = null
         contentClock.clear()
         frameNowMs = 0.0
-        synchronized(spriteLock) { sprites.evictAll() }
+        textCache.clearAll()
         visibility = GONE
     }
 
@@ -312,22 +276,40 @@ internal class DanmuView(
     }
 
     private fun resetLanes() {
+        renderer?.release()
+        renderer = null
         val comments = buffer.comments()
-        val lanes = ((height - inset) / lineHeight).toInt()
+        val lanes = DanmuDfmPolicy.laneCount(height, inset, lineHeight)
         laneCount = lanes
-        timeline = if (lanes > 0 && comments.isNotEmpty()) DanmuTimeline(comments, lanes) else null
-        visibility = if (timeline != null) VISIBLE else INVISIBLE
+        if (lanes > 0 && width > 0 && comments.isNotEmpty()) {
+            val metrics = resources.displayMetrics
+            renderer = DanmuDfmRenderer(
+                width = width,
+                height = height,
+                inset = inset,
+                lineHeight = lineHeight,
+                lanes = lanes,
+                textSizePx = textSizePx,
+                typeface = typeface,
+                stuffer = textCache,
+                density = metrics.density,
+                densityDpi = metrics.densityDpi,
+                scaledDensity = resources.configuration.fontScale * metrics.density,
+                initialComments = comments,
+            )
+        }
+        visibility = if (renderer != null) VISIBLE else INVISIBLE
         alpha = if (controlsVisible) 0f else 1f
-        if (timeline != null) postFrame() else stopFrame()
+        if (renderer != null) postFrame() else stopFrame()
         schedulePrewarm(force = true)
         invalidate()
     }
 
     private fun syncTimelineComments() {
         val comments = buffer.comments()
-        val lanes = ((height - inset) / lineHeight).toInt()
-        val existing = timeline
-        if (existing != null && lanes > 0 && lanes == laneCount && comments.isNotEmpty()) {
+        val lanes = DanmuDfmPolicy.laneCount(height, inset, lineHeight)
+        val existing = renderer
+        if (existing != null && lanes > 0 && lanes == laneCount && width > 0 && comments.isNotEmpty()) {
             existing.updateComments(comments)
             visibility = VISIBLE
             postFrame()
@@ -347,105 +329,41 @@ internal class DanmuView(
 
     override fun onDetachedFromWindow() {
         stopFrame()
-        synchronized(spriteLock) { sprites.evictAll() }
+        textCache.clearAll()
         super.onDetachedFromWindow()
     }
 
     override fun onDraw(canvas: Canvas) {
         if ((controlsVisible && alpha <= 0.01f) || width == 0) return
         val video = player() ?: return
-        val now = frameNowMs
-        val blocked = noticeBand()
-        val visible = timeline?.update(
-            now,
-            width,
-            blockedLane = { lane ->
-                if (blocked == null) false else {
-                    val laneTop = (inset + lane * lineHeight).toInt()
-                    val laneBottom = (laneTop + lineHeight).toInt()
-                    laneBottom > blocked.first && laneTop < blocked.last
-                }
-            },
-            measure = measure,
-        ) ?: return
-        for (i in visible.indices) {
-            val row = visible[i]
-            val baseline = inset + row.lane * lineHeight - textPaint.ascent()
-            val left = row.left(now, width)
-            val sprite = cachedSpriteFor(row.comment)
-            if (sprite == null) {
-                fallbackOutlinePaint.color = Color.BLACK
-                fallbackFillPaint.color = row.comment.color or Color.BLACK
-                canvas.drawText(row.comment.text, left, baseline, fallbackOutlinePaint)
-                canvas.drawText(row.comment.text, left, baseline, fallbackFillPaint)
-            } else {
-                canvas.drawBitmap(sprite.bitmap, left - sprite.textX, baseline - sprite.baseline, spritePaint)
-            }
-        }
+        val currentRenderer = renderer ?: return
+        currentRenderer.draw(canvas, frameNowMs.roundToLong(), noticeBand())
         if (video.isPlaying && !controlsVisible) postFrame()
     }
 
-    private fun cachedSpriteFor(comment: DanmuComment): TextSprite? {
-        val key = SpriteKey(comment.text, comment.color)
-        return synchronized(spriteLock) { sprites.get(key) }
-    }
-
-    private fun spriteFor(comment: DanmuComment): TextSprite? {
-        val key = SpriteKey(comment.text, comment.color)
-        synchronized(spriteLock) { sprites.get(key) }?.let { return it }
-        val basePaint = newBaseTextPaint()
-        val textWidth = ceil(basePaint.measureText(comment.text)).toInt()
-        if (textWidth < 1 || textWidth > MAX_SPRITE_WIDTH_PX - 16) return null
-        val safeColor = comment.color or Color.BLACK
-        val fillPaint = Paint(basePaint).apply {
-            color = safeColor
-        }
-        val outlinePaint = Paint(basePaint).apply {
-            color = Color.BLACK
-            style = Paint.Style.STROKE
-            strokeWidth = outlineWidth
-            strokeJoin = Paint.Join.ROUND
-            setShadowLayer(shadowRadius, 0f, shadowDy, Color.BLACK)
-        }
-        val metrics = fillPaint.fontMetrics
-        val pad = ceil(outlineWidth / 2f + shadowRadius + shadowDy).toInt() + 1
-        val bitmapWidth = textWidth + pad * 2
-        val bitmapHeight = ceil(metrics.descent - metrics.ascent).toInt() + pad * 2
-        val bitmap = runCatching {
-            Bitmap.createBitmap(bitmapWidth, bitmapHeight, Bitmap.Config.ARGB_8888)
-        }.getOrNull() ?: return null
-        Canvas(bitmap).apply {
-            drawText(comment.text, pad.toFloat(), pad - metrics.ascent, outlinePaint)
-            drawText(comment.text, pad.toFloat(), pad - metrics.ascent, fillPaint)
-        }
-        val sprite = TextSprite(bitmap, pad.toFloat(), pad - metrics.ascent)
-        return synchronized(spriteLock) {
-            sprites.get(key) ?: sprite.also { sprites.put(key, it) }
-        }
-    }
-
     private fun schedulePrewarm(force: Boolean = false) {
-        if (current == null || timeline == null || height == 0) return
+        if (current == null || renderer == null || height == 0) return
         val endMs = positionMs + PREWARM_AHEAD_MS
         if (!force && endMs <= prewarmCoverageUntil) return
         if (prewarmJob?.isActive == true) return
         val source = current ?: return
+        val sizePx = textSizePx
         val comments = buffer.commentsBetween((positionMs - 500L).coerceAtLeast(0L), endMs)
         prewarmCoverageUntil = endMs
         if (comments.isEmpty()) return
         prewarmJob = scope.launch(Dispatchers.Default) {
             for (comment in comments) {
                 if (current !== source) return@launch
-                spriteFor(comment)
+                textCache.prewarm(comment.text, comment.color, sizePx)
             }
         }
     }
 
     private fun canAnimate(video: Player): Boolean =
-        isAttachedToWindow && !controlsVisible && visibility == VISIBLE && timeline != null && video.isPlaying
+        isAttachedToWindow && !controlsVisible && visibility == VISIBLE && renderer != null && video.isPlaying
 
     private fun postFrame() {
-        if (framePosted || !isAttachedToWindow || controlsVisible || timeline == null) return
+        if (framePosted || !isAttachedToWindow || controlsVisible || renderer == null) return
         if (player()?.isPlaying != true) return
         framePosted = true
         choreographer.postFrameCallback(frameCallback)
@@ -471,8 +389,6 @@ internal class DanmuView(
 
     private companion object {
         const val TAG = "PandaTV"
-        const val DANMU_ALPHA = 212
-        const val MAX_SPRITE_WIDTH_PX = 4096
         const val PREWARM_AHEAD_MS = 8_000L
     }
 }

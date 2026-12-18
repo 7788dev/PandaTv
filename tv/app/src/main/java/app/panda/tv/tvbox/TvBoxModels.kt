@@ -144,7 +144,7 @@ enum class CloudDriveProvider(
     PAN115("pan115", "115网盘", "Cookie", true, listOf("115_cookie.txt", "115.txt", ".115")),
     BAIDU("baidu", "百度网盘", "Cookie", false, listOf("baidu_cookie.txt", "baidu.txt", ".baidu")),
     TIANYI("tianyi", "天翼云盘", "Cookie", false, listOf("tianyi_cookie.txt", "189_cookie.txt", ".tianyi")),
-    PAN123("pan123", "123云盘", "Token / Cookie", false, listOf("123_cookie.txt", "pan123.txt", ".123")),
+    PAN123("pan123", "123云盘", "账号与密码（JSON：account、password）", false, listOf("123_cookie.txt", "pan123.txt", ".123")),
     PIKPAK("pikpak", "PikPak", "Token / 账号", false, listOf("pikpak.txt", ".pikpak")),
     MOBILE("mobile", "移动云盘", "Cookie / Authorization", false, listOf("yd_cookie.txt", "mobile_cookie.txt", ".mobile"));
 

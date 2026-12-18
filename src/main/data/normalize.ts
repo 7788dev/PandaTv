@@ -101,6 +101,7 @@ export function normalize(value: unknown, fallbackKind: DoubanKind = 'movie'): N
     ...(text(source.original_title) ? { originalTitle: text(source.original_title) } : {}),
     ...(text(source.intro) ? { synopsis: text(source.intro) } : {}),
     ...(runtime && Number(runtime) > 0 ? { runtime: Number(runtime) } : {}),
+    ...(rawKind === 'tv' && totalEpisodes && Number.isInteger(totalEpisodes) ? { totalEpisodes } : {}),
     ...(directors.length ? { directors } : {}), ...(cast.length ? { cast } : {}),
   };
   // episodes/status/episodeTitles refer to playable content in the design contract.

@@ -700,7 +700,16 @@
   }
 
   .app:not([data-mobile]) .section__title-row {
+    display: flex;
     flex: none;
+    gap: var(--sp-2);
+    align-items: baseline;
+  }
+
+  .app:not([data-mobile]) .section__title-row .watch-eps__count {
+    font-size: var(--fs-13);
+    font-variant-numeric: tabular-nums;
+    color: var(--c-text-2);
   }
 
   .app:not([data-mobile]) .eps-ranges__tab {

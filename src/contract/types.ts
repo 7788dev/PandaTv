@@ -39,6 +39,8 @@ export interface MediaItem {
   score?: number
   /** 已发现的最大可播集号。没有此字段时按单片处理。 */
   episodes?: number
+  /** 豆瓣提供的完整总集数，与线路实际可播集数分开保存。 */
+  totalEpisodes?: number
   /** 有缺集时列出实际可播集号，按升序排列。省略表示从 1 连续编号。 */
   episodeNumbers?: number[]
   /** Stable identities for lists addressed by position, including dated programmes. */
@@ -141,6 +143,7 @@ export interface Playback {
   sourceKey?: string
   /** 是否选中了应用的默认线路 */
   builtIn?: boolean
+  builtinDrpy?: boolean
   /** 这一条线路地址的稳定标识；同一片源的两个镜像地址互不相同，玩家用它跳过已失败地址 */
   candidateId?: string
   /** A proposed source switch becomes current only after the player accepts it. */

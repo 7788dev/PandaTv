@@ -229,7 +229,9 @@ final class LocalProxyServer {
   }
 
   private func readRequest(on connection: NWConnection, buffer: Data, expectedTotal: Int?, airPlay: AirPlayMedia? = nil) {
-    let maxRequestBytes = airPlay == nil ? 8 * 1024 * 1024 : 16 * 1024
+    let maxBodyBytes = airPlay == nil ? 8 * 1024 * 1024 : 16 * 1024
+    let headerAllowance = airPlay == nil ? 64 * 1024 : 16 * 1024
+    let maxRequestBytes = maxBodyBytes + headerAllowance
     connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
       guard let self else {
         connection.cancel()
@@ -243,16 +245,24 @@ final class LocalProxyServer {
       if let chunk = data, !chunk.isEmpty {
         next.append(chunk)
       }
-      if next.count > maxRequestBytes {
+      let separator = expectedTotal == nil ? next.range(of: Data("\r\n\r\n".utf8)) : nil
+      if next.count > maxRequestBytes || (expectedTotal == nil && separator == nil && next.count > headerAllowance) {
         self.sendResponse(connection, status: 413, headers: ["Content-Type": "text/plain"], body: Data("Payload Too Large".utf8))
         return
       }
 
       var total = expectedTotal
-      if total == nil, let sepRange = next.range(of: Data("\r\n\r\n".utf8)) {
+      if total == nil, let sepRange = separator {
+        guard sepRange.upperBound <= headerAllowance else {
+          self.sendResponse(connection, status: 413, headers: ["Content-Type": "text/plain"], body: Data("Payload Too Large".utf8))
+          return
+        }
         let headerData = next.subdata(in: 0..<sepRange.lowerBound)
-        let contentLength = max(0, self.parseContentLength(headerData))
-        guard contentLength <= maxRequestBytes - sepRange.upperBound else {
+        guard let contentLength = self.parseContentLength(headerData), contentLength >= 0 else {
+          self.sendResponse(connection, status: 400, headers: ["Content-Type": "text/plain"], body: Data("Bad Request".utf8))
+          return
+        }
+        guard contentLength <= maxBodyBytes else {
           self.sendResponse(connection, status: 413, headers: [:], body: Data())
           return
         }
@@ -266,6 +276,10 @@ final class LocalProxyServer {
       }
 
       if isComplete {
+        if let required = total, next.count < required {
+          self.sendResponse(connection, status: 400, headers: ["Content-Type": "text/plain"], body: Data("Bad Request".utf8))
+          return
+        }
         if !next.isEmpty {
           self.dispatchRawHTTP(next, on: connection, airPlay: airPlay)
         } else {
@@ -278,14 +292,15 @@ final class LocalProxyServer {
     }
   }
 
-  private func parseContentLength(_ headerData: Data) -> Int {
-    guard let text = String(data: headerData, encoding: .utf8) else { return 0 }
+  private func parseContentLength(_ headerData: Data) -> Int? {
+    guard let text = String(data: headerData, encoding: .utf8) else { return nil }
     for line in text.split(separator: "\r\n").dropFirst() {
       guard let colon = line.firstIndex(of: ":") else { continue }
       let name = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
       if name == "content-length" {
         let raw = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-        return Int(raw) ?? 0
+        guard !raw.isEmpty, raw.utf8.allSatisfy({ $0 >= 48 && $0 <= 57 }), let value = Int(raw) else { return nil }
+        return value
       }
     }
     return 0
@@ -476,6 +491,9 @@ final class LocalProxyServer {
     for (k, v) in customHeaders {
       if publicOnly && !Self.isPlaybackHeader(k, v) { continue }
       upstreamReq.setValue(v, forHTTPHeaderField: k)
+    }
+    if publicOnly && !customHeaders.keys.contains(where: { $0.caseInsensitiveCompare("Sec-Fetch-Mode") == .orderedSame }) {
+      upstreamReq.setValue("cors", forHTTPHeaderField: "Sec-Fetch-Mode")
     }
     if let bodyString, !bodyString.isEmpty {
       upstreamReq.httpBody = Data(bodyString.utf8)

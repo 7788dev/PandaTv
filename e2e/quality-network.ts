@@ -3,6 +3,7 @@ import { createServer, type ServerResponse } from 'node:http'
 import { readFileSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import bundledRules from '../resources/play-sources.json'
+import drpyRules from '../resources/drpy/official-routes.json'
 
 type Source = 'a' | 'b' | 'c'
 type Behaviour = 'normal' | 'json' | 'empty' | 'offline'
@@ -27,14 +28,14 @@ export const fixtureSourceRules = {
     enabled: true, priority: 20 - i, adPaths: [], fingerprints: [],
   })),
 }
-export function card(id: number, type = 'movie', genre = '剧情') {
+export function card(id: number, type = 'movie', genre = '剧情', totalEpisodes = 3) {
   const first = id % 1000 === 1
   const title = type === 'tv' ? first ? '回归剧集' : id % 1000 === 2 ? '回归剧集 第二季' : `遥控与键盘回归剧集 第${id % 1000}部`
     : first ? '回归影片' : `中文与数字混排的布局回归影片 第${id % 1000}部`
   return { id: String(id), title, type, year: '2023', genres: [genre], countries: ['中国大陆'],
     rating: { value: 8.6 }, card_subtitle: `2023 / 中国大陆 / ${genre} / 回归导演`,
     cover: { url: `https://img1.doubanio.com/quality/${id}.png` }, pic: { large: `https://img1.doubanio.com/quality/${id}.png` },
-    episodes_count: type === 'tv' ? 3 : undefined, durations: type === 'movie' ? ['2分钟'] : undefined,
+    episodes_count: type === 'tv' ? totalEpisodes : undefined, durations: type === 'movie' ? ['2分钟'] : undefined,
     intro: '用于真实前端回归的网络响应：中文、数字 2023、长标题和分页都由应用本身渲染。' }
 }
 export async function qualityNetwork() {
@@ -44,7 +45,8 @@ export async function qualityNetwork() {
   const state = {
     metadataOffline: false, metadataDelayMs: 0, searchUnavailable: false, sources: { a: 'json', b: 'normal', c: 'normal' } as Record<Source, Behaviour>,
     holdPlayback: false, shortPlaylist: '', segmentDelayMs: 0, extendedCatalogue: '', chapters: false,
-    episodeNumbers: undefined as number[] | undefined, undecodableSources: 0, damagedSegments: [] as string[],
+    episodeNumbers: undefined as number[] | undefined, totalEpisodes: 3, undecodableSources: 0, damagedSegments: [] as string[],
+    drpyHost: 'https://a.catalog.qa.example.org',
   }
   const held = new Set<() => void>()
   let segmentsAfterFirst: Promise<void> | undefined
@@ -59,6 +61,10 @@ export async function qualityNetwork() {
     calls.push(record)
     if (host === 'cdn.jsdelivr.net' && url.pathname === '/gh/7788dev/PandaTv@master/resources/play-sources.json') {
       json(res, fixtureSourceRules)
+      return
+    }
+    if (host === 'cdn.jsdelivr.net' && url.pathname === '/gh/7788dev/PandaTv@master/resources/drpy/official-routes.json') {
+      json(res, { ...drpyRules, version: drpyRules.version + 1 })
       return
     }
     if (host === 'api.github.com' && url.pathname === '/repos/7788dev/PandaTv/releases') {
@@ -147,6 +153,13 @@ export async function qualityNetwork() {
     }
     if (host.includes('.catalog.qa.')) {
       const source = host[0] as Source
+      if (url.pathname === '/drpy.json') {
+        json(res, { name: '远程 DRPY', sites: [{
+          key: 'remote', name: '远程站点', type: 3, api: 'assets://panda/drpy.js',
+          ext: { script: `var rule = { host: '${state.drpyHost}' };` },
+        }] })
+        return
+      }
       if (url.pathname === '/routes.json') {
         json(res, { urls: [{ name: 'XML 子仓', url: '/xml.json' }, { name: '暂不可用子仓', url: '/missing.json' }] })
         return
@@ -298,14 +311,14 @@ export async function qualityNetwork() {
     const offset = (category + 1) * 3000
     const base = (type === 'tv' ? 2001 : 1001) + offset
     const start = Number(url.searchParams.get('start') ?? 0), count = Number(url.searchParams.get('count') ?? 30)
-    const rows = Array.from({ length: Math.max(0, Math.min(count, 60 - start)) }, (_, i) => card(base + start + i, type, genre))
+    const rows = Array.from({ length: Math.max(0, Math.min(count, 60 - start)) }, (_, i) => card(base + start + i, type, genre, state.totalEpisodes))
     if (/^celebrity\/\d+\/works$/.test(path)) { json(res, { total: 60, count, works: rows.map(work => ({ work })) }); return }
     if (/^celebrity\/\d+$/.test(path)) { json(res, { title: '回归影人', cover: { normal: { url: 'https://img1.doubanio.com/quality/person.png' } } }); return }
     if (/\/(?:credits)$/.test(path)) { json(res, { items: [{ id: '1001', name: '回归影人', category: '演员', simple_character: '饰 主角', avatar: { normal: 'https://img1.doubanio.com/quality/person.png' } }] }); return }
     if (/\/photos$/.test(path)) { json(res, { photos: [{ image: { large: { width: 854, height: 480, url: 'https://img1.doubanio.com/quality/backdrop.png' } } }] }); return }
     if (/\/recommendations$/.test(path)) { json(res, rows); return }
     const subject = /^(movie|tv)\/(\d+)$/.exec(path)
-    if (subject) { const id = Number(subject[2]); json(res, card(id, id >= 2000 && id < 3000 ? 'tv' : 'movie')); return }
+    if (subject) { const id = Number(subject[2]); json(res, card(id, id >= 2000 && id < 3000 ? 'tv' : 'movie', '剧情', state.totalEpisodes)); return }
     if (state.searchUnavailable && path === 'search/movie') { record.status = 404; json(res, {}, 404); return }
     if (/search|suggest/.test(path)) { json(res, { total: 2, count: 50, items: [card(2001, 'tv'), card(1001)] }); return }
     if (host === 'top.baidu.com') { json(res, { success: true, data: { cards: [] } }); return }

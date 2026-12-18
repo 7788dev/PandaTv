@@ -11,6 +11,7 @@ import type { Credit } from '../shared/api'
 import { errorText, useNotify, useUser } from './state'
 import { episodePath, registerBackHandler } from './router'
 import { extra } from '../copy.extra'
+import { isMobilePlatform } from './device'
 
 export const dataAttr = (on: unknown) => on ? '' : undefined
 
@@ -30,9 +31,9 @@ export function MediaImage({ src, className = '', eager = false, ambient = false
     loading={eager ? 'eager' : 'lazy'} decoding="async" onLoad={() => setLoaded(true)} onError={() => setFailed(true)} />
 }
 
-export function MetaRow({ item, region = false, max = 2, className = '' }: { item: MediaItem; region?: boolean; max?: number; className?: string }) {
+export function MetaRow({ item, region = false, max = 2, completion = false, className = '' }: { item: MediaItem; region?: boolean; max?: number; completion?: boolean; className?: string }) {
   const score = scoreText(item)
-  const parts = metaParts(item, { region, genres: max })
+  const parts = metaParts(item, { region, genres: max, completion })
   if (!score && !parts.length) return null
   return <div className={`meta ${className}`}>{score && <span className="meta__score">{score}</span>}{parts.map((part, index) => <span key={`${index}:${part}`}>{part}</span>)}</div>
 }
@@ -121,8 +122,9 @@ export function HistoryRemoveButton({ history, label, compact = false }: { histo
 
 export function ContinueCard({ item, history }: { item: MediaItem; history: HistoryEntry }) {
   const progress = progressText(item, history)
+  const mobile = isMobilePlatform(window.panda?.app.platform)
   return <div className="card card--wide" data-id={item.id}>
-    <a className="card__link" href={`#/play/${item.id}`}>
+    <a className="card__link" href={mobile ? `#/detail/${item.id}` : `#/play/${item.id}`}>
       <div className="card__media"><MediaImage src={wideImage(item)} className="card__img" fallback={<span className="card__fallback">{item.title}</span>} />
         {history.duration > 0 && <span className="card__progress"><i style={{ '--p': `${progressPercent(history)}%` } as CSSProperties} /></span>}
       </div>
@@ -167,10 +169,11 @@ export function Shelf({ title, more, wide = false, children }: { title: string; 
     const el = track.current
     if (!el) return
     const css = getComputedStyle(el)
-    const step = el.clientWidth - parseFloat(css.paddingLeft) * 2 + parseFloat(css.columnGap)
+    const step = el.clientWidth - parseFloat(css.paddingLeft) * 2 + (parseFloat(css.columnGap) || 0)
     const max = Math.max(0, el.scrollWidth - el.clientWidth)
     const target = direction > 0 ? Math.min(max, el.scrollLeft + step) : Math.max(0, el.scrollLeft - step)
-    el.scrollTo({ left: target })
+    if (typeof el.scrollTo === 'function') el.scrollTo({ left: target })
+    else el.scrollLeft = target
   }
   return <section className={`section shelf${wide ? ' shelf--wide' : ''}`} data-at-start={dataAttr(edge.start)} data-at-end={dataAttr(edge.end)}>
     <header className="section__head"><h2 className="section__title">{title}</h2>{more && <a className="text-btn" href={`#${more}`}>{t.action.more}<Icon name="chevron-right" /></a>}</header>
@@ -215,8 +218,8 @@ export function Tabs({ items, value, onChange, variant = '' }: { items: readonly
   </div>
 }
 
-export function SelectMenu<T extends string | number>({ items, value, onChange, children, className = 'select', label, side = 'bottom', align = 'end', disabled }: {
-  items: { value: T; label: string }[]; value: T; onChange: (value: T) => void; children: ReactNode; className?: string; label?: string; side?: 'top' | 'bottom'; align?: 'start' | 'center' | 'end'; disabled?: boolean
+export function SelectMenu<T extends string | number>({ items, value, onChange, children, className = 'select', label, side = 'bottom', align = 'end', disabled, portalContainer }: {
+  items: { value: T; label: string }[]; value: T; onChange: (value: T) => void; children: ReactNode; className?: string; label?: string; side?: 'top' | 'bottom'; align?: 'start' | 'center' | 'end'; disabled?: boolean; portalContainer?: HTMLElement | null
 }) {
   const [open, setOpen] = useState(false)
   useEffect(() => {
@@ -242,7 +245,7 @@ export function SelectMenu<T extends string | number>({ items, value, onChange, 
   }
   return <Menu.Root open={open} onOpenChange={setOpen}>
     <Menu.Trigger className={className} aria-label={label} disabled={disabled}>{children}</Menu.Trigger>
-    <Menu.Portal><Menu.Positioner className="layer-popover" side={side} align={align} sideOffset={POPUP_OFFSET_PX} collisionPadding={POPUP_OFFSET_PX}>
+    <Menu.Portal container={portalContainer ?? undefined}><Menu.Positioner className="layer-popover" side={side} align={align} sideOffset={POPUP_OFFSET_PX} collisionPadding={POPUP_OFFSET_PX}>
       <Menu.Popup className="menu">
         <Menu.RadioGroup value={value} onValueChange={next => onChange(next as T)}>
           {side === 'top' && label && <Menu.GroupLabel className="menu__label">{label}</Menu.GroupLabel>}

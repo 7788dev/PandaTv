@@ -52,7 +52,7 @@ const MIN_LANE_GAP_PX = 28
 const MAX_MEASURE_CACHE = 512
 // A small inline picture can scale the saved font below the settings minimum.
 const displayFontSize = (size: number) => Math.max(12, Math.min(36, size))
-const DANMU_PALETTE = [
+export const DANMU_PALETTE = [
   '#ff919e', '#ffbd80', '#f5e77a', '#b4e885', '#7be5ae', '#79e3df',
   '#83d0ff', '#a6bbff', '#c9a8ff', '#f0a6e8',
 ]
@@ -95,7 +95,7 @@ export function colorIntToHex(color: number): string {
   return '#' + safe.toString(16).padStart(6, '0')
 }
 
-function resolveDanmuColor(rawColor: number, paletteColor: string, mode: DanmuColorMode): string {
+export function resolveDanmuColor(rawColor: number, paletteColor: string, mode: DanmuColorMode): string {
   if (mode === 'white') return '#ffffff'
   return mode === 'original' ? colorIntToHex(rawColor) : paletteColor
 }
@@ -401,10 +401,11 @@ export class DanmuEngine {
 
     for (let i = 0; i < this.active.length; i++) {
       const item = this.active[i]!
-      const x = Math.round(item.x)
+      // Keep horizontal positions sub-pixel; rounding each frame turns slow scrolling
+      // into visible 1px stair-steps on high-DPI mobile screens.
       const y = Math.round(item.y)
       ctx.fillStyle = item.colorHex
-      ctx.fillText(item.text, x, y)
+      ctx.fillText(item.text, item.x, y)
     }
     ctx.globalAlpha = 1
   }

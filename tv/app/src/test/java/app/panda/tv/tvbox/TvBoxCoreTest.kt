@@ -1,5 +1,6 @@
 package app.panda.tv.tvbox
 
+import app.panda.tv.model.Json
 import app.panda.tv.model.MediaItem
 import app.panda.tv.model.MediaType
 import app.panda.tv.net.PublicResponse
@@ -38,6 +39,20 @@ class TvBoxCoreTest {
         assertEquals("", TvBoxSpiderRuntime.localProxyQuery("http://localhost:9978/proxy"))
         assertNull(TvBoxSpiderRuntime.localProxyQuery("https://public.example.org/proxy?do=jar"))
         assertNull(TvBoxSpiderRuntime.localProxyQuery("http://127.0.0.1:9978/proxy-other?do=jar"))
+    }
+
+    @Test
+    fun `host proxy shim exposes the bound port to guarded spiders`() {
+        val original = com.github.catvod.Proxy.getPort()
+        try {
+            com.github.catvod.Proxy.setPort(34567)
+            assertEquals(34567, com.github.catvod.Proxy.getPort())
+            assertTrue(com.github.catvod.Proxy.getUrl(true).startsWith("http://127.0.0.1:34567/proxy"))
+            com.github.catvod.Proxy.setPort(-1)
+            assertEquals(34567, com.github.catvod.Proxy.getPort())
+        } finally {
+            com.github.catvod.Proxy.setPort(original)
+        }
     }
 
     @get:Rule
@@ -474,6 +489,7 @@ class TvBoxCoreTest {
         val resolver = object : CustomRouteResolver {
             override fun hasActiveRoute(): Boolean = customActive
             override fun usesBuiltInRoutes(): Boolean = builtInEnabled
+            override fun configuredCloudProviders(): Set<CloudDriveProvider> = setOf(CloudDriveProvider.QUARK)
             override suspend fun loadActiveConfig(): TvBoxConfig = TvBoxConfig(sourceUrl = "https://custom.example/tvbox.json", sites = listOf(site))
             override fun search(site: TvBoxSite, keyword: String, quick: Boolean): List<TvBoxVod> = listOf(
                 TvBoxVod(id = "v100", name = "魔卡少女樱", siteKey = site.key)
@@ -659,6 +675,11 @@ class TvBoxCoreTest {
         assertEquals(12, PlaybackMatchers.extractTvBoxEpisodeNumber("庆余年 第12集 4K.mkv[2.1GB]"))
         assertEquals(7, PlaybackMatchers.extractTvBoxEpisodeNumber("S01.EP07.2160p.mp4"))
         assertEquals(3, PlaybackMatchers.extractTvBoxEpisodeNumber("庆余年_03.mp4"))
+        assertEquals(1, PlaybackMatchers.extractTvBoxEpisodeNumber("[1.0GB]01~4K.mp4【剧集】"))
+        assertEquals(2, PlaybackMatchers.extractTvBoxEpisodeNumber("[1.9GB]02-4K.高码率.mkv【剧集】"))
+        assertEquals(3, PlaybackMatchers.extractTvBoxEpisodeNumber("[2.7GB]03_4K.mp4【剧集】"))
+        assertEquals(4, PlaybackMatchers.extractTvBoxEpisodeNumber("[2.6GB]04 4K 60FPS.iso【剧集】"))
+        assertNull(PlaybackMatchers.extractTvBoxEpisodeNumber("[48MB]片头.mp4【剧集】"))
         assertNull(PlaybackMatchers.extractTvBoxEpisodeNumber("2019.2160P.HDR.mp4"))
 
         val sep = "$$$"
@@ -755,5 +776,162 @@ class TvBoxCoreTest {
         store.setEnabled(first.id, false)
         store.upsertRoute("A 重命名", "https://example.org/new", routeId = first.id, activate = false)
         assertFalse(store.get().routes.first { it.id == first.id }.enabled)
+    }
+
+    private fun drpyResource(name: String): String {
+        return listOf(
+            File("../../resources/drpy/$name"),
+            File("../resources/drpy/$name"),
+            File("resources/drpy/$name"),
+        ).firstOrNull { it.isFile }?.readText(Charsets.UTF_8) ?: error("Missing DRPY test resource: $name")
+    }
+
+    @Test
+    fun `parseDrpy accepts single and multi site javascript rules`() {
+        val singleRoot = """
+            {
+              "key": "solo",
+              "name": "单站规则",
+              "type": 3,
+              "api": "assets://panda/drpy.js",
+              "searchable": 1,
+              "ext": {"script": "var rule = { title: '单站规则' };"}
+            }
+        """.trimIndent()
+        val single = TvBoxConfigParser.parseDrpy(singleRoot)
+        assertEquals("drpy://local", single.sourceUrl)
+        assertEquals(1, single.sites.size)
+        val singleSite = single.sites.single()
+        assertEquals("solo", singleSite.key)
+        assertEquals("单站规则", singleSite.name)
+        assertEquals(3, singleSite.type)
+        assertEquals(BUNDLED_DRPY_JS_API, singleSite.api)
+        assertTrue(singleSite.isJavaScript())
+        assertFalse(singleSite.isUnsupportedScriptSite())
+        assertTrue(singleSite.ext.contains("var rule"))
+
+        val multi = """
+            {
+              // 用户自编多站
+              "name": "多站规则",
+              "flags": ["flag-a", "flag-b"],
+              "sites": [
+                {"key": "bundled", "name": "内置适配器", "type": "3", "api": "assets://panda/drpy.js", "ext": "{\"script\":\"var rule = {};\"}", "header": {"User-Agent": "Panda", "Proxy-Authorization": "drop", "X-Test": "ok"}},
+                {"key": "external", "name": "外部脚本", "type": 3, "api": "https://rules.example.org/panda.mjs?rev=2#hash", "searchable": 0, "ext": {"token": "abc"}},
+              ],
+            }
+        """.trimIndent()
+        val document = TvBoxConfigParser.parseDrpyDocument(multi)
+        val config = document.config
+        assertEquals("多站规则", document.name)
+        assertEquals(listOf("flag-a", "flag-b"), config.flags)
+        assertEquals(listOf("bundled", "external"), config.sites.map { it.key })
+        val bundled = config.sites[0]
+        assertTrue(bundled.isJavaScript())
+        assertTrue(bundled.ext.contains("var rule"))
+        assertEquals(mapOf("user-agent" to "Panda", "x-test" to "ok"), bundled.headers)
+        val external = config.sites[1]
+        assertEquals("https://rules.example.org/panda.mjs?rev=2", external.api)
+        assertTrue(external.isJavaScript())
+        assertFalse(external.searchable)
+        assertEquals("{\"token\":\"abc\"}", external.ext)
+
+        val reloaded = (TvBoxConfigParser.parseJsonText(document.canonicalJson, "") as ParsedTvBoxPayload.SingleConfig).config
+        assertEquals(listOf("bundled", "external"), reloaded.sites.map { it.key })
+        assertTrue(reloaded.sites.all { it.isJavaScript() })
+        assertEquals(BUNDLED_DRPY_JS_API, reloaded.sites[0].api)
+        assertEquals("https://rules.example.org/panda.mjs?rev=2", reloaded.sites[1].api)
+        assertTrue(reloaded.sites[0].ext.contains("var rule"))
+        assertEquals(listOf("flag-a", "flag-b"), reloaded.flags)
+    }
+
+    @Test
+    fun `parseDrpy reads official ikanpp config for the bundled JS runtime`() {
+        val raw = drpyResource("ikanpp-official.json")
+        val config = TvBoxConfigParser.parseDrpy(raw)
+        val site = config.sites.single()
+        assertEquals("drpy://local", config.sourceUrl)
+        assertEquals("ikanpp-official", site.key)
+        assertEquals("爱看（官方）", site.name)
+        assertEquals(3, site.type)
+        assertEquals(BUNDLED_DRPY_JS_API, site.api)
+        assertTrue(site.isJavaScript())
+        assertFalse(site.isUnsupportedScriptSite())
+        assertTrue(site.ext.contains("var rule"))
+        assertTrue(site.ext.contains("ikanList"))
+        assertTrue(site.ext.contains("ikanPlay"))
+
+        val document = TvBoxConfigParser.parseDrpyDocument(raw)
+        assertEquals("爱看", document.name)
+        val canonical = Json.parseObject(document.canonicalJson)
+        val canonicalSite = Json.row(Json.list(canonical["sites"]).single())
+        assertEquals(BUNDLED_DRPY_JS_API, Json.text(canonicalSite["api"]))
+        assertEquals(3, (canonicalSite["type"] as Number).toInt())
+        assertTrue(Json.row(canonicalSite["ext"])["script"] is String)
+    }
+
+    @Test
+    fun `parseDrpy rejects jar cms arbitrary assets and unsafe script urls`() {
+        val rejected = listOf(
+            "[]",
+            """{"sites":[]}""",
+            """{"spider":"","sites":[{"key":"a","type":3,"api":"assets://panda/drpy.js","ext":{"script":"var rule={};"}}]}""",
+            """{"jar":"a.jar","sites":[{"key":"a","type":3,"api":"assets://panda/drpy.js","ext":{"script":"var rule={};"}}]}""",
+            """{"sites":[{"key":"cms","type":1,"api":"https://example.org/api.php/provide/vod/"}]}""",
+            """{"sites":[{"key":"jar","type":3,"api":"csp_Evil","ext":{"script":"var rule={};"}}]}""",
+            """{"sites":[{"key":"jar","type":3,"api":"assets://panda/drpy.js","jar":"https://evil.example.org/a.jar","ext":{"script":"var rule={};"}}]}""",
+            """{"sites":[{"key":"asset","type":3,"api":"assets://panda/other.js","ext":{"script":"var rule={};"}}]}""",
+            """{"sites":[{"key":"query","type":3,"api":"assets://panda/drpy.js?x=1","ext":{"script":"var rule={};"}}]}""",
+            """{"sites":[{"key":"missing","type":3,"api":"assets://panda/drpy.js"}]}""",
+            """{"sites":[{"key":"blank","type":3,"api":"assets://panda/drpy.js","ext":{"script":"   "}}]}""",
+            """{"sites":[{"key":"relative","type":3,"api":"./rule.js"}]}""",
+            """{"sites":[{"key":"file","type":3,"api":"file:///sdcard/rule.js"}]}""",
+            """{"sites":[{"key":"local","type":3,"api":"https://127.0.0.1/rule.js"}]}""",
+            """{"sites":[{"key":"lan","type":3,"api":"http://192.168.1.8/rule.js"}]}""",
+            """{"sites":[{"key":"host","type":3,"api":"http://localhost/rule.js"}]}""",
+            """{"sites":[{"key":"port","type":3,"api":"https://rules.example.org:23/rule.js"}]}""",
+            """{"sites":[{"key":"auth","type":3,"api":"https://user:secret@rules.example.org/rule.js"}]}""",
+            """{"sites":[{"key":"notjs","type":3,"api":"https://rules.example.org/api.json"}]}""",
+            """{"sites":[{"key":"dup","type":3,"api":"https://rules.example.org/a.js"},{"key":"dup","type":3,"api":"https://rules.example.org/b.js"}]}""",
+        )
+        for (raw in rejected) {
+            val error = runCatching { TvBoxConfigParser.parseDrpy(raw) }.exceptionOrNull()
+            assertTrue("Expected rejection for $raw", error is IllegalArgumentException)
+        }
+        val tooMany = Json.stringify(mapOf("sites" to (0..256).map { index ->
+            mapOf("key" to "s$index", "type" to 3, "api" to "https://rules.example.org/$index.js")
+        }))
+        assertTrue(runCatching { TvBoxConfigParser.parseDrpy(tooMany) }.isFailure)
+        val oversize = "{\"sites\":[{\"key\":\"big\",\"type\":3,\"api\":\"assets://panda/drpy.js\",\"ext\":{\"script\":\"" + "a".repeat(2 * 1024 * 1024) + "\"}}]}"
+        val oversizeError = runCatching { TvBoxConfigParser.parseDrpy(oversize) }.exceptionOrNull()
+        assertTrue(oversizeError is IllegalArgumentException)
+        assertTrue(oversizeError?.message.orEmpty().contains("2 MB"))
+    }
+
+    @Test
+    fun `javascript site classification only allows bundled asset or public js urls`() {
+        fun site(type: Int, api: String) = TvBoxSite("s", "s", type, api)
+        assertTrue(site(3, "assets://panda/drpy.js").isJavaScript())
+        assertFalse(site(1, "assets://panda/drpy.js").isJavaScript())
+        for (api in listOf(
+            "assets://panda/other.js",
+            "assets://panda/drpy.js?x=1",
+            "https://127.0.0.1/rule.js",
+            "https://localhost/rule.js",
+            "http://192.168.1.2/rule.js",
+            "file:///sdcard/rule.js",
+            "https://rules.example.org:23/rule.js",
+        )) {
+            val candidate = site(3, api)
+            assertFalse(api, candidate.isJavaScript())
+            assertTrue(api, candidate.isUnsupportedScriptSite())
+        }
+        assertTrue(site(3, "https://rules.example.org/rule.js").isJavaScript())
+        assertTrue(site(3, "https://rules.example.org/rule.mjs?token=1").isJavaScript())
+        assertTrue(site(3, "http://rules.example.org/rule.js").isJavaScript())
+        assertFalse(site(3, "csp_Spider").isJavaScript())
+        assertFalse(site(3, "csp_Spider").isUnsupportedScriptSite())
+        assertFalse(site(3, "https://rules.example.org/api").isJavaScript())
+        assertFalse(site(3, "https://rules.example.org/api").isUnsupportedScriptSite())
     }
 }

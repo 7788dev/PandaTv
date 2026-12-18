@@ -4,6 +4,8 @@ import { t } from '../contract/copy'
 import type { RpcResult } from '../shared/rpc'
 import type { StateAction } from '../shared/api'
 import { extra } from '../copy.extra'
+import { CLOUD_DRIVE_PROVIDERS, type CloudDriveProvider } from '../shared/cloud-drives'
+import type { SpiderReview } from '../shared/local-spiders'
 import { DataError } from './data/http'
 import type { DoubanDataSource } from './data/douban'
 import type { PlaybackService, WorkHints } from './playback/service'
@@ -16,6 +18,7 @@ import { align } from './playback/alignment-engine'
 import type { ResolvedAlignmentConfig, ResolvedBudgetConfig, ResolvedBufferConfig } from '../shared/rules/config'
 import type { AlignEndpoint, DurationSource, ScoredSample } from '../shared/rules/types'
 import { MAX_ROUTE_BYTES, MAX_ROUTE_NAME, type CustomRoutesApi } from '../shared/custom-routes'
+import type { DrpyRoutesApi } from '../shared/drpy-routes'
 import { beginPlaybackMetric, playbackMetrics, type PlaybackStage } from '../shared/playback-metrics'
 
 const types = ['tv', 'movie', 'variety', 'anime', 'doc']
@@ -24,6 +27,7 @@ export interface Services {
   data: DoubanDataSource
   playback: PlaybackService
   routes?: Omit<CustomRoutesApi, 'builtInSources'>
+  drpy?: DrpyRoutesApi
   danmu?: DanmuService
   health?: SourceHealthStore
   offsets?: OffsetCache
@@ -52,9 +56,30 @@ export function safeError(error: unknown, playback = false): { code: string; mes
   return { code: playback ? 'PLAYBACK' : 'INTERNAL', message: playback ? extra.playerRetry : extra.unknownError }
 }
 function invalid(): never { throw new DataError('INVALID_INPUT', 'Invalid bridge input') }
+function cloudProvider(value: unknown): CloudDriveProvider {
+  return typeof value === 'string' && CLOUD_DRIVE_PROVIDERS.includes(value as CloudDriveProvider) ? value as CloudDriveProvider : invalid()
+}
+function pluginReview(value: unknown): SpiderReview {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return invalid()
+  const row = value as Partial<SpiderReview>
+  if (!row.spec || typeof row.spec !== 'object' || typeof row.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(row.sha256) || typeof row.approved !== 'boolean') return invalid()
+  return { scope: string(row.scope, 4096), spec: { url: string(row.spec.url, 4096), md5: string(row.spec.md5, 32) }, sha256: row.sha256, approved: row.approved }
+}
 function episodeKey(value: unknown): string | undefined {
   if (value === undefined) return undefined
   return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value) ? value : invalid()
+}
+function drpyGroupId(value: unknown): string {
+  if (typeof value === 'string' && (/^[a-f0-9]{24}$/.test(value) || /^official-[a-z0-9-]{1,32}$/.test(value))) return value
+  return invalid()
+}
+function drpySiteId(value: unknown): string {
+  if (typeof value === 'string' && /^drpy-[a-f0-9]{24}$/.test(value)) return value
+  return invalid()
+}
+function playbackChoice(value: unknown): string {
+  if (typeof value !== 'string' || value.length > 80 || !/^[\w-]+(?:\/line\/[a-f0-9]{24})?$/.test(value)) return invalid()
+  return value
 }
 function string(value: unknown, max = SEARCH_QUERY_MAX): string {
   if (typeof value !== 'string' || value.length > max) return invalid()
@@ -139,17 +164,40 @@ async function invokeDataImpl(method: string, args: unknown[], services: Service
   const { data, playback } = services
   switch (method) {
     case 'routes.get': return services.routes?.get() ?? invalid()
-    case 'routes.config': return services.routes?.config(string(args[0], 24)) ?? invalid()
+    case 'routes.config': return services.routes?.config?.(string(args[0], 24)) ?? invalid()
     case 'routes.builtInSources': return playback.builtInSources()
-    case 'routes.add': return services.routes?.add(string(args[0], MAX_ROUTE_NAME), string(args[1], MAX_ROUTE_BYTES)) ?? invalid()
-    case 'routes.edit': return services.routes?.edit(string(args[0], 24), string(args[1], MAX_ROUTE_NAME), string(args[2], MAX_ROUTE_BYTES)) ?? invalid()
+    case 'routes.add': return services.routes?.add?.(string(args[0], MAX_ROUTE_NAME), string(args[1], MAX_ROUTE_BYTES)) ?? invalid()
+    case 'routes.edit': return services.routes?.edit?.(string(args[0], 24), string(args[1], MAX_ROUTE_NAME), string(args[2], MAX_ROUTE_BYTES)) ?? invalid()
     case 'routes.setEnabled': {
       const [routeId, enabled] = args
       if (typeof enabled !== 'boolean') return invalid()
       return services.routes?.setEnabled(routeId === null ? null : string(routeId, 24), enabled) ?? invalid()
     }
-    case 'routes.selectChild': return services.routes?.selectChild(string(args[0], 24), string(args[1], 4096)) ?? invalid()
-    case 'routes.remove': return services.routes?.remove(string(args[0], 24)) ?? invalid()
+    case 'routes.selectChild': return services.routes?.selectChild?.(string(args[0], 24), string(args[1], 4096)) ?? invalid()
+    case 'routes.remove': return services.routes?.remove?.(string(args[0], 24)) ?? invalid()
+    case 'routes.plugins': return services.routes?.plugins?.(string(args[0], 24)) ?? invalid()
+    case 'routes.approvePlugin': return services.routes?.approvePlugin?.(string(args[0], 24), pluginReview(args[1])) ?? invalid()
+    case 'routes.cloudDrives': return services.routes?.cloudDrives?.(string(args[0], 24)) ?? invalid()
+    case 'routes.loginCloudDrive': return services.routes?.loginCloudDrive?.(string(args[0], 24), cloudProvider(args[1])) ?? invalid()
+    case 'routes.saveCloudDrive': return services.routes?.saveCloudDrive?.(string(args[0], 24), cloudProvider(args[1]), string(args[2], 16384)) ?? invalid()
+    case 'routes.logoutCloudDrive': return services.routes?.logoutCloudDrive?.(string(args[0], 24), cloudProvider(args[1])) ?? invalid()
+    case 'drpy.get': return services.drpy?.get() ?? invalid()
+    case 'drpy.config': return services.drpy?.config(drpyGroupId(args[0])) ?? invalid()
+    case 'drpy.setEnabled': {
+      if (typeof args[0] !== 'boolean') return invalid()
+      return services.drpy?.setEnabled(args[0]) ?? invalid()
+    }
+    case 'drpy.setGroupEnabled': {
+      if (typeof args[1] !== 'boolean') return invalid()
+      return services.drpy?.setGroupEnabled(drpyGroupId(args[0]), args[1]) ?? invalid()
+    }
+    case 'drpy.setSiteEnabled': {
+      if (typeof args[1] !== 'boolean') return invalid()
+      return services.drpy?.setSiteEnabled(drpySiteId(args[0]), args[1]) ?? invalid()
+    }
+    case 'drpy.upload': return services.drpy?.upload(string(args[0], MAX_ROUTE_NAME), string(args[1], MAX_ROUTE_BYTES)) ?? invalid()
+    case 'drpy.refresh': return services.drpy?.refresh(drpyGroupId(args[0])) ?? invalid()
+    case 'drpy.remove': return services.drpy?.remove(drpyGroupId(args[0])) ?? invalid()
     case 'data.home': return data.home()
     case 'data.filters': return data.filters(type(args[0]))
     case 'data.channel': return data.channel(type(args[0]), query(args[1]), args[2] === undefined ? undefined : string(args[2], 2000))
@@ -203,11 +251,10 @@ async function invokeDataImpl(method: string, args: unknown[], services: Service
       const picked = method === 'data.playbackFrom'
       const episode = number(args[1]), quality = args[picked ? 3 : 2]
       if (quality !== undefined && !QUALITIES.includes(quality as Quality)) return invalid()
-      const from = picked ? string(args[2], 40) : undefined
+      const from = picked ? playbackChoice(args[2]) : undefined
       const retryFailure = method === 'data.retryPlayback' && args[3] !== undefined
         ? args[3] === 'stall' || args[3] === 'probe' ? args[3] : invalid()
         : undefined
-      if (from !== undefined && !/^[\w-]+$/.test(from)) return invalid()
       const item = await data.subject(id(args[0]))
       return playback.resolve(item, episode, quality as Quality | undefined, method === 'data.retryPlayback', hints(data, item.id), from, retryFailure, false,
         { episodeKey: method === 'data.playback' ? episodeKey(args[3]) : undefined, userRetry: method === 'data.retryPlayback' && retryFailure === undefined })
@@ -230,11 +277,12 @@ async function invokeDataImpl(method: string, args: unknown[], services: Service
       if (failure !== undefined && (retry !== true || (failure !== 'probe' && failure !== 'stall'))) return invalid()
       if (userRetry !== undefined && (typeof userRetry !== 'boolean' || (userRetry && (retry !== true || failure !== undefined)))) return invalid()
       if (tryCooledLast !== undefined && typeof tryCooledLast !== 'boolean') return invalid()
-      if (from !== undefined && (typeof from !== 'string' || !/^[\w-]{1,40}$/.test(from) || retry)) return invalid()
+      if (from !== undefined && retry) return invalid()
+      const choice = from === undefined ? undefined : playbackChoice(from)
       if (failedCandidates !== undefined && (!Array.isArray(failedCandidates) || failedCandidates.length > 10000 ||
         failedCandidates.some(id => typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id)))) return invalid()
       const item = await data.subject(workId)
-      return playback.resolve(item, episode, quality as Quality, retry === true, hints(data, workId), from, failure, true,
+      return playback.resolve(item, episode, quality as Quality, retry === true, hints(data, workId), choice, failure, true,
         { episodeKey: episodeKey(key), userRetry: userRetry === true, tryCooledLast: tryCooledLast === true,
           failedCandidates: failedCandidates as string[] | undefined })
     }

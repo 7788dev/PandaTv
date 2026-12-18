@@ -227,6 +227,20 @@ final class PandaShellTests: XCTestCase {
     XCTAssertEqual(badResp.statusCode, 400)
   }
 
+  func testDrpyStorageAcceptsFullBodyLimitWithHeaders() throws {
+    let url = try XCTUnwrap(URL(string: "\(server.origin)/__panda/storage/drpy-routes"))
+    var request = URLRequest(url: url)
+    request.httpMethod = "PUT"
+    request.setValue(testKey, forHTTPHeaderField: "X-Panda-Token")
+    request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+    let payload = Data(("[" + String(repeating: " ", count: 8 * 1024 * 1024 - 2) + "]").utf8)
+    request.httpBody = payload
+    let (_, response) = try syncRequest(request)
+    XCTAssertEqual(response.statusCode, 204)
+    let target = tempDir.appendingPathComponent("storage/drpy-routes.json")
+    XCTAssertEqual(try Data(contentsOf: target), payload)
+  }
+
   func testStorageReadAndWriteErrors() throws {
     let target = tempDir.appendingPathComponent("storage/user-state.json")
     try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)

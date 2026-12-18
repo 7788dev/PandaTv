@@ -1,0 +1,65 @@
+{
+  "samples": [
+    {
+      "cycle": 1,
+      "step": "enter",
+      "sameNode": true,
+      "sameMedia": true,
+      "time": 470.850064,
+      "paused": false,
+      "ready": 4,
+      "maxFrameGap": 99.98200000007637
+    },
+    {
+      "cycle": 1,
+      "step": "small-screen",
+      "sameNode": true,
+      "sameMedia": true,
+      "time": 474.124667,
+      "paused": false,
+      "ready": 4,
+      "maxFrameGap": 133.30300000007264
+    },
+    {
+      "cycle": 2,
+      "step": "enter",
+      "sameNode": true,
+      "sameMedia": true,
+      "time": 475.227042,
+      "paused": false,
+      "ready": 4,
+      "maxFrameGap": 66.66099999984726
+    },
+    {
+      "cycle": 2,
+      "step": "small-screen",
+      "sameNode": true,
+      "sameMedia": true,
+      "time": 476.298386,
+      "paused": false,
+      "ready": 4,
+      "maxFrameGap": 116.64100000006147
+    },
+    {
+      "cycle": 3,
+      "step": "enter",
+      "sameNode": true,
+      "sameMedia": true,
+      "time": 477.510374,
+      "paused": false,
+      "ready": 4,
+      "maxFrameGap": 83.31699999980628
+    },
+    {
+      "cycle": 3,
+      "step": "native-back",
+      "sameNode": true,
+      "sameMedia": true,
+      "time": 478.835421,
+      "paused": false,
+      "ready": 4,
+      "maxFrameGap": 99.96999999997206
+    }
+  ],
+  "events": []
+}

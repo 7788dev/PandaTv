@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.Color
 import android.os.Bundle
 import android.view.Gravity
-import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -36,7 +35,7 @@ import kotlinx.coroutines.withContext
  */
 class CloudDriveScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     override val chromeFocusKey = "settings"
-    override val activeTab: String? = null
+    override val showTopBar = false
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val m = Theme.metrics(ctx)
@@ -50,7 +49,7 @@ class CloudDriveScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         orientation = LinearLayout.VERTICAL
         clipChildren = false
         clipToPadding = false
-        setPadding(m.pageH, Theme.dp(ctx, 18), m.pageH, Theme.dp(ctx, 40))
+        setPadding(m.pageH, m.safeV, m.pageH, Theme.dp(ctx, 40))
     }
     private val listContainer = LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
@@ -113,12 +112,6 @@ class CloudDriveScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
         )
         val backBtn = Theme.pillButton(ctx, Copy.Action.BACK, icon = TvIcon.BACK, padH = 15, padV = 7, sp = 13.5f).apply {
-            setOnKeyListener { _, keyCode, event ->
-                if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_UP) {
-                    nav.focusTopBar()
-                    true
-                } else false
-            }
             setOnClickListener { nav.back() }
         }
         head.addView(backBtn)

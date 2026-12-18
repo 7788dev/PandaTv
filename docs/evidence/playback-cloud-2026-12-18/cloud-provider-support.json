@@ -1,0 +1,74 @@
+[
+  {
+    "provider": "quark",
+    "name": "夸克网盘",
+    "supported": true,
+    "loggedIn": false,
+    "browserLogin": true,
+    "credentialKind": "Cookie"
+  },
+  {
+    "provider": "uc",
+    "name": "UC网盘",
+    "supported": true,
+    "loggedIn": false,
+    "browserLogin": true,
+    "credentialKind": "Cookie"
+  },
+  {
+    "provider": "alipan",
+    "name": "阿里云盘",
+    "supported": false,
+    "loggedIn": false,
+    "browserLogin": true,
+    "credentialKind": "Refresh Token"
+  },
+  {
+    "provider": "pan115",
+    "name": "115网盘",
+    "supported": true,
+    "loggedIn": false,
+    "browserLogin": true,
+    "credentialKind": "Cookie"
+  },
+  {
+    "provider": "baidu",
+    "name": "百度网盘",
+    "supported": true,
+    "loggedIn": false,
+    "browserLogin": true,
+    "credentialKind": "Cookie"
+  },
+  {
+    "provider": "tianyi",
+    "name": "天翼云盘",
+    "supported": true,
+    "loggedIn": false,
+    "browserLogin": false,
+    "credentialKind": "Cookie"
+  },
+  {
+    "provider": "pan123",
+    "name": "123云盘",
+    "supported": true,
+    "loggedIn": false,
+    "browserLogin": false,
+    "credentialKind": "账号与密码（JSON：account、password）"
+  },
+  {
+    "provider": "pikpak",
+    "name": "PikPak",
+    "supported": false,
+    "loggedIn": false,
+    "browserLogin": false,
+    "credentialKind": "Token / 账号"
+  },
+  {
+    "provider": "mobile",
+    "name": "移动云盘",
+    "supported": false,
+    "loggedIn": false,
+    "browserLogin": false,
+    "credentialKind": "Cookie / Authorization"
+  }
+]

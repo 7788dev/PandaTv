@@ -590,6 +590,8 @@
     border: 3px solid rgb(var(--paper-rgb) / 0.18);
     border-top-color: var(--c-text);
     border-radius: var(--r-full);
+    will-change: transform;
+    backface-visibility: hidden;
     animation: spin 800ms linear infinite;
   }
 

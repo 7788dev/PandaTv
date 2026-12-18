@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { fmt, t } from '../contract/copy'
 import { EPISODE_RANGE_SIZE } from '../contract/constants'
-import { rangeOf } from '../contract/rules'
+import { episodeCountText, rangeOf } from '../contract/rules'
 import type { MediaItem } from '../contract/types'
 import { extra } from '../copy.extra'
 import { EpisodeCells, EpisodeRangeBar, Icon } from './components'
@@ -16,6 +16,7 @@ type EpisodeProps = {
 
 function episodeCount(item: MediaItem) {
   const unit = item.unit ?? extra.episodeUnit
+  if (item.totalEpisodes) return episodeCountText(item)
   if (item.episodeNumbers) return fmt(extra.availableEpisodes, { n: item.episodeNumbers.length, unit })
   return item.status || fmt(extra.totalEpisodes, { n: item.episodes ?? 0, unit })
 }

@@ -1,0 +1,47 @@
+{
+  "date": "2026-12-18",
+  "vitest": {
+    "passed": 368,
+    "files": 42
+  },
+  "desktopFixture": {
+    "passed": 42
+  },
+  "mobileChromium": {
+    "passed": 70,
+    "skipped": 8
+  },
+  "mobileWebKit": {
+    "passed": 67,
+    "skipped": 11
+  },
+  "lateCatalogueRepeated": {
+    "passed": 6
+  },
+  "android": {
+    "assembleRelease": "passed",
+    "unitTests": 18,
+    "lintRelease": "passed",
+    "assembleDebug": "passed"
+  },
+  "tv": {
+    "assembleRelease": "passed",
+    "unitTests": 286,
+    "lintRelease": "passed"
+  },
+  "releaseTools": {
+    "passed": 24
+  },
+  "typecheck": "passed",
+  "ruleLiteralGuard": "passed",
+  "tvVectors": "passed",
+  "builds": [
+    "desktop",
+    "mobile",
+    "tvbox"
+  ],
+  "apkSigning": [
+    "v2",
+    "v3"
+  ]
+}

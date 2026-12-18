@@ -1,7 +1,8 @@
 import type Hls from 'hls.js'
 import type { Playback } from '../contract/types'
 import { similarity } from '../shared/rules/alignment'
-import type { FrameSample, ScoredSample } from '../shared/rules/types'
+import type { ResolvedAlignmentConfig } from '../shared/rules/config'
+import type { AlignmentResult, FrameSample, ScoredSample } from '../shared/rules/types'
 import { abortReason, checkAbort } from './abort'
 import { beginPlaybackMetric } from '../shared/playback-metrics'
 
@@ -72,6 +73,18 @@ export function waitForSeek(video: HTMLVideoElement, signal: AbortSignal): Promi
   return waitForMedia(video, 'seeked', signal)
 }
 
+export function switchOffset(
+  verdict: Pick<AlignmentResult, 'verified' | 'layer' | 'reason' | 'offsetSeconds'>,
+  manualBuiltin: boolean, fromDuration: number | undefined, decodedDuration: number | undefined,
+  config: ResolvedAlignmentConfig,
+): number | undefined {
+  if (verdict.verified || verdict.layer === 'offset-cache') return verdict.offsetSeconds
+  if (!manualBuiltin || verdict.reason !== 'no-match' || fromDuration === undefined || decodedDuration === undefined ||
+      !Number.isFinite(fromDuration) || !Number.isFinite(decodedDuration) || fromDuration <= 0 || decodedDuration <= 0) return
+  const difference = Math.abs(fromDuration - decodedDuration)
+  if (difference <= Math.min(config.absoluteToleranceSec, fromDuration * config.ratioTolerance)) return 0
+}
+
 function waitForDecodedFrame(video: HTMLVideoElement, signal: AbortSignal): Promise<void> {
   if (!video.requestVideoFrameCallback) {
     return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
@@ -88,8 +101,8 @@ function waitForDecodedFrame(video: HTMLVideoElement, signal: AbortSignal): Prom
 export async function scorePlaybackOffsets(
   playback: Playback, position: number, offsets: readonly number[], reference: FrameSample,
   budgetMs: number, prepareBudgetMs: number, parent?: AbortSignal, preferNativeHls = false,
-): Promise<{ samples: ScoredSample[]; elapsedMs: number }> {
-  if (!reference.valid || !offsets.length || budgetMs <= 0) return { samples: [], elapsedMs: 0 }
+): Promise<{ samples: ScoredSample[]; elapsedMs: number; decodedDuration?: number }> {
+  if (!offsets.length || budgetMs <= 0) return { samples: [], elapsedMs: 0 }
   if (parent) checkAbort(parent)
   const controller = new AbortController()
   const signal = controller.signal
@@ -172,11 +185,12 @@ export async function scorePlaybackOffsets(
       }
       checkAbort(signal)
       const frame = videoFrameSample(video, reason => { unavailableReason = reason })
-      scored.push({ offsetSeconds, similarity: similarity(reference, frame), valid: frame.valid })
+      scored.push({ offsetSeconds, similarity: similarity(reference, frame), valid: reference.valid && frame.valid })
     }
     const elapsedMs = performance.now() - samplingStart
     finishSampling('ready', { similarity: Math.max(...scored.filter(row => row.valid).map(row => row.similarity), 0), reason: unavailableReason })
-    return { samples: scored, elapsedMs }
+    const decodedDuration = scored.length && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && video.videoWidth > 0 ? video.duration : undefined
+    return { samples: scored, elapsedMs, decodedDuration }
   }
   try {
     const aborted = new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(failure ?? abortReason(signal)), { once: true }))

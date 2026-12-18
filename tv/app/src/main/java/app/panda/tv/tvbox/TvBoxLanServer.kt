@@ -35,6 +35,8 @@ class TvBoxLanServer(
     private val onActivateRoute: (routeId: String, subRouteUrl: String?) -> Unit = { _, _ -> },
     private val onUseBuiltIn: () -> Unit = {},
     private val onSetRouteEnabled: (String?, Boolean) -> Unit = { id, enabled -> tvBoxStore.setEnabled(id, enabled) },
+    private val onPromoteRoute: (String?) -> Unit = { id -> tvBoxStore.promoteRoute(id) },
+    private val pendingPluginCount: (TvBoxRouteEntry) -> Int = { 0 },
     private val onDeleteRoute: (routeId: String) -> Unit = {},
     private val onActivateLive: (sourceId: String) -> Unit = {},
     private val onDeleteLive: (sourceId: String) -> Unit = {},
@@ -297,6 +299,7 @@ class TvBoxLanServer(
                     "ok" to true,
                     "rememberPairing" to rememberPairing,
                     "activeRouteId" to tvState.activeRouteId,
+                    "drpyEnabled" to tvState.drpyEnabled,
                     "builtInEnabled" to tvState.builtInEnabled,
                     "enabledRouteOrder" to tvState.enabledRouteOrder,
                     "routes" to tvState.routes.map { r ->
@@ -308,6 +311,7 @@ class TvBoxLanServer(
                             "enabled" to r.enabled,
                             "activeSubRouteUrl" to r.activeSubRouteUrl,
                             "siteCount" to r.siteCount,
+                            "pendingPlugins" to runCatching { pendingPluginCount(r) }.getOrDefault(0),
                             "subRoutes" to r.subRoutes.map { sr -> linkedMapOf("name" to sr.name, "url" to sr.url) },
                         )
                     },
@@ -342,6 +346,18 @@ class TvBoxLanServer(
             }
             req.path == "/api/route/detail" && req.method == "GET" -> {
                 val id = req.query["id"].orEmpty()
+                if (id == BUILTIN_DRPY_ID) {
+                    val state = tvBoxStore.get()
+                    val info = linkedMapOf<String, Any?>(
+                        "id" to BUILTIN_DRPY_ID,
+                        "name" to "内置 DRPY 线路",
+                        "enabled" to state.drpyEnabled,
+                        "builtIn" to true,
+                    )
+                    info.putAll(onRouteDetail(BUILTIN_DRPY_ID))
+                    writeJson(out, 200, mapOf("ok" to true, "detail" to info))
+                    return
+                }
                 val route = tvBoxStore.get().routes.firstOrNull { it.id == id } ?: error("线路已删除")
                 val info = linkedMapOf<String, Any?>("id" to route.id, "name" to route.name, "url" to route.url,
                     "rawJson" to route.rawJson.takeIf { route.url.isBlank() }, "enabled" to route.enabled,
@@ -361,6 +377,29 @@ class TvBoxLanServer(
                 val result = onSaveRoute(Json.text(body["id"]), Json.text(body["name"]).orEmpty(),
                     Json.text(body["url"]).orEmpty(), Json.text(body["rawJson"])?.takeIf { it.isNotBlank() })
                 writeJson(out, 200, mapOf("ok" to true, "id" to result.route?.id, "liveId" to result.liveSource?.id, "warning" to result.warning))
+            }
+            req.path == "/api/drpy/save" && req.method == "POST" -> {
+                val body = Json.parseObject(req.body.toString(Charsets.UTF_8))
+                val raw = (Json.text(body["rawJson"]) ?: Json.text(body["raw"]) ?: Json.text(body["content"]))
+                    ?: error("请提供 DRPY JSON 配置内容")
+                val document = TvBoxConfigParser.parseDrpyDocument(raw)
+                val requestedName = Json.text(body["name"]).orEmpty().take(80)
+                val name = requestedName.ifEmpty { document.name }.ifEmpty {
+                    document.config.sites.firstOrNull()?.name.orEmpty()
+                }.ifEmpty { "DRPY 线路" }
+                val result = onSaveRoute(null, name, "", document.canonicalJson)
+                val saved = requireNotNull(result.route) { "DRPY 线路保存失败" }
+                writeJson(
+                    out,
+                    200,
+                    linkedMapOf(
+                        "ok" to true,
+                        "id" to saved.id,
+                        "name" to saved.name,
+                        "siteCount" to document.config.sites.size,
+                        "warning" to result.warning,
+                    ),
+                )
             }
             req.path == "/api/live/save" && req.method == "POST" -> {
                 val body = Json.parseObject(req.body.toString(Charsets.UTF_8))
@@ -493,6 +532,13 @@ class TvBoxLanServer(
                 val id = Json.text(body["id"])
                 require("id" in body && (body["id"] == null || id != null)) { "缺少有效的线路 ID" }
                 onSetRouteEnabled(id, enabled)
+                writeJson(out, 200, linkedMapOf("ok" to true))
+            }
+            req.path == "/api/route/primary" && req.method == "POST" -> {
+                val body = Json.parseObject(req.body.toString(Charsets.UTF_8))
+                val id = Json.text(body["id"])
+                require("id" in body && (body["id"] == null || id != null)) { "缺少有效的线路 ID" }
+                onPromoteRoute(id)
                 writeJson(out, 200, linkedMapOf("ok" to true))
             }
             req.path == "/api/route/activate" && req.method == "POST" -> {
@@ -720,7 +766,8 @@ class TvBoxLanServer(
                 val v = line.substring(colon + 1).trim()
                 headers[k] = v
                 if (k == "content-length") {
-                    contentLength = v.toIntOrNull()?.takeIf { it in 0..2 * 1024 * 1024 } ?: return null
+                    val limit = if (path == "/api/drpy/save") MAX_DRPY_REQUEST_BYTES else MAX_REQUEST_BYTES
+                    contentLength = v.toIntOrNull()?.takeIf { it in 0..limit } ?: return null
                 }
             }
         }
@@ -754,6 +801,8 @@ class TvBoxLanServer(
         private const val MANAGEMENT_PORT = 9979
         private const val PAIRING_MS = 5 * 60_000L
         private const val MAX_CLIENTS = 32
+        private const val MAX_REQUEST_BYTES = 2 * 1024 * 1024
+        private const val MAX_DRPY_REQUEST_BYTES = 5 * 1024 * 1024
         fun discoverLanIpv4(): String? {
             return try {
                 val interfaces = NetworkInterface.getNetworkInterfaces() ?: return null

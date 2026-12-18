@@ -14,6 +14,8 @@ import app.panda.tv.model.SourceOption
 import app.panda.tv.data.Taxonomy
 import app.panda.tv.net.PublicNetwork
 import app.panda.tv.state.SourceHealthStore
+import app.panda.tv.tvbox.BUILTIN_DRPY_ID
+import app.panda.tv.tvbox.BUNDLED_DRPY_JS_API
 import app.panda.tv.tvbox.CloudDriveProvider
 import app.panda.tv.tvbox.CustomRouteResolver
 import app.panda.tv.tvbox.TvBoxSite
@@ -23,6 +25,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
@@ -31,6 +34,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -107,6 +111,7 @@ data class Candidate(
     val weak: Boolean,
     val run: Int? = null,
     val defaultRules: SourceRules? = null,
+    val metadataMissing: Boolean = false,
 )
 
 data class RawVod(
@@ -134,11 +139,11 @@ object PlaybackMatchers {
     private val SEARCH_SEASON_RE = Regex("\\s*(?:第[一二两三四五六七八九十\\d]{1,3}季|season\\s*\\d{1,2}|(?<=\\D)\\d{1,2})$", RegexOption.IGNORE_CASE)
     private val SEARCH_CHUNK_RE = Regex("[\\s·・:：!！?？,，。.'\"“”‘’《》【】\\[\\]（）()_\\-—~△]+")
     private val CJK_CHAR_RE = Regex("[\\u3400-\\u9fff]")
-    private val EP_TRAILER_RE = Regex("预告|花絮|特辑|解说|彩蛋|幕后|速看|速读|\\d+\\s*分钟看完|品[《〈]|剧情梗概|整体评价|有声(?:书|小说)|影评|书评|精彩片段")
+    private val EP_TRAILER_RE = Regex("预告|先导片(?=[.\\s【（(]|$)|片头|片尾|花絮|特辑|解说|彩蛋|幕后|速看|速读|\\d+\\s*分钟看完|品[《〈]|剧情梗概|整体评价|有声(?:书|小说)|影评|书评|精彩片段")
     private val TVBOX_SIZE_TAG_RE = Regex("\\s*[\\[【（(]\\s*\\d+(?:\\.\\d+)?\\s*[KMGT]i?B?\\s*[\\]】）)]\\s*$", RegexOption.IGNORE_CASE)
     private val TVBOX_EXT_RE = Regex("\\.(?:mp4|mkv|avi|ts|flv|mov|wmv|rmvb|webm|m3u8)$", RegexOption.IGNORE_CASE)
     private val TVBOX_SXXEXX_RE = Regex("S\\d{1,2}\\s*E(\\d{1,4})(?!\\d)", RegexOption.IGNORE_CASE)
-    private val TVBOX_CN_EP_RE = Regex("第\\s*(\\d{1,4})\\s*[集话期]")
+    private val TVBOX_CN_EP_RE = Regex("第\\s*(\\d{1,4})\\s*[集话期](?!\\s*[上下中])")
     private val TVBOX_EP_TOKEN_RE = Regex("(?:^|[\\s._\\-\\[\\(（【])(?:EP?|E)(\\d{1,4})(?=[\\s._\\-\\]\\)）】]|$)", RegexOption.IGNORE_CASE)
     private val TVBOX_TRAILING_NUM_RE = Regex("(?:^|[\\s._\\-\\[\\(（【])(\\d{1,4})$")
     private val TVBOX_RES_NUMS = setOf(360, 480, 540, 720, 1080, 1440, 2160, 4320)
@@ -409,11 +414,19 @@ object PlaybackMatchers {
         val strict = EP_NUM_CN_RE.matchEntire(raw) ?: EP_NUM_EN_RE.matchEntire(raw)
         strict?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 1..9999 }?.let { return it }
 
-        val file = Regex("\\.(?:mp4|mkv|avi|ts|flv|mov|wmv|rmvb|webm|m3u8)(?:\\s*[【\\[(（].*)?$", RegexOption.IGNORE_CASE)
+        val file = Regex("\\.(?:mp4|mkv|avi|ts|flv|mov|wmv|rmvb|webm|m3u8|iso|mp3)(?:\\s*[【\\[(（].*)?$", RegexOption.IGNORE_CASE)
+        val isFile = file.containsMatchIn(raw)
         var cleaned = Regex("[【\\[(（]\\s*\\d+(?:\\.\\d+)?\\s*[KMGT]i?B?\\s*[】\\])）]", RegexOption.IGNORE_CASE).replace(raw, "").trim()
         cleaned = file.replace(cleaned, "").trim()
         cleaned = TVBOX_EXT_RE.replace(cleaned, "").trim()
-        cleaned = Regex("\\s+(?:[2-8]K|2160P|1080P|720P|HDR\\w*|DV)$", RegexOption.IGNORE_CASE).replace(cleaned, "").trim()
+        if (isFile || Regex("[2-8]K|\\d{3,4}P|HDR|高码率|蓝光|原盘", RegexOption.IGNORE_CASE).containsMatchIn(cleaned)) {
+            val tag = Regex("[【\\[(（][^】\\])）]*[】\\])）]\\s*$")
+            while (tag.containsMatchIn(cleaned)) cleaned = tag.replace(cleaned, "").trim()
+            cleaned = Regex("[\\s._~\\-]+(?:[2-8]K|2160P|1080P|720P|HDR\\w*|DV|\\d{2,3}FPS|高码率?|蓝光|原盘)(?=[\\s._~\\-]|$).*$", RegexOption.IGNORE_CASE).replace(cleaned, "").trim()
+        }
+        EP_NUM_CN_RE.matchEntire(cleaned)?.groupValues?.get(1)?.toIntOrNull()?.takeIf {
+            (isFile || cleaned != raw) && it in 1..9999 && it !in 1900..2099 && it !in TVBOX_RES_NUMS
+        }?.let { return it }
         TVBOX_SXXEXX_RE.find(cleaned)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 1..9999 }?.let { return it }
         TVBOX_CN_EP_RE.find(cleaned)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 1..9999 }?.let { return it }
         TVBOX_EP_TOKEN_RE.find(cleaned)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 1..9999 }?.let { return it }
@@ -424,26 +437,15 @@ object PlaybackMatchers {
         return null
     }
 
-    fun classifyCloudDrive(label: String): CloudDriveProvider? {
-        val lower = label.lowercase(Locale.US)
-        return when {
-            lower.contains("quark") || lower.contains("夸克") -> CloudDriveProvider.QUARK
-            lower.contains("优汐") || lower.contains("feimaouc") || Regex("(^|[^a-z0-9])uc([^a-z0-9]|4k|原画|网盘|线路|$)").containsMatchIn(lower) -> CloudDriveProvider.UC
-            lower.contains("alipan") || lower.contains("阿里") || Regex("(^|[^a-z0-9])ali([^a-z0-9]|4k|原画|盘|$)").containsMatchIn(lower) -> CloudDriveProvider.ALIPAN
-            lower.contains("115") -> CloudDriveProvider.PAN115
-            lower.contains("baidu") || lower.contains("百度") -> CloudDriveProvider.BAIDU
-            lower.contains("tianyi") || lower.contains("天翼") || Regex("(^|[^0-9])189([^0-9]|$)").containsMatchIn(lower) -> CloudDriveProvider.TIANYI
-            lower.contains("pan123") || lower.contains("123云") || lower.contains("123盘") -> CloudDriveProvider.PAN123
-            lower.contains("pikpak") -> CloudDriveProvider.PIKPAK
-            lower.contains("移动云") || lower.contains("移动盘") || lower.contains("和彩云") || Regex("(^|[^a-z0-9])yd([^a-z0-9]|$)").containsMatchIn(lower) -> CloudDriveProvider.MOBILE
-            else -> null
-        }
-    }
+    fun classifyCloudDrive(label: String): CloudDriveProvider? = CloudDriveRules.provider(label)
 
     fun tvBoxPlayLineScore(flag: String, loggedIn: Set<CloudDriveProvider>): Int {
         val drive = classifyCloudDrive(flag) ?: return 2 // Direct-play / non-cloud line
         return if (drive in loggedIn) 3 else 0
     }
+
+    fun tvBoxPlayLineScore(line: Line, loggedIn: Set<CloudDriveProvider>, cloudOnly: Boolean = false): Int =
+        CloudDriveRules.lineScore(line.name, line.episodes.map { it.tvBoxRawId ?: it.url }, loggedIn, cloudOnly)
 
     internal fun tvBoxStreamFormat(url: String, playFlag: String?): String {
         if (url.contains(".m3u8", ignoreCase = true) || url.contains("/hls/", ignoreCase = true)) return "hls"
@@ -458,11 +460,24 @@ object PlaybackMatchers {
         siteKey: String,
         playFrom: String,
         playUrl: String,
-        loggedInDrives: Set<CloudDriveProvider> = emptySet(),
+        loggedInDrives: Set<CloudDriveProvider>? = null,
+        cloudOnly: Boolean = false,
     ): List<Line> {
         val parsed = TvBoxSpiderRuntime.parsePlayLines(playFrom, playUrl)
             .withIndex()
-            .sortedByDescending { (idx, line) -> tvBoxPlayLineScore(line.flag, loggedInDrives) * 1000 - idx }
+            .filter { (_, line) ->
+                loggedInDrives == null || CloudDriveRules.lineAllowed(
+                    line.flag,
+                    line.episodes.map { it.url },
+                    loggedInDrives,
+                    cloudOnly,
+                )
+            }
+            .sortedByDescending { (idx, line) ->
+                val score = if (loggedInDrives == null) tvBoxPlayLineScore(line.flag, emptySet())
+                else CloudDriveRules.lineScore(line.flag, line.episodes.map { it.url }, loggedInDrives, cloudOnly)
+                score * 1000 - idx
+            }
             .map { it.value }
         val out = ArrayList<Line>()
         for (line in parsed) {
@@ -620,27 +635,79 @@ object PlaybackMatchers {
         return best
     }
 
-    fun rank(found: List<Candidate>): List<Candidate> {
-        val run = found.mapNotNull { it.run }.maxOrNull() ?: 0
-        val aligned = if (run <= 0) {
-            found
-        } else {
-            found.mapNotNull { c ->
-                if (c.run != null) c
-                else {
-                    val cut = c.lines.mapNotNull { runOf(it, EpisodeRange("", 1, run)) }
-                    if (cut.isNotEmpty()) c.copy(lines = cut) else null
-                }
+    private fun catalogueVotes(candidates: List<Candidate>): Pair<Int?, Boolean> {
+        val perSource = candidates.groupBy { it.source.key }.mapNotNull { (_, entries) ->
+            entries.flatMap { it.lines }.map(::numbering).filter { it.numeric }.maxOfOrNull { it.count }
+        }
+        val winner = perSource.groupingBy { it }.eachCount().entries.sortedWith(
+            compareByDescending<Map.Entry<Int, Int>> { it.value }.thenByDescending { it.key },
+        ).firstOrNull()
+        return winner?.key to (winner != null && winner.value >= 2 && winner.value * 2 > perSource.size)
+    }
+
+    fun catalogueReference(candidates: List<Candidate>): Line? {
+        val exact = candidates.filter { !it.weak }.ifEmpty { candidates }
+        val numeric = exact.flatMap { it.lines }.filter { numbering(it).numeric }
+        val file = Regex("\\.(?:mp4|mkv|avi|ts|flv|mov|wmv|rmvb|webm|m3u8|iso|mp3)(?:\\s*[【\\[(（].*)?$", RegexOption.IGNORE_CASE)
+        val named = exact.filter { !it.metadataMissing }.ifEmpty { exact }.flatMap { it.lines }
+            .filter { line -> numbering(line).titled && line.episodes.count { file.containsMatchIn(it.title) } * 2 < line.episodes.size }
+            .maxByOrNull { it.episodes.size }
+        if (numeric.isNotEmpty()) {
+            val (count, majority) = catalogueVotes(exact)
+            val consensus = if (majority) numeric.filter { numbering(it).count == count } else numeric
+            val preferred = consensus.sortedWith(compareBy<Line> { line -> if (line.episodes.any { file.containsMatchIn(it.title) }) 1 else 0 }
+                .thenByDescending { numbering(it).count }).firstOrNull()
+            return if (named != null && named.episodes.size > (preferred?.let { numbering(it).count } ?: 0)) named else preferred
+        }
+        val verified = exact.filter { !it.metadataMissing }.ifEmpty { exact }
+        val lines = verified.flatMap { it.lines }
+        val titled = lines.filter { line -> numbering(line).titled && line.episodes.count { file.containsMatchIn(it.title) } * 2 < line.episodes.size }
+        return titled.ifEmpty { lines }.maxByOrNull { it.episodes.size }
+    }
+
+    fun catalogueNumbers(candidates: List<Candidate>, totalEpisodes: Int? = null, pending: Boolean = false): List<Int> {
+        val (count, majority) = catalogueVotes(candidates)
+        val sources = LinkedHashMap<Int, MutableSet<String>>()
+        val clean = HashSet<Int>()
+        for (candidate in candidates) for (line in candidate.lines) {
+            val numbered = line.episodes.filter { hasEpisodeNumber(it, line.episodes.size) }.groupBy { it.number!! }
+            for ((number, entries) in numbered) {
+                if (entries.size != 1 || totalEpisodes != null && number > totalEpisodes) continue
+                sources.getOrPut(number) { linkedSetOf() }.add(candidate.source.key)
+                if (EP_NUM_CN_RE.matches(entries[0].title) || EP_NUM_EN_RE.matches(entries[0].title)) clean.add(number)
             }
         }
+        val confirmedCount = if (majority) count else clean.maxOrNull()
+        return sources.filter { (number, keys) -> number in clean || keys.size >= 2 ||
+            (confirmedCount?.let { number <= it } ?: !pending) }.keys.sorted()
+    }
+
+    fun alignRun(found: List<Candidate>): List<Candidate> {
+        val run = found.mapNotNull { it.run }.maxOrNull() ?: 0
+        if (run <= 0) return found
+        return found.mapNotNull { c ->
+            if (c.run != null) c
+            else {
+                val cut = c.lines.mapNotNull { runOf(it, EpisodeRange("", 1, run)) }
+                if (cut.isNotEmpty()) c.copy(lines = cut) else null
+            }
+        }
+    }
+
+    fun rankAligned(aligned: List<Candidate>): List<Candidate> {
         val pool = if (aligned.any { !it.weak }) aligned.filter { !it.weak } else aligned
         return pool.sortedWith(compareBy<Candidate> { it.dubbed }.thenByDescending { it.source.priority })
     }
+
+    fun rank(found: List<Candidate>): List<Candidate> = rankAligned(alignRun(found))
 }
 
 fun interface CatalogueFetcher {
     suspend fun getJson(url: String, timeoutMs: Int): String
 }
+
+private fun playbackLineKey(source: String, name: String) = source + "/line/" +
+    MessageDigest.getInstance("SHA-256").digest(name.toByteArray(Charsets.UTF_8)).toHexString().take(24)
 
 class PlaybackService(
     private val loadDefaultRules: suspend () -> SourceRules,
@@ -657,9 +724,15 @@ class PlaybackService(
     private val catalogueTimeoutMs: Int = 9000,
     private val catalogueClock: () -> Long = System::currentTimeMillis,
     private val customRoutes: CustomRouteResolver? = null,
+    private val weakSearchGraceMs: Long = 2_500L,
     private val onFailureLog: (String, String, Long) -> Unit = { _, _, _ -> },
 ) {
-    private data class CandidateSearch(val items: List<Candidate>, val defaultRulesError: DefaultSourcesUnavailable? = null)
+    private data class CandidateSearch(
+        val items: List<Candidate>,
+        val defaultRulesError: DefaultSourcesUnavailable? = null,
+        val pending: Boolean = false,
+        val version: Long = -1L,
+    )
     private data class CachedCandidates(val value: CandidateSearch, val expires: Long)
     private data class CachedPlayback(val value: CompletableDeferred<Playback>, val expires: Long)
     private data class SelectionIntent(val intent: Long, val key: String)
@@ -672,9 +745,13 @@ class PlaybackService(
         val defaultRules: SourceRules?,
     ) {
         val candidateId: String by lazy {
-            val identity = source.key + "\n" + target.url
+            val identity = source.key + "\n" + target.url + (target.tvBoxPlayFlag?.let { "\n$it" } ?: "")
             MessageDigest.getInstance("SHA-256").digest(identity.toByteArray(Charsets.UTF_8)).toHexString()
         }
+        val lineKey: String by lazy {
+            playbackLineKey(source.key, line.name)
+        }
+        fun matches(choice: String) = choice == source.key || choice == lineKey
     }
     private class AlignmentMismatch : IllegalStateException(Copy.Extra.LINE_SWITCH_FAILED)
     private class Reached(
@@ -688,6 +765,7 @@ class PlaybackService(
     private val lock = Any()
     private val cache = LinkedHashMap<String, CachedCandidates>(32, 0.75f, true)
     private class CatalogueLookup {
+        val preview = CompletableDeferred<CandidateSearch>()
         val first = CompletableDeferred<CandidateSearch>()
         val complete = CompletableDeferred<CandidateSearch>()
     }
@@ -696,6 +774,7 @@ class PlaybackService(
     private val resolved = LinkedHashMap<String, CachedPlayback>(32, 0.75f, true)
     private val failures = HashMap<String, FailureState>()
     private val selected = LinkedHashMap<String, String>(64, 0.75f, true)
+    private val selectedLines = LinkedHashMap<String, String>(64, 0.75f, true)
     private val preferred = LinkedHashMap<String, String>(64, 0.75f, true)
     private val preferenceRevisions = LinkedHashMap<String, Long>(64, 0.75f, true)
     private val manualIntents = HashMap<String, Long>()
@@ -706,6 +785,7 @@ class PlaybackService(
     private val behind = HashMap<String, Long>()
     // Leave capacity for parallel catalogue searches even when high-priority sources stall.
     private val searchLimiter = Semaphore(12)
+    private val customSearchLimiter = Semaphore(12)
     private val probeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val searchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -721,6 +801,7 @@ class PlaybackService(
             resolved.clear()
             failures.clear()
             selected.clear()
+            selectedLines.clear()
             preferred.clear()
             preferenceRevisions.clear()
             manualIntents.clear()
@@ -782,11 +863,13 @@ class PlaybackService(
         forgetPreparedLocked(work)
         val iterator = selected.keys.iterator()
         while (iterator.hasNext()) if (iterator.next().startsWith("$work:")) iterator.remove()
+        val lineIterator = selectedLines.keys.iterator()
+        while (lineIterator.hasNext()) if (lineIterator.next().startsWith("$work:")) lineIterator.remove()
     }
 
-    suspend fun prepareItem(item: MediaItem, episode: Int, hints: WorkHints = WorkHints(), resume: Boolean = false, episodeKey: String? = null): MediaItem {
+    suspend fun prepareItem(item: MediaItem, episode: Int, hints: WorkHints = WorkHints(), resume: Boolean = false, episodeKey: String? = null): MediaItem = withCurrentRoutes {
         require(episode in 1..10000) { Copy.Extra.INVALID_INPUT }
-        var prepared = availability(item, hints).applyTo(item)
+        var prepared = availability(item, hints, candidates(item, hints, complete = false)).applyTo(item)
         fun carriesRequestedEpisode(value: MediaItem) = if (episodeKey != null) {
             value.episodeKeys?.contains(episodeKey) == true
         } else Rules.episodeToPlay(value, episode) == episode
@@ -799,15 +882,14 @@ class PlaybackService(
         // Catalogue presence for the work is insufficient when this episode is
         // missing, especially for series that are still being released.
         attempts(prepared, if (resume || episodeKey != null) Rules.episodeToPlay(prepared, episode, episodeKey) else episode, hints)
-        return prepared
+        prepared
     }
 
     suspend fun availability(item: MediaItem, hints: WorkHints = WorkHints(), complete: Boolean = false): Availability =
-        availability(item, hints, candidates(item, hints, complete))
+        withCurrentRoutes { availability(item, hints, candidates(item, hints, complete, preview = true)) }
 
     private fun referenceCatalogue(candidates: List<Candidate>): Line? {
-        val verified = candidates.filter { !it.weak }
-        return PlaybackMatchers.referenceLine((verified.ifEmpty { candidates }).flatMap { it.lines })
+        return PlaybackMatchers.catalogueReference(candidates)
     }
 
     private fun availability(item: MediaItem, hints: WorkHints, search: CandidateSearch): Availability {
@@ -816,20 +898,22 @@ class PlaybackService(
         val line = referenceCatalogue(candidates)
             ?: throw IllegalStateException(Copy.Extra.SOURCE_UNAVAILABLE)
         val plan = PlaybackMatchers.numbering(line)
-        val result = if (single || (plan.numeric && plan.count <= 1)) Availability()
+        val result = if (single) Availability()
         else if (plan.numeric) {
-            val numbers = candidates.flatMap { it.lines }.map(PlaybackMatchers::numbering)
-                .filter { it.numeric }.flatMap { it.byNumber.keys }.toSortedSet()
-            Availability(episodes = plan.count, episodeNumbers = numbers.takeIf { it.size < plan.count }?.toList())
+            val numbers = PlaybackMatchers.catalogueNumbers(candidates, hints.totalEpisodes, search.pending)
+            val count = numbers.maxOrNull() ?: 0
+            Availability(episodes = count.takeIf { it > 0 }, episodeNumbers = numbers.takeIf { it.size < count })
         } else {
-            Availability(episodes = plan.count.takeIf { it > 1 }, episodeTitles = if (plan.titled) line.episodes.map { it.title } else null,
+            Availability(episodes = plan.count.takeIf { it > 0 }, episodeTitles = if (plan.titled) line.episodes.map { it.title } else null,
                 episodeKeys = line.positionalKeys)
         }
         synchronized(lock) {
-            if (episodeCatalogues.size >= 512 && !episodeCatalogues.containsKey(item.id)) {
-                episodeCatalogues.keys.firstOrNull()?.let { episodeCatalogues.remove(it) }
+            if (search.version == routeVersion) {
+                if (episodeCatalogues.size >= 512 && !episodeCatalogues.containsKey(item.id)) {
+                    episodeCatalogues.keys.firstOrNull()?.let { episodeCatalogues.remove(it) }
+                }
+                episodeCatalogues[item.id] = result
             }
-            episodeCatalogues[item.id] = result
         }
         return result
     }
@@ -863,30 +947,41 @@ class PlaybackService(
         failedCandidates: Set<String>,
     ): Playback {
         require(episode in 1..10000) { "集数无效" }
-        val (revision, intent) = synchronized(lock) {
-            revisionLocked(item.id) to if (from != null) (++revisionClock).also { manualIntents[item.id] = it } else null
+        suspend fun nextVersion(): Playback = resolve(item, episode, quality, retry, hints, from, retryFailureKind, switchingFrom, userRetry, failedCandidates)
+        val setup = synchronized(lock) {
+            if (version != routeVersion) null else
+                revisionLocked(item.id) to if (from != null) (++revisionClock).also { manualIntents[item.id] = it } else null
         }
+        if (setup == null) return nextVersion()
+        val (revision, intent) = setup
         val key = "${workKey(item, hints, version)}|${item.episodeKey(episode) ?: episode}|${quality?.label ?: ""}|$revision"
         val selectionKey = "${item.id}:${item.episodeKey(episode) ?: episode}"
         var selectionIntent = 0L
         val deferred = CompletableDeferred<Playback>()
+        var staleRoute = false
         val known = synchronized(lock) {
-            val cached = resolved[key]
-            if (switchingFrom == null && !retry && !userRetry && from == null && cached != null && cached.expires > System.currentTimeMillis() && selectionIntents[selectionKey]?.key == key) {
-                cached.value
-            } else {
-                selectionIntent = ++revisionClock
-                selectionIntents[selectionKey] = SelectionIntent(selectionIntent, key)
-                while (selectionIntents.size > 512) selectionIntents.remove(selectionIntents.keys.first())
-                resolved.remove(key)
-                while (resolved.size >= 64) {
-                    val oldest = resolved.keys.firstOrNull() ?: break
-                    resolved.remove(oldest)
-                }
-                resolved[key] = CachedPlayback(deferred, System.currentTimeMillis() + RESOLVED_MS)
+            if (version != routeVersion) {
+                staleRoute = true
                 null
+            } else {
+                val cached = resolved[key]
+                if (switchingFrom == null && !retry && !userRetry && from == null && cached != null && cached.expires > System.currentTimeMillis() && selectionIntents[selectionKey]?.key == key) {
+                    cached.value
+                } else {
+                    selectionIntent = ++revisionClock
+                    selectionIntents[selectionKey] = SelectionIntent(selectionIntent, key)
+                    while (selectionIntents.size > 512) selectionIntents.remove(selectionIntents.keys.first())
+                    resolved.remove(key)
+                    while (resolved.size >= 64) {
+                        val oldest = resolved.keys.firstOrNull() ?: break
+                        resolved.remove(oldest)
+                    }
+                    resolved[key] = CachedPlayback(deferred, System.currentTimeMillis() + RESOLVED_MS)
+                    null
+                }
             }
         }
+        if (staleRoute) return nextVersion()
         if (known != null) {
             try {
                 val cached = known.await()
@@ -903,7 +998,7 @@ class PlaybackService(
             }
         }
         return try {
-            val result = choose(item, episode, quality, retry, hints, from, revision, selectionIntent, intent,
+            val result = choose(version, item, episode, quality, retry, hints, from, revision, selectionIntent, intent,
                 retryFailureKind, switchingFrom, userRetry, failedCandidates)
             deferred.complete(result)
             if (from != null) synchronized(lock) {
@@ -924,17 +1019,19 @@ class PlaybackService(
         }
     }
 
-    suspend fun sources(item: MediaItem, episode: Int, hints: WorkHints = WorkHints(), complete: Boolean = false): PlaySources {
+    suspend fun sources(item: MediaItem, episode: Int, hints: WorkHints = WorkHints(), complete: Boolean = false): PlaySources = withCurrentRoutes {
         val attempts = attempts(item, episode, hints, complete)
+        val flags = attempts.groupBy { it.source.key }.mapValues { (_, values) -> values.map { it.line.name }.toSet() }
         val seen = LinkedHashMap<String, SourceOption>()
         for (a in attempts) {
-            if (!seen.containsKey(a.source.key)) {
-                seen[a.source.key] = SourceOption(a.source.key, a.source.name)
-            }
+            val multiple = flags.getValue(a.source.key).size > 1
+            val key = if (multiple) a.lineKey else a.source.key
+            if (!seen.containsKey(key)) seen[key] = SourceOption(key, if (multiple) "${a.source.name} / ${a.line.name.ifEmpty { "默认" }}" else a.source.name)
         }
         val list = seen.values.toList()
-        val current = synchronized(lock) { selected["${item.id}:${item.episodeKey(episode) ?: episode}"] }
-        return PlaySources(list, current?.takeIf { cur -> list.any { it.key == cur } })
+        val selectionKey = "${item.id}:${item.episodeKey(episode) ?: episode}"
+        val current = synchronized(lock) { selectedLines[selectionKey]?.takeIf(seen::containsKey) ?: selected[selectionKey] }
+        PlaySources(list, current?.takeIf { cur -> list.any { it.key == cur } })
     }
 
     private suspend fun attempts(item: MediaItem, episode: Int, hints: WorkHints, complete: Boolean = false, from: String? = null): List<Attempt> {
@@ -954,8 +1051,8 @@ class PlaybackService(
         val wanted = plan?.byNumber?.get(number)
         val out = ArrayList<Attempt>()
         for (c in candidates) {
-            if (from != null && c.source.key != from) continue
             for (line in c.lines) {
+                if (from != null && from != c.source.key && from != playbackLineKey(c.source.key, line.name)) continue
                 val other = PlaybackMatchers.numbering(line)
                 val isTvBox = line.episodes.firstOrNull()?.format == "tvbox"
                 val target = when {
@@ -995,6 +1092,7 @@ class PlaybackService(
     }
 
     private suspend fun choose(
+        version: Long,
         item: MediaItem,
         episode: Int,
         quality: Quality?,
@@ -1012,11 +1110,11 @@ class PlaybackService(
         val selectionKey = "${item.id}:${item.episodeKey(episode) ?: episode}"
         val previous = synchronized(lock) { selected[selectionKey] }
         if (retry && previous != null) {
-            setBack(item.id, previous)
-            if (retryFailureKind != null) health?.recordFailure(previous, retryFailureKind, item.id, episode)
+            setBack(item.id, previous, version)
+            if (retryFailureKind != null && version == routeVersion) health?.recordFailure(previous, retryFailureKind, item.id, episode)
         }
         val now = System.currentTimeMillis()
-        val rawAttempts = attempts(item, episode, hints, complete = from != null, from = from)
+        val rawAttempts = attempts(item, episode, hints, from = from)
         val excluded = if (retry && from == null && !userRetry) failedCandidates else emptySet()
         val recovering = excluded.isNotEmpty()
         val winner = synchronized(lock) { winners[item.id] }
@@ -1024,7 +1122,7 @@ class PlaybackService(
             health?.rankFor(it.source.key, item.id, now) ?: HealthVerdict(false, 0.5)
         }
         val selectable = rawAttempts.filter { !recovering || it.candidateId !in excluded }
-        val sorted = selectable.filter { it.source.key == from || !ranks.getValue(it).cooled }.sortedWith(Comparator { a, b ->
+        val sorted = selectable.filter { from != null && it.matches(from) || !ranks.getValue(it).cooled }.sortedWith(Comparator { a, b ->
             fun score(attempt: Attempt) = SourceOrderScore(
                 behind = synchronized(lock) { (behind[behindKey(item.id, attempt.source.key)] ?: 0L) > now } ||
                     ranks[attempt]?.cooled == true,
@@ -1039,7 +1137,7 @@ class PlaybackService(
         val lastChance = if (alternatives.isNotEmpty()) sorted.filter { it.source.key == previous } else emptyList()
 
         val asked = from ?: if (retry) null else synchronized(lock) { preferred[item.id] }
-        val own = if (asked != null) sorted.filter { it.source.key == asked } else emptyList()
+        val own = if (asked != null) sorted.filter { it.matches(asked) } else emptyList()
         val rest = if (from != null) emptyList() else ordered.filter { a -> own.none { it === a } }
         val routeOrder = customRoutes?.enabledRouteOrder()
         fun inRouteOrder(list: List<Attempt>): List<List<Attempt>> {
@@ -1075,7 +1173,7 @@ class PlaybackService(
                 for (entry in live) {
                     if (entry.attempt === keep) continue
                     if (keep != null && System.currentTimeMillis() - entry.started >= turnMs) {
-                        setBack(item.id, entry.attempt.source.key)
+                        setBack(item.id, entry.attempt.source.key, version)
                     }
                     entry.cancellation.cancel()
                 }
@@ -1088,12 +1186,14 @@ class PlaybackService(
                     stop(attempt)
                 }
                 synchronized(lock) {
-                    val current = selectionIntents[selectionKey]?.intent == selectionIntent &&
+                    val current = version == routeVersion && selectionIntents[selectionKey]?.intent == selectionIntent &&
                         (if (from != null) manualIntents[item.id] == intent else preferenceRevisions[item.id] == revision)
                     if (current) {
                         if (from != null) preferLocked(item.id, from)
                         if (selected.size > 512) selected.keys.firstOrNull()?.let { selected.remove(it) }
                         selected[selectionKey] = attempt.source.key
+                        if (selectedLines.size > 512) selectedLines.keys.firstOrNull()?.let { selectedLines.remove(it) }
+                        selectedLines[selectionKey] = attempt.lineKey
                         if (winners.size > 256) winners.keys.firstOrNull()?.let { winners.remove(it) }
                         winners[item.id] = attempt.source.key
                         val finished = System.currentTimeMillis()
@@ -1173,7 +1273,7 @@ class PlaybackService(
                             delay(100L)
                             continue
                         }
-                        picked.reached!!.margin()?.takeIf { it < DeliverySpeed.PLAYBACK_HEADROOM }?.let { setBack(item.id, picked.attempt.source.key) }
+                        picked.reached!!.margin()?.takeIf { it < DeliverySpeed.PLAYBACK_HEADROOM }?.let { setBack(item.id, picked.attempt.source.key, version) }
                         win(picked.attempt, picked.reached!!.playback)
                         return@launch
                     }
@@ -1183,9 +1283,13 @@ class PlaybackService(
 
             fun onDelivered(entry: LiveEntry, reached: Reached) {
                 if (synchronized(cLock) { over }) return
+                if (reached.playback.format == "mp4" && routeIdOf(entry.attempt.source.key) == BUILTIN_DRPY_ID) {
+                    win(entry.attempt, reached.playback)
+                    return
+                }
                 val margin = reached.margin()
-                if (margin != null && margin < DeliverySpeed.PLAYBACK_HEADROOM) setBack(item.id, entry.attempt.source.key)
-                else synchronized(lock) { behind.remove(behindKey(item.id, entry.attempt.source.key)) }
+                if (margin != null && margin < DeliverySpeed.PLAYBACK_HEADROOM) setBack(item.id, entry.attempt.source.key, version)
+                else synchronized(lock) { if (version == routeVersion) behind.remove(behindKey(item.id, entry.attempt.source.key)) }
                 val value = worth(reached.shown)
                 if (value >= enough && margin != null && margin >= DeliverySpeed.PLAYBACK_HEADROOM) {
                     win(entry.attempt, reached.playback)
@@ -1212,14 +1316,16 @@ class PlaybackService(
                 synchronized(cLock) {
                     live.remove(entry)
                     if (over) return
-                    setBack(item.id, entry.attempt.source.key)
+                    setBack(item.id, entry.attempt.source.key, version)
                     failed[entry.attempt] = error
-                    health?.recordFailure(
-                        entry.attempt.source.key,
-                        if (error is AlignmentMismatch) FailureKind.ALIGNMENT else if (entry.reached == null) FailureKind.PROBE else FailureKind.FIRST_SEGMENT,
-                        item.id,
-                        episode,
-                    )
+                    if (version == routeVersion) {
+                        health?.recordFailure(
+                            entry.attempt.source.key,
+                            if (error is AlignmentMismatch) FailureKind.ALIGNMENT else if (entry.reached == null) FailureKind.PROBE else FailureKind.FIRST_SEGMENT,
+                            item.id,
+                            episode,
+                        )
+                    }
                     if (live.isEmpty()) {
                         if (held.isNotEmpty()) emptyWithHeld = true else emptyNoHeld = true
                     }
@@ -1309,7 +1415,7 @@ class PlaybackService(
             }
         }
 
-        fun eligible(attempt: Attempt) = attempt.source.key == from || health?.rankFor(attempt.source.key, item.id)?.cooled != true
+        fun eligible(attempt: Attempt) = from != null && attempt.matches(from) || health?.rankFor(attempt.source.key, item.id)?.cooled != true
         for (group in listOf(own).filter { it.isNotEmpty() } + inRouteOrder(rest) + inRouteOrder(lastChance)) {
             val list = group.filter(::eligible)
             if (list.isNotEmpty()) {
@@ -1353,8 +1459,9 @@ class PlaybackService(
         throw IllegalStateException(if (recovering) Copy.Extra.LINES_EXHAUSTED else Copy.Extra.UNAVAILABLE)
     }
 
-    private fun setBack(itemId: String, sourceKey: String) {
+    private fun setBack(itemId: String, sourceKey: String, version: Long? = null) {
         synchronized(lock) {
+            if (version != null && version != routeVersion) return
             val now = System.currentTimeMillis()
             if (behind.size >= 1024) {
                 behind.entries.removeAll { it.value <= now }
@@ -1376,7 +1483,7 @@ class PlaybackService(
         val source = attempt.source
         val rules = attempt.defaultRules ?: SourceRules.EMPTY
         if (episode.tvBoxSiteKey != null && customRoutes != null) {
-            return@withTimeout withTimeout(15_000L) {
+            return@withTimeout withTimeout(15_000L) resolveSpider@{
                 val cfg = customRoutes.loadActiveConfig() ?: throw IllegalStateException(Copy.Extra.SOURCE_UNAVAILABLE)
                 val site = cfg.sites.firstOrNull { it.key == episode.tvBoxSiteKey }
                     ?: throw IllegalStateException(Copy.Extra.SOURCE_UNAVAILABLE)
@@ -1390,10 +1497,16 @@ class PlaybackService(
                     uri.scheme == "http" && uri.host == "127.0.0.1" && uri.path == "/proxy" && uri.port > 0
                 }.getOrDefault(false)
                 check(public || localProxy) { "自定义线路未返回有效播放地址" }
+                val format = result.format.takeIf { it in setOf("hls", "mp4") }
+                    ?: PlaybackMatchers.tvBoxStreamFormat(resolvedUrl, episode.tvBoxPlayFlag)
+                if (public && (routeIdOf(source.key) == BUILTIN_DRPY_ID || site.api == BUNDLED_DRPY_JS_API)) {
+                    return@resolveSpider probeMedia(episode.copy(url = resolvedUrl, format = format),
+                        source.copy(mediaHeaders = result.headers), rules, quality, cancellation)
+                }
                 Reached(
                     Playback(
                         url = resolvedUrl,
-                        format = result.format.takeIf { it in setOf("hls", "mp4") } ?: PlaybackMatchers.tvBoxStreamFormat(resolvedUrl, episode.tvBoxPlayFlag),
+                        format = format,
                         sourceKey = source.key,
                         headers = result.headers,
                         publicMedia = public,
@@ -1405,6 +1518,16 @@ class PlaybackService(
                 )
             }
         }
+        probeMedia(episode, source, rules, quality, cancellation)
+    }
+
+    private suspend fun probeMedia(
+        episode: Episode,
+        source: PlaySource,
+        rules: SourceRules,
+        quality: Quality?,
+        cancellation: MediaRequestCancellation,
+    ): Reached {
         val scope = source.mediaHeaders?.let { PublicMediaScope(source.key, it, episode.url) }
         val headers = scope?.headers.orEmpty()
         if (episode.format == "mp4") {
@@ -1443,7 +1566,7 @@ class PlaybackService(
                 if (offset >= head.size) ByteArray(0)
                 else head.copyOfRange(offset.toInt(), minOf(head.size, offset.toInt() + count))
             }
-            return@withTimeout Reached(
+            return Reached(
                 Playback(url = episode.url, format = "mp4", sourceKey = source.key, duration = duration.seconds,
                     durationSource = duration.source, intro = chapters.intro, outro = chapters.outro,
                     headers = headers, publicMedia = scope != null, mediaHeaderAddress = scope?.address),
@@ -1665,7 +1788,7 @@ class PlaybackService(
                 publicMedia = scope != null,
                 mediaHeaderAddress = scope?.address,
             )
-            return@withTimeout Reached(playback, whole, shown ?: selectedQuality, margin = {
+            return Reached(playback, whole, shown ?: selectedQuality, margin = {
                 DeliverySpeed.playbackMargin(first.seconds, expectedLength.takeIf { it > 0L }, size.get(),
                     (measuredUntil.get().takeIf { it > 0L } ?: System.currentTimeMillis()) - segmentStarted, complete.get())
             }) { size.get() }
@@ -1688,7 +1811,7 @@ class PlaybackService(
         }
     }
 
-    private suspend fun candidates(item: MediaItem, hints: WorkHints, complete: Boolean): CandidateSearch = withCurrentRoutes { version ->
+    private suspend fun candidates(item: MediaItem, hints: WorkHints, complete: Boolean, preview: Boolean = false): CandidateSearch = withCurrentRoutes { version ->
         val key = workKey(item, hints, version)
         var start = false
         val lookup = synchronized(lock) {
@@ -1697,7 +1820,13 @@ class PlaybackService(
         }
         if (start) searchScope.launch {
             try {
-                val result = searchCandidates(item, hints) { early -> lookup.first.complete(CandidateSearch(early)) }
+                val result = searchCandidates(item, hints, preview = { items ->
+                    lookup.preview.complete(CandidateSearch(items, pending = true, version = version))
+                }) { early ->
+                    val head = CandidateSearch(early, pending = true, version = version)
+                    lookup.first.complete(head)
+                    lookup.preview.complete(head)
+                }.copy(version = version)
                 synchronized(lock) {
                     if (routeVersion == version) {
                         if (cache.size >= 128 && key !in cache) cache.remove(cache.keys.first())
@@ -1710,15 +1839,21 @@ class PlaybackService(
                     }
                     if (inflight[key] === lookup) inflight.remove(key)
                 }
+                lookup.preview.complete(result)
                 lookup.first.complete(result)
                 lookup.complete.complete(result)
             } catch (error: Throwable) {
                 synchronized(lock) { if (inflight[key] === lookup) inflight.remove(key) }
+                lookup.preview.completeExceptionally(error)
                 lookup.first.completeExceptionally(error)
                 lookup.complete.completeExceptionally(error)
             }
         }
-        if (complete) lookup.complete.await() else lookup.first.await()
+        when {
+            complete -> lookup.complete.await()
+            preview -> lookup.preview.await()
+            else -> lookup.first.await()
+        }
     }
 
     suspend fun mp4Chapters(url: String): ChapterMarks {
@@ -1798,9 +1933,24 @@ class PlaybackService(
         return "$api$sep$query"
     }
 
+    private fun rankCandidates(found: List<Candidate>, order: List<String?>?): List<Candidate> {
+        val aligned = PlaybackMatchers.alignRun(found)
+        if (order == null) return PlaybackMatchers.rankAligned(aligned)
+        val groups = aligned.groupBy { routeIdOf(it.source.key) }
+        val ordered = ArrayList<Candidate>(aligned.size)
+        for (routeId in order) {
+            groups[routeId]?.let { ordered.addAll(PlaybackMatchers.rankAligned(it)) }
+        }
+        for ((routeId, items) in groups) {
+            if (routeId !in order) ordered.addAll(PlaybackMatchers.rankAligned(items))
+        }
+        return ordered
+    }
+
     private suspend fun searchCandidates(
         item: MediaItem,
         hints: WorkHints,
+        preview: (List<Candidate>) -> Unit,
         early: (List<Candidate>) -> Unit,
     ): CandidateSearch {
         val resolver = customRoutes
@@ -1809,28 +1959,78 @@ class PlaybackService(
         val useDefault = if (order != null) null in order else resolver?.usesBuiltInRoutes() != false
         val useCustom = if (order != null) order.any { it != null } else resolver?.hasActiveRoute() == true
         if (resolver == null || !useCustom) return CandidateSearch(
-            if (useDefault) searchBuiltInCandidates(item, hints, early) else emptyList(),
+            if (useDefault) searchBuiltInCandidates(item, hints, early = early) else emptyList(),
         )
-        fun publishPrimary(found: List<Candidate>) {
-            val primary = if (order == null) found else found.filter { routeIdOf(it.source.key) == order.first() }
-            if (primary.isNotEmpty()) early(primary)
-        }
-        if (!useDefault) return CandidateSearch(searchCustomRouteCandidates(resolver, item, hints, ::publishPrimary))
+        if (!useDefault) return CandidateSearch(searchCustomRouteCandidates(resolver, item, hints, order, early = early))
         return coroutineScope {
             val snapshots = Array(2) { emptyList<Candidate>() }
+            var builtInDone = false
+            var customDone = false
+            val emptyRoutes = HashSet<String>()
             val resultLock = Any()
+            fun publishLocked() {
+                val ranked = rankCandidates(snapshots.flatMap { it }, order)
+                if (order == null) {
+                    if (ranked.isNotEmpty()) early(ranked)
+                    return
+                }
+                val activeIndex = order.indexOfFirst { routeId ->
+                    val hasItems = ranked.any { routeIdOf(it.source.key) == routeId }
+                    val done = if (routeId == null) builtInDone else customDone || routeId in emptyRoutes
+                    hasItems || !done
+                }
+                if (activeIndex >= 0) {
+                    val activeRoute = order[activeIndex]
+                    val primary = ranked.filter { routeIdOf(it.source.key) == activeRoute }
+                    if (primary.isNotEmpty()) early(primary)
+                    else if (activeRoute == BUILTIN_DRPY_ID && snapshots[0].isNotEmpty()) {
+                        val verified = ranked.filter { routeIdOf(it.source.key) == null && !it.weak }
+                        if (PlaybackMatchers.catalogueNumbers(verified, hints.totalEpisodes, pending = true).isNotEmpty()) {
+                            preview(verified)
+                        }
+                    }
+                }
+            }
             fun publish(index: Int, candidates: List<Candidate>) {
                 synchronized(resultLock) {
                     snapshots[index] = candidates
-                    publishPrimary(PlaybackMatchers.rank(snapshots.flatMap { it }))
+                    publishLocked()
                 }
             }
-            val builtIn = async { runCatching { searchBuiltInCandidates(item, hints) { publish(0, it) } } }
-            val custom = async { runCatching { searchCustomRouteCandidates(resolver, item, hints) { publish(1, it) } } }
+            val builtIn = async {
+                runCatching { searchBuiltInCandidates(item, hints, rankOutput = false) { publish(0, it) } }.also { res ->
+                    synchronized(resultLock) {
+                        builtInDone = true
+                        snapshots[0] = res.getOrDefault(emptyList())
+                        publishLocked()
+                    }
+                }
+            }
+            val custom = async {
+                runCatching {
+                    searchCustomRouteCandidates(resolver, item, hints, order, rankOutput = false, onEmptyRoute = { routeId ->
+                        synchronized(resultLock) {
+                            emptyRoutes.add(routeId)
+                            publishLocked()
+                        }
+                    }) { publish(1, it) }
+                }.also { res ->
+                    synchronized(resultLock) {
+                        customDone = true
+                        snapshots[1] = res.getOrDefault(emptyList())
+                        publishLocked()
+                    }
+                }
+            }
             val results = listOf(builtIn.await(), custom.await())
             currentCoroutineContext().ensureActive()
-            if (results.all { it.isFailure }) throw results.first().exceptionOrNull()!!
-            val items = PlaybackMatchers.rank(results.flatMap { it.getOrDefault(emptyList()) })
+            val customError = results[1].exceptionOrNull()
+            if (results.all { it.isFailure }) {
+                if (customError?.message == Copy.Extra.PLUGIN_APPROVAL_REQUIRED) throw customError
+                throw results.first().exceptionOrNull()!!
+            }
+            val items = rankCandidates(results.flatMap { it.getOrDefault(emptyList()) }, order)
+            if (items.isEmpty() && customError?.message == Copy.Extra.PLUGIN_APPROVAL_REQUIRED) throw customError
             val error = results.first().exceptionOrNull() as? DefaultSourcesUnavailable
             if (error != null && items.isEmpty()) throw error
             CandidateSearch(items, error)
@@ -1862,30 +2062,10 @@ class PlaybackService(
             text.contains("csp_bili")
     }
 
-    private fun isCloudDriveTvBoxSite(site: TvBoxSite): Boolean {
-        val text = "${site.key} ${site.name} ${site.api}".lowercase(Locale.US)
-        return text.contains("duopan") ||
-            text.contains("wangpan") ||
-            text.contains("4k") ||
-            text.contains("玩偶") ||
-            text.contains("蜡笔") ||
-            text.contains("木偶") ||
-            text.contains("花卷") ||
-            text.contains("观影") ||
-            text.contains("七味") ||
-            text.contains("盘库") ||
-            text.contains("虎斑") ||
-            text.contains("多多") ||
-            text.contains("立播") ||
-            text.contains("原盘") ||
-            text.contains("蜗牛") ||
-            text.contains("盘迷") ||
-            text.contains("优汐") ||
-            text.contains("夸克") ||
-            text.contains("阿里") ||
-            text.contains("网盘") ||
-            PlaybackMatchers.classifyCloudDrive(text) != null
-    }
+    private fun TvBoxSite.catalogueKey(): String = crawlerKey.ifBlank { key.substringAfter(':') }
+
+    private fun isCloudDriveTvBoxSite(site: TvBoxSite): Boolean =
+        CloudDriveRules.cloudOnlySource(site.catalogueKey(), site.name, site.api)
 
     private fun selectTvBoxSites(all: List<TvBoxSite>, loggedInDrives: Set<CloudDriveProvider>): List<TvBoxSite> {
         val eligible = all.filter { it.searchable && it.type in setOf(0, 1, 3, 4) && !isUtilityTvBoxSite(it) }
@@ -1894,29 +2074,47 @@ class PlaybackService(
 
         val cloudMatched = ArrayList<TvBoxSite>()
         val directSites = ArrayList<TvBoxSite>()
-        val cloudUnmatched = ArrayList<TvBoxSite>()
         for (site in eligible) {
-            val exclusiveDrive = PlaybackMatchers.classifyCloudDrive("${site.key} ${site.name}")
-            when {
-                exclusiveDrive != null && exclusiveDrive !in loggedInDrives -> cloudUnmatched.add(site)
-                isCloudDriveTvBoxSite(site) -> if (loggedInDrives.isNotEmpty()) cloudMatched.add(site) else cloudUnmatched.add(site)
-                else -> directSites.add(site)
-            }
+            val cloudOnly = isCloudDriveTvBoxSite(site)
+            val exclusiveDrive = CloudDriveRules.siteProvider(site.catalogueKey(), site.name)
+            if (cloudOnly && (loggedInDrives.isEmpty() || exclusiveDrive != null && exclusiveDrive !in loggedInDrives)) continue
+            if (cloudOnly) cloudMatched.add(site) else directSites.add(site)
         }
-        // Keep every searchable site: a working fallback can be near the end of a TVBox repository.
-        // Logged-in cloud sites lead the queue; the semaphore below bounds concurrent plugin calls.
-        return cloudMatched + directSites + cloudUnmatched
+        return cloudMatched + directSites
     }
 
     private suspend fun searchCustomRouteCandidates(
         resolver: CustomRouteResolver,
         item: MediaItem,
         hints: WorkHints,
+        order: List<String?>?,
+        rankOutput: Boolean = true,
+        onEmptyRoute: (String) -> Unit = {},
         early: (List<Candidate>) -> Unit,
     ): List<Candidate> = coroutineScope {
         val cfg = resolver.loadActiveConfig() ?: throw IllegalStateException(Copy.Extra.UNAVAILABLE)
         val loggedInDrives = resolver.configuredCloudProviders()
-        val sites = selectTvBoxSites(cfg.sites, loggedInDrives)
+        val customOrder = order?.filterNotNull().orEmpty()
+        val now = catalogueClock()
+        fun prioritizeSites(list: List<TvBoxSite>): List<TvBoxSite> = synchronized(lock) {
+            val (notCooled, cooled) = list.partition { (failures["tvbox:${it.key}"]?.until ?: 0L) <= now }
+            val activePool = notCooled.ifEmpty { cooled }
+            val (healthy, recentFailures) = activePool.partition { !failures.containsKey("tvbox:${it.key}") }
+            healthy + recentFailures
+        }
+        val sites = if (customOrder.size > 1) {
+            val byRoute = cfg.sites.groupBy { it.key.substringBefore(':') }
+            val grouped = ArrayList<TvBoxSite>(cfg.sites.size)
+            for (routeId in customOrder) {
+                byRoute[routeId]?.let { grouped.addAll(prioritizeSites(selectTvBoxSites(it, loggedInDrives))) }
+            }
+            for ((routeId, routeSites) in byRoute) {
+                if (routeId !in customOrder) grouped.addAll(prioritizeSites(selectTvBoxSites(routeSites, loggedInDrives)))
+            }
+            grouped
+        } else {
+            prioritizeSites(selectTvBoxSites(cfg.sites, loggedInDrives))
+        }
         if (sites.isEmpty()) throw IllegalStateException(Copy.Extra.SOURCE_UNAVAILABLE)
 
         val terms = PlaybackMatchers.workTerms(item.title, hints.aliases ?: emptyList())
@@ -1924,8 +2122,17 @@ class PlaybackService(
         val headLock = Any()
         val got = ArrayList<Candidate>()
         var graceJob: kotlinx.coroutines.Job? = null
+        var weakGraceJob: kotlinx.coroutines.Job? = null
         var remaining = sites.size
+        val remainingByRoute = HashMap<String?, Int>()
+        for (site in sites) {
+            val routeId = routeIdOf("tvbox:${site.key}")
+            remainingByRoute[routeId] = (remainingByRoute[routeId] ?: 0) + 1
+        }
+        customOrder.filterNot(remainingByRoute::containsKey).forEach(onEmptyRoute)
         var successes = 0
+        var failedCount = 0
+        var approvalErrors = 0
 
         fun toRawVod(vod: TvBoxVod): RawVod = RawVod(
             vodId = vod.id,
@@ -1942,113 +2149,251 @@ class PlaybackService(
                 site.headers.mapKeys { it.key.lowercase(Locale.US) }
                     .filterKeys { it == "referer" || it == "user-agent" || it == "accept" }
             } else null
-            val asked = catalogueClock()
             val sourceKey = "tvbox:${site.key}"
+            customSearchLimiter.acquire()
+            val permitReleased = AtomicBoolean(false)
+            val permitTransferred = AtomicBoolean(false)
+            fun releasePermitOnce() {
+                if (permitReleased.compareAndSet(false, true)) customSearchLimiter.release()
+            }
+            val asked = catalogueClock()
+            val deadline = asked + catalogueTimeoutMs.toLong()
+
+            suspend fun <T> runCustomCall(remainingMs: Long, block: () -> T): T {
+                if (remainingMs <= 0L) throw IllegalStateException("片源响应超时")
+                val interruptLock = Any()
+                var runningThread: Thread? = null
+                var interrupted = false
+                val call = searchScope.async {
+                    synchronized(interruptLock) {
+                        if (interrupted) throw CancellationException()
+                        runningThread = Thread.currentThread()
+                    }
+                    try {
+                        block()
+                    } finally {
+                        synchronized(interruptLock) {
+                            runningThread = null
+                            Thread.interrupted()
+                        }
+                        if (permitTransferred.get()) releasePermitOnce()
+                    }
+                }
+                call.invokeOnCompletion { if (permitTransferred.get()) releasePermitOnce() }
+                return try {
+                    withTimeout(remainingMs) { call.await() }
+                } catch (t: Throwable) {
+                    if (t is TimeoutCancellationException || t is CancellationException) {
+                        permitTransferred.set(true)
+                        synchronized(interruptLock) {
+                            interrupted = true
+                            runningThread?.interrupt()
+                        }
+                        call.cancel()
+                        if (call.isCompleted) releasePermitOnce()
+                    }
+                    throw t
+                }
+            }
+
             return try {
                 val found = ArrayList<Candidate>()
                 val seen = HashSet<String>()
-                withTimeout(catalogueTimeoutMs.toLong()) {
-                    searchLoop@ for (term in terms) {
-                        val list = resolver.search(site, term, quick = true)
-                        synchronized(lock) { successes++ }
-                        val matching = list.asSequence()
-                            .filter { PlaybackMatchers.matchTvBoxTitleLoose(item, toRawVod(it), hints) != null }
-                            .take(3)
-                            .toList()
-                        for (vod in matching) {
-                            if (vod.id.isBlank() || !seen.add(vod.id)) continue
-                            val fullVod = if (vod.playUrl.isNotBlank()) vod else (resolver.detail(site, vod.id) ?: continue)
-                            val raw = toRawVod(fullVod)
-                            val match = PlaybackMatchers.matchTvBoxTitleLoose(item, raw, hints) ?: continue
-                            val range = match.range
-                            val parsedLines = if (site.vodOnly && (site.type == 0 || site.type == 1)) {
-                                PlaybackMatchers.parseLines(fullVod.playFrom, fullVod.playUrl, URI(site.api))
-                            } else if (site.type == 0 || site.type == 1) {
-                                PlaybackMatchers.parseLines(fullVod.playFrom, fullVod.playUrl)
-                                    .ifEmpty { PlaybackMatchers.parseTvBoxLines(site.key, fullVod.playFrom, fullVod.playUrl, loggedInDrives) }
-                            } else {
-                                PlaybackMatchers.parseTvBoxLines(site.key, fullVod.playFrom, fullVod.playUrl, loggedInDrives)
-                            }
-                            val lines = parsedLines.mapNotNull { l -> if (range != null) PlaybackMatchers.runOf(l, range) else l }
-                            if (lines.isNotEmpty()) {
-                                val bestLineScore = lines.maxOf { PlaybackMatchers.tvBoxPlayLineScore(it.name, loggedInDrives) }
-                                val syntheticSource = PlaySource(
-                                    key = sourceKey,
-                                    name = site.name.ifBlank { site.key },
-                                    api = site.api,
-                                    enabled = true,
-                                    priority = bestLineScore * 1000 + priority,
-                                    adPaths = emptyList(),
-                                    fingerprints = emptyList(),
-                                    mediaHeaders = mediaHeaders,
-                                )
-                                found.add(
-                                    Candidate(
-                                        source = syntheticSource,
-                                        vodId = fullVod.id,
-                                        lines = lines,
-                                        dubbed = PlaybackMatchers.titleKey(fullVod.name).dubbed,
-                                        weak = match.weak || fullVod.year.toIntOrNull() == null || PlaybackMatchers.classifySourceType(fullVod.typeName) == null,
-                                        run = range?.let { it.last - it.first + 1 },
-                                    )
-                                )
-                            }
+                searchLoop@ for ((termIndex, term) in terms.withIndex()) {
+                    val remainingForSearch = deadline - catalogueClock()
+                    if (termIndex > 0 && remainingForSearch < 1_000L) break@searchLoop
+                    val list = runCustomCall(remainingForSearch) { resolver.search(site, term, quick = true) }
+                    synchronized(lock) { successes++ }
+                    val matching = list.asSequence()
+                        .filter { PlaybackMatchers.matchTvBoxTitleLoose(item, toRawVod(it), hints) != null }
+                        .take(3)
+                        .toList()
+                    for (vod in matching) {
+                        if (vod.id.isBlank() || !seen.add(vod.id)) continue
+                        val detailed = if (vod.playUrl.isNotBlank()) vod else {
+                            val remainingForDetail = deadline - catalogueClock()
+                            if (remainingForDetail <= 0L) break@searchLoop
+                            runCustomCall(remainingForDetail) { resolver.detail(site, vod.id) } ?: continue
                         }
-                        if (found.isNotEmpty()) break@searchLoop
+                        val fullVod = if (detailed === vod) vod else detailed.copy(
+                            name = detailed.name.takeIf { it.isNotBlank() && it != detailed.id } ?: vod.name,
+                            year = detailed.year.ifBlank { vod.year },
+                            typeName = detailed.typeName.ifBlank { vod.typeName },
+                            area = detailed.area.ifBlank { vod.area },
+                        )
+                        val raw = toRawVod(fullVod)
+                        val match = PlaybackMatchers.matchTvBoxTitleLoose(item, raw, hints) ?: continue
+                        val range = match.range
+                        val cloudOnly = isCloudDriveTvBoxSite(site)
+                        val parsedLines = if (site.vodOnly && (site.type == 0 || site.type == 1)) {
+                            PlaybackMatchers.parseLines(fullVod.playFrom, fullVod.playUrl, URI(site.api))
+                        } else if (site.type == 0 || site.type == 1) {
+                            PlaybackMatchers.parseLines(fullVod.playFrom, fullVod.playUrl)
+                                .ifEmpty { PlaybackMatchers.parseTvBoxLines(site.key, fullVod.playFrom, fullVod.playUrl, loggedInDrives, cloudOnly) }
+                        } else {
+                            PlaybackMatchers.parseTvBoxLines(site.key, fullVod.playFrom, fullVod.playUrl, loggedInDrives, cloudOnly)
+                        }
+                        val lines = parsedLines.mapNotNull { l -> if (range != null) PlaybackMatchers.runOf(l, range) else l }
+                        if (lines.isNotEmpty()) {
+                            val bestLineScore = lines.maxOf { PlaybackMatchers.tvBoxPlayLineScore(it, loggedInDrives, cloudOnly) }
+                            val syntheticSource = PlaySource(
+                                key = sourceKey,
+                                name = site.name.ifBlank { site.key },
+                                api = site.api,
+                                enabled = true,
+                                priority = bestLineScore * 1000 + priority,
+                                adPaths = emptyList(),
+                                fingerprints = emptyList(),
+                                mediaHeaders = mediaHeaders,
+                            )
+                            val parsedYear = LEADING_YEAR_RE.find(fullVod.year.trim())?.value?.toIntOrNull()
+                            found.add(
+                                Candidate(
+                                    source = syntheticSource,
+                                    vodId = fullVod.id,
+                                    lines = lines,
+                                    dubbed = PlaybackMatchers.titleKey(fullVod.name).dubbed,
+                                    weak = match.weak || parsedYear == null,
+                                    metadataMissing = parsedYear == null || PlaybackMatchers.classifySourceType(fullVod.typeName) == null,
+                                    run = range?.let { it.last - it.first + 1 },
+                                )
+                            )
+                        }
                     }
+                    if (found.isNotEmpty()) break@searchLoop
                 }
+                synchronized(lock) { failures.remove(sourceKey) }
                 found
             } catch (t: Throwable) {
                 if (t is CancellationException && t !is TimeoutCancellationException) throw t
+                val needsApproval = t.message == Copy.Extra.PLUGIN_APPROVAL_REQUIRED
+                synchronized(lock) {
+                    failedCount++
+                    if (needsApproval) {
+                        approvalErrors++
+                    } else {
+                        val before = failures[sourceKey]
+                        val count = (before?.count ?: 0) + 1
+                        val nowMs = catalogueClock()
+                        failures[sourceKey] = FailureState(
+                            count = count,
+                            until = if (count >= 2) nowMs + 60_000L else 0L,
+                            since = before?.since ?: nowMs,
+                        )
+                    }
+                }
                 onFailureLog(sourceKey, "tvbox-search: ${t.message}", catalogueClock() - asked)
                 throw t
+            } finally {
+                if (!permitTransferred.get()) releasePermitOnce()
             }
+        }
+
+        val routePriority = if (customOrder.size > 1) {
+            (customOrder + sites.map { routeIdOf("tvbox:${it.key}") }).distinct()
+        } else emptyList()
+
+        fun primaryCandidatesLocked(): List<Candidate> {
+            if (got.isEmpty()) return emptyList()
+            val ranked = rankCandidates(got, order)
+            if (routePriority.size <= 1) return ranked
+            val activeRoute = routePriority.firstOrNull { routeId ->
+                ranked.any { routeIdOf(it.source.key) == routeId } || (remainingByRoute[routeId] ?: 0) > 0
+            } ?: return emptyList()
+            return ranked.filter { routeIdOf(it.source.key) == activeRoute }
+        }
+
+        fun earlySnapshotLocked(): List<Candidate>? {
+            val primary = primaryCandidatesLocked()
+            if (primary.isEmpty()) return null
+            return if (rankOutput) primary else got.toList()
         }
 
         val jobs = sites.mapIndexed { index, site ->
             async(Dispatchers.IO) {
-                val res = runCatching { searchLimiter.withPermit { querySite(site, sites.size - index) } }
+                val res = runCatching { querySite(site, sites.size - index) }
                 currentCoroutineContext().ensureActive()
                 var completeWith: List<Candidate>? = null
+                val siteRouteId = routeIdOf("tvbox:${site.key}")
+                val emptyRoute: Boolean
                 synchronized(headLock) {
                     remaining--
+                    remainingByRoute[siteRouteId] = ((remainingByRoute[siteRouteId] ?: 1) - 1).coerceAtLeast(0)
                     val value = res.getOrNull()
                     if (value != null && value.isNotEmpty()) {
                         got.addAll(value)
-                        if (graceJob == null && !headReady.isCompleted && got.any { !it.weak }) {
-                            graceJob = launch {
-                                delay(searchGraceMs)
-                                val snap = synchronized(headLock) { got.toList() }
-                                headReady.complete(snap)
+                    }
+                    emptyRoute = remainingByRoute[siteRouteId] == 0 && got.none { routeIdOf(it.source.key) == siteRouteId }
+                    if (!headReady.isCompleted) {
+                        if (remaining == 0) {
+                            graceJob?.cancel()
+                            graceJob = null
+                            weakGraceJob?.cancel()
+                            weakGraceJob = null
+                            completeWith = if (got.isEmpty()) null else if (rankOutput) {
+                                rankCandidates(got, order).takeIf { it.isNotEmpty() }
+                            } else got.toList()
+                            if (completeWith == null) headReady.complete(null)
+                        } else {
+                            val primary = primaryCandidatesLocked()
+                            if (primary.isNotEmpty()) {
+                                if (remainingByRoute[BUILTIN_DRPY_ID] == 0 && primary.any {
+                                        !it.weak && routeIdOf(it.source.key) == BUILTIN_DRPY_ID
+                                    }) {
+                                    graceJob?.cancel()
+                                    weakGraceJob?.cancel()
+                                    completeWith = if (rankOutput) primary else got.toList()
+                                } else if (primary.any { !it.weak }) {
+                                    weakGraceJob?.cancel()
+                                    weakGraceJob = null
+                                    if (graceJob == null) {
+                                        graceJob = launch {
+                                            delay(searchGraceMs)
+                                            val snap = synchronized(headLock) {
+                                                if (!isActive || headReady.isCompleted || remaining == 0) return@synchronized null
+                                                if (graceJob === coroutineContext[Job]) graceJob = null
+                                                earlySnapshotLocked()
+                                            }
+                                            if (snap != null) headReady.complete(snap)
+                                        }
+                                    }
+                                } else if (graceJob == null && weakGraceJob == null) {
+                                    val waitMs = max(searchGraceMs, weakSearchGraceMs)
+                                    weakGraceJob = launch {
+                                        delay(waitMs)
+                                        val snap = synchronized(headLock) {
+                                            if (!isActive || headReady.isCompleted || remaining == 0) return@synchronized null
+                                            if (weakGraceJob === coroutineContext[Job]) weakGraceJob = null
+                                            earlySnapshotLocked()
+                                        }
+                                        if (snap != null) headReady.complete(snap)
+                                    }
+                                }
                             }
                         }
                     }
-                    if (remaining == 0 && !headReady.isCompleted) {
-                        completeWith = got.takeIf { it.isNotEmpty() }?.toList()
-                        if (completeWith == null) headReady.complete(null)
-                    }
                 }
-                completeWith?.let {
-                    graceJob?.cancel()
-                    headReady.complete(it)
-                }
+                if (emptyRoute && siteRouteId != null) onEmptyRoute(siteRouteId)
+                completeWith?.let { headReady.complete(it) }
                 res
             }
         }
 
         val head = headReady.await()
-        if (head != null) early(PlaybackMatchers.rank(head))
+        if (head != null) early(head)
         val results = jobs.map { it.await() }
         val found = results.flatMap { it.getOrElse { emptyList() } }
         if (found.isEmpty() && synchronized(lock) { successes == 0 }) {
-            throw IllegalStateException(Copy.Extra.UNAVAILABLE)
+            val needsApproval = synchronized(lock) { approvalErrors > 0 && approvalErrors == failedCount }
+            throw IllegalStateException(if (needsApproval) Copy.Extra.PLUGIN_APPROVAL_REQUIRED else Copy.Extra.UNAVAILABLE)
         }
-        PlaybackMatchers.rank(found)
+        if (rankOutput) rankCandidates(found, order) else found
     }
 
     private suspend fun searchBuiltInCandidates(
         item: MediaItem,
         hints: WorkHints,
+        rankOutput: Boolean = true,
         early: (List<Candidate>) -> Unit,
     ): List<Candidate> = coroutineScope {
         var successes = 0
@@ -2148,8 +2493,11 @@ class PlaybackService(
                     if (value != null && value.isNotEmpty()) {
                         got.addAll(value)
                         if (graceJob == null && !headReady.isCompleted) {
+                            val verified = value.filterNot { it.weak }
+                            val confirmed = verified.isNotEmpty() && ((hints.single ?: (item.type == MediaType.MOVIE)) ||
+                                PlaybackMatchers.catalogueNumbers(verified, hints.totalEpisodes, pending = true).isNotEmpty())
                             graceJob = launch {
-                                delay(searchGraceMs)
+                                delay(if (confirmed) minOf(searchGraceMs, 300L) else searchGraceMs)
                                 val snap = synchronized(headLock) { got.toList() }
                                 headReady.complete(snap)
                             }
@@ -2170,11 +2518,11 @@ class PlaybackService(
         }
 
         val head = headReady.await()
-        if (head != null) early(PlaybackMatchers.rank(head))
+        if (head != null) early(if (rankOutput) PlaybackMatchers.rank(head) else head)
 
         val results = jobs.map { it.await() }
         var found = results.flatMap { it.getOrElse { emptyList() } }
-        if (found.isNotEmpty()) return@coroutineScope PlaybackMatchers.rank(found)
+        if (found.isNotEmpty()) return@coroutineScope if (rankOutput) PlaybackMatchers.rank(found) else found
         val stumbled = ArrayList<PlaySource>()
         val silent = ArrayList<PlaySource>()
         for (i in enabled.indices) {
@@ -2207,7 +2555,7 @@ class PlaybackService(
         if (found.isEmpty() && unanswered) {
             throw IllegalStateException(Copy.Extra.UNAVAILABLE)
         }
-        PlaybackMatchers.rank(found)
+        if (rankOutput) PlaybackMatchers.rank(found) else found
     }
 
     companion object {
@@ -2218,6 +2566,7 @@ class PlaybackService(
         private const val PICTURE_BYTES = 64 * 1024L
         private const val RESOLVED_MS = 3 * 60_000L
         private const val SOURCE_GONE_AFTER = 2 * 60_000L
+        private val LEADING_YEAR_RE = Regex("^\\d{4}")
         private val TRANSIENT_RE = Regex("网络请求失败|请求已取消|片源响应超时|（5\\d\\d）|媒体分片不完整|媒体分片为空")
     }
 }

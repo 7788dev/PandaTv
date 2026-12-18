@@ -1,0 +1,8 @@
+/runtime/
+/e2e-report/
+/install-*.txt
+/ad-audit.json
+/source-coverage.json
+/source-playback-audit-*.json
+/startup-timing.json
+/search-title-index.json

@@ -9,6 +9,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.SurfaceView
+import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -26,6 +27,7 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.recyclerview.widget.RecyclerView
 import app.panda.tv.model.Copy
+import app.panda.tv.model.LiveRenderMode
 import app.panda.tv.model.Rules
 import app.panda.tv.tvbox.LiveChannel
 import app.panda.tv.tvbox.LiveGuide
@@ -64,9 +66,16 @@ class LivePlayerScreen(
         setBackgroundColor(Color.BLACK)
         keepScreenOn = true
     }
-    private val surfaceView = SurfaceView(ctx).apply {
-        isFocusable = false
-        isFocusableInTouchMode = false
+    private val liveRenderMode = nav.app.userStore.get().settings.liveRenderMode
+    private val videoView: View = when (liveRenderMode) {
+        LiveRenderMode.SURFACE_VIEW -> SurfaceView(ctx).apply {
+            isFocusable = false
+            isFocusableInTouchMode = false
+        }
+        LiveRenderMode.TEXTURE_VIEW -> TextureView(ctx).apply {
+            isFocusable = false
+            isFocusableInTouchMode = false
+        }
     }
     private val videoShutter = View(ctx).apply { setBackgroundColor(Color.BLACK) }
     private val centerSpinner = ProgressBar(ctx).apply {
@@ -168,7 +177,7 @@ class LivePlayerScreen(
     private var osdJob: Job? = null
     private var idleJob: Job? = null
     private var loadJob: Job? = null
-    private val picture = PictureControl(root, surfaceView, "live")
+    private val picture = PictureControl(root, videoView, "live")
     private var guide: ProgrammePanel? = null
     private var programmeJob: Job? = null
     private var replayJob: Job? = null
@@ -340,7 +349,7 @@ class LivePlayerScreen(
     }
 
     private fun buildLayout() {
-        root.addView(surfaceView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
+        root.addView(videoView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
         root.addView(videoShutter, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         root.addView(centerSpinner, FrameLayout.LayoutParams(Theme.dp(ctx, 46), Theme.dp(ctx, 46), Gravity.CENTER))
 
@@ -427,7 +436,7 @@ class LivePlayerScreen(
             .setLoadControl(loadControl)
             .experimentalSetDynamicSchedulingEnabled(true)
             .build()
-        player.setVideoSurfaceView(surfaceView)
+        attachVideoOutput(player)
         player.addListener(object : Player.Listener {
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 picture.update(videoSize)
@@ -461,6 +470,13 @@ class LivePlayerScreen(
             }
         })
         exoPlayer = player
+    }
+
+    private fun attachVideoOutput(player: ExoPlayer) {
+        when (liveRenderMode) {
+            LiveRenderMode.SURFACE_VIEW -> player.setVideoSurfaceView(videoView as SurfaceView)
+            LiveRenderMode.TEXTURE_VIEW -> player.setVideoTextureView(videoView as TextureView)
+        }
     }
 
     private fun currentChannel(): LiveChannel? = channels.getOrNull(channelIndex)

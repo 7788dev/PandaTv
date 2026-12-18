@@ -19,6 +19,7 @@ internal class TvBoxNativeHost(
     private val context: Context,
     private val proxyPort: () -> Int,
     private val mediaPath: String = "/__panda/spider/media/",
+    private val onCloudLogin: ((String, CloudDriveProvider, List<SpiderJarSpec>) -> Unit)? = null,
 ) {
     private val plugins = TvBoxPluginProcess(context, "gateway", proxyPort)
     private val runtime = TvBoxSpiderRuntime(context, File(context.filesDir, "tvbox-jars"),
@@ -33,6 +34,52 @@ internal class TvBoxNativeHost(
         val finalUrl: String = "", val upstreamHeaders: Map<String, String> = emptyMap())
 
     fun request(operation: String, payload: Map<String, Any?>): Map<String, Any?> {
+        if (operation == "cloud-state") {
+            val scopes = Json.list(payload["scopes"]).map { Json.text(it).orEmpty() }.distinct()
+            require(scopes.size <= 32) { "网盘仓库过多" }
+            return mapOf("states" to scopes.associateWith { raw ->
+                val accounts = CloudDriveScopes.store(context.filesDir, scope(raw)).all()
+                val supported = runCatching { runtime.cloudProviders(scope(raw)) }.getOrDefault(emptySet())
+                CloudDriveProvider.values().map { provider ->
+                    val account = accounts[provider]
+                    mapOf("provider" to provider.id, "name" to provider.displayName,
+                        "supported" to (provider in supported),
+                        "loggedIn" to (account != null && CloudDriveScopes.validCredential(provider, account.credential)),
+                        "userName" to account?.userName.orEmpty(), "browserLogin" to CloudDriveScopes.browserLogin(provider),
+                        "credentialKind" to provider.credentialKind)
+                }
+            })
+        }
+        if (operation in setOf("cloud-login", "cloud-save", "cloud-logout")) {
+            val rawScope = Json.text(payload["scope"]).orEmpty()
+            val scope = scope(rawScope)
+            val provider = checkNotNull(CloudDriveProvider.fromId(Json.text(payload["provider"]))) { "网盘无效" }
+            val store = CloudDriveScopes.store(context.filesDir, scope)
+            if (operation == "cloud-logout") {
+                store.remove(provider)
+                runtime.syncActiveSpiderCloudCredentials()
+                return emptyMap()
+            }
+            val specs = Json.list(payload["specs"]).map { spec(Json.row(it)) }.distinct()
+            require(specs.size in 1..32) { "网盘插件数量无效" }
+            val shared = specs.filter { runtime.jarApproval(scope, it) == true }
+            require(shared.isNotEmpty()) { "请先允许插件访问网盘" }
+            require(provider in runtime.cloudProviders(scope)) { "当前仓库的插件不支持此网盘登录" }
+            if (operation == "cloud-login") {
+                require(CloudDriveScopes.browserLogin(provider)) { "此网盘请使用凭证登录" }
+                checkNotNull(onCloudLogin) { "当前设备不支持网页登录" }(rawScope, provider, shared)
+                return emptyMap()
+            }
+            val credential = Json.text(payload["credential"]).orEmpty().trim()
+            require(CloudDriveScopes.validCredential(provider, credential)) { "网盘登录凭证无效，请重新登录" }
+            val userName = if (provider in setOf(CloudDriveProvider.QUARK, CloudDriveProvider.UC)) {
+                CloudDriveAuth().verifyCredential(provider, credential).also { require(it.isNotEmpty()) { "未能验证网盘登录，请重新登录后重试" } }
+            } else ""
+            require(shared.any { runtime.jarApproval(scope, it) == true }) { "网盘授权已取消" }
+            store.save(provider, credential, userName)
+            runtime.syncActiveSpiderCloudCredentials()
+            return emptyMap()
+        }
         if (operation == "sniff") {
             val url = Json.text(payload["url"]).orEmpty()
             val result = checkNotNull(TvBoxSniffer(context).sniff(url, headers(payload["headers"]))) { "TVBox 网页没有返回可播放的媒体" }
@@ -43,12 +90,16 @@ internal class TvBoxNativeHost(
             val spec = spec(Json.row(payload["spec"]))
             if (operation == "review") {
                 val review = runtime.reviewJar(scope, spec)
+                val approval = runtime.jarApproval(review)
                 return mapOf("scope" to payload["scope"], "spec" to mapOf("url" to spec.url, "md5" to spec.md5),
-                    "sha256" to review.sha256, "approved" to (runtime.jarApproval(scope, spec) != null))
+                    "sha256" to review.sha256, "approved" to (approval != null), "shareCloud" to (approval == true))
             }
             val sha256 = Json.text(payload["sha256"]).orEmpty()
             require(sha256.matches(Regex("[a-f0-9]{64}"))) { "插件指纹无效" }
-            runtime.approveJar(SpiderJarReview(scope, spec, sha256), false)
+            val review = SpiderJarReview(scope, spec, sha256)
+            val shareCloud = payload["shareCloud"] == true
+            require(!shareCloud || runtime.jarApproval(review) != null) { "请先确认当前插件" }
+            runtime.approveJar(review, shareCloud)
             return emptyMap()
         }
         if (operation == "configure") {

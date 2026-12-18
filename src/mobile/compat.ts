@@ -80,6 +80,44 @@ export function installMobileCompat(): void {
       },
     })
   }
+
+  const scope = globalThis as typeof globalThis & { __pandaAbortFetchPatched?: boolean }
+  const nativeRequest = typeof scope.Request === 'function' ? scope.Request : undefined
+  if (
+    typeof scope.fetch === 'function'
+    && !scope.__pandaAbortFetchPatched
+    && (!nativeRequest || !Object.prototype.hasOwnProperty.call(nativeRequest.prototype, 'signal'))
+  ) {
+    scope.__pandaAbortFetchPatched = true
+    const nativeFetch = scope.fetch.bind(scope)
+    const createAbortError = () => {
+      try {
+        return new DOMException('Aborted', 'AbortError')
+      } catch {
+        const error = new Error('Aborted')
+        error.name = 'AbortError'
+        return error
+      }
+    }
+    scope.fetch = function abortableFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+      const signal = init?.signal
+      if (!signal) return nativeFetch(input, init)
+      if (signal.aborted) return Promise.reject(createAbortError())
+      const forwarded = { ...init }
+      delete forwarded.signal
+      let onAbort: (() => void) | undefined
+      const cancelled = new Promise<never>((_, reject) => {
+        onAbort = () => reject(createAbortError())
+        signal.addEventListener('abort', onAbort, { once: true })
+      })
+      const cleanup = () => {
+        if (onAbort) signal.removeEventListener('abort', onAbort)
+      }
+      const request = nativeFetch(input, forwarded)
+      request.then(cleanup, cleanup)
+      return Promise.race([cancelled, request])
+    }
+  }
 }
 
 installMobileCompat()
