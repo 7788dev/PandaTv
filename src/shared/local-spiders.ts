@@ -1,4 +1,13 @@
 import type { CustomSource, RouteRead } from './custom-routes'
+import type { CloudDriveProvider, CloudDriveState } from './cloud-drives'
+import { extra } from '../copy.extra'
+
+// A cold JS site may initialize, search, then fetch multiple pages of episodes.
+export const JS_PLUGIN_CATALOGUE_TIMEOUT_MS = 20_000
+
+export class EpisodeLoginRequiredError extends Error {
+  constructor() { super(extra.episodeLoginRequired) }
+}
 
 export interface SpiderJarSpec { url: string; md5: string }
 export interface TvBoxPlugin {
@@ -26,6 +35,7 @@ export interface SpiderReview {
   spec: SpiderJarSpec
   sha256: string
   approved: boolean
+  shareCloud?: boolean
 }
 export interface LocalSpiders {
   readonly sniffFallbackDelayMs?: number
@@ -33,6 +43,8 @@ export interface LocalSpiders {
   run(source: CustomSource, call: SpiderCall, signal?: AbortSignal): Promise<SpiderResponse>
   review?(scope: string, spec: SpiderJarSpec): Promise<SpiderReview>
   approve?(review: SpiderReview): Promise<void>
+  cloudStates?(scopes: string[], signal?: AbortSignal): Promise<Record<string, CloudDriveState[]>>
+  cloudAction?(scope: string, specs: SpiderJarSpec[], provider: CloudDriveProvider, action: 'login' | 'save' | 'logout', credential?: string): Promise<void>
   sniff?(url: URL, headers: Record<string, string>, signal?: AbortSignal): Promise<SpiderResponse>
   parse?(source: CustomSource, id: string, flag: string, parserIndex: number, signal?: AbortSignal): Promise<SpiderResponse>
   dispose?(): void

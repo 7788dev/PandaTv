@@ -5,6 +5,7 @@ import android.os.Environment
 import android.util.Log
 import app.panda.tv.model.Json
 import app.panda.tv.net.PublicNetwork
+import app.panda.tv.playback.RemoteManifest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
@@ -38,10 +39,16 @@ interface CustomRouteResolver {
 class TvBoxManager(
     private val appContext: Context,
     baseDir: File,
-    appScope: CoroutineScope,
+    private val appScope: CoroutineScope,
     private val builtInSourceNames: () -> List<String> = { emptyList() },
 ) : CustomRouteResolver {
     val routeStore = TvBoxStore(File(baseDir, "tvbox-routes.json"))
+    private val drpy = RemoteManifest(appScope, File(baseDir, "default-drpy-v1.json"),
+        "drpy/official-routes.json", 2 * 1024 * 1024, DrpyManifest::parse, DrpyManifest::version,
+        report = { Log.i(TAG, "[drpy] $it") },
+        bundled = { appContext.assets.open("official-routes.json").bufferedReader().use { it.readText() } },
+        overrideFile = File(baseDir, "official-routes.json"),
+        updated = { if (routeStore.get().drpyEnabled) onActiveRouteChanged?.invoke() })
     val liveStore = LiveSourceStore(File(baseDir, "live-sources.json"), builtIn = CctvChannels.source)
     private val viewedChannels = Channel<String>(Channel.CONFLATED)
     val cloudStore = CloudDriveStore(File(baseDir, "cloud-drives.json"))
@@ -79,6 +86,7 @@ class TvBoxManager(
         for (dir in legacyDirectories) SpiderCloudFiles.clearLegacy(dir, accounts)
         SpiderContext.clearLegacyPreferences(appContext)
         cloudStore.subscribe {
+            onActiveRouteChanged?.invoke()
             Thread { runCatching { runtime.syncActiveSpiderCloudCredentials() } }.start()
         }
     }
@@ -93,6 +101,18 @@ class TvBoxManager(
 
     @Volatile
     var onLiveSourcesChanged: (() -> Unit)? = null
+
+    private val pluginListeners = ArrayList<() -> Unit>()
+
+    fun subscribePluginChanges(listener: () -> Unit): () -> Unit {
+        synchronized(pluginListeners) { pluginListeners.add(listener) }
+        return { synchronized(pluginListeners) { pluginListeners.remove(listener) } }
+    }
+
+    private fun notifyPluginChanges() {
+        val targets = synchronized(pluginListeners) { pluginListeners.toList() }
+        for (listener in targets) listener()
+    }
 
     private val lanServer: TvBoxLanServer = TvBoxLanServer(
         tvBoxStore = routeStore,
@@ -117,6 +137,8 @@ class TvBoxManager(
             onRemoteEvent?.invoke(TvBoxRemoteEvent.RouteActivated(routeId))
         },
         onSetRouteEnabled = ::setRouteEnabled,
+        onPromoteRoute = ::promoteRoute,
+        pendingPluginCount = ::pendingPluginCount,
         onUseBuiltIn = {
             useBuiltInRoutes()
             onRemoteEvent?.invoke(TvBoxRemoteEvent.BuiltInActivated)
@@ -148,7 +170,13 @@ class TvBoxManager(
         },
         onSaveRoute = { id, name, url, raw -> importRouteBlocking(name, url, raw, id, activate = false) },
         onBuiltInSources = builtInSourceNames,
-        onRouteDetail = { id ->
+        onRouteDetail = detail@{ id ->
+            if (id == BUILTIN_DRPY_ID) {
+                val manifest = requireNotNull(drpy.local()) { "内置 DRPY 线路不可用" }
+                return@detail mapOf("configText" to manifest.configText, "sites" to manifest.config.sites.map {
+                    mapOf("name" to it.name, "api" to it.api)
+                })
+            }
             val route = routeStore.get().routes.firstOrNull { it.id == id } ?: error("线路已删除")
             val config = runCatching { loadRouteConfig(route) }.getOrNull()
             mapOf("sites" to config?.sites.orEmpty().map { mapOf("name" to it.name, "api" to it.api) },
@@ -180,11 +208,13 @@ class TvBoxManager(
                     require(expectedScope == config.pluginScope && sha?.matches(Regex("[a-f0-9]{64}")) == true) { "插件已更新，请重新检查" }
                     runtime.approveJar(SpiderJarReview(config.pluginScope, spec, sha!!), share)
                     onActiveRouteChanged?.invoke()
+                    notifyPluginChanges()
                     emptyMap()
                 }
                 "revoke" -> {
                     runtime.revokeJar(config.pluginScope, spec)
                     onActiveRouteChanged?.invoke()
+                    notifyPluginChanges()
                     emptyMap()
                 }
                 else -> error("操作无效")
@@ -196,7 +226,7 @@ class TvBoxManager(
         onSpiderMedia = { id, range -> gatewayHost.value.openMedia(id, range).let { arrayOf(it.status, it.mime, it.body, it.headers) } },
     )
 
-    override fun hasActiveRoute(): Boolean = routeStore.get().enabledRoutes().isNotEmpty()
+    override fun hasActiveRoute(): Boolean = routeStore.get().enabledRouteOrder.any { it != null }
 
     override fun usesBuiltInRoutes(): Boolean = routeStore.get().builtInEnabled
 
@@ -242,6 +272,34 @@ class TvBoxManager(
             val before = routeStore.get()
             if (routeStore.setEnabled(id, enabled) !== before) invalidateConfiguration()
         }
+    }
+
+    fun promoteRoute(id: String?) {
+        synchronized(configurationLock) {
+            val before = routeStore.get()
+            if (routeStore.promoteRoute(id) !== before) invalidateConfiguration()
+        }
+    }
+
+    fun pendingPluginCount(route: TvBoxRouteEntry): Int {
+        if (route.vodOnly) return 0
+        val cachedConfig = configs[route.id]?.takeIf { it.first == route }?.second ?: run {
+            val url = route.effectiveUrl()
+            val payload = runCatching {
+                val saved = route.rawJson?.takeUnless { route.isMultiRepo }
+                if (!saved.isNullOrBlank()) {
+                    TvBoxConfigParser.parseJsonText(saved, url)
+                } else {
+                    val cache = routeCache(route, url)
+                    val oldSingleRouteCache = File(routeCacheDir, "${route.id}.bin").takeUnless { route.isMultiRepo }
+                    val file = listOfNotNull(cache, oldSingleRouteCache).firstOrNull { it.isFile && it.length() > 0 }
+                        ?: return 0
+                    TvBoxConfigParser.parse(file.readBytes(), url)
+                }
+            }.getOrNull()
+            (payload as? ParsedTvBoxPayload.SingleConfig)?.config?.forRoute(route)
+        } ?: return 0
+        return runtime.pluginSpecs(cachedConfig).count { runtime.jarApproval(cachedConfig.pluginScope, it) == null }
     }
 
     suspend fun importRoute(name: String, url: String, rawJson: String? = null, editingId: String? = null, activate: Boolean = true): TvBoxImportResult =
@@ -351,6 +409,9 @@ class TvBoxManager(
                         activate = activate,
                         routeId = editingId,
                     )
+                    downloaded?.getOrNull()?.first?.let { body ->
+                        runCatching { app.panda.tv.storage.writeAtomic(routeCache(saved, saved.effectiveUrl()), body.toByteArray(Charsets.UTF_8)) }
+                    }
                     runtime.activateConfig(parsed.config.forRoute(saved))
                     importWithRouteLives(saved, parsed.config)
                 }
@@ -647,8 +708,13 @@ class TvBoxManager(
 
     fun loadActiveConfigBlocking(forceReload: Boolean = false): TvBoxConfig? {
         val state = routeStore.get()
-        val loaded = state.enabledRoutes().mapNotNull { route ->
-            runCatching { loadRouteConfig(route, forceReload) }.getOrNull()
+        val routes = state.enabledRoutes().associateBy { it.id }
+        val loaded = state.enabledRouteOrder.filterNotNull().mapNotNull { id ->
+            if (id == BUILTIN_DRPY_ID) {
+                val available = drpy.local()
+                appScope.launch(Dispatchers.IO) { runCatching { drpy.load() } }
+                available?.config
+            } else routes[id]?.let { route -> runCatching { loadRouteConfig(route, forceReload) }.getOrNull() }
         }
         return synchronized(configurationLock) {
             if (routeStore.get() != state) return@synchronized null

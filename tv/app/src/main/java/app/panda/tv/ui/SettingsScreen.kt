@@ -26,6 +26,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import app.panda.tv.model.Constants
 import app.panda.tv.model.Copy
+import app.panda.tv.model.LiveRenderMode
 import app.panda.tv.model.Rules
 import app.panda.tv.model.StateAction
 import app.panda.tv.model.TvFontSize
@@ -62,6 +63,7 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     private lateinit var skipIntroSwitch: SwitchView
     private lateinit var qualityValueTv: TextView
     private lateinit var speedValueTv: TextView
+    private lateinit var liveRenderModeValueTv: TextView
     private lateinit var tvBoxValueTv: TextView
     private lateinit var cloudValueTv: TextView
     private lateinit var firstRow: LinearLayout
@@ -107,6 +109,25 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         col.addView(rowShell("网盘账号", trailing = cloudValueTv) { nav.openCloudDrives() })
 
         col.addView(sectionLabel("显示与声音"))
+        liveRenderModeValueTv = Theme.label(ctx, s.liveRenderMode.label, sp = 14f, color = Theme.PAPER_70, bold = true)
+        val liveRenderModeRow = rowShell("直播渲染方式", trailing = liveRenderModeValueTv) {
+            setLiveRenderMode(nav.app.userStore.get().settings.liveRenderMode.next())
+        }
+        liveRenderModeRow.setOnKeyListener { _, keyCode, event ->
+            if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
+            when (keyCode) {
+                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                    setLiveRenderMode(LiveRenderMode.SURFACE_VIEW)
+                    true
+                }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    setLiveRenderMode(LiveRenderMode.TEXTURE_VIEW)
+                    true
+                }
+                else -> false
+            }
+        }
+        col.addView(liveRenderModeRow)
         col.addView(fontSizeRow(s.fontSize))
         val launchSound = SwitchView(ctx, LaunchIntro.soundEnabled(ctx))
         col.addView(rowShell("启动音效", trailing = launchSound) {
@@ -244,9 +265,15 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         skipIntroSwitch.setChecked(s.skipIntro)
         qualityValueTv.text = s.quality.label
         speedValueTv.text = Rules.speedLabel(s.speed)
+        liveRenderModeValueTv.text = s.liveRenderMode.label
         tvBoxValueTv.text = "管理"
         val cloudCount = nav.app.tvBox.cloudStore.all().size
         cloudValueTv.text = if (cloudCount > 0) "已登录 $cloudCount 个网盘" else "未登录"
+    }
+
+    private fun setLiveRenderMode(mode: LiveRenderMode) {
+        if (nav.app.userStore.get().settings.liveRenderMode == mode) return
+        nav.saveUser({ StateAction.UpdateSettings(liveRenderMode = mode) }) { syncValues() }
     }
 
     private fun sectionLabel(title: String): TextView {

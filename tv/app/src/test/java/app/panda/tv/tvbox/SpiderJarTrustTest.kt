@@ -34,6 +34,23 @@ class SpiderJarTrustTest {
     }
 
     @Test
+    fun `cloud consent stays with one jar even when a parser uses identical bytes`() {
+        val trust = SpiderJarTrust(File(temp.root, "trust.json"), File(temp.root, "jars")) { jarBytes("shared") }
+        val route = "gateway:one"
+        val parser = spec.copy(url = "https://plugins.example.org/parser.jar")
+        val siteReview = trust.review(route, spec)
+        val parserReview = trust.review(route, parser)
+        trust.approve(siteReview, shareCloud = false)
+        trust.approve(parserReview, shareCloud = false)
+        trust.approve(siteReview, shareCloud = true)
+        assertTrue(trust.authorizedJar(route, spec).approval.shareCloud)
+        assertFalse(trust.authorizedJar(route, parser).approval.shareCloud)
+        trust.approve(siteReview, shareCloud = false)
+        assertFalse(trust.authorizedJar(route, spec).approval.shareCloud)
+        assertTrue(trust.sharedContextIds().isEmpty())
+    }
+
+    @Test
     fun `verified byte identity and cloud approval survive restarts and stay scoped to a route`() {
         val jar = jarBytes("approved")
         val approvals = File(temp.root, "trust.json")

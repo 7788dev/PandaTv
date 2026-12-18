@@ -216,6 +216,22 @@
     ]
   },
   {
+    "name": "d",
+    "version": "1.0.2",
+    "license": "ISC",
+    "files": [
+      "licenses/d/LICENSE"
+    ]
+  },
+  {
+    "name": "danmu.js",
+    "version": "1.2.1",
+    "license": "MIT",
+    "files": [
+      "licenses/danmu.js/LICENSE"
+    ]
+  },
+  {
     "name": "dom-serializer",
     "version": "2.0.0",
     "license": "MIT",
@@ -256,6 +272,54 @@
     ]
   },
   {
+    "name": "es5-ext",
+    "version": "0.10.64",
+    "license": "ISC",
+    "files": [
+      "licenses/es5-ext/LICENSE"
+    ]
+  },
+  {
+    "name": "es6-iterator",
+    "version": "2.0.3",
+    "license": "MIT",
+    "files": [
+      "licenses/es6-iterator/LICENSE"
+    ]
+  },
+  {
+    "name": "es6-symbol",
+    "version": "3.1.4",
+    "license": "ISC",
+    "files": [
+      "licenses/es6-symbol/LICENSE"
+    ]
+  },
+  {
+    "name": "esniff",
+    "version": "2.0.1",
+    "license": "ISC",
+    "files": [
+      "licenses/esniff/LICENSE"
+    ]
+  },
+  {
+    "name": "event-emitter",
+    "version": "0.3.7",
+    "license": "ISC",
+    "files": [
+      "licenses/event-emitter/LICENSE"
+    ]
+  },
+  {
+    "name": "ext",
+    "version": "1.7.0",
+    "license": "ISC",
+    "files": [
+      "licenses/ext/LICENSE"
+    ]
+  },
+  {
     "name": "hls.js",
     "version": "1.7.4",
     "license": "Apache-2.0",
@@ -293,6 +357,14 @@
     "license": "ISC",
     "files": [
       "licenses/linkedom/LICENSE"
+    ]
+  },
+  {
+    "name": "next-tick",
+    "version": "1.1.0",
+    "license": "ISC",
+    "files": [
+      "licenses/next-tick/LICENSE"
     ]
   },
   {
@@ -365,6 +437,14 @@
     "license": "MIT",
     "files": [
       "licenses/systemjs/LICENSE"
+    ]
+  },
+  {
+    "name": "type",
+    "version": "2.7.3",
+    "license": "ISC",
+    "files": [
+      "licenses/type/LICENSE"
     ]
   },
   {

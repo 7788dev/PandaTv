@@ -158,7 +158,7 @@ export function UiProvider({ children }: { children: ReactNode }) {
     if (open || !controlsHost) return
     let active = true
     const frame = requestAnimationFrame(() => {
-      const animations = [surface.current, backdrop.current].flatMap(element => element?.getAnimations() ?? [])
+      const animations = [surface.current, backdrop.current].flatMap(element => element?.getAnimations?.() ?? [])
       void Promise.allSettled(animations.map(animation => animation.finished)).then(() => {
         if (active) dialogActions.current?.unmount()
       })

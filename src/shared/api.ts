@@ -3,6 +3,7 @@ import type { AlignInput, AlignmentResult, SourceHealthSnapshot } from './rules/
 import type { ResolvedAlignmentConfig, ResolvedBudgetConfig, ResolvedBufferConfig } from './rules/config'
 import type { DanmuCandidateSummary, DanmuFetchResult, DanmuPlatform, DanmuTuple } from '../main/danmu/types'
 import type { CustomRoutesApi } from './custom-routes'
+import type { DrpyRoutesApi } from './drpy-routes'
 import type { PlaybackMetric } from './playback-metrics'
 
 export type { DanmuCandidateSummary, DanmuFetchResult, DanmuPlatform, DanmuTuple }
@@ -66,6 +67,7 @@ export type MobileCast = {
 export interface PandaBridge {
   cast?: MobileCast
   routes: CustomRoutesApi
+  drpy: DrpyRoutesApi
   data: Omit<DataSource, 'detail'> & {
     detail(id: string): Promise<Detail>
     /** Primary verified metadata, without waiting for optional credits and photos. */
@@ -116,6 +118,8 @@ export interface PandaBridge {
     maximize(): Promise<void>
     close(): Promise<void>
     fullscreen(value: boolean): Promise<void>
+    /** Android phones hand layout back to the native rotation when a text field needs the system IME. */
+    requestNativeFullscreenOrientation?(): Promise<void>
     getState(): Promise<WindowState>
     subscribe(listener: (state: WindowState) => void): () => void
   }

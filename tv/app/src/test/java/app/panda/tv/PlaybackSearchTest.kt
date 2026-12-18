@@ -10,14 +10,18 @@ import app.panda.tv.playback.DefaultSourcesUnavailable
 import app.panda.tv.playback.PlaybackService
 import app.panda.tv.playback.repositorySourceRules
 import app.panda.tv.playback.WarmMediaCache
+import app.panda.tv.playback.WorkHints
+import app.panda.tv.tvbox.CloudDriveProvider
 import app.panda.tv.tvbox.CustomRouteResolver
 import app.panda.tv.tvbox.TvBoxConfig
 import app.panda.tv.tvbox.TvBoxSite
 import app.panda.tv.tvbox.TvBoxVod
+import app.panda.tv.tvbox.TvBoxPlayResult
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -42,6 +46,44 @@ class PlaybackSearchTest {
     private fun service(fetch: CatalogueFetcher) = PlaybackService(
         { rules }, WarmMediaCache(), fetch, searchGraceMs = 40L, requeryDelayMs = 10L,
     )
+
+    @Test fun `a series retains its first available episode with an upstream total`() = runBlocking {
+        val playback = service { _, _ -> found("first-episode") }
+        val available = playback.availability(item, WorkHints(totalEpisodes = 50), complete = true)
+        assertEquals(1, available.episodes)
+        val merged = item.copy(episodes = available.episodes, totalEpisodes = 50)
+        assertEquals("1/50集", Rules.episodeCountText(merged))
+        assertEquals("连载中", Rules.seriesStatusText(merged))
+    }
+
+    @Test fun `a station exposes both flags and plays the selected flag for the correct episode`() = runBlocking {
+        val site = TvBoxSite("station", "Station", 3, "csp_Station")
+        val played = ArrayList<Pair<String, String>>()
+        val routes = object : CustomRouteResolver {
+            override fun hasActiveRoute() = true
+            override fun usesBuiltInRoutes() = false
+            override suspend fun loadActiveConfig() = TvBoxConfig(sourceUrl = "https://config.example.org/tv", sites = listOf(site))
+            override fun search(site: TvBoxSite, keyword: String, quick: Boolean) = listOf(TvBoxVod(
+                "show", item.title, year = "2023", typeName = "电视剧", siteKey = site.key,
+                playFrom = "first\$\$\$second", playUrl = "第1集\$opaque-1#第2集\$opaque-2\$\$\$第1集\$opaque-1#第2集\$opaque-2",
+            ))
+            override fun detail(site: TvBoxSite, vodId: String): TvBoxVod? = null
+            override fun play(site: TvBoxSite, flag: String, id: String): TvBoxPlayResult {
+                played.add(flag to id)
+                return TvBoxPlayResult("https://media.example.org/$flag/$id.mp4", format = "mp4")
+            }
+        }
+        val playback = PlaybackService({ rules }, WarmMediaCache(), searchGraceMs = 10L, betterPictureMs = 10L, customRoutes = routes)
+        val choices = playback.sources(item, 1).list
+        assertEquals(listOf("Station / first", "Station / second"), choices.map { it.name })
+        val second = choices[1]
+        assertTrue(playback.resolve(item, 1, from = second.key).url.endsWith("/second/opaque-1.mp4"))
+        assertEquals(second.key, playback.sources(item, 1).current)
+        assertEquals(choices, playback.sources(item, 2).list)
+        assertTrue(playback.resolve(item, 2).url.endsWith("/second/opaque-2.mp4"))
+        assertEquals(second.key, playback.sources(item, 2).current)
+        assertEquals(listOf("second" to "opaque-1", "second" to "opaque-2"), played)
+    }
 
     private suspend fun errorOf(block: suspend () -> Unit): Throwable = try {
         block()
@@ -228,6 +270,21 @@ class PlaybackSearchTest {
     }
 
     @Test
+    fun `a verified numbered catalogue does not spend the full grace period waiting for a slow site`() = runBlocking {
+        val slowHost = URI(rules.sources.last().api).host
+        val slow = CompletableDeferred<Unit>()
+        val playback = PlaybackService({ rules }, WarmMediaCache(), CatalogueFetcher { url, _ ->
+            if (URI(url).host == slowHost) slow.await()
+            found("matched", "第1集\$https://cdn.example.com/1.m3u8#第2集\$https://cdn.example.com/2.m3u8")
+        })
+        try {
+            assertEquals(2, withTimeout(900L) { playback.availability(item) }.episodes)
+        } finally {
+            slow.complete(Unit)
+        }
+    }
+
+    @Test
     fun `late catalogue source is kept after the early answer is cached`() = runBlocking {
         val slowHost = URI(rules.sources.last().api).host
         val playback = service { url, _ ->
@@ -305,5 +362,564 @@ class PlaybackSearchTest {
         answer.complete(Unit)
         val result = withTimeout(1_000L) { active.await() }
         assertEquals("An active request must recover the cancelled shared resolution", Copy.Extra.NO_EPISODE, result?.message)
+    }
+
+    @Test
+    fun `weak custom route candidates stay ahead of verified default route when custom route is primary`() = runBlocking {
+        val site = TvBoxSite("route-a:station", "Custom Station", 3, "csp_Custom")
+        val routes = object : CustomRouteResolver {
+            override fun hasActiveRoute() = true
+            override fun usesBuiltInRoutes() = true
+            override fun enabledRouteOrder() = listOf("route-a", null)
+            override suspend fun loadActiveConfig() = TvBoxConfig(sourceUrl = "https://config.example.org/tv", sites = listOf(site))
+            override fun search(site: TvBoxSite, keyword: String, quick: Boolean) = listOf(
+                TvBoxVod("1", item.title, playFrom = "线路", playUrl = "第1集\$https://custom.example.org/1.m3u8", siteKey = site.key),
+            )
+            override fun detail(site: TvBoxSite, vodId: String): TvBoxVod? = null
+            override fun play(site: TvBoxSite, flag: String, id: String) = error("Only catalogue lookup is needed")
+        }
+        val playback = PlaybackService(
+            { rules }, WarmMediaCache(),
+            CatalogueFetcher { _, _ -> found("builtin") },
+            searchGraceMs = 20L, weakSearchGraceMs = 40L, customRoutes = routes,
+        )
+        val listed = withTimeout(2_000L) { playback.sources(item, 1, complete = true).list }
+        assertEquals("tvbox:route-a:station", listed.first().key)
+        assertTrue("Built-in fallback must remain available", listed.any { !it.key.startsWith("tvbox:") })
+    }
+
+    @Test
+    fun `weak TVBox result publishes after weak grace without waiting for slow sites`() = runBlocking {
+        val fast = TvBoxSite("fast", "Fast", 3, "csp_Fast")
+        val hung = TvBoxSite("hung", "Hung", 3, "csp_Hung")
+        val releaseHung = java.util.concurrent.CountDownLatch(1)
+        val routes = object : CustomRouteResolver {
+            override fun hasActiveRoute() = true
+            override fun usesBuiltInRoutes() = false
+            override suspend fun loadActiveConfig() = TvBoxConfig(sourceUrl = "https://config.example.org/tv", sites = listOf(fast, hung))
+            override fun search(site: TvBoxSite, keyword: String, quick: Boolean): List<TvBoxVod> {
+                if (site == hung) {
+                    releaseHung.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                    return emptyList()
+                }
+                return listOf(TvBoxVod("1", item.title, playFrom = "播放", playUrl = "第1集\$https://media.example.org/1.m3u8", siteKey = site.key))
+            }
+            override fun detail(site: TvBoxSite, vodId: String): TvBoxVod? = null
+            override fun play(site: TvBoxSite, flag: String, id: String) = error("Only catalogue lookup is needed")
+        }
+        val playback = PlaybackService(
+            { rules }, WarmMediaCache(),
+            searchGraceMs = 15L, weakSearchGraceMs = 40L, catalogueTimeoutMs = 250, customRoutes = routes,
+        )
+        val started = System.nanoTime()
+        try {
+            assertEquals(item.id, withTimeout(1_000L) { playback.prepareItem(item, 1) }.id)
+            val elapsedMs = (System.nanoTime() - started) / 1_000_000L
+            assertTrue("Weak custom match waited ${elapsedMs}ms for hung site", elapsedMs < 450L)
+            assertEquals("tvbox:fast", playback.sources(item, 1).list.first().key)
+        } finally {
+            releaseHung.countDown()
+        }
+    }
+
+    @Test
+    fun `TVBox detail omitting title and year preserves search metadata`() = runBlocking {
+        val site = TvBoxSite("detail-loss", "Detail Loss", 3, "csp_DetailLoss")
+        val routes = object : CustomRouteResolver {
+            override fun hasActiveRoute() = true
+            override fun usesBuiltInRoutes() = false
+            override suspend fun loadActiveConfig() = TvBoxConfig(sourceUrl = "https://config.example.org/tv", sites = listOf(site))
+            override fun search(site: TvBoxSite, keyword: String, quick: Boolean) = listOf(
+                TvBoxVod("42", item.title, year = "2023年", typeName = "电视剧", siteKey = site.key),
+            )
+            override fun detail(site: TvBoxSite, vodId: String) = TvBoxVod(
+                id = vodId, name = vodId, playFrom = "主线",
+                playUrl = "第1集\$https://media.example.org/42-1.m3u8", siteKey = site.key,
+            )
+            override fun play(site: TvBoxSite, flag: String, id: String) = error("Only catalogue lookup is needed")
+        }
+        val playback = PlaybackService({ rules }, WarmMediaCache(), searchGraceMs = 15L, weakSearchGraceMs = 40L, customRoutes = routes)
+        assertEquals(item.id, withTimeout(1_500L) { playback.prepareItem(item, 1) }.id)
+        assertEquals("tvbox:detail-loss", playback.sources(item, 1).list.single().key)
+    }
+
+    @Test
+    fun `unapproved TVBox plugins surface plugin approval error instead of generic unavailable`() = runBlocking {
+        val sites = listOf(
+            TvBoxSite("jar-a", "Jar A", 3, "csp_JarA"),
+            TvBoxSite("jar-b", "Jar B", 3, "csp_JarB"),
+        )
+        val routes = object : CustomRouteResolver {
+            override fun hasActiveRoute() = true
+            override fun usesBuiltInRoutes() = false
+            override suspend fun loadActiveConfig() = TvBoxConfig(sourceUrl = "https://config.example.org/tv", sites = sites)
+            override fun search(site: TvBoxSite, keyword: String, quick: Boolean): List<TvBoxVod> =
+                throw IllegalStateException(Copy.Extra.PLUGIN_APPROVAL_REQUIRED)
+            override fun detail(site: TvBoxSite, vodId: String): TvBoxVod? = null
+            override fun play(site: TvBoxSite, flag: String, id: String) = error("Only catalogue lookup is needed")
+        }
+        val playback = PlaybackService({ rules }, WarmMediaCache(), searchGraceMs = 15L, customRoutes = routes)
+        assertEquals(Copy.Extra.PLUGIN_APPROVAL_REQUIRED, errorOf { playback.prepareItem(item, 1) }.message)
+    }
+
+    @Test
+    fun `unapproved TVBox plugins surface approval error when default route is primary and empty`() = runBlocking {
+        val site = TvBoxSite("route-a:jar", "Jar", 3, "csp_Jar")
+        val routes = object : CustomRouteResolver {
+            override fun hasActiveRoute() = true
+            override fun usesBuiltInRoutes() = true
+            override fun enabledRouteOrder() = listOf(null, "route-a")
+            override suspend fun loadActiveConfig() = TvBoxConfig(sourceUrl = "https://config.example.org/tv", sites = listOf(site))
+            override fun search(site: TvBoxSite, keyword: String, quick: Boolean): List<TvBoxVod> =
+                throw IllegalStateException(Copy.Extra.PLUGIN_APPROVAL_REQUIRED)
+            override fun detail(site: TvBoxSite, vodId: String): TvBoxVod? = null
+            override fun play(site: TvBoxSite, flag: String, id: String) = error("Only catalogue lookup is needed")
+        }
+        val playback = PlaybackService(
+            { rules }, WarmMediaCache(), CatalogueFetcher { _, _ -> "{\"list\":[],\"pagecount\":1}" },
+            searchGraceMs = 15L, customRoutes = routes,
+        )
+        assertEquals(Copy.Extra.PLUGIN_APPROVAL_REQUIRED, errorOf { playback.prepareItem(item, 1) }.message)
+        assertEquals(Copy.Extra.PLUGIN_APPROVAL_REQUIRED, Copy.errorText(IllegalStateException(Copy.Extra.PLUGIN_APPROVAL_REQUIRED)))
+    }
+
+    @Test
+    fun `built-in primary route publishes early without waiting for slow custom route`() = runBlocking {
+        val slowSite = TvBoxSite("route-slow:station", "Slow Station", 3, "csp_Slow")
+        val releaseCustom = java.util.concurrent.CountDownLatch(1)
+        val routes = object : CustomRouteResolver {
+            override fun hasActiveRoute() = true
+            override fun usesBuiltInRoutes() = true
+            override fun enabledRouteOrder() = listOf(null, "route-slow")
+            override suspend fun loadActiveConfig() = TvBoxConfig(sourceUrl = "https://config.example.org/tv", sites = listOf(slowSite))
+            override fun search(site: TvBoxSite, keyword: String, quick: Boolean): List<TvBoxVod> {
+                releaseCustom.await(3, java.util.concurrent.TimeUnit.SECONDS)
+                return emptyList()
+            }
+            override fun detail(site: TvBoxSite, vodId: String): TvBoxVod? = null
+            override fun play(site: TvBoxSite, flag: String, id: String) = error("Only catalogue lookup is needed")
+        }
+        val playback = PlaybackService(
+            { rules }, WarmMediaCache(),
+            CatalogueFetcher { _, _ -> found("builtin-fast") },
+            searchGraceMs = 20L, weakSearchGraceMs = 40L, customRoutes = routes,
+        )
+        val started = System.nanoTime()
+        try {
+            assertEquals(item.id, withTimeout(1_000L) { playback.prepareItem(item, 1) }.id)
+            val elapsedMs = (System.nanoTime() - started) / 1_000_000L
+            assertTrue("Built-in primary route waited ${elapsedMs}ms for slow custom route", elapsedMs < 400L)
+        } finally {
+            releaseCustom.countDown()
+        }
+    }
+
+    @Test
+    fun `TVBox detail with conflicting year is rejected instead of falling back to search record`() = runBlocking {
+        val site = TvBoxSite("year-conflict", "Year Conflict", 3, "csp_YearConflict")
+        val routes = object : CustomRouteResolver {
+            override fun hasActiveRoute() = true
+            override fun usesBuiltInRoutes() = false
+            override suspend fun loadActiveConfig() = TvBoxConfig(sourceUrl = "https://config.example.org/tv", sites = listOf(site))
+            override fun search(site: TvBoxSite, keyword: String, quick: Boolean) = listOf(
+                TvBoxVod("42", item.title, year = "2023", typeName = "电视剧", siteKey = site.key),
+            )
+            override fun detail(site: TvBoxSite, vodId: String) = TvBoxVod(
+                id = vodId, name = item.title, year = "1990", typeName = "电视剧",
+                playFrom = "主线", playUrl = "第1集\$https://wrong.example.org/1990.m3u8", siteKey = site.key,
+            )
+            override fun play(site: TvBoxSite, flag: String, id: String) = error("Only catalogue lookup is needed")
+        }
+        val playback = PlaybackService({ rules }, WarmMediaCache(), searchGraceMs = 15L, weakSearchGraceMs = 40L, customRoutes = routes)
+        assertEquals(Copy.Extra.SOURCE_UNAVAILABLE, errorOf { playback.prepareItem(item, 1) }.message)
+    }
+
+    @Test
+    fun `timed out blocking TVBox calls keep semaphore permits until completion`() = runBlocking {
+        val sites = (1..24).map { number -> TvBoxSite("blocked-$number", "Blocked $number", 3, "csp_Blocked$number") }
+        val active = AtomicInteger()
+        val peak = AtomicInteger()
+        val release = java.util.concurrent.CountDownLatch(1)
+        val routes = object : CustomRouteResolver {
+            override fun hasActiveRoute() = true
+            override fun usesBuiltInRoutes() = false
+            override suspend fun loadActiveConfig() = TvBoxConfig(sourceUrl = "https://config.example.org/tv", sites = sites)
+            override fun search(site: TvBoxSite, keyword: String, quick: Boolean): List<TvBoxVod> {
+                val nowActive = active.incrementAndGet()
+                peak.accumulateAndGet(nowActive, Math::max)
+                try {
+                    val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(180L)
+                    while (release.count > 0 && System.nanoTime() < deadline) {
+                        try {
+                            release.await(20, java.util.concurrent.TimeUnit.MILLISECONDS)
+                        } catch (_: InterruptedException) {
+                            // Simulate a synchronous spider call that ignores thread interruption.
+                        }
+                    }
+                    return emptyList()
+                } finally {
+                    active.decrementAndGet()
+                }
+            }
+            override fun detail(site: TvBoxSite, vodId: String): TvBoxVod? = null
+            override fun play(site: TvBoxSite, flag: String, id: String) = error("Only catalogue lookup is needed")
+        }
+        val playback = PlaybackService(
+            { rules }, WarmMediaCache(),
+            searchGraceMs = 15L, weakSearchGraceMs = 30L, catalogueTimeoutMs = 40, customRoutes = routes,
+        )
+        try {
+            assertEquals(Copy.Extra.UNAVAILABLE, errorOf { playback.prepareItem(item, 1) }.message)
+            assertTrue("Peak custom concurrency ${peak.get()} exceeded 12", peak.get() <= 12)
+        } finally {
+            release.countDown()
+        }
+    }
+
+    @Test
+    fun `fast TVBox site keeps its permit through detail while twelve slow sites saturate searches`() = runBlocking {
+        val fast = TvBoxSite("fast-detail", "Fast Detail", 3, "csp_FastDetail")
+        val slow = (1..12).map { number -> TvBoxSite("slow-$number", "Slow $number", 3, "csp_Slow$number") }
+        val sites = listOf(fast) + slow
+        val releaseSlow = java.util.concurrent.CountDownLatch(1)
+        val routes = object : CustomRouteResolver {
+            override fun hasActiveRoute() = true
+            override fun usesBuiltInRoutes() = false
+            override suspend fun loadActiveConfig() = TvBoxConfig(sourceUrl = "https://config.example.org/tv", sites = sites)
+            override fun search(site: TvBoxSite, keyword: String, quick: Boolean): List<TvBoxVod> {
+                if (site == fast) return listOf(TvBoxVod("42", item.title, year = "2023", typeName = "电视剧", siteKey = site.key))
+                val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(300L)
+                while (releaseSlow.count > 0 && System.nanoTime() < deadline) {
+                    try {
+                        releaseSlow.await(20, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    } catch (_: InterruptedException) {
+                    }
+                }
+                return emptyList()
+            }
+            override fun detail(site: TvBoxSite, vodId: String) = if (site == fast) TvBoxVod(
+                id = vodId, name = item.title, year = "2023", typeName = "电视剧",
+                playFrom = "主线", playUrl = "第1集\$https://media.example.org/42.m3u8", siteKey = site.key,
+            ) else null
+            override fun play(site: TvBoxSite, flag: String, id: String) = error("Only catalogue lookup is needed")
+        }
+        val playback = PlaybackService(
+            { rules }, WarmMediaCache(),
+            searchGraceMs = 15L, weakSearchGraceMs = 30L, catalogueTimeoutMs = 100, customRoutes = routes,
+        )
+        try {
+            assertEquals(item.id, withTimeout(1_000L) { playback.prepareItem(item, 1) }.id)
+            assertEquals("tvbox:fast-detail", playback.sources(item, 1).list.single().key)
+        } finally {
+            releaseSlow.countDown()
+        }
+    }
+
+    @Test
+    fun `route-ordered ranking still aligns episode runs globally across custom and default routes`() = runBlocking {
+        val hints = WorkHints(aliases = listOf("合辑 第11-20集"))
+        val site = TvBoxSite("route-a:ranged", "Ranged Station", 3, "csp_Ranged")
+        val routes = object : CustomRouteResolver {
+            override fun hasActiveRoute() = true
+            override fun usesBuiltInRoutes() = true
+            override fun enabledRouteOrder() = listOf("route-a", null)
+            override suspend fun loadActiveConfig() = TvBoxConfig(sourceUrl = "https://config.example.org/tv", sites = listOf(site))
+            override fun search(site: TvBoxSite, keyword: String, quick: Boolean) = listOf(
+                TvBoxVod(
+                    id = "c1", name = "合辑", year = "2023", typeName = "电视剧",
+                    playFrom = "线路",
+                    playUrl = (1..20).joinToString("#") { "第${it}集\$https://custom.example.org/$it.m3u8" },
+                    siteKey = site.key,
+                ),
+            )
+            override fun detail(site: TvBoxSite, vodId: String): TvBoxVod? = null
+            override fun play(site: TvBoxSite, flag: String, id: String) = error("Only catalogue lookup is needed")
+        }
+        val builtInTwelve = (1..12).joinToString("#") { "第${it}集\$https://cdn.example.com/$it.m3u8" }
+        val playback = PlaybackService(
+            { rules }, WarmMediaCache(),
+            CatalogueFetcher { _, _ -> found("builtin-12", builtInTwelve) },
+            searchGraceMs = 20L, weakSearchGraceMs = 40L, customRoutes = routes,
+        )
+        val availability = withTimeout(2_000L) { playback.availability(item, hints = hints, complete = true) }
+        assertEquals(10, availability.episodes)
+        assertEquals(Copy.Extra.NO_EPISODE, errorOf { playback.prepareItem(item, 11, hints = hints) }.message)
+    }
+
+    @Test
+    fun `complete TVBox search still queries aliases for queued sites after early publish`() = runBlocking {
+        val alias = "测试剧别名"
+        val hints = WorkHints(aliases = listOf(alias))
+        val fastWeak = TvBoxSite("fast-weak", "Fast Weak", 3, "csp_FastWeak")
+        val slow = (1..12).map { number -> TvBoxSite("slow-$number", "Slow $number", 3, "csp_Slow$number") }
+        val fallback = TvBoxSite("fallback", "Fallback Alias", 3, "csp_Fallback")
+        val sites = listOf(fastWeak) + slow + listOf(fallback)
+        val headPublished = java.util.concurrent.CountDownLatch(1)
+        val fallbackTerms = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val routes = object : CustomRouteResolver {
+            override fun hasActiveRoute() = true
+            override fun usesBuiltInRoutes() = false
+            override suspend fun loadActiveConfig() = TvBoxConfig(sourceUrl = "https://config.example.org/tv", sites = sites)
+            override fun search(site: TvBoxSite, keyword: String, quick: Boolean): List<TvBoxVod> = when (site) {
+                fastWeak -> if (keyword == item.title) listOf(
+                    TvBoxVod(
+                        id = "weak-1", name = item.title, year = "", typeName = "",
+                        playFrom = "弱线", playUrl = "第1集\$https://weak.example.org/1.m3u8", siteKey = site.key,
+                    ),
+                ) else emptyList()
+                fallback -> {
+                    fallbackTerms.add(keyword)
+                    if (keyword == alias) listOf(
+                        TvBoxVod(
+                            id = "fb-1", name = alias, year = "2023", typeName = "电视剧",
+                            playFrom = "备线", playUrl = "第1集\$https://fallback.example.org/1.m3u8", siteKey = site.key,
+                        ),
+                    ) else emptyList()
+                }
+                else -> {
+                    headPublished.await(2, java.util.concurrent.TimeUnit.SECONDS)
+                    emptyList()
+                }
+            }
+            override fun detail(site: TvBoxSite, vodId: String): TvBoxVod? = null
+            override fun play(site: TvBoxSite, flag: String, id: String) = error("Only catalogue lookup is needed")
+        }
+        val playback = PlaybackService(
+            { rules }, WarmMediaCache(),
+            searchGraceMs = 15L, weakSearchGraceMs = 25L, catalogueTimeoutMs = 3_000, customRoutes = routes,
+        )
+        try {
+            assertEquals(item.id, withTimeout(1_000L) { playback.prepareItem(item, 1, hints = hints) }.id)
+            headPublished.countDown()
+            val full = withTimeout(2_000L) { playback.sources(item, 1, hints = hints, complete = true) }
+            val keys = full.list.map { it.key }
+            assertTrue("Expected fallback alias site in complete sources, got $keys (queried=$fallbackTerms)", "tvbox:fallback" in keys)
+            assertTrue("Expected alias query on fallback site, got $fallbackTerms", alias in fallbackTerms)
+            val cached = withTimeout(1_000L) { playback.sources(item, 1, hints = hints, complete = true) }
+            assertTrue("Expected cached complete sources to retain tvbox:fallback", "tvbox:fallback" in cached.list.map { it.key })
+        } finally {
+            headPublished.countDown()
+        }
+    }
+
+    @Test
+    fun `early custom route snapshot preserves run alignment from already completed fallback route`() = runBlocking {
+        val hints = WorkHints(aliases = listOf("合辑 第11-20集"))
+        val primary = TvBoxSite("route-a:plain", "Plain", 3, "csp_Plain")
+        val ranged = TvBoxSite("route-b:ranged", "Ranged", 3, "csp_Ranged")
+        val slow = TvBoxSite("route-b:slow", "Slow", 3, "csp_Slow")
+        val rangedReturned = java.util.concurrent.CountDownLatch(1)
+        val releaseSlow = java.util.concurrent.CountDownLatch(1)
+        val routes = object : CustomRouteResolver {
+            override fun hasActiveRoute() = true
+            override fun usesBuiltInRoutes() = false
+            override fun enabledRouteOrder() = listOf("route-a", "route-b")
+            override suspend fun loadActiveConfig() = TvBoxConfig(
+                sourceUrl = "https://config.example.org/tv", sites = listOf(primary, ranged, slow),
+            )
+            override fun search(site: TvBoxSite, keyword: String, quick: Boolean): List<TvBoxVod> {
+                if (site == slow) {
+                    releaseSlow.await(2, java.util.concurrent.TimeUnit.SECONDS)
+                    return emptyList()
+                }
+                if (site == primary) {
+                    rangedReturned.await(1, java.util.concurrent.TimeUnit.SECONDS)
+                    Thread.sleep(60L)
+                } else {
+                    rangedReturned.countDown()
+                }
+                return listOf(
+                    TvBoxVod(
+                        id = site.key,
+                        name = if (site == ranged) "合辑" else item.title,
+                        year = "2023",
+                        typeName = "电视剧",
+                        playFrom = "播放",
+                        playUrl = (1..20).joinToString("#") { "第${it}集\$https://media.example.org/${site.key}/$it.m3u8" },
+                        siteKey = site.key,
+                    ),
+                )
+            }
+            override fun detail(site: TvBoxSite, vodId: String): TvBoxVod? = null
+            override fun play(site: TvBoxSite, flag: String, id: String) = error("Only catalogue lookup is needed")
+        }
+        val playback = PlaybackService(
+            { rules }, WarmMediaCache(), customRoutes = routes,
+            searchGraceMs = 20L, weakSearchGraceMs = 30L, catalogueTimeoutMs = 2_000,
+        )
+        try {
+            val early = withTimeout(1_000L) { playback.availability(item, hints) }
+            assertEquals(10, early.episodes)
+            assertEquals("tvbox:route-a:plain", withTimeout(1_000L) { playback.sources(item, 1, hints).list.single().key })
+            releaseSlow.countDown()
+            val complete = withTimeout(1_000L) { playback.availability(item, hints, complete = true) }
+            assertEquals(10, complete.episodes)
+            assertEquals(Copy.Extra.NO_EPISODE, errorOf { playback.prepareItem(item, 11, hints) }.message)
+        } finally {
+            releaseSlow.countDown()
+        }
+    }
+
+    @Test
+    fun `early mixed built-in snapshot preserves run alignment from completed fallback custom route`() = runBlocking {
+        val hints = WorkHints(aliases = listOf("合辑 第11-20集"))
+        val primaryCustom = TvBoxSite("route-a:plain", "Plain", 3, "csp_Plain")
+        val ranged = TvBoxSite("route-b:ranged", "Ranged", 3, "csp_Ranged")
+        val slow = TvBoxSite("route-b:slow", "Slow", 3, "csp_Slow")
+        val customReady = java.util.concurrent.CountDownLatch(2)
+        val releaseSlow = java.util.concurrent.CountDownLatch(1)
+        val routes = object : CustomRouteResolver {
+            override fun hasActiveRoute() = true
+            override fun usesBuiltInRoutes() = true
+            override fun enabledRouteOrder() = listOf(null, "route-a", "route-b")
+            override suspend fun loadActiveConfig() = TvBoxConfig(
+                sourceUrl = "https://config.example.org/tv", sites = listOf(primaryCustom, ranged, slow),
+            )
+            override fun search(site: TvBoxSite, keyword: String, quick: Boolean): List<TvBoxVod> {
+                if (site == slow) {
+                    releaseSlow.await(2, java.util.concurrent.TimeUnit.SECONDS)
+                    return emptyList()
+                }
+                val result = listOf(
+                    TvBoxVod(
+                        id = site.key,
+                        name = if (site == ranged) "合辑" else item.title,
+                        year = "2023",
+                        typeName = "电视剧",
+                        playFrom = "播放",
+                        playUrl = (1..20).joinToString("#") { "第${it}集\$https://media.example.org/${site.key}/$it.m3u8" },
+                        siteKey = site.key,
+                    ),
+                )
+                customReady.countDown()
+                return result
+            }
+            override fun detail(site: TvBoxSite, vodId: String): TvBoxVod? = null
+            override fun play(site: TvBoxSite, flag: String, id: String) = error("Only catalogue lookup is needed")
+        }
+        val builtInTwenty = (1..20).joinToString("#") { "第${it}集\$https://cdn.example.com/$it.m3u8" }
+        val playback = PlaybackService(
+            { rules }, WarmMediaCache(),
+            CatalogueFetcher { _, _ ->
+                customReady.await(1, java.util.concurrent.TimeUnit.SECONDS)
+                delay(60L)
+                found("builtin-20", builtInTwenty)
+            },
+            searchGraceMs = 15L, weakSearchGraceMs = 25L, catalogueTimeoutMs = 2_000, customRoutes = routes,
+        )
+        try {
+            val early = withTimeout(1_000L) { playback.availability(item, hints) }
+            assertEquals(10, early.episodes)
+            releaseSlow.countDown()
+            val complete = withTimeout(1_000L) { playback.availability(item, hints, complete = true) }
+            assertEquals(10, complete.episodes)
+            assertEquals(Copy.Extra.NO_EPISODE, errorOf { playback.prepareItem(item, 11, hints) }.message)
+        } finally {
+            releaseSlow.countDown()
+        }
+    }
+
+    @Test
+    fun `TVBox site selection ignores route UUID and URL digits while preserving direct playback`() = runBlocking {
+        val direct = TvBoxSite(
+            "11111111-1115-4111-8115-111111111115:normal",
+            "普通秒播",
+            3,
+            "https://api.example.org/115/189/123",
+            crawlerKey = "normal",
+        )
+        val cloud = TvBoxSite(
+            "11111111-4115-4116-8115-111111111116:mouou",
+            "木偶4K",
+            3,
+            "csp_AiNewMuOu",
+            crawlerKey = "csp_AiNewMuOu",
+        )
+        val baidu = TvBoxSite(
+            "11111111-4115-4117-8115-111111111117:baidu",
+            "百度网盘",
+            3,
+            "csp_Baidu",
+            crawlerKey = "csp_Baidu",
+        )
+        var loggedIn = emptySet<CloudDriveProvider>()
+        val routes = object : CustomRouteResolver {
+            override fun hasActiveRoute() = true
+            override fun usesBuiltInRoutes() = false
+            override fun configuredCloudProviders() = loggedIn
+            override suspend fun loadActiveConfig() = TvBoxConfig("https://config.example.org/tv", sites = listOf(direct, cloud, baidu))
+            override fun search(site: TvBoxSite, keyword: String, quick: Boolean) = listOf(TvBoxVod(
+                id = site.key,
+                name = item.title,
+                year = "2023",
+                typeName = "电视剧",
+                siteKey = site.key,
+                playFrom = if (site == direct) "普通" else "夸克原画\$\$\$普通",
+                playUrl = if (site == direct) "第1集\$https://media.example.org/115.mp4"
+                else "第1集\$quark_ep1\$\$\$第1集\$https://pan.baidu.com/s/share",
+            ))
+            override fun detail(site: TvBoxSite, vodId: String): TvBoxVod? = null
+            override fun play(site: TvBoxSite, flag: String, id: String) = TvBoxPlayResult("https://media.example.org/play.mp4")
+        }
+        val playback = PlaybackService({ rules }, WarmMediaCache(), searchGraceMs = 15L, customRoutes = routes)
+        assertEquals(listOf("tvbox:${direct.key}"), playback.sources(item, 1, complete = true).list.map { it.key })
+
+        loggedIn = setOf(CloudDriveProvider.QUARK)
+        playback.invalidateCaches()
+        assertEquals(
+            setOf("tvbox:${direct.key}", "tvbox:${cloud.key}"),
+            playback.sources(item, 1, complete = true).list.map { it.key }.toSet(),
+        )
+    }
+
+    @Test
+    fun `credential changes clear cached catalogue and discard stale inflight results`() = runBlocking {
+        val site = TvBoxSite("route:station", "Station", 3, "csp_Station", crawlerKey = "csp_Station")
+        val generation = AtomicInteger(0)
+        val oldStarted = java.util.concurrent.CountDownLatch(1)
+        val releaseOld = java.util.concurrent.CountDownLatch(1)
+        val newStarted = java.util.concurrent.CountDownLatch(1)
+        val releaseNew = java.util.concurrent.CountDownLatch(1)
+        val routes = object : CustomRouteResolver {
+            override fun hasActiveRoute() = true
+            override fun usesBuiltInRoutes() = false
+            override suspend fun loadActiveConfig() = TvBoxConfig("https://config.example.org/tv", sites = listOf(site))
+            override fun search(site: TvBoxSite, keyword: String, quick: Boolean): List<TvBoxVod> {
+                val episodes = if (generation.get() == 0) {
+                    oldStarted.countDown()
+                    releaseOld.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                    (1..2).joinToString("#") { "第${it}集\$https://media.example.org/old/$it.m3u8" }
+                } else {
+                    newStarted.countDown()
+                    releaseNew.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                    (1..3).joinToString("#") { "第${it}集\$https://media.example.org/new/$it.m3u8" }
+                }
+                return listOf(TvBoxVod(
+                    id = "1",
+                    name = item.title,
+                    year = "2023",
+                    typeName = "电视剧",
+                    playFrom = "播放",
+                    playUrl = episodes,
+                    siteKey = site.key,
+                ))
+            }
+            override fun detail(site: TvBoxSite, vodId: String): TvBoxVod? = null
+            override fun play(site: TvBoxSite, flag: String, id: String) = error("Only catalogue lookup is needed")
+        }
+        val playback = PlaybackService({ rules }, WarmMediaCache(), searchGraceMs = 10L, customRoutes = routes)
+        val stale = async(Dispatchers.Default) { playback.availability(item, complete = true) }
+        assertTrue(oldStarted.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        generation.set(1)
+        playback.invalidateCaches()
+        val fresh = async(Dispatchers.Default) { playback.availability(item, complete = true) }
+        assertTrue(newStarted.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        releaseOld.countDown()
+        releaseNew.countDown()
+        assertEquals(3, withTimeout(2_000L) { fresh.await() }.episodes)
+        assertEquals(3, withTimeout(2_000L) { stale.await() }.episodes)
+        assertEquals(3, playback.knownAvailability(item.id)?.episodes)
+        playback.invalidateCaches()
+        assertEquals(null, playback.knownAvailability(item.id))
     }
 }

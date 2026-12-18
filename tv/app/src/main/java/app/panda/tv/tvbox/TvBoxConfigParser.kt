@@ -1,11 +1,21 @@
 package app.panda.tv.tvbox
 
 import app.panda.tv.model.Json
+import app.panda.tv.net.PublicNetwork
 import okio.ByteString.Companion.decodeBase64
 import java.net.URI
+import java.util.Locale
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
+
+internal const val BUNDLED_DRPY_JS_API = "assets://panda/drpy.js"
+
+internal data class DrpyDocument(
+    val config: TvBoxConfig,
+    val name: String,
+    val canonicalJson: String,
+)
 
 /**
  * Parses TVBox repository formats:
@@ -16,6 +26,208 @@ import javax.crypto.spec.SecretKeySpec
  * - TVBox AES-128-CBC hex-encoded (`2423...2324`) configs
  */
 object TvBoxConfigParser {
+
+    private const val MAX_DRPY_BYTES = 2 * 1024 * 1024
+    private const val MAX_DRPY_SITES = 256
+    private const val MAX_DRPY_NAME = 80
+    private const val DRPY_SOURCE_URL = "drpy://local"
+    private const val DRPY_FORMAT_ERROR = "DRPY 配置格式无效，请上传有效的 JSON 文件"
+    private const val DRPY_UNSUPPORTED_ERROR = "DRPY 线路只支持 JavaScript 爬虫站点，不支持 TVBox JAR 或普通采集配置"
+    private const val DRPY_DUPLICATE_ERROR = "该 DRPY 配置中已有重复的站点标识"
+    private const val DRPY_SIZE_ERROR = "DRPY 配置超出大小限制（最大 2 MB）"
+    private val DRPY_JS_API = Regex("\\.m?js(?:$|[?#])", RegexOption.IGNORE_CASE)
+    private val DRPY_HTTP_API = Regex("^https?://", RegexOption.IGNORE_CASE)
+    private val DRPY_PUBLIC_HOST_SUFFIX = Regex("(?:^|\\.)(?:localhost|local|internal|home|lan|test|invalid|onion)$", RegexOption.IGNORE_CASE)
+    private val DRPY_HEADER_NAME = Regex("""^[!#$%&'*+.^_`|~\da-z-]+$""")
+    private val DRPY_BLOCKED_HEADER = Regex("""^(?:host|connection|content-length|transfer-encoding|proxy-|x-panda-|x-forwarded-|x-real-ip$|forwarded$|keep-alive$|te$|trailer$|upgrade$)""")
+
+    /**
+     * Strictly parses a user-uploaded or bundled DRPY document without executing any script.
+     * Only type-3 JavaScript sites are accepted: the known bundled adapter (with `ext.script`)
+     * or a public HTTP(S) `.js`/`.mjs` URL. JAR, CMS and arbitrary `assets://` paths are rejected.
+     */
+    fun parseDrpy(raw: String): TvBoxConfig = parseDrpyDocument(raw).config
+
+    internal fun parseDrpyDocument(raw: String): DrpyDocument {
+        require(raw.isNotBlank()) { DRPY_FORMAT_ERROR }
+        require(raw.length <= MAX_DRPY_BYTES && raw.toByteArray(Charsets.UTF_8).size <= MAX_DRPY_BYTES) { DRPY_SIZE_ERROR }
+        val root = try {
+            Json.parseObject(sanitizeTvBoxJson(raw))
+        } catch (error: Exception) {
+            throw IllegalArgumentException(DRPY_FORMAT_ERROR, error)
+        }
+        require(root["spider"] == null) { DRPY_UNSUPPORTED_ERROR }
+        require(root["jar"].let { it == null || it is String && it.isBlank() }) { DRPY_UNSUPPORTED_ERROR }
+
+        val listed = root["sites"] as? List<*> ?: emptyList<Any?>()
+        val rawSites = if (listed.isNotEmpty()) listed else if (Json.text(root["api"]) != null) listOf(root) else emptyList()
+        require(rawSites.isNotEmpty()) { DRPY_UNSUPPORTED_ERROR }
+        require(rawSites.size <= MAX_DRPY_SITES) { "DRPY 线路每份最多支持 $MAX_DRPY_SITES 个站点" }
+
+        val flags = Json.list(root["flags"]).mapNotNull { Json.text(it) }.take(128)
+        val seenKeys = HashSet<String>()
+        val sites = ArrayList<TvBoxSite>(rawSites.size)
+        val canonicalSites = ArrayList<Map<String, Any?>>(rawSites.size)
+        for ((index, entry) in rawSites.withIndex()) {
+            @Suppress("UNCHECKED_CAST")
+            val row = entry as? Map<String, Any?> ?: throw IllegalArgumentException(DRPY_FORMAT_ERROR)
+            require(row.isNotEmpty()) { DRPY_FORMAT_ERROR }
+            require(drpyType(row["type"]) == 3) { DRPY_UNSUPPORTED_ERROR }
+            require(row["jar"].let { it == null || it is String && it.isBlank() }) { DRPY_UNSUPPORTED_ERROR }
+
+            val rawApi = Json.text(row["api"]) ?: throw IllegalArgumentException(DRPY_UNSUPPORTED_ERROR)
+            require(!rawApi.startsWith("csp_", ignoreCase = true)) { DRPY_UNSUPPORTED_ERROR }
+            val bundled = rawApi == BUNDLED_DRPY_JS_API
+            val api = if (bundled) BUNDLED_DRPY_JS_API else normalizeDrpyExternalJs(rawApi)
+            val parsedExtension = if (bundled) drpyExtensionObject(row["ext"]) else null
+            if (bundled) {
+                val script = parsedExtension?.get("script") as? String
+                require(!script.isNullOrBlank()) { DRPY_UNSUPPORTED_ERROR }
+                require(script.toByteArray(Charsets.UTF_8).size <= MAX_DRPY_BYTES) { DRPY_SIZE_ERROR }
+            }
+            val extension = drpyCanonicalExtension(row["ext"], parsedExtension)
+            if (!bundled && extension is String) {
+                require(!extension.startsWith("./") && !extension.startsWith("../") && !extension.startsWith("//")) {
+                    DRPY_UNSUPPORTED_ERROR
+                }
+            }
+
+            val rawKey = Json.text(row["key"]).orEmpty()
+            val rawName = Json.text(row["name"]).orEmpty()
+            val key = rawKey.ifEmpty { rawName.ifEmpty { index.toString() } }
+            require(seenKeys.add(key)) { DRPY_DUPLICATE_ERROR }
+            val name = (rawName.ifEmpty { rawKey }.ifEmpty { api }).take(MAX_DRPY_NAME)
+            val searchable = drpySearchable(row["searchable"])
+            val quickSearch = (row["quickSearch"] as? Number)?.toInt()?.let { it != 0 } ?: searchable
+            val filterable = (row["filterable"] as? Number)?.toInt()?.let { it != 0 } ?: false
+            val playerType = (row["playerType"] as? Number)?.toInt() ?: 0
+            val headers = drpyHeaders(row["header"] ?: row["headers"])
+            val encodedExt = when (extension) {
+                null, is String -> extension as? String ?: ""
+                else -> Json.stringify(extension)
+            }
+            sites.add(
+                TvBoxSite(
+                    key = key,
+                    name = name,
+                    type = 3,
+                    api = api,
+                    searchable = searchable,
+                    quickSearch = quickSearch,
+                    filterable = filterable,
+                    ext = encodedExt,
+                    jar = "",
+                    playerType = playerType,
+                    headers = headers,
+                )
+            )
+            val canonical = linkedMapOf<String, Any?>(
+                "key" to key,
+                "name" to name,
+                "type" to 3,
+                "api" to api,
+                "searchable" to if (searchable) 1 else 0,
+                "quickSearch" to if (quickSearch) 1 else 0,
+                "filterable" to if (filterable) 1 else 0,
+            )
+            if (playerType != 0) canonical["playerType"] = playerType
+            if (headers.isNotEmpty()) canonical["header"] = headers
+            if (extension != null) canonical["ext"] = extension
+            canonicalSites.add(canonical)
+        }
+
+        val rootName = Json.text(root["name"]).orEmpty().take(MAX_DRPY_NAME)
+        val canonicalRoot = linkedMapOf<String, Any?>()
+        if (rootName.isNotEmpty()) canonicalRoot["name"] = rootName
+        canonicalRoot["sites"] = canonicalSites
+        if (flags.isNotEmpty()) canonicalRoot["flags"] = flags
+        val canonicalJson = Json.stringify(canonicalRoot)
+        require(canonicalJson.toByteArray(Charsets.UTF_8).size <= MAX_DRPY_BYTES) { DRPY_SIZE_ERROR }
+        val config = TvBoxConfig(sourceUrl = DRPY_SOURCE_URL, sites = sites, flags = flags)
+        return DrpyDocument(config, rootName, canonicalJson)
+    }
+
+    private fun drpyType(raw: Any?): Int? = when (raw) {
+        null -> 3
+        is Number -> raw.toDouble().takeIf { it.isFinite() && it == 3.0 }?.toInt()
+        is String -> raw.trim().toDoubleOrNull()?.takeIf { it == 3.0 }?.toInt()
+        else -> null
+    }
+
+    private fun drpySearchable(raw: Any?): Boolean = when (raw) {
+        null -> true
+        is Boolean -> raw
+        is Number -> raw.toDouble().let { it.isFinite() && it != 0.0 }
+        is String -> raw != "0"
+        else -> true
+    }
+
+    private fun normalizeDrpyExternalJs(raw: String): String {
+        require(DRPY_HTTP_API.containsMatchIn(raw) && DRPY_JS_API.containsMatchIn(raw)) { DRPY_UNSUPPORTED_ERROR }
+        val clean = raw.substringBefore('#').trim()
+        require(clean.isNotEmpty() && clean.length <= 4096 && DRPY_JS_API.containsMatchIn(clean)) { DRPY_UNSUPPORTED_ERROR }
+        val uri = runCatching { URI(clean) }.getOrNull() ?: throw IllegalArgumentException(DRPY_UNSUPPORTED_ERROR)
+        val scheme = uri.scheme?.lowercase(Locale.US)
+        require((scheme == "http" || scheme == "https") && uri.userInfo.isNullOrEmpty()) { DRPY_UNSUPPORTED_ERROR }
+        val host = uri.host?.lowercase(Locale.US)?.trimEnd('.') ?: throw IllegalArgumentException(DRPY_UNSUPPORTED_ERROR)
+        val bareHost = host.trimStart('[').trimEnd(']')
+        require((bareHost.contains(':') || host.contains('.')) && !DRPY_PUBLIC_HOST_SUFFIX.containsMatchIn(host)) {
+            DRPY_UNSUPPORTED_ERROR
+        }
+        try {
+            PublicNetwork.validatePublicUrl(clean)
+        } catch (error: Exception) {
+            throw IllegalArgumentException(DRPY_UNSUPPORTED_ERROR, error)
+        }
+        return clean
+    }
+
+    private fun drpyExtensionObject(raw: Any?): Map<String, Any?>? {
+        return when (raw) {
+            is Map<*, *> -> LinkedHashMap<String, Any?>().also { out ->
+                for ((key, value) in raw) if (key is String) out[key] = value
+            }
+            is String -> {
+                val parsed = try {
+                    Json.parse(raw.trim())
+                } catch (error: Exception) {
+                    throw IllegalArgumentException(DRPY_FORMAT_ERROR, error)
+                }
+                @Suppress("UNCHECKED_CAST")
+                parsed as? Map<String, Any?>
+            }
+            else -> null
+        }
+    }
+
+    private fun drpyCanonicalExtension(raw: Any?, parsedObject: Map<String, Any?>?): Any? {
+        if (parsedObject != null) return parsedObject
+        return when (raw) {
+            null -> null
+            is String -> raw.trim()
+            is Map<*, *>, is List<*>, is Number, is Boolean -> raw
+            else -> null
+        }
+    }
+
+    private fun drpyHeaders(raw: Any?): Map<String, String> {
+        val source: Map<*, *> = when (raw) {
+            is Map<*, *> -> raw
+            is String -> runCatching { Json.parseObject(raw) }.getOrNull() ?: emptyMap<String, Any?>()
+            else -> return emptyMap()
+        }
+        val out = java.util.TreeMap<String, String>()
+        for ((rawKey, rawValue) in source) {
+            val key = rawKey?.toString()?.lowercase(Locale.US) ?: continue
+            if (!DRPY_HEADER_NAME.matches(key) || DRPY_BLOCKED_HEADER.containsMatchIn(key)) continue
+            val value = (rawValue as? String)?.trim() ?: continue
+            val limit = if (key == "cookie" || key == "authorization") 16_384 else 1024
+            if (value.isEmpty() || value.length > limit || value.any { it !in '\u0020'..'\u007E' }) continue
+            out[key] = value
+            if (out.size >= 64) break
+        }
+        return LinkedHashMap(out)
+    }
 
     fun parse(rawBytes: ByteArray, baseUrl: String): ParsedTvBoxPayload {
         val jsonText = decodePayloadText(rawBytes)

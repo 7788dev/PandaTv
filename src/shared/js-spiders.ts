@@ -2,13 +2,19 @@ import type { ContextEvalOptions, QuickJSAsyncContext, QuickJSContext, QuickJSHa
 import type { CustomSource, RouteRead } from './custom-routes'
 import { headersForTarget, routeUrl } from './custom-route-address'
 import { deadline } from './request-deadline'
-import type { LocalSpiders, SpiderCall, SpiderResponse } from './local-spiders'
+import { EpisodeLoginRequiredError, type LocalSpiders, type SpiderCall, type SpiderResponse } from './local-spiders'
 import { CHEERIO_MODULE, tvBoxDom } from './tvbox-dom'
 import { TVBOX_CATVOD_MODULE, TVBOX_CRYPTO_MODULE, TVBOX_CRYPTO_SOURCE } from './tvbox-js-assets'
+import { DRPY_MODULE } from './drpy-runtime'
+import { isBundledJsApi } from './bundled-spiders'
 
 const MAX_SCRIPT_BYTES = 2 * 1024 * 1024
 const MAX_CONTEXTS = 4
 const CALL_TIMEOUT = 20_000
+const scriptUrl = (api: string) => isBundledJsApi(api) ? new URL(api) : routeUrl(api)
+const asModule = (script: string) => /\bexport\s+(?:default|\{|\*|(?:async\s+)?(?:function|class|const|let|var))/.test(script) ? script
+  : script + '\nimport { createSpider as __pandaDrpy } from "assets://panda/drpy.js";\n'
+    + 'export default typeof rule !== "undefined" ? __pandaDrpy(rule) : typeof __JS_SPIDER__ !== "undefined" ? __JS_SPIDER__ : globalThis.__JS_SPIDER__ || {};'
 export type SyncRouteRead = (url: URL, options?: Parameters<RouteRead>[1]) => Awaited<ReturnType<RouteRead>>
 const isAsyncContext = (context: QuickJSContext): context is QuickJSAsyncContext =>
   typeof (context as QuickJSAsyncContext).evalCodeAsync === 'function'
@@ -77,7 +83,7 @@ export class JsSpiders implements LocalSpiders {
         try {
           const context = instance.context
           if (!instance.initialized) {
-            const api = routeUrl(source.api).href
+            const api = scriptUrl(source.api).href
             const code = `import * as entry from ${JSON.stringify(api)};
               globalThis.__pandaSpider = typeof entry.default === 'function' ? new entry.default()
                 : entry.default || entry.__JS_SPIDER__ || globalThis.__JS_SPIDER__ || entry;
@@ -99,7 +105,7 @@ export class JsSpiders implements LocalSpiders {
               if (method === 'detailContent') args[0] = [args[0]];
               return __pandaSpider[method](...args);
             })();`, 'panda-call.js')
-          return { text: await this.result(instance, result), url: routeUrl(source.api) }
+          return { text: await this.result(instance, result), url: scriptUrl(source.api) }
         } finally { instance.running = false; instance.signal = undefined }
       })
       instance.queue = task.catch(() => undefined)
@@ -136,6 +142,7 @@ export class JsSpiders implements LocalSpiders {
       if (state.type === 'rejected') {
         const problem = context.dump(state.error)
         state.error.dispose()
+        if (problem?.message === 'PANDA_EPISODE_LOGIN_REQUIRED') throw new EpisodeLoginRequiredError()
         throw new Error(JSON.stringify(problem))
       }
       const value = context.dump(state.value)
@@ -168,7 +175,7 @@ export class JsSpiders implements LocalSpiders {
     context.runtime.setMemoryLimit(64 * 1024 * 1024)
     context.runtime.setMaxStackSize(1024 * 1024)
     context.runtime.setInterruptHandler(() => this.disposed || Boolean(instance.signal?.aborted) || Date.now() > instance.deadline)
-    const api = routeUrl(source.api).href
+    const api = scriptUrl(source.api).href
     const properties = this.values.get(source.key) ?? new Map<string, string>()
     this.values.set(source.key, properties)
     const assign = (name: string, handle: QuickJSHandle) => handle.consume(value => context.setProp(context.global, name, value))
@@ -207,6 +214,7 @@ export class JsSpiders implements LocalSpiders {
     }
     const knownScript = (name: string) => {
       const known = this.builtins[name] ?? (name === 'catvod' ? TVBOX_CATVOD_MODULE
+        : name === 'assets://panda/drpy.js' ? DRPY_MODULE
         : /^assets:\/\/.*cheerio(?:\.min)?\.js$/.test(name) ? CHEERIO_MODULE
         : /^assets:\/\/.*crypto-js(?:\.min)?\.js$/.test(name) ? TVBOX_CRYPTO_MODULE : undefined)
       if (known !== undefined) return known
@@ -215,8 +223,7 @@ export class JsSpiders implements LocalSpiders {
     const cacheScript = (name: string, response: Awaited<ReturnType<RouteRead>>) => {
       if (response.text.length > MAX_SCRIPT_BYTES) throw new Error('TVBox 脚本超出限制')
       if (this.scripts.size >= 64) this.scripts.delete(this.scripts.keys().next().value!)
-      const script = /\bexport\s+(?:default|\{|\*|(?:async\s+)?(?:function|class|const|let|var))/.test(response.text) ? response.text
-        : response.text + '\nexport default typeof __JS_SPIDER__ !== "undefined" ? __JS_SPIDER__ : globalThis.__JS_SPIDER__ || {};'
+      const script = asModule(response.text)
       this.scripts.set(routeUrl(name).href, script)
       return script
     }

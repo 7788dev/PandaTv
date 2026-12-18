@@ -3,15 +3,16 @@ import { catalogueRequest, parseCustomCatalogue } from './custom-catalogue'
 import { apiHeaders, cmsEndpoint, cmsFallbacks, configRow, inputRouteAddress, isNonVodCms, looksLikeRouteAddress, publishedCmsEndpoints, publishedCmsHelp, routeUrl } from './custom-route-address'
 import { sha256Hex } from './hash'
 import type { LocalSpiders, SpiderJarSpec, SpiderReview, TvBoxPlugin } from './local-spiders'
-import { parseTvBoxService } from './tvbox-service'
 import type { PlaySource } from './playback-rules'
 import { MAX_ROUTE_BYTES, MAX_ROUTE_NAME } from './custom-route-constants'
+import { cloudDriveProvider, cloudOnlySource, type CloudDriveProvider, type CloudDriveState } from './cloud-drives'
+import { isBundledJsApi } from './bundled-spiders'
 
 export { routeUrl } from './custom-route-address'
 export { MAX_ROUTE_BYTES, MAX_ROUTE_NAME } from './custom-route-constants'
 
 export interface CustomSource extends PlaySource {
-  custom: { type: 0 | 1 | 3 | 4; headers: Record<string, string>; parses?: CustomParse[]; plugin?: TvBoxPlugin; flags?: string[]; parserJar?: { scope: string; spec: SpiderJarSpec } }
+  custom: { type: 0 | 1 | 3 | 4; headers: Record<string, string>; searchable?: boolean; cloudLoggedIn?: CloudDriveProvider[]; parses?: CustomParse[]; plugin?: TvBoxPlugin; flags?: string[]; parserJar?: { scope: string; spec: SpiderJarSpec } }
 }
 
 export type CustomParse = { type: 0 | 1 | 2 | 3; url: string; headers: Record<string, string>; name?: string; ext?: Record<string, unknown> }
@@ -32,20 +33,22 @@ type RouteSummary = Pick<CustomRoute, 'id' | 'name' | 'enabled' | 'children' | '
 export interface CustomRoutesSnapshot {
   builtInEnabled: boolean
   routes: RouteSummary[]
-  pluginService?: string
 }
 export interface CustomRoutesApi {
   get(): Promise<CustomRoutesSnapshot>
-  config(id: string): Promise<string>
+  config?(id: string): Promise<string>
   builtInSources(): Promise<string[]>
-  add(name: string, input: string): Promise<CustomRoutesSnapshot>
-  edit(id: string, name: string, input: string): Promise<CustomRoutesSnapshot>
+  add?(name: string, input: string): Promise<CustomRoutesSnapshot>
+  edit?(id: string, name: string, input: string): Promise<CustomRoutesSnapshot>
   setEnabled(id: string | null, enabled: boolean): Promise<CustomRoutesSnapshot>
-  selectChild(id: string, childUrl: string): Promise<CustomRoutesSnapshot>
-  remove(id: string): Promise<CustomRoutesSnapshot>
-  setPluginService?(address: string): Promise<CustomRoutesSnapshot>
+  selectChild?(id: string, childUrl: string): Promise<CustomRoutesSnapshot>
+  remove?(id: string): Promise<CustomRoutesSnapshot>
   plugins?(id: string): Promise<SpiderReview[]>
   approvePlugin?(id: string, review: SpiderReview): Promise<void>
+  cloudDrives?(id: string): Promise<CloudDriveState[]>
+  loginCloudDrive?(id: string, provider: CloudDriveProvider): Promise<void>
+  saveCloudDrive?(id: string, provider: CloudDriveProvider, credential: string): Promise<void>
+  logoutCloudDrive?(id: string, provider: CloudDriveProvider): Promise<void>
 }
 
 const MAX_SAVED_BYTES = 16 * 1024 * 1024
@@ -127,12 +130,13 @@ function siteSource(site: Record<string, unknown>, scope: string, base: string |
   if (type !== 0 && type !== 1 && type !== 3 && type !== 4) throw new Error(extra.customRouteUnsupported)
   const rawApi = text(site.api)
   const js = type === 3 && !/^csp_/i.test(rawApi) && /\.m?js(?:$|[?#])/i.test(rawApi)
-  const api = type === 3 && !js ? rawApi : routeUrl(rawApi, base).href
+  const api = type === 3 && (!js || isBundledJsApi(rawApi)) ? rawApi : routeUrl(rawApi, base).href
   if (!api) throw new Error(extra.customRouteUnsupported)
   if (type === 3 && !js && !/^(?:csp_)?[\w$]+(?:\.[\w$]+)*$/.test(api)) throw new Error(extra.customRouteUnsupported)
   const headers = apiHeaders(site.header ?? site.headers)
   const flags = entries(root.flags).filter((value): value is string => typeof value === 'string').slice(0, 128)
   const custom: CustomSource['custom'] = { type, headers, ...(parses.length ? { parses } : {}), ...(flags.length ? { flags } : {}) }
+  if (site.searchable === false || site.searchable === 0 || site.searchable === '0') custom.searchable = false
   if (parses.some(parser => parser.type === 2 || parser.type === 3)) {
     const spec = jarSpec(root.spider, base)
     if (spec) custom.parserJar = { scope, spec }
@@ -149,9 +153,30 @@ function siteSource(site: Record<string, unknown>, scope: string, base: string |
     enabled: true, priority, adPaths: [], fingerprints: [], custom }
 }
 
-interface ParsedRoute { name: string; children: RouteChild[]; sources: CustomSource[] }
+export interface CustomRoutesOptions {
+  /** When set, Android JAR/DEX TVBox spider sites are rejected with this message on clients without a JAR runtime. */
+  jarUnsupportedMessage?: string
+  /** Desktop and Apple clients expose only third-party source toggles, never TVBox route import. */
+  customRoutesUnsupportedMessage?: string
+}
 
-export function parseRoute(input: string, scope: string, base?: string): ParsedRoute {
+interface ParsedRoute { name: string; children: RouteChild[]; sources: CustomSource[] }
+interface ParsedRouteInternal extends ParsedRoute { hasJarSites: boolean }
+
+function isJarSiteRow(row: Record<string, unknown>): boolean {
+  const type = Number(row.type ?? 3)
+  if (type !== 3) return false
+  const rawApi = text(row.api)
+  if (!rawApi) return false
+  const js = !/^csp_/i.test(rawApi) && /\.m?js(?:$|[?#])/i.test(rawApi)
+  return !js && /^(?:csp_)?[\w$]+(?:\.[\w$]+)*$/.test(rawApi)
+}
+
+function isJarSource(source: CustomSource): boolean {
+  return source.custom.plugin?.kind === 'jar'
+}
+
+function parseRouteInternal(input: string, scope: string, base?: string, options?: CustomRoutesOptions): ParsedRouteInternal {
   const root = configJson(input)
   const sites = entries(root.sites)
   const parses = configuredParses(root.parses, base)
@@ -166,10 +191,16 @@ export function parseRoute(input: string, scope: string, base?: string): ParsedR
     } catch { /* A malformed sub-repository does not hide the others. */ }
   }
   const sources = [] as CustomSource[]
+  let hasJarSites = false
   for (const value of sites) {
     if (sources.length >= MAX_SITES) break
     const row = configRow(value)
-    if (row.searchable === 0 || row.searchable === '0' || row.searchable === false || !text(row.api)) continue
+    const searchable = row.searchable !== 0 && row.searchable !== '0' && row.searchable !== false
+    if ((!searchable && !/PanConfig/i.test(text(row.api))) || !text(row.api)) continue
+    if (isJarSiteRow(row)) {
+      hasJarSites = true
+      if (options?.jarUnsupportedMessage) continue
+    }
     try {
       const source = siteSource(row, scope, base, MAX_SITES - sources.length, parses, root)
       if (source.custom.type !== 3 && isNonVodCms(new URL(source.api))) continue
@@ -177,10 +208,79 @@ export function parseRoute(input: string, scope: string, base?: string): ParsedR
     } catch { /* Ignore unsupported sites in a mixed configuration. */ }
   }
   if (!sources.length && !children.length) {
+    if (hasJarSites && options?.jarUnsupportedMessage) throw new Error(options.jarUnsupportedMessage)
     const repository = ['sites', 'urls', 'storeHouse', 'lives', 'parses', 'spider'].some(field => field in root)
     throw new Error(repository ? extra.customRouteUnsupported : extra.customRouteFormat)
   }
-  return { name: text(root.name).slice(0, 80), children, sources }
+  return { name: text(root.name).slice(0, 80), children, sources, hasJarSites }
+}
+
+export function parseRoute(input: string, scope: string, base?: string, options?: CustomRoutesOptions): ParsedRoute {
+  const { name, children, sources } = parseRouteInternal(input, scope, base, options)
+  return { name, children, sources }
+}
+
+export interface DrpySiteSource {
+  id: string
+  key: string
+  name: string
+  host: string
+  source: CustomSource
+}
+export interface ParsedDrpyRoute {
+  name: string
+  sites: DrpySiteSource[]
+}
+
+function drpyHost(source: CustomSource): string {
+  const extension = source.custom.plugin?.ext ?? ''
+  let script = extension
+  try {
+    const parsed = JSON.parse(extension) as Record<string, unknown>
+    if (typeof parsed.script === 'string') script = parsed.script
+  } catch { /* An external JS URL keeps its host below. */ }
+  const ruleHost = /(?:["']?host["']?\s*:\s*)["'](https?:\/\/[^"']+)["']/.exec(script)?.[1]
+  if (ruleHost) {
+    try { return new URL(ruleHost).hostname } catch { /* Fall back to the script URL host. */ }
+  }
+  try { return new URL(source.api).hostname } catch { return '' }
+}
+
+/** DRPY accepts only type-3 JavaScript spiders. JAR, CMS and TVBox parser fields are never imported. */
+export function parseDrpyRoute(input: string, scope: string, base?: string): ParsedDrpyRoute {
+  let root: Record<string, unknown>
+  try { root = configJson(input) } catch { throw new Error(extra.drpyFormat) }
+  const listed = entries(root.sites)
+  const rawSites = listed.length ? listed : text(root.api) ? [root] : []
+  const hasJar = (value: unknown) => value != null && (typeof value !== 'string' || value.trim() !== '')
+  if (!rawSites.length || rawSites.length > MAX_SITES || root.spider != null || hasJar(root.jar)) throw new Error(extra.drpyUnsupported)
+  const ids = new Set<string>()
+  const sites: DrpySiteSource[] = []
+  for (const [index, value] of rawSites.entries()) {
+    const row = configRow(value)
+    if (!Object.keys(row).length) throw new Error(extra.drpyFormat)
+    if (Number(row.type ?? 3) !== 3 || hasJar(row.jar)) throw new Error(extra.drpyUnsupported)
+    const rawApi = text(row.api)
+    const bundled = isBundledJsApi(rawApi)
+    const externalJs = !/^csp_/i.test(rawApi) && /\.m?js(?:$|[?#])/i.test(rawApi)
+    if (!rawApi || (!bundled && !externalJs)) throw new Error(extra.drpyUnsupported)
+    if (bundled) {
+      let extension: Record<string, unknown>
+      try { extension = typeof row.ext === 'string' ? configRow(JSON.parse(row.ext)) : configRow(row.ext) }
+      catch { throw new Error(extra.drpyFormat) }
+      if (typeof extension.script !== 'string' || !extension.script.trim()) throw new Error(extra.drpyUnsupported)
+    }
+    let source: CustomSource
+    try { source = siteSource(row, scope, base, MAX_SITES - index) }
+    catch { throw new Error(extra.drpyUnsupported) }
+    if (source.custom.type !== 3 || source.custom.plugin?.kind !== 'js') throw new Error(extra.drpyUnsupported)
+    const key = text(row.key) || text(row.name) || String(index)
+    const id = 'drpy-' + sha256Hex(scope + '\n' + key).slice(0, 24)
+    if (ids.has(id)) throw new Error(extra.drpyDuplicate)
+    ids.add(id)
+    sites.push({ id, key, name: source.name, host: drpyHost(source), source })
+  }
+  return { name: text(root.name).slice(0, 80), sites }
 }
 
 export type RouteRead = (url: URL, options?: { signal?: AbortSignal; headers?: Record<string, string>; method?: 'GET' | 'POST'; body?: string }) => Promise<{ text: string; url: URL; status?: number; headers?: Record<string, string> }>
@@ -191,7 +291,7 @@ interface RouteStorage {
   read(): Promise<string | null> | string | null
   write(text: string): Promise<void> | void
 }
-type SavedRoutes = { builtInEnabled: boolean; routes: CustomRoute[]; pluginService?: string }
+type SavedRoutes = { builtInEnabled: boolean; routes: CustomRoute[] }
 export interface RoutePool { builtInEnabled: boolean; sources: readonly CustomSource[]; signal: AbortSignal }
 
 export function enabledSources(builtIn: readonly PlaySource[], pool?: RoutePool): PlaySource[] {
@@ -275,7 +375,7 @@ function importReader(transport: RouteRead): RouteRead {
   }
 }
 
-async function readConfig(address: URL, scope: string, read: RouteRead): Promise<ParsedRoute> {
+async function readConfig(address: URL, scope: string, read: RouteRead, options?: CustomRoutesOptions): Promise<ParsedRoute> {
   if (isNonVodCms(address)) throw new Error(extra.customRouteUnsupported)
   let problem = extra.customRouteNetwork as string
   let unusableCatalogue = false
@@ -301,15 +401,18 @@ async function readConfig(address: URL, scope: string, read: RouteRead): Promise
   const first = await read(address).catch(() => undefined)
   if (first) {
     problem = extra.customRouteFormat
-    let repository: ParsedRoute | undefined
-    try { repository = parseRoute(await decodeTvBoxHex(first.text), scope, first.url.href) }
+    let repository: ParsedRouteInternal | undefined
+    try { repository = parseRouteInternal(await decodeTvBoxHex(first.text), scope, first.url.href, options) }
     catch (error) {
-      if (error instanceof Error && error.message === extra.customRouteUnsupported) throw error
+      if (error instanceof Error && (error.message === extra.customRouteUnsupported ||
+        (options?.jarUnsupportedMessage && error.message === options.jarUnsupportedMessage))) throw error
     }
     if (repository) {
       const sources = await checkSites(repository.sources, read)
-      if (!sources.length && !repository.children.length) throw new Error(extra.customRouteUnsupported)
-      return { ...repository, sources }
+      if (!sources.length && !repository.children.length) {
+        throw new Error(repository.hasJarSites && options?.jarUnsupportedMessage ? options.jarUnsupportedMessage : extra.customRouteUnsupported)
+      }
+      return { name: repository.name, children: repository.children, sources }
     }
     const direct = await identify(first.text, first.url)
     if (direct) return direct
@@ -347,13 +450,13 @@ async function readConfig(address: URL, scope: string, read: RouteRead): Promise
   throw new Error(unverifiedCatalogue ? extra.customRouteNetwork : problem)
 }
 
-async function readInput({ address, tryHttp }: ImportAddress, scope: string, read: RouteRead): Promise<ParsedRoute> {
-  try { return await readConfig(address, scope, read) }
+async function readInput({ address, tryHttp }: ImportAddress, scope: string, read: RouteRead, options?: CustomRoutesOptions): Promise<ParsedRoute> {
+  try { return await readConfig(address, scope, read, options) }
   catch (error) {
     if (!tryHttp || !(error instanceof Error) || error.message !== extra.customRouteNetwork) throw error
     const fallback = new URL(address.href)
     fallback.protocol = 'http:'
-    return readConfig(fallback, scope, read)
+    return readConfig(fallback, scope, read, options)
   }
 }
 
@@ -416,7 +519,7 @@ function restore(input: string | null): SavedRoutes {
       const spec = configRow(plugin.spec)
       const parserSpec = configRow(configRow(custom.parserJar).spec)
       const parserJar = typeof parserSpec.url === 'string' ? parserSpec : spec
-      return siteSource({ ...source, key: plugin.siteKey, type: custom.type, headers: custom.headers, ext: plugin.ext,
+      return siteSource({ ...source, key: plugin.siteKey, type: custom.type, headers: custom.headers, ext: plugin.ext, searchable: custom.searchable,
         jar: typeof spec.url === 'string' ? spec.url + (spec.md5 ? ';md5;' + spec.md5 : '') : undefined },
       scope, undefined, priority, configuredParses(custom.parses), { flags: custom.flags,
         spider: typeof parserJar.url === 'string' ? parserJar.url + (parserJar.md5 ? ';md5;' + parserJar.md5 : '') : undefined })
@@ -433,9 +536,7 @@ function restore(input: string | null): SavedRoutes {
     const enabled = legacy ? row.id === raw.activeId && hasSources : row.enabled === true
     return { id, name: text(row.name).slice(0, MAX_ROUTE_NAME), url, configText, children, childUrl, sources, childSources, enabled }
   })
-  const pluginService = typeof raw.pluginService === 'string' && raw.pluginService ? raw.pluginService : undefined
-  if (pluginService) parseTvBoxService(pluginService)
-  return { builtInEnabled: legacy ? !routes.some(route => route.enabled) : builtInEnabled === true, routes, pluginService }
+  return { builtInEnabled: legacy ? !routes.some(route => route.enabled) : builtInEnabled === true, routes }
 }
 
 export class CustomRoutes implements Omit<CustomRoutesApi, 'builtInSources'> {
@@ -444,34 +545,56 @@ export class CustomRoutes implements Omit<CustomRoutesApi, 'builtInSources'> {
   private queue: Promise<unknown> = Promise.resolve()
   private poolLifetime = new AbortController()
   private sources: CustomSource[] = []
+  private cloudSignature = ''
 
-  constructor(private readonly storage: RouteStorage, private readonly readUrl: RouteRead, readonly spiders?: LocalSpiders) {}
+  constructor(private readonly storage: RouteStorage, private readonly readUrl: RouteRead, readonly spiders?: LocalSpiders, private readonly options: CustomRoutesOptions = {}) {}
 
-  async pluginService(): Promise<string | undefined> { return (await this.load()).pluginService }
-
-  setPluginService(address: string): Promise<CustomRoutesSnapshot> {
-    return this.change(async state => {
-      const pluginService = address.trim() || undefined
-      if (pluginService) parseTvBoxService(pluginService)
-      return state.pluginService === pluginService ? state : { ...state, pluginService }
-    })
+  private unsupported(): Error | undefined {
+    return this.options.customRoutesUnsupportedMessage ? new Error(this.options.customRoutesUnsupportedMessage) : undefined
   }
 
   async plugins(id: string): Promise<SpiderReview[]> {
+    const unsupported = this.unsupported()
+    if (unsupported) throw unsupported
     await this.queue
+    await this.refreshPluginHelpers(id)
     const specs = this.pluginSpecs((await this.load()).routes.find(route => route.id === id))
     if (!this.spiders?.review && specs.length) throw new Error('TVBox 插件服务不可用')
     return Promise.all(specs.map(({ scope, spec }) => this.spiders!.review!(scope, spec)))
   }
 
+  private async refreshPluginHelpers(id: string): Promise<void> {
+    const state = await this.load()
+    const route = state.routes.find(entry => entry.id === id)
+    if (!route) throw new Error(extra.customRouteMissing)
+    const scope = route.childSources.length ? route.childUrl! : route.id
+    const sources = route.childSources.length ? route.childSources : route.sources
+    if (!sources.some(source => source.custom.plugin?.kind === 'jar') || sources.some(source => /PanConfig/i.test(source.api))) return
+    const input = route.childSources.length ? route.childUrl : route.url
+    try {
+      const response = input ? await this.readUrl(routeUrl(input)) : undefined
+      const parsed = parseRouteInternal(response?.text ?? route.configText ?? '', scope, response?.url.href)
+      const helpers = parsed.sources.filter(source => source.custom.searchable === false && /PanConfig/i.test(source.api))
+      if (!helpers.length) return
+      await this.change(async current => ({ ...current, routes: current.routes.map(entry => {
+        if (entry.id !== id || entry.childUrl !== route.childUrl) return entry
+        const field = route.childSources.length ? 'childSources' : 'sources'
+        const previous = entry[field]
+        return { ...entry, [field]: [...previous, ...helpers.filter(helper => !previous.some(source => source.key === helper.key))] }
+      }) }))
+    } catch { /* Repositories without a config center keep their file-based credential bridge. */ }
+  }
+
   async approvePlugin(id: string, review: SpiderReview): Promise<void> {
+    const unsupported = this.unsupported()
+    if (unsupported) throw unsupported
     await this.queue
     const specs = this.pluginSpecs((await this.load()).routes.find(route => route.id === id))
     if (!this.spiders?.approve || !specs.some(item => item.scope === review.scope && item.spec.url === review.spec.url && item.spec.md5 === review.spec.md5)) {
       throw new Error('TVBox 插件已更新，请重新检查')
     }
     await this.spiders.approve(review)
-    this.install(await this.load())
+    this.invalidatePool()
   }
 
   private pluginSpecs(route?: CustomRoute): { scope: string; spec: SpiderJarSpec }[] {
@@ -486,10 +609,63 @@ export class CustomRoutes implements Omit<CustomRoutesApi, 'builtInSources'> {
     return [...specs.values()]
   }
 
+  private async cloudTarget(id: string, action: 'state' | 'login' | 'save' | 'logout') {
+    const unsupported = this.unsupported()
+    if (unsupported) throw unsupported
+    await this.queue
+    const route = (await this.load()).routes.find(route => route.id === id)
+    if (!route) throw new Error(extra.customRouteMissing)
+    const scope = route.childSources.length ? route.childUrl! : route.id
+    if (!this.spiders?.cloudStates || !this.spiders.cloudAction) throw new Error('该仓库没有可管理的网盘插件')
+    if (action === 'logout') return { scope, specs: [] }
+    const selected = this.pluginSpecs(route).filter(item => item.scope === scope)
+    if (!selected.length && action !== 'state') throw new Error('该仓库没有可管理的网盘插件')
+    try {
+      await this.spiders.configure?.(mergeSources([this.sources, mergeSources([route.sources, route.childSources])]))
+    } catch (error) {
+      if (action !== 'state') throw error
+    }
+    return { scope, specs: selected.map(item => item.spec) }
+  }
+
+  async cloudDrives(id: string): Promise<CloudDriveState[]> {
+    const { scope } = await this.cloudTarget(id, 'state')
+    return (await this.spiders!.cloudStates!([scope]))[scope] ?? []
+  }
+
+  private async changeCloud(id: string, provider: CloudDriveProvider, action: 'login' | 'save' | 'logout', credential?: string) {
+    const { scope, specs } = await this.cloudTarget(id, action)
+    await this.spiders!.cloudAction!(scope, specs, provider, action, credential)
+    if (action !== 'login') this.invalidatePool()
+  }
+
+  loginCloudDrive(id: string, provider: CloudDriveProvider) { return this.changeCloud(id, provider, 'login') }
+  saveCloudDrive(id: string, provider: CloudDriveProvider, credential: string) { return this.changeCloud(id, provider, 'save', credential) }
+  logoutCloudDrive(id: string, provider: CloudDriveProvider) { return this.changeCloud(id, provider, 'logout') }
+
+  private invalidatePool() {
+    const previous = this.poolLifetime
+    this.poolLifetime = new AbortController()
+    previous.abort()
+  }
+
   async pool(): Promise<RoutePool> {
     await this.load().catch(() => undefined)
+    if (this.unsupported()) return { builtInEnabled: this.saved?.builtInEnabled ?? true, sources: [], signal: this.poolLifetime.signal }
     await this.spiders?.configure?.(this.sources, this.poolLifetime.signal).catch(() => undefined)
-    return { builtInEnabled: this.saved?.builtInEnabled ?? true, sources: this.sources, signal: this.poolLifetime.signal }
+    const scopes = [...new Set(this.sources.flatMap(source => source.custom.plugin?.kind === 'jar' ? [source.custom.plugin.scope] : []))]
+    const states: Record<string, CloudDriveState[]> = scopes.length ? await this.spiders?.cloudStates?.(scopes, this.poolLifetime.signal).catch(() => ({})) ?? {} : {}
+    const signature = JSON.stringify(scopes.map(scope => [scope, states[scope]?.filter(state => state.loggedIn && state.supported !== false).map(state => state.provider).sort() ?? []]))
+    if (signature !== this.cloudSignature) { this.cloudSignature = signature; this.invalidatePool() }
+    const sources = this.sources.flatMap(source => {
+      if (source.custom.searchable === false) return []
+      if (source.custom.plugin?.kind !== 'jar') return [source]
+      const loggedIn = states[source.custom.plugin.scope]?.filter(state => state.loggedIn && state.supported !== false).map(state => state.provider) ?? []
+      const provider = cloudDriveProvider(source.name)
+      if (cloudOnlySource(source) && (!loggedIn.length || provider && !loggedIn.includes(provider))) return []
+      return [{ ...source, custom: { ...source.custom, cloudLoggedIn: loggedIn } }]
+    })
+    return { builtInEnabled: this.saved?.builtInEnabled ?? true, sources, signal: this.poolLifetime.signal }
   }
 
   async get(): Promise<CustomRoutesSnapshot> {
@@ -498,6 +674,8 @@ export class CustomRoutes implements Omit<CustomRoutesApi, 'builtInSources'> {
   }
 
   async config(id: string): Promise<string> {
+    const unsupported = this.unsupported()
+    if (unsupported) throw unsupported
     await this.queue
     const state = await this.load()
     const route = state.routes.find(route => route.id === id)
@@ -506,10 +684,14 @@ export class CustomRoutes implements Omit<CustomRoutesApi, 'builtInSources'> {
   }
 
   add(name: string, input: string): Promise<CustomRoutesSnapshot> {
+    const unsupported = this.unsupported()
+    if (unsupported) return Promise.reject(unsupported)
     return this.save(name, input)
   }
 
   edit(id: string, name: string, input: string): Promise<CustomRoutesSnapshot> {
+    const unsupported = this.unsupported()
+    if (unsupported) return Promise.reject(unsupported)
     return this.save(name, input, id)
   }
 
@@ -535,7 +717,7 @@ export class CustomRoutes implements Omit<CustomRoutesApi, 'builtInSources'> {
       if (editingId !== undefined && !previous) throw new Error(extra.customRouteMissing)
       if (editingId !== undefined && duplicate && duplicate.id !== editingId) throw new Error(extra.customRouteDuplicate)
       if (!previous && state.routes.length >= MAX_ROUTES) throw new Error(extra.customRouteLimit)
-      if (editingId !== undefined && previous && (value === routeConfig(previous) || address?.href === previous.url && previous.url !== undefined)) {
+      if (editingId !== undefined && previous && !addresses.length && value === routeConfig(previous)) {
         const label = name.trim() || previous.name
         if (label === previous.name) return state
         return { ...state, routes: state.routes.map(route => route === previous ? { ...route, name: label } : route) }
@@ -547,10 +729,15 @@ export class CustomRoutes implements Omit<CustomRoutesApi, 'builtInSources'> {
         }
       }
       const read = importReader(this.readUrl)
-      const parsed = await Promise.all(addresses.map(input => readInput(input, id, read)))
+      const options = this.options
+      const parsed = await Promise.all(addresses.map(input => readInput(input, id, read, options)))
       if (!addresses.length) {
-        const pasted = parseRoute(await decodeTvBoxHex(value), id)
-        parsed.push({ ...pasted, sources: await checkSites(pasted.sources, read) })
+        const pasted = parseRouteInternal(await decodeTvBoxHex(value), id, undefined, options)
+        const sources = await checkSites(pasted.sources, read)
+        if (!sources.length && !pasted.children.length) {
+          throw new Error(pasted.hasJarSites && options.jarUnsupportedMessage ? options.jarUnsupportedMessage : extra.customRouteUnsupported)
+        }
+        parsed.push({ name: pasted.name, children: pasted.children, sources })
       }
       const children = [...new Map(parsed.flatMap(part => part.children).map(child => [child.url, child])).values()].slice(0, MAX_CHILDREN)
       const sources = mergeSources(parsed.map(part => part.sources))
@@ -575,15 +762,24 @@ export class CustomRoutes implements Omit<CustomRoutesApi, 'builtInSources'> {
   setEnabled(id: string | null, enabled: boolean): Promise<CustomRoutesSnapshot> {
     return this.change(async state => {
       if (id === null) return state.builtInEnabled === enabled ? state : { ...state, builtInEnabled: enabled }
+      const unsupported = this.unsupported()
+      if (unsupported) throw unsupported
       const route = state.routes.find(route => route.id === id)
       if (!route) throw new Error(extra.customRouteMissing)
       if (route.enabled === enabled) return state
+      const savedSources = [...route.sources, ...route.childSources]
+      if (enabled && this.options.jarUnsupportedMessage && (!route.children.length || route.childUrl) &&
+        savedSources.length > 0 && savedSources.every(isJarSource)) {
+        throw new Error(this.options.jarUnsupportedMessage)
+      }
       const next = enabled && route.children.length && !route.childUrl ? await this.loadDefaultChild(route, importReader(this.readUrl)) : route
       return { ...state, routes: state.routes.map(entry => entry.id === id ? { ...next, enabled } : entry) }
     })
   }
 
   selectChild(id: string, childUrl: string): Promise<CustomRoutesSnapshot> {
+    const unsupported = this.unsupported()
+    if (unsupported) return Promise.reject(unsupported)
     return this.change(async state => {
       const route = state.routes.find(route => route.id === id)
       if (!route?.children.some(child => child.url === childUrl)) throw new Error(extra.customRouteMissing)
@@ -594,6 +790,8 @@ export class CustomRoutes implements Omit<CustomRoutesApi, 'builtInSources'> {
   }
 
   remove(id: string): Promise<CustomRoutesSnapshot> {
+    const unsupported = this.unsupported()
+    if (unsupported) return Promise.reject(unsupported)
     return this.change(async state => ({
       ...state,
       routes: state.routes.filter(route => route.id !== id),
@@ -612,7 +810,8 @@ export class CustomRoutes implements Omit<CustomRoutesApi, 'builtInSources'> {
   }
 
   private install(next: SavedRoutes): void {
-    const enabled = next.routes.flatMap(route => route.enabled ? mergeSources([route.sources, route.childSources]) : [])
+    const runnable = (source: CustomSource) => !this.options.jarUnsupportedMessage || !isJarSource(source)
+    const enabled = this.unsupported() ? [] : next.routes.flatMap(route => route.enabled ? mergeSources([route.sources, route.childSources]).filter(runnable) : [])
     const seen = new Set<string>()
     const sources = enabled.filter(source => {
       const identity = sourceIdentity(source)
@@ -634,21 +833,27 @@ export class CustomRoutes implements Omit<CustomRoutesApi, 'builtInSources'> {
   private async loadDefaultChild(route: CustomRoute, read: RouteRead): Promise<CustomRoute> {
     const unsupported = new Set<string>()
     let networkFailure = false
+    let jarUnsupported = false
     for (const { url } of route.children) {
       try {
         const next = await this.loadChild(route, url, read)
         return { ...next, children: next.children.filter(child => !unsupported.has(child.url)) }
       } catch (error) {
         if (error instanceof Error && error.message === extra.customRouteNetwork) networkFailure = true
-        else unsupported.add(url)
+        else {
+          if (this.options.jarUnsupportedMessage && error instanceof Error && error.message === this.options.jarUnsupportedMessage) {
+            jarUnsupported = true
+          }
+          unsupported.add(url)
+        }
       }
     }
     if (route.sources.length) return { ...route, children: route.children.filter(child => !unsupported.has(child.url)) }
-    throw new Error(networkFailure ? extra.customRouteNetwork : extra.customRouteUnsupported)
+    throw new Error(networkFailure ? extra.customRouteNetwork : jarUnsupported ? this.options.jarUnsupportedMessage! : extra.customRouteUnsupported)
   }
 
   private async loadChild(route: CustomRoute, childUrl: string, read: RouteRead): Promise<CustomRoute> {
-    const loaded = await readConfig(routeUrl(childUrl), childUrl, read)
+    const loaded = await readConfig(routeUrl(childUrl), childUrl, read, this.options)
     const childSources = loaded.sources
     if (!childSources.length) throw new Error(extra.customRouteUnsupported)
     return { ...route, childUrl, childSources }
@@ -672,7 +877,7 @@ export class CustomRoutes implements Omit<CustomRoutesApi, 'builtInSources'> {
   }
 
   private snapshot(state: SavedRoutes): CustomRoutesSnapshot {
-    return { builtInEnabled: state.builtInEnabled, pluginService: state.pluginService, routes: state.routes.map(({ id, name, enabled, childUrl, children }) => ({
+    return { builtInEnabled: state.builtInEnabled, routes: this.unsupported() ? [] : state.routes.map(({ id, name, enabled, childUrl, children }) => ({
       id, name, enabled, childUrl, children: children.map(child => ({ ...child })),
     })) }
   }

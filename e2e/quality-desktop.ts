@@ -15,6 +15,9 @@ export async function fixtureDesktop(label: string) {
   delete env.ELECTRON_RUN_AS_NODE
   delete env.PANDA_SOURCE_CONFIG
   env.PANDA_USER_DATA_DIR = join(dir, 'user-data')
+  mkdirSync(env.PANDA_USER_DATA_DIR, { recursive: true })
+  writeFileSync(join(env.PANDA_USER_DATA_DIR, 'drpy-routes-v1.json'),
+    JSON.stringify({ version: 1, enabled: false, disabledSites: [], groups: [] }))
   env.PANDA_E2E_NETWORK_ORIGIN = network.origin
   delete env.NODE_OPTIONS
   delete env.ELECTRON_RENDERER_URL

@@ -6,6 +6,7 @@ import type { LocalSpiders } from './local-spiders'
 import { nativeMediaUrl } from './tvbox-service'
 import { tvBoxMediaFormat } from './tvbox-media-format'
 import { parseLines, titleKey, type Episode, type PlayEntry, type RawVod } from './playback-rules'
+import { cloudLineAllowed, cloudOnlySource } from './cloud-drives'
 
 type CustomVod = RawVod & { playbackBase?: string }
 interface CataloguePayload { type: 0 | 1; list: CustomVod[]; pagecount: number; identified: boolean; empty: boolean }
@@ -116,7 +117,7 @@ function directMedia(raw: string, base?: string, hint?: unknown, native = false)
 
 export function customLines(source: CustomSource, row: CustomVod) {
   const base = row.playbackBase ?? (source.custom.type === 3 ? undefined : source.api)
-  return parseLines(row.vod_play_from ?? '', row.vod_play_url ?? '', (raw, flag) => {
+  const lines = parseLines(row.vod_play_from ?? '', row.vod_play_url ?? '', (raw, flag) => {
     // Some SeaCMS feeds use name$url$player. Only strip the final player token when it exposes a direct URL.
     const suffix = source.custom.type === 3 || source.custom.type === 4 ? undefined : /\$[\w.-]+$/.exec(raw)
     const full = directMedia(raw, base)
@@ -126,11 +127,15 @@ export function customLines(source: CustomSource, row: CustomVod) {
     if (!raw || raw.length > 65536 || flag.length > 120) return undefined
     return { url: direct?.url ?? raw, format: direct?.format ?? 'hls', routePlay: { flag, entry: raw } }
   })
+  return source.custom.cloudLoggedIn === undefined ? lines
+    : lines.filter(line => cloudLineAllowed(line, source.custom.cloudLoggedIn!, cloudOnlySource(source)))
 }
 
 export async function resolveCustomEpisode(
   source: CustomSource, episode: Episode, read: RouteRead, signal?: AbortSignal, spiders?: LocalSpiders,
 ): Promise<Episode & { headers: Record<string, string>; nativeMedia?: boolean }> {
+  if (source.custom.cloudLoggedIn !== undefined && !cloudLineAllowed({ name: episode.routePlay?.flag ?? '', episodes: [episode] },
+    source.custom.cloudLoggedIn, cloudOnlySource(source))) throw new Error('请先登录此线路对应的网盘')
   const siteHeaders = (target: string | URL) => headersForTarget(source.api, target, source.custom.headers)
   if (!episode.routePlay) return { ...episode, headers: siteHeaders(episode.url) }
   const payloadHeaders = (payload: Record<string, unknown>) => {

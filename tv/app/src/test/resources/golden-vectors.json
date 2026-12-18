@@ -285,6 +285,17 @@
       "142分钟",
       null
     ],
+    "episodeCountText": [
+      "24/50集",
+      "30/30集",
+      "3/50集"
+    ],
+    "seriesStatusText": [
+      "连载中",
+      "已完结",
+      "连载中",
+      null
+    ],
     "episodeLabel": [
       "第5集",
       "第3期"
@@ -550,7 +561,8 @@
             "poster": null,
             "backdrop": null,
             "year": 2011,
-            "region": "中国大陆"
+            "region": "中国大陆",
+            "totalEpisodes": 46
           },
           "kind": "tv",
           "totalEpisodes": 46
@@ -612,7 +624,8 @@
             ],
             "poster": null,
             "backdrop": null,
-            "year": 2026
+            "year": 2026,
+            "totalEpisodes": 52
           },
           "kind": "tv",
           "totalEpisodes": 52,

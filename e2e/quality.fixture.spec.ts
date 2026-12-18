@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test'
 import { join } from 'node:path'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { choose, clickPlayerControl, clickPlayerLocator, contrast, fixtureDesktop, openFixturePlayer, playing, resize, screenshot, windowScreenshot } from './quality-desktop'
-import { t } from '../src/contract/copy'
+import { fmt, t } from '../src/contract/copy'
 import { extra } from '../src/copy.extra'
 
 let desktop: Awaited<ReturnType<typeof fixtureDesktop>>
@@ -25,6 +25,48 @@ test('desktop remains responsive after diagnostic streams report a broken pipe',
   await page.locator('a[href="#/settings"]').click()
   await expect(page.getByRole('button', { name: extra.routeManage, exact: true })).toBeVisible()
   expect(await page.evaluate(() => window.panda.user.get())).toHaveProperty('settings')
+})
+
+test('desktop exposes readonly built-in DRPY and third-party settings without TVBox import or TV pairing', async () => {
+  const { page, dir } = desktop
+  await page.locator('a[href="#/settings"]').click()
+  expect(await page.evaluate(() => ({
+    add: typeof window.panda.routes.add,
+    plugins: typeof window.panda.routes.plugins,
+    cloud: typeof window.panda.routes.cloudDrives,
+    drpy: typeof window.panda.drpy.upload,
+  }))).toEqual({ add: 'undefined', plugins: 'undefined', cloud: 'undefined', drpy: 'function' })
+  await page.getByRole('button', { name: extra.routeManage, exact: true }).click()
+  const settings = page.getByRole('dialog', { name: extra.routeManageTitle })
+  await expect(settings.getByRole('button', { name: '禁用「内置第三方片源」', exact: true })).toBeVisible()
+  await expect(settings.getByRole('button', { name: extra.customRouteAdd, exact: true })).toBeVisible()
+  const builtInLine = '内置 DRPY 线路'
+  expect(extra.drpyLine).toBe(builtInLine)
+  const drpyRow = settings.locator('.route-settings__body > .setrow').filter({ hasText: builtInLine })
+  await expect(settings.locator('.route-settings__body > .setrow').first()).toContainText(builtInLine)
+  await expect(drpyRow.locator('button')).toHaveText([extra.customRouteView, extra.customRouteEnable])
+  await drpyRow.getByRole('button', { name: fmt(extra.customRouteViewNamed, { name: builtInLine }), exact: true }).click()
+  const drpyView = page.getByRole('dialog', { name: extra.drpyViewTitle })
+  await expect(drpyView.locator('.setrow').first()).toContainText(builtInLine)
+  await expect(drpyView.locator('.setrow').first()).toContainText(extra.drpyBuiltInDisabled)
+  await expect(drpyView.getByText('内置 DRPY 线路仅供查看', { exact: false })).toHaveCount(0)
+  await expect(drpyView.locator('.drpy-list button, .drpy-list textarea')).toHaveCount(0)
+  await expect(drpyView.locator('.drpy-group')).toHaveCount(1)
+  await expect(drpyView.locator('.drpy-site')).toHaveCount(1)
+  const ikanGroup = drpyView.locator('.drpy-group').filter({ hasText: '爱看' })
+  const ikan = ikanGroup.locator('.drpy-site')
+  await expect(ikan).toBeVisible()
+  await expect(ikan).toContainText(extra.drpySiteDisabled)
+  const cached = JSON.parse(readFileSync(join(dir, 'user-data', 'default-drpy-v1.json'), 'utf8'))
+  expect(cached.sites[0].key).toBe('ikanpp-official')
+  await drpyView.getByRole('button', { name: t.action.back, exact: true }).click()
+  await expect(settings).toBeVisible()
+  await drpyRow.getByRole('button', { name: fmt(extra.customRouteEnableNamed, { name: builtInLine }), exact: true }).click()
+  await expect(drpyRow.getByRole('button', { name: fmt(extra.customRouteDisableNamed, { name: builtInLine }), exact: true })).toBeVisible()
+  const saved = JSON.parse(readFileSync(join(dir, 'user-data', 'drpy-routes-v1.json'), 'utf8'))
+  expect(saved.enabled).toBe(true)
+  expect(saved.disabledSites).toEqual([])
+  expect(saved.groups).toEqual([])
 })
 
 test('home carousel keeps the selected film and an explicit pause through feed refreshes', async () => {
@@ -105,138 +147,138 @@ test('settings checks and downloads the published platform installer through the
   await expect(page.getByRole('button', { name: actionLabel })).toBeVisible()
 })
 
-test('desktop settings independently enable routes and the player can switch between built-in and custom sources', async () => {
+test('desktop uploads self-authored and remote DRPY JSON, refreshes remote rules and plays while built-in DRPY is disabled', async () => {
   const { page, network } = desktop
-  const manage = page.getByRole('button', { name: extra.routeManage, exact: true })
-  const settings = page.getByRole('dialog', { name: extra.routeManageTitle })
-  const dialog = page.getByRole('dialog', { name: extra.customRouteAddTitle })
-  const detail = page.getByRole('dialog', { name: extra.customRouteDetail })
-  const editor = page.getByRole('dialog', { name: extra.customRouteEditTitle })
-  const back = () => page.getByRole('dialog').getByRole('button', { name: t.action.back, exact: true }).click()
-  const close = () => page.getByRole('dialog').getByRole('button', { name: t.action.close, exact: true }).click()
-  const view = (name: string) => settings.getByRole('button', { name: '查看「' + name + '」' }).click()
-  const add = async (name: string, config: string) => {
-    await settings.getByRole('button', { name: extra.customRouteAdd, exact: true }).click()
-    await expect(dialog).toBeVisible()
-    await dialog.getByLabel(extra.customRouteName).fill(name)
-    await dialog.getByLabel(extra.customRouteConfig).fill(config)
-    await dialog.getByRole('button', { name: extra.customRouteAdd, exact: true }).click()
-    await expect(settings).toBeVisible()
-  }
-  const sources = () => page.evaluate(() => window.panda.data.sources('db-2001', 1))
-  await expect(manage).toHaveCount(0)
+  const savedPath = join(desktop.dir, 'user-data', 'drpy-routes-v1.json')
   await page.locator('a[href="#/settings"]').click()
-  await expect(page.getByText(extra.customRouteBuiltIn, { exact: true })).toHaveCount(0)
-  await manage.click()
-  await expect(settings.locator('.route-settings__actions')).toHaveCount(1)
-  await expect(settings.getByRole('button', { name: '禁用「默认线路」' })).toBeVisible()
-  await view('默认线路')
-  await expect(page.getByRole('dialog', { name: extra.customRouteBuiltIn }).getByRole('listitem')).toHaveText(['线路甲', '线路乙', '线路丙'])
-  await back()
-  await add('验收线路', 'https://b.catalog.qa.example.org/routes.json')
-  await view('验收线路')
-  await expect(detail.getByLabel(extra.customRouteConfig)).toHaveValue('https://b.catalog.qa.example.org/routes.json')
-  const child = detail.getByLabel(extra.customRouteChildLabel)
-  await child.selectOption({ label: 'XML 子仓' })
-  await expect(child).toHaveValue('https://b.catalog.qa.example.org/xml.json')
-  await back()
-  await expect(settings.getByRole('button', { name: '启用「验收线路」' })).toBeVisible()
-  await settings.getByRole('button', { name: '启用「验收线路」' }).click()
-  await view('验收线路')
-  await child.selectOption({ label: '暂不可用子仓' })
-  await expect(detail.getByRole('alert')).toHaveText(extra.customRouteNetwork)
-  await expect(child).toHaveValue('https://b.catalog.qa.example.org/xml.json')
-  await detail.getByRole('button', { name: extra.customRouteEdit }).click()
-  await editor.getByLabel(extra.customRouteName).fill('XML 线路')
-  await editor.getByRole('button', { name: extra.customRouteSave }).click()
-  await expect(detail.getByRole('heading', { name: 'XML 线路' })).toBeVisible()
-  await expect(child).toHaveValue('https://b.catalog.qa.example.org/xml.json')
-  await back()
-  await add('备用线路', JSON.stringify({ sites: [{ name: '自定义采集站', type: 1, api: 'https://c.catalog.qa.example.org/backup-vod' }] }))
-  await settings.getByRole('button', { name: '启用「备用线路」' }).click()
-  await expect(settings.getByRole('button', { name: '禁用「备用线路」' })).toBeVisible()
-  await page.reload()
-  await manage.click()
-  await expect(settings.getByRole('button', { name: '禁用「XML 线路」' })).toBeVisible()
-  await expect(settings.getByRole('button', { name: '禁用「备用线路」' })).toBeVisible()
-  await expect(settings.getByRole('button', { name: '禁用「默认线路」' })).toBeVisible()
-  await expect.poll(async () => (await sources()).list.map(row => row.name).sort())
-    .toEqual(['线路甲', '线路乙', '线路丙', '回归 XML 采集站', '自定义采集站'].sort())
-  await close()
-  await openFixturePlayer(page)
-  const automatic = await sources()
-  expect(automatic.list.map(source => source.key)).toContain(automatic.current)
-  const target = automatic.list.find(row => row.name === (automatic.current?.startsWith('custom-') ? '线路丙' : '自定义采集站'))!
-  await choose(page, extra.line, target.name)
-  await expect.poll(async () => (await sources()).current, { timeout: 15000 }).toBe(target.key)
-
-  await page.evaluate(() => { location.hash = '#/settings' })
-  await manage.click()
-  await settings.getByRole('button', { name: '禁用「默认线路」' }).click()
-  await expect(settings.getByRole('button', { name: '启用「默认线路」' })).toBeVisible()
-  const callsBeforeCustomOnly = network.calls.length
-  await expect.poll(async () => (await sources()).list.map(row => row.name).sort()).toEqual(['回归 XML 采集站', '自定义采集站'].sort())
-  expect(network.calls.slice(callsBeforeCustomOnly).some(call => call.path === '/xml-vod')).toBe(true)
-  expect(network.calls.slice(callsBeforeCustomOnly).some(call => call.path === '/api')).toBe(false)
-  await view('XML 线路')
-  await detail.getByRole('button', { name: extra.customRouteRemoveShort }).click()
-  const deletion = page.getByRole('dialog', { name: extra.customRouteRemove })
-  await expect(deletion).toContainText('删除「XML 线路」？')
-  await deletion.getByRole('button', { name: extra.customRouteRemoveShort }).click()
-  await expect(settings.getByText('XML 线路')).toHaveCount(0)
-  await expect.poll(async () => (await sources()).list.map(row => row.name)).toEqual(['自定义采集站'])
-  await settings.getByRole('button', { name: '禁用「备用线路」' }).click()
-  await expect(settings.getByRole('button', { name: '启用「备用线路」' })).toBeVisible()
-  await expect(page.evaluate(() => window.panda.data.playback('db-2001', 1))).rejects.toThrow(extra.customRouteNoneEnabled)
-  await settings.getByRole('button', { name: '启用「默认线路」' }).click()
-  await expect(settings.getByRole('button', { name: '禁用「默认线路」' })).toBeVisible()
-  expect((await sources()).list.map(row => row.key).sort()).toEqual(['a', 'b', 'c'])
-})
-
-test('a multi-repository and CMS address share one desktop route and both provide playable sources', async () => {
-  const { page, network, dir } = desktop
-  const config = 'https://b.catalog.qa.example.org/mixed-routes.json\nc.catalog.qa.example.org/api.php/provide'
-  const manage = page.getByRole('button', { name: extra.routeManage, exact: true })
+  await page.getByRole('button', { name: extra.routeManage, exact: true }).click()
   const settings = page.getByRole('dialog', { name: extra.routeManageTitle })
-  const form = page.getByRole('dialog', { name: extra.customRouteAddTitle })
-  const detail = page.getByRole('dialog', { name: extra.customRouteDetail })
-  const sources = () => page.evaluate(() => window.panda.data.sources('db-2001', 1))
-  await page.locator('a[href="#/settings"]').click()
-  await manage.click()
+  const builtInLine = '内置 DRPY 线路'
+  expect(extra.drpyLine).toBe(builtInLine)
+  const drpyRow = settings.locator('.route-settings__body > .setrow').filter({ hasText: builtInLine })
+  await expect(drpyRow.locator('button')).toHaveText([extra.customRouteView, extra.customRouteEnable])
+  const add = settings.getByRole('button', { name: extra.customRouteAdd, exact: true })
+  await expect(add).toBeVisible()
+  await add.click()
+
+  let addDialog = page.getByRole('dialog', { name: extra.customRouteAddTitle })
+  await expect(addDialog.getByRole('tab')).toHaveCount(0)
+  expect(extra.customRouteAddDrpy).toBe('DRPY 线路')
+  await expect(addDialog.getByText('DRPY 线路', { exact: true })).toBeVisible()
+  await expect(addDialog.getByRole('heading', { name: extra.drpyUploadPrimaryTitle, exact: true })).toBeVisible()
+  await expect(addDialog.getByText(extra.drpyUploadIntro, { exact: true })).toBeVisible()
+  const uploadButton = addDialog.getByRole('button', { name: extra.drpyUploadFile, exact: true })
+  await expect(uploadButton).toBeVisible()
+  await expect(uploadButton).toBeEnabled()
+  await addDialog.getByLabel(extra.drpyConfigInput).fill('https://c.catalog.qa.example.org/drpy.json')
+  await addDialog.getByRole('button', { name: extra.drpyUploadSubmit, exact: true }).click()
+  await expect(settings).toBeVisible()
+
+  const remoteRow = settings.locator('.route-settings__body > .setrow').filter({ hasText: '远程 DRPY' })
+  await expect(remoteRow).toBeVisible()
+  await expect(remoteRow.locator('button')).toHaveText([extra.customRouteView, extra.customRouteDisable])
+  await expect(remoteRow).not.toContainText('catalog.qa.example.org')
+  await remoteRow.getByRole('button', { name: fmt(extra.customRouteViewNamed, { name: '远程 DRPY' }), exact: true }).click()
+
+  let detail = page.getByRole('dialog', { name: extra.drpyDetailTitle })
+  await expect(detail.getByLabel(extra.drpyRemoteUrl)).toHaveValue('https://c.catalog.qa.example.org/drpy.json')
+  await expect(detail.getByLabel(extra.drpyConfigText)).toHaveValue(/a\.catalog\.qa\.example\.org/)
+  const disableRemoteSite = fmt(extra.drpyDisableSiteNamed, { name: '远程站点' })
+  const enableRemoteSite = fmt(extra.drpyEnableSiteNamed, { name: '远程站点' })
+  await detail.getByRole('button', { name: disableRemoteSite, exact: true }).click()
+  await expect(detail.getByRole('button', { name: enableRemoteSite, exact: true })).toBeVisible()
+  await detail.getByRole('button', { name: enableRemoteSite, exact: true }).click()
+  await expect(detail.getByRole('button', { name: disableRemoteSite, exact: true })).toBeVisible()
+  await detail.getByRole('button', { name: t.action.back, exact: true }).click()
+  await expect(settings).toBeVisible()
+
+  network.state.drpyHost = 'https://b.catalog.qa.example.org'
+  await remoteRow.getByRole('button', { name: fmt(extra.customRouteViewNamed, { name: '远程 DRPY' }), exact: true }).click()
+  detail = page.getByRole('dialog', { name: extra.drpyDetailTitle })
+  await expect(detail.getByLabel(extra.drpyConfigText)).toHaveValue(/a\.catalog\.qa\.example\.org/)
+  await detail.getByRole('button', { name: fmt(extra.drpyRefreshNamed, { name: '远程 DRPY' }), exact: true }).click()
+  await expect(detail.getByLabel(extra.drpyConfigText)).toHaveValue(/b\.catalog\.qa\.example\.org/)
+  await detail.getByRole('button', { name: t.action.back, exact: true }).click()
+  await expect(settings).toBeVisible()
+
+  const script = [
+    'var rule = {',
+    "  title: '本地站点', host: 'https://b.catalog.qa.example.org',",
+    "  class_name: '电影&剧集', class_url: 'movie&tv', searchUrl: '/search?q=**',",
+    "  搜索: async function(input, ctx) { return { page: 1, pagecount: 1, list: [{ vod_id: '1', vod_name: '回归剧集' }] }; },",
+    "  二级: async function(input, ctx) { return { vod_id: '1', vod_name: '回归剧集', vod_year: '2023', type_name: '电视剧', vod_play_from: 'DRPY 官方', vod_play_url: '第1集$entry' }; },",
+    "  lazy: async function(input, ctx) { return { parse: 0, url: 'https://b.media.qa.example.org/drpy.mp4' }; },",
+    '};',
+  ].join('\n')
+  const local = { name: '本地 DRPY', sites: [{ key: 'local', name: '本地站点', type: 3, api: 'assets://panda/drpy.js', ext: { script } }] }
   await settings.getByRole('button', { name: extra.customRouteAdd, exact: true }).click()
-  await form.getByLabel(extra.customRouteName).fill('线路 A')
-  await form.getByLabel(extra.customRouteConfig).fill(config)
-  await form.getByRole('button', { name: extra.customRouteAdd, exact: true }).click()
-  await expect(settings.getByRole('button', { name: '启用「线路 A」' })).toBeVisible({ timeout: 12000 })
-  await settings.getByRole('button', { name: '启用「线路 A」' }).click()
-  await expect(settings.getByRole('button', { name: '禁用「线路 A」' })).toBeVisible()
-  await settings.getByRole('button', { name: '禁用「默认线路」' }).click()
-  await expect(settings.getByRole('button', { name: '启用「默认线路」' })).toBeVisible()
-  await page.reload()
-  await manage.click()
-  await settings.getByRole('button', { name: '查看「线路 A」' }).click()
-  await expect(detail.getByLabel(extra.customRouteConfig)).toHaveValue(config)
-  const child = detail.getByLabel(extra.customRouteChildLabel)
-  await expect(child).toHaveValue('https://b.catalog.qa.example.org/xml.json')
-  const direct = 'c.catalog.qa.example.org'
-  await expect.poll(async () => (await sources()).list.map(row => row.name).sort()).toEqual([direct, '回归 XML 采集站'])
-  await child.selectOption({ label: 'JSON 子仓' })
-  await expect(child).toHaveValue('https://b.catalog.qa.example.org/single-route.json')
-  await expect.poll(async () => (await sources()).list.map(row => row.name).sort()).toEqual([direct, '仓库 JSON 采集站'])
-  const settingsFile = JSON.parse(readFileSync(join(dir, 'user-data', 'custom-routes-v1.json'), 'utf8'))
-  const { sources: savedSources, childSources } = settingsFile.routes[0]
-  expect([...savedSources, ...childSources].map((row: { api: string }) => new URL(row.api).pathname).sort()).toEqual(['/api.php/provide/vod/', '/repo-vod'])
-  expect(network.calls.some(call => ['/live.m3u', '/parser', '/spider.jar', '/push', '/no-search'].includes(call.path))).toBe(false)
-  await page.screenshot({ path: join(dir, 'mixed-route-detail.png'), animations: 'disabled' })
-  await detail.getByRole('button', { name: t.action.close, exact: true }).click()
+  addDialog = page.getByRole('dialog', { name: extra.customRouteAddTitle })
+  await addDialog.locator('input[type=file]').setInputFiles({
+    name: 'local-drpy.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(local)),
+  })
+  await expect(addDialog.getByLabel(extra.drpyConfigInput)).toHaveValue(JSON.stringify(local))
+  await expect(addDialog.getByLabel(extra.drpyConfigName)).toHaveValue('local-drpy')
+  await expect(addDialog.getByText(fmt(extra.drpyFileSelected, { name: 'local-drpy.json' }), { exact: true })).toBeVisible()
+  const uploadBox = await addDialog.getByRole('button', { name: extra.drpyUploadFile, exact: true }).boundingBox()
+  const textareaBox = await addDialog.getByLabel(extra.drpyConfigInput).boundingBox()
+  expect(uploadBox && textareaBox).toBeTruthy()
+  expect(uploadBox!.y).toBeLessThan(textareaBox!.y)
+  await addDialog.getByRole('button', { name: extra.drpyUploadSubmit, exact: true }).click()
+  await expect(settings).toBeVisible()
+
+  const localRow = settings.locator('.route-settings__body > .setrow').filter({ hasText: 'local-drpy' })
+  await expect(localRow).toBeVisible()
+  await expect(localRow).not.toContainText('本地站点')
+  await expect(localRow.locator('button')).toHaveText([extra.customRouteView, extra.customRouteDisable])
+  await localRow.getByRole('button', { name: fmt(extra.customRouteDisableNamed, { name: 'local-drpy' }), exact: true }).click()
+  await expect(localRow.getByRole('button', { name: fmt(extra.customRouteEnableNamed, { name: 'local-drpy' }), exact: true })).toBeVisible()
+  await expect.poll(() => (JSON.parse(readFileSync(savedPath, 'utf8')) as { groups: Array<{ name: string; enabled: boolean }> })
+    .groups.find(group => group.name === 'local-drpy')?.enabled).toBe(false)
+  await localRow.getByRole('button', { name: fmt(extra.customRouteEnableNamed, { name: 'local-drpy' }), exact: true }).click()
+  await expect(localRow.getByRole('button', { name: fmt(extra.customRouteDisableNamed, { name: 'local-drpy' }), exact: true })).toBeVisible()
+
+  await localRow.getByRole('button', { name: fmt(extra.customRouteViewNamed, { name: 'local-drpy' }), exact: true }).click()
+  detail = page.getByRole('dialog', { name: extra.drpyDetailTitle })
+  await expect(detail.getByRole('heading', { name: 'local-drpy', exact: true })).toBeVisible()
+  await expect(detail.getByRole('button', { name: fmt(extra.customRouteDisableNamed, { name: 'local-drpy' }), exact: true })).toBeVisible()
+  await expect(detail.getByRole('button', { name: fmt(extra.drpyRefreshNamed, { name: 'local-drpy' }), exact: true })).toHaveCount(0)
+  const disableLocalSite = fmt(extra.drpyDisableSiteNamed, { name: '本地站点' })
+  const enableLocalSite = fmt(extra.drpyEnableSiteNamed, { name: '本地站点' })
+  await detail.getByRole('button', { name: disableLocalSite, exact: true }).click()
+  await expect(detail.getByRole('button', { name: enableLocalSite, exact: true })).toBeVisible()
+  await detail.getByRole('button', { name: enableLocalSite, exact: true }).click()
+  await expect(detail.getByRole('button', { name: disableLocalSite, exact: true })).toBeVisible()
+  await expect(detail.getByLabel(extra.drpyConfigText)).toHaveValue(JSON.stringify(local))
+
+  const saved = JSON.parse(readFileSync(savedPath, 'utf8'))
+  expect(saved.enabled).toBe(false)
+  expect(saved.groups.map((group: { kind: string }) => group.kind)).toEqual(['remote', 'local'])
+  expect(readFileSync(savedPath, 'utf8')).not.toContain('custom-routes')
+
+  await detail.getByRole('button', { name: t.action.back, exact: true }).click()
+  await expect(settings).toBeVisible()
+  await remoteRow.getByRole('button', { name: fmt(extra.customRouteViewNamed, { name: '远程 DRPY' }), exact: true }).click()
+  detail = page.getByRole('dialog', { name: extra.drpyDetailTitle })
+  const removeRemote = fmt(extra.drpyRemoveNamed, { name: '远程 DRPY' })
+  await detail.getByRole('button', { name: removeRemote, exact: true }).click()
+  const deleteDialog = page.getByRole('dialog', { name: extra.drpyRemove })
+  await expect(deleteDialog.getByText(fmt(extra.drpyRemoveConfirm, { name: '远程 DRPY' }), { exact: true })).toBeVisible()
+  await deleteDialog.getByRole('button', { name: t.action.cancel, exact: true }).click()
+  await expect(detail).toBeVisible()
+  await detail.getByRole('button', { name: removeRemote, exact: true }).click()
+  await page.getByRole('dialog', { name: extra.drpyRemove }).getByRole('button', { name: extra.drpyRemove, exact: true }).click()
+  await expect(settings).toBeVisible()
+  await expect(settings.locator('.route-settings__body > .setrow').filter({ hasText: '远程 DRPY' })).toHaveCount(0)
+  await expect(settings.getByRole('button', { name: fmt(extra.customRouteEnableNamed, { name: builtInLine }), exact: true })).toBeVisible()
+
+  await settings.getByRole('button', { name: '禁用「内置第三方片源」', exact: true }).click()
+  await expect(settings.getByRole('button', { name: '启用「内置第三方片源」', exact: true })).toBeVisible()
+  await settings.getByRole('button', { name: t.action.close, exact: true }).click()
   await openFixturePlayer(page)
-  for (const name of [direct, '仓库 JSON 采集站']) {
-    const current = await sources()
-    const target = current.list.find(row => row.name === name)!
-    if (current.current !== target.key) await choose(page, extra.line, name)
-    await expect.poll(async () => (await sources()).current).toBe(target.key)
-    await playing(page)
-  }
+  await playing(page)
+  const sources = await page.evaluate(() => window.panda.data.sources('db-2001', 1))
+  expect(sources.list.map(source => source.name)).toContain('本地站点')
+  await expect(page.locator('.player__error')).toBeHidden()
 })
 
 test('initial window fits inside the display work area', async () => {
@@ -347,9 +389,24 @@ test('chapter metadata crosses the bridge and only skips the HLS credits when en
   expect(await page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).ended)).toBe(false)
 })
 
+test('desktop counts time spent loading episodes towards the detail playback warmup', async () => {
+  const { page, network } = desktop
+  const release = [network.holdCatalogue('a'), network.holdCatalogue('b'), network.holdCatalogue('c')]
+  const probes = () => network.calls.filter(call => call.host.includes('.media.qa.') && call.path === '/episode-1.m3u8')
+  try {
+    await page.evaluate(() => { location.hash = '#/detail/db-2001' })
+    await expect(page.locator('.detail__title')).toBeVisible()
+    await page.waitForTimeout(1_250)
+    expect(probes()).toHaveLength(0)
+  } finally { release.forEach(open => open()) }
+  await expect(page.locator('a.ep[href="#/play/db-2001/1"]')).toBeVisible()
+  await expect.poll(() => probes().length, { timeout: 900, intervals: [50, 100] }).toBeGreaterThan(0)
+})
+
 test('a late catalogue extends the open detail without moving focus or rejecting a pending episode', async () => {
   const { page, network } = desktop
   network.state.extendedCatalogue = 'c'
+  network.state.totalEpisodes = 5
   const release = network.holdCatalogue('c')
   try {
     await page.evaluate(() => { location.hash = '#/detail/db-2001' })
@@ -369,16 +426,25 @@ test('a late catalogue extends the open detail without moving focus or rejecting
 test('the player adds late lines and episodes while the current video keeps playing', async () => {
   const { page, network } = desktop
   network.state.extendedCatalogue = 'c'
+  network.state.totalEpisodes = 5
   const a = network.holdCatalogue('a'), c = network.holdCatalogue('c')
   try {
     await openFixturePlayer(page)
-    await expect(page.getByRole('button', { name: extra.line, exact: true })).toHaveCount(0)
+    await clickPlayerControl(page, extra.line)
+    await expect(page.getByRole('menuitemradio')).toHaveCount(1)
+    await expect(page.getByRole('menuitemradio')).toContainText('线路乙')
+    await page.keyboard.press('Escape')
+    await page.locator('.player__video').evaluate(v => Reflect.set(v, 'catalogueNode', true))
     const original = await page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).currentSrc)
     a(); c()
-    await expect(page.getByRole('button', { name: extra.line, exact: true })).toHaveCount(1)
+    await clickPlayerControl(page, extra.line)
+    await expect(page.getByRole('menuitemradio')).toHaveCount(3)
+    await expect(page.getByRole('menuitemradio', { name: /线路丙/ })).toBeVisible()
+    await page.keyboard.press('Escape')
     await clickPlayerControl(page, '选集')
     await expect(page.locator('a.ep[href="#/play/db-2001/5"]')).toBeVisible()
     expect(await page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).currentSrc)).toBe(original)
+    expect(await page.locator('.player__video').evaluate(v => Reflect.get(v, 'catalogueNode'))).toBe(true)
   } finally { a(); c() }
 })
 
@@ -413,6 +479,7 @@ test('sparse episode numbers drive the detail, drawer, history and automatic nex
 test('a long catalogue keeps the active range accessible in the compact detail and player', async () => {
   const { app, page, network, dir } = desktop
   network.state.episodeNumbers = Array.from({ length: 873 }, (_, i) => i + 1)
+  network.state.totalEpisodes = 873
   await resize(app, 1080, 640, 1.5)
   await page.evaluate(async () => {
     await window.panda.user.dispatch({ type: 'history:record', entry: { id: 'db-2001', episode: 864, position: 0, duration: 0, at: Date.now() } })
@@ -421,9 +488,13 @@ test('a long catalogue keeps the active range accessible in the compact detail a
   const active = page.getByRole('tab', { selected: true })
   await expect(active).toHaveText('851-873')
   await active.scrollIntoViewIfNeeded()
-  // At 150% zoom Chromium rounds intersection edges to physical pixels.
-  // Allow only 0.1% area loss from that rounding in this compact layout.
-  await expect(active).toBeInViewport({ ratio: 0.999 })
+  // At 150% zoom intersection ratios vary with physical-pixel rounding.
+  // Check the actual scroll viewport edges with a one-CSS-pixel tolerance.
+  await expect(active).toBeInViewport()
+  const activeBounds = (await active.boundingBox())!
+  const rangeBounds = (await page.locator('.eps-ranges').boundingBox())!
+  expect(activeBounds.x).toBeGreaterThanOrEqual(rangeBounds.x - 1)
+  expect(activeBounds.x + activeBounds.width).toBeLessThanOrEqual(rangeBounds.x + rangeBounds.width + 1)
   expect(await page.locator('.section__head').first().evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
   await active.press('Home')
   await expect(active).toHaveText('1-50')
@@ -772,14 +843,17 @@ test('a switch preserves the seek made while its probe is pending', async () => 
   const original = await page.locator('.player__video').evaluate(node => (node as HTMLVideoElement).currentSrc)
   try {
     await choose(page, '线路', target.name)
+    await expect(page.locator('.osd[data-open]')).toHaveText(extra.switchingLine)
     await page.locator('.seek').focus()
     await page.keyboard.press('PageUp')
     await playing(page, 60)
+    await expect(page.locator('.osd[data-open]')).toHaveText(extra.switchingLine)
   } finally { release() }
   await page.waitForFunction(src => {
     const video = document.querySelector<HTMLVideoElement>('.player__video')
     return video && video.currentSrc && video.currentSrc !== src && !video.paused && video.currentTime >= 60
   }, original)
+  await expect(page.locator('.osd[data-open]')).toHaveText(extra.lineSwitched)
   expect(await page.evaluate(() => window.panda.data.sources('db-1001', 1).then(s => s.current))).toBe(target.key)
   await screenshot(page, join(dir, 'switch-after-seek.png'))
 })
@@ -870,6 +944,8 @@ test('failed manual source falls back while preserving playback position and cor
   await playing(page, 60)
   const before = await page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).currentTime)
   await choose(page, '线路', '线路甲')
+  await expect(page.getByText(extra.lineSwitchFailed, { exact: true })).toBeVisible()
+  await expect(page.locator('.osd')).not.toHaveText(extra.switchingLine)
   await playing(page, before - 1)
   await expect.poll(() => page.evaluate(() => window.panda.data.sources('db-1001', 1).then(value => value.current)), { timeout: 20000 }).toMatch(/^[bc]$/)
   await expect(page.locator('.player')).not.toHaveAttribute('data-error', '')
@@ -1089,6 +1165,7 @@ test('desktop player loads danmu through the core bridge, renders on canvas, and
   await expect(page.locator('.danmu-pop')).toBeVisible()
   await expect(page.locator('.danmu-pop__status')).toContainText('腾讯视频', { timeout: 10000 })
   await expect(page.locator('.danmu-pop__status')).toContainText('6 条弹幕')
+  await expect(page.locator('.danmu-pop').getByRole('button', { name: '22', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await expect(page.getByRole('button', { name: '原色', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await page.getByRole('button', { name: '纯白', exact: true }).click()
   await expect(page.getByRole('button', { name: '纯白', exact: true })).toHaveAttribute('aria-pressed', 'true')
@@ -1102,9 +1179,9 @@ test('desktop player loads danmu through the core bridge, renders on canvas, and
   await page.getByRole('button', { name: '添加', exact: true }).click()
   await expect(page.getByRole('button', { name: '移除屏蔽词 剧透', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: '移除屏蔽词 广告', exact: true })).toBeVisible()
-  const savedSettings = await page.evaluate(() => window.panda.user.get().then(s => s.settings))
-  expect(savedSettings.danmuColorMode).toBe('colorful')
-  expect(savedSettings.danmuBlockWords).toEqual(['剧透', '广告'])
+  await expect.poll(() => page.evaluate(() => window.panda.user.get().then(s => ({
+    colorMode: s.settings.danmuColorMode, blockWords: s.settings.danmuBlockWords,
+  })))).toEqual({ colorMode: 'colorful', blockWords: ['剧透', '广告'] })
   await page.getByRole('button', { name: '移除屏蔽词 广告', exact: true }).click()
   await expect(page.getByRole('button', { name: '移除屏蔽词 广告', exact: true })).toBeHidden()
   await page.getByRole('button', { name: '清空', exact: true }).click()

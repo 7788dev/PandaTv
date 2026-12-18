@@ -19,8 +19,27 @@ import java.util.concurrent.TimeUnit
 internal class DefaultSourcesUnavailable : IOException(Copy.Extra.DEFAULT_SOURCES_UNAVAILABLE)
 
 class RemoteSourceRules(
+    scope: CoroutineScope,
+    cache: File,
+    report: (String) -> Unit = {},
+    fetch: ((String) -> String)? = null,
+    bundled: (() -> String)? = null,
+    overrideFile: File? = null,
+    updated: () -> Unit = {},
+) {
+    private val rules = RemoteManifest(scope, cache, "play-sources.json", 512 * 1024,
+        SourceRulesLoader::validate, SourceRules::version, report, fetch, bundled, overrideFile, updated)
+
+    suspend fun load(): SourceRules = rules.load()
+}
+
+internal class RemoteManifest<Manifest : Any>(
     private val scope: CoroutineScope,
     private val cache: File,
+    path: String,
+    private val maxBytes: Int,
+    private val validate: (String) -> Manifest,
+    private val version: (Manifest) -> Int,
     private val report: (String) -> Unit = {},
     private val fetch: ((String) -> String)? = null,
     private val bundled: (() -> String)? = null,
@@ -29,11 +48,16 @@ class RemoteSourceRules(
 ) {
     private val lock = Any()
     private val network = Semaphore(1)
-    private var flight: Deferred<SourceRules>? = null
+    private val url = "https://cdn.jsdelivr.net/gh/7788dev/PandaTv@master/resources/$path"
+    private var flight: Deferred<Manifest>? = null
     private var retryAt: Long? = null
-    private var current: SourceRules? = null
+    private var current: Manifest? = null
 
-    suspend fun load(): SourceRules {
+    fun local(): Manifest? = synchronized(lock) {
+        current ?: localRules()?.also { current = it }
+    }
+
+    suspend fun load(): Manifest {
         val pending = synchronized(lock) {
             if (flight == null && retryAt?.let { System.nanoTime() < it } != true) {
                 flight = scope.async(Dispatchers.IO) {
@@ -50,32 +74,41 @@ class RemoteSourceRules(
         return pending.await()
     }
 
-    private fun parse(text: String): SourceRules {
-        require(text.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) { "片源清单过大" }
-        return SourceRulesLoader.validate(text)
+    private fun parse(text: String): Manifest {
+        require(text.toByteArray(Charsets.UTF_8).size <= maxBytes) { "片源清单过大" }
+        return validate(text)
     }
 
-    private fun readLocal(read: () -> String): SourceRules? = try {
+    private fun readLocal(read: () -> String): Manifest? = try {
         parse(read())
     } catch (error: Exception) {
         report(error.message.orEmpty())
         null
     }
 
-    private fun readFile(file: File): SourceRules? = if (!file.isFile) null else readLocal {
-        file.inputStream().use { PublicNetwork.readLimited(it, file.length(), MAX_BYTES) }.toString(Charsets.UTF_8)
+    private fun readFile(file: File): Manifest? = if (!file.isFile) null else readLocal {
+        file.inputStream().use { PublicNetwork.readLimited(it, file.length(), maxBytes) }.toString(Charsets.UTF_8)
     }
 
-    private suspend fun refresh(): SourceRules {
-        val previous = synchronized(lock) { current }
+    private fun localRules(): Manifest? {
         val shipped = bundled?.let(::readLocal)
-        val override = if (previous == null) overrideFile?.let(::readFile) else null
+        val override = overrideFile?.let(::readFile)
         if (override != null) {
-            if (shipped == null || override.version >= shipped.version) {
-                synchronized(lock) { current = override; retryAt = Long.MAX_VALUE }
+            if (shipped == null || version(override) >= version(shipped)) {
+                retryAt = Long.MAX_VALUE
                 return override
             }
-            report("rules override v${override.version} is older than bundled v${shipped.version}; ignored")
+            report("rules override is older than the bundled manifest; ignored")
+        }
+        return listOfNotNull(readFile(cache), shipped).maxByOrNull(version)
+    }
+
+    private suspend fun refresh(): Manifest {
+        val previous = synchronized(lock) { current }
+        val local = previous ?: synchronized(lock) {
+            val rules = localRules()
+            if (rules != null && retryAt == Long.MAX_VALUE) return rules.also { current = it }
+            rules
         }
         val remote = try {
             val text = download()
@@ -85,7 +118,7 @@ class RemoteSourceRules(
             report(error.message.orEmpty())
             null
         }
-        val best = listOfNotNull(remote?.first, previous, readFile(cache), shipped).maxByOrNull { it.version }
+        val best = listOfNotNull(remote?.first, local).maxByOrNull(version)
         if (remote != null && best === remote.first) persist(remote.second)
         synchronized(lock) {
             current = best
@@ -118,16 +151,16 @@ class RemoteSourceRules(
         val request = scope.async(Dispatchers.IO) {
             network.withPermit {
                 val transport = fetch
-                if (transport != null) return@withPermit transport(URL)
+                if (transport != null) return@withPermit transport(url)
                 val response = PublicNetwork.openPublic(
-                    URL, headers = mapOf("Accept" to "application/json"),
+                    url, headers = mapOf("Accept" to "application/json"),
                     connectTimeoutMs = TIMEOUT_MS, readTimeoutMs = TIMEOUT_MS,
                     followRedirects = false, onConnection = cancellation::trackConnection,
                 )
                 try {
                     cancellation.trackResponse(response)
                     if (response.statusCode != 200) throw IOException("Default sources HTTP ${response.statusCode}")
-                    PublicNetwork.readLimited(response.stream, response.contentLength, MAX_BYTES).toString(Charsets.UTF_8)
+                    PublicNetwork.readLimited(response.stream, response.contentLength, maxBytes).toString(Charsets.UTF_8)
                 } finally {
                     response.close()
                 }
@@ -144,8 +177,6 @@ class RemoteSourceRules(
     }
 
     private companion object {
-        const val URL = "https://cdn.jsdelivr.net/gh/7788dev/PandaTv@master/resources/play-sources.json"
-        const val MAX_BYTES = 512 * 1024
         const val TIMEOUT_MS = 4_500
     }
 }

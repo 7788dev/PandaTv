@@ -5,12 +5,21 @@ import { getText } from './network'
 import { parseSourceRules, RemoteSourceRules, SOURCE_RULES_CACHE, SOURCE_RULES_MAX_BYTES, SOURCE_RULES_TIMEOUT_MS, SOURCE_RULES_URL } from '../../shared/source-rules'
 import type { SourceRules } from '../../shared/playback-rules'
 
-async function readOptional(path: string) {
+export async function readOptional(path: string) {
   try { return await readFile(path, 'utf8') }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
     throw error
   }
+}
+
+export async function downloadManifest(url: string, maxBytes: number) {
+  const result = await getText(url, {
+    signal: AbortSignal.timeout(SOURCE_RULES_TIMEOUT_MS),
+    headers: { Accept: 'application/json' },
+    followRedirects: false,
+  }, maxBytes)
+  return result.text
 }
 
 export function desktopSourceRules(userDir: string, bundledPath: string, updated: () => void) {
@@ -21,11 +30,7 @@ export function desktopSourceRules(userDir: string, bundledPath: string, updated
   }
   const cachePath = join(userDir, SOURCE_RULES_CACHE + '.json')
   return new RemoteSourceRules({
-    download: async () => (await getText(SOURCE_RULES_URL, {
-      signal: AbortSignal.timeout(SOURCE_RULES_TIMEOUT_MS),
-      headers: { Accept: 'application/json' },
-      followRedirects: false,
-    }, SOURCE_RULES_MAX_BYTES)).text,
+    download: () => downloadManifest(SOURCE_RULES_URL, SOURCE_RULES_MAX_BYTES),
     read: () => readOptional(cachePath),
     override: () => readOptional(join(userDir, 'play-sources.json')),
     bundled: () => readFile(bundledPath, 'utf8'),

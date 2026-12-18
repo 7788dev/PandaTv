@@ -631,20 +631,25 @@
     height: 100%;
     min-height: 46px;
     color: var(--c-text-3);
-    transition: color var(--dur-1);
+    /* Navigation is instant on mobile; any eased highlight lags behind the page switch
+       and feels sticky. Only the press release fades, with no transform/scale. */
+    transition: opacity 90ms linear;
   }
 
   .app[data-mobile] .bottom-nav__item .icon {
     --icon: 22px;
   }
 
-  .app[data-mobile] :is(.bottom-nav__item, .tablet-rail__item) .icon {
-    transition: transform 220ms var(--ease-out), stroke-width 160ms;
+  .app[data-mobile] .tablet-rail__item .icon {
+    transition: transform 180ms var(--ease-out);
   }
 
   .app[data-mobile] :is(.bottom-nav__item, .tablet-rail__item)[aria-current] .icon {
     stroke-width: 2.1;
-    transform: translateY(-1px);
+  }
+
+  .app[data-mobile] .bottom-nav__item[aria-current] .icon {
+    transform: none;
   }
 
   .app[data-mobile] .bottom-nav__label {
@@ -1273,6 +1278,79 @@
 }
 
 @layer pages {
+  .app[data-mobile] .cloud-drives__status {
+    display: block;
+    margin-top: 4px;
+    font-size: 12px;
+  }
+
+  .app[data-mobile] .cloud-drives__row {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .app[data-mobile] .cloud-drives__row .route-settings__actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .app[data-mobile] .drpy-group__head {
+    flex-wrap: wrap;
+  }
+
+  .app[data-mobile] .route-settings__actions--wrap {
+    flex: 1 1 100%;
+    justify-content: flex-start;
+  }
+
+  .app[data-mobile] .route-settings__add,
+  :root[data-mobile] .route-settings__add {
+    --c-accent: var(--c-text);
+  }
+
+  .app[data-mobile] .route-settings__add-tabs,
+  :root[data-mobile] .route-settings__add-tabs {
+    padding-top: var(--sp-2);
+  }
+
+  .app[data-mobile] .route-settings__add-tabs .tabs__tab,
+  :root[data-mobile] .route-settings__add-tabs .tabs__tab {
+    min-height: 44px;
+    border-radius: 0;
+  }
+
+  .app[data-mobile] .route-settings__add-tabs .tabs__tab[data-active],
+  :root[data-mobile] .route-settings__add-tabs .tabs__tab[data-active] {
+    font-weight: var(--fw-semibold);
+    box-shadow: inset 0 -2px currentColor;
+  }
+
+  .app[data-mobile] .drpy-upload__action,
+  :root[data-mobile] .drpy-upload__action {
+    width: 100%;
+    min-height: 44px;
+  }
+
+  .app[data-mobile] .drpy-upload__status,
+  :root[data-mobile] .drpy-upload__status {
+    margin-top: calc(-1 * var(--sp-2));
+    text-align: center;
+    overflow-wrap: anywhere;
+  }
+
+  .app[data-mobile] .drpy-upload .route-settings__input::selection,
+  :root[data-mobile] .drpy-upload .route-settings__input::selection {
+    background: var(--c-fill-3);
+  }
+
+  .app[data-mobile] .drpy-detail__head {
+    flex-wrap: wrap;
+  }
+
+  .app[data-mobile] .drpy-detail__head > .btn {
+    flex: none;
+  }
+
   .app[data-mobile][data-form-factor='tablet'] .page__head {
     min-height: 44px;
     margin-bottom: var(--sp-4);
@@ -1701,20 +1779,21 @@
   }
 
   .app[data-mobile][data-form-factor='phone'] .mobile-watch__player {
+    --sat: 0px;
     position: relative;
     width: 100%;
     aspect-ratio: 16 / 9;
     background: #000;
   }
 
-  .app[data-mobile][data-form-factor='phone'] .mobile-watch[data-fullscreen] .mobile-watch__stage {
+  .app[data-mobile][data-form-factor='phone'] .mobile-watch[data-fullscreen-view] .mobile-watch__stage {
     position: fixed;
     inset: 0;
     z-index: var(--z-panel);
     padding-top: 0;
   }
 
-  .app[data-mobile][data-form-factor='phone'] .mobile-watch[data-fullscreen] .mobile-watch__player {
+  .app[data-mobile][data-form-factor='phone'] .mobile-watch[data-fullscreen-view] .mobile-watch__player {
     width: 100%;
     height: 100%;
     aspect-ratio: auto;
@@ -1726,6 +1805,13 @@
     min-width: 0;
     min-height: 0;
     overflow: hidden;
+  }
+
+  /* Keep the mounted details and their scroll position without laying out the
+     covered page during either half of the native fullscreen rotation. */
+  .app[data-mobile] .mobile-watch[data-fullscreen] .mobile-watch__info,
+  .app[data-mobile] .mobile-watch[data-fullscreen-view] .mobile-watch__info {
+    display: none;
   }
 
   .app[data-mobile][data-form-factor='phone'] .mobile-watch__body {
@@ -2147,6 +2233,179 @@
     }
   }
 
+  /* Media queries apply with the new viewport before React receives resize.
+     Go straight to the target player bounds instead of painting the landscape
+     split view on entry or a portrait fullscreen player on exit. */
+  @media (orientation: landscape) {
+    .app[data-mobile][data-form-factor='phone'] .mobile-watch[data-fullscreen] .mobile-watch__stage {
+      position: fixed;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      left: 0;
+      z-index: var(--z-panel);
+      padding: 0;
+      border-radius: 0;
+    }
+
+    .app[data-mobile][data-form-factor='phone'] .mobile-watch[data-fullscreen] .mobile-watch__player {
+      width: 100%;
+      height: 100%;
+      aspect-ratio: auto;
+    }
+  }
+
+  @media (orientation: portrait) {
+    .app[data-mobile][data-platform='android'][data-form-factor='phone'][data-fullscreen] {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100vh;
+      height: 100vw;
+      overflow: hidden;
+      /* The window stays portrait while the app turns 90 degrees. Map the
+         physical top/bottom safe insets onto the rotated left/right edges. */
+      --sat: 0px;
+      --sab: 0px;
+      --sal: max(env(safe-area-inset-top, 0px), var(--android-sat, 0px));
+      --sar: max(env(safe-area-inset-bottom, 0px), var(--android-sab, 0px));
+      transform: translateX(100vw) rotate(90deg);
+      transform-origin: top left;
+    }
+
+    .app[data-mobile][data-platform='android'][data-form-factor='phone'][data-fullscreen] .mobile-watch {
+      position: absolute;
+      inset: 0;
+      width: auto;
+      height: auto;
+      padding: 0;
+    }
+
+    .app[data-mobile][data-platform='android'][data-form-factor='phone'][data-fullscreen] .mobile-watch__stage {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      padding: 0;
+      border-radius: 0;
+    }
+
+    .app[data-mobile][data-platform='android'][data-form-factor='phone'][data-fullscreen] .mobile-watch__player {
+      width: 100%;
+      height: 100%;
+      max-height: none;
+      aspect-ratio: auto;
+    }
+
+    .app[data-mobile][data-platform='android'][data-form-factor='phone'][data-fullscreen] .player__video {
+      /* The visible horizontal swipe follows physical clientY after rotation. */
+      touch-action: none;
+    }
+
+    .app[data-mobile][data-platform='android'][data-form-factor='phone'][data-fullscreen] .line-sheet__body {
+      /* Chromium cannot pan a vertical scroller inside a CSS-rotated ancestor;
+         MobileLinePicker maps the drag to a composited track transform. */
+      overflow-y: hidden;
+      touch-action: none;
+    }
+
+    .app[data-mobile][data-platform='android'][data-form-factor='phone'][data-fullscreen] .line-sheet__track {
+      contain: layout paint;
+      will-change: transform;
+    }
+
+    .app[data-mobile][data-platform='android'][data-form-factor='phone'][data-fullscreen] .line-sheet__scrollbar {
+      display: block;
+    }
+
+    .app[data-mobile][data-platform='android'][data-form-factor='phone'][data-fullscreen] .player[data-embedded]:not([data-mini]) .player__panel--dialog {
+      width: min(calc(clamp(296px, 42vh, 370px) + var(--sar)), 60vh);
+    }
+
+    .app[data-mobile][data-platform='android'][data-form-factor='phone'][data-fullscreen] .player[data-embedded]:not([data-mini]) .player__bottom {
+      --play-width: 44px;
+      --controls-start: max(var(--sp-4), var(--sal));
+      --controls-end: max(var(--sp-4), var(--sar));
+      padding-inline: var(--controls-start) var(--controls-end);
+    }
+
+    .app[data-mobile][data-platform='android'][data-form-factor='phone'][data-fullscreen] .player[data-embedded]:not([data-mini]) .player__bottom[data-has-next] {
+      --play-width: 88px;
+    }
+
+    .app[data-mobile][data-platform='android'][data-form-factor='phone'][data-fullscreen] .player[data-embedded]:not([data-mini]) .seek {
+      height: 44px;
+      margin-inline: calc(var(--play-width) + 68px) 68px;
+    }
+
+    .app[data-mobile][data-platform='android'][data-form-factor='phone'][data-fullscreen] .player[data-embedded]:not([data-mini]) .seek__track {
+      top: 20px;
+    }
+
+    .app[data-mobile][data-platform='android'][data-form-factor='phone'][data-fullscreen] .player[data-embedded]:not([data-mini]) .seek__thumb {
+      top: 15px;
+    }
+
+    .app[data-mobile][data-platform='android'][data-form-factor='phone'][data-fullscreen] .player:not([data-mini]) .player__group:first-child {
+      position: absolute;
+      inset: 0 var(--controls-end) auto var(--controls-start);
+      height: 44px;
+      gap: 0;
+      pointer-events: none;
+    }
+
+    .app[data-mobile][data-platform='android'][data-form-factor='phone'][data-fullscreen] .player[data-embedded]:not([data-mini]) .player__bar .icon-btn {
+      width: 44px;
+      height: 44px;
+    }
+
+    .app[data-mobile][data-platform='android'][data-form-factor='phone'][data-fullscreen] .player:not([data-idle], [data-choosing-episode]) .player__group:first-child .icon-btn {
+      pointer-events: auto;
+    }
+
+    .app[data-mobile][data-platform='android'][data-form-factor='phone'][data-fullscreen] .player[data-embedded]:not([data-mini]) .player__time {
+      display: flex;
+      flex: 1;
+      justify-content: space-between;
+      margin-inline: 6px;
+    }
+
+    .app[data-mobile][data-platform='android'][data-form-factor='phone'][data-fullscreen] .player:not([data-mini]) .player__time-divider {
+      display: none;
+    }
+
+    .app[data-mobile][data-platform='android'][data-form-factor='phone'][data-fullscreen] .player:not([data-mini]) .player__group:last-child {
+      flex: 1;
+      gap: 8px;
+    }
+
+    .app[data-mobile][data-platform='android'][data-form-factor='phone'][data-fullscreen] .player:not([data-mini]) .player__danmu-wrap {
+      margin-right: auto;
+    }
+
+    .app[data-mobile][data-platform='android'][data-form-factor='phone'][data-fullscreen] .player__episodes {
+      order: 1;
+    }
+
+    .app[data-mobile][data-platform='android'][data-form-factor='phone'][data-fullscreen] .danmu-pop[data-embedded][data-fullscreen] {
+      width: min(360px, 54vh);
+    }
+
+    .app[data-mobile][data-form-factor='phone'] .mobile-watch[data-fullscreen-view]:not([data-fullscreen]) .mobile-watch__info {
+      display: block;
+    }
+
+    .app[data-mobile][data-form-factor='phone'] .mobile-watch[data-fullscreen-view]:not([data-fullscreen]) .mobile-watch__stage {
+      position: static;
+      padding-top: var(--sat);
+    }
+
+    .app[data-mobile][data-form-factor='phone'] .mobile-watch[data-fullscreen-view]:not([data-fullscreen]) .mobile-watch__player {
+      height: auto;
+      aspect-ratio: 16 / 9;
+    }
+  }
+
   /* Tablet watching keeps the video fixed while details and episodes scroll. */
   .app[data-mobile][data-form-factor='tablet'] .mobile-watch {
     position: fixed;
@@ -2232,7 +2491,7 @@
     border-radius: 12px;
   }
 
-  .app[data-mobile][data-form-factor='tablet'] .mobile-watch[data-fullscreen] .mobile-watch__stage {
+  .app[data-mobile][data-form-factor='tablet'] .mobile-watch[data-fullscreen-view] .mobile-watch__stage {
     position: fixed;
     inset: 0;
     z-index: var(--z-panel);
@@ -2241,7 +2500,7 @@
     border-radius: 0;
   }
 
-  .app[data-mobile][data-form-factor='tablet'] .mobile-watch[data-fullscreen] .mobile-watch__player {
+  .app[data-mobile][data-form-factor='tablet'] .mobile-watch[data-fullscreen-view] .mobile-watch__player {
     height: 100%;
     aspect-ratio: auto;
   }
@@ -2303,7 +2562,7 @@
 
   @media (min-width: 901px) and (orientation: landscape) {
     /* Let a dim, static backdrop show through only in the unused letterbox area. */
-    .app[data-mobile][data-form-factor='tablet'] .mobile-watch:not([data-fullscreen]) .mobile-watch__ambient {
+    .app[data-mobile][data-form-factor='tablet'] .mobile-watch:not([data-fullscreen-view]) .mobile-watch__ambient {
       position: absolute;
       inset: 37.5%;
       display: block;
@@ -2419,9 +2678,48 @@
     overflow: clip;
   }
 
+  .app[data-mobile][data-form-factor='phone'] .player:not([data-mini]) .player__bigplay {
+    width: 52px;
+    height: 52px;
+    background: rgb(var(--ink-rgb) / 0.42);
+    box-shadow: 0 6px 18px rgb(0 0 0 / 0.26), inset 0 0 0 1px rgb(var(--paper-rgb) / 0.14);
+    backdrop-filter: blur(10px);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .player:not([data-mini]) .player__bigplay .icon {
+    --icon: 22px;
+    translate: 1px 0;
+  }
+
   .app[data-mobile] .player__danmu {
     margin: auto;
     transition: opacity 140ms var(--ease-out);
+  }
+
+  .app[data-mobile] .player:not([data-mini]):not([data-idle]) .player__danmu {
+    -webkit-mask-image: var(--danmu-controls, none);
+    mask-image: var(--danmu-controls, none);
+  }
+
+  .app[data-mobile] .player__danmu-stage {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    pointer-events: none;
+    font-family: "Inter Variable", "Noto Sans SC Variable", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  }
+
+  .app[data-mobile] .player__danmu-stage > * {
+    position: absolute;
+    white-space: nowrap;
+    pointer-events: none;
+    text-rendering: geometricPrecision;
+    -webkit-font-smoothing: antialiased;
   }
 
   .app[data-mobile] .player[data-gesturing] .player__danmu {
@@ -2798,6 +3096,164 @@
     background: rgb(0 0 0 / 0.16);
   }
 
+  /* Mobile route picker: a right drawer inside the app host. Keeping the
+     height chain intact gives the list its own viewport and native scrolling,
+     including when Android fullscreen rotates .app in place. */
+  .app[data-mobile] .line-sheet__scrim {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: calc(var(--z-popover) - 1);
+    background: rgb(0 0 0 / 0.38);
+  }
+
+  .app[data-mobile] .line-sheet {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: auto;
+    z-index: var(--z-popover);
+    display: flex;
+    flex-direction: column;
+    width: 86vw;
+    max-width: 360px;
+    min-height: 0;
+    overflow: hidden;
+    color: var(--c-text);
+    background: var(--c-raised);
+    border-left: 1px solid var(--c-line-2);
+    border-radius: var(--r-lg) 0 0 var(--r-lg);
+    box-shadow: var(--sh-3);
+  }
+
+  .app[data-mobile] .line-sheet__head {
+    display: flex;
+    flex: none;
+    align-items: center;
+    min-height: 52px;
+    padding: calc(var(--sat) + 4px) max(4px, var(--sar)) 4px 16px;
+    border-bottom: 1px solid var(--c-line);
+  }
+
+  .app[data-mobile] .line-sheet__title {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    font-size: var(--fs-16);
+    font-weight: var(--fw-semibold);
+    line-height: var(--lh-snug);
+    color: var(--c-text);
+  }
+
+  .app[data-mobile] .line-sheet__close {
+    flex: none;
+    width: 44px;
+    height: 44px;
+    margin-left: 8px;
+  }
+
+  .app[data-mobile] .line-sheet__viewport {
+    position: relative;
+    display: flex;
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+
+  .app[data-mobile] .line-sheet__body {
+    position: relative;
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+    padding: 6px max(8px, var(--sar)) max(12px, var(--sab)) 8px;
+    overflow-x: hidden;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+  }
+
+  .app[data-mobile] .line-sheet__track {
+    position: relative;
+    min-width: 0;
+  }
+
+  .app[data-mobile] .line-sheet__scrollbar {
+    display: none;
+    position: absolute;
+    top: 6px;
+    right: 1px;
+    bottom: max(12px, var(--sab));
+    width: 3px;
+    pointer-events: none;
+  }
+
+  .app[data-mobile] .line-sheet__scrollbar > span {
+    display: block;
+    width: 100%;
+    min-height: 24px;
+    background: var(--c-fill-3);
+    border-radius: 999px;
+    will-change: transform;
+  }
+
+  .app[data-mobile] .line-sheet__body::-webkit-scrollbar {
+    width: 4px;
+  }
+
+  .app[data-mobile] .line-sheet__body::-webkit-scrollbar-thumb {
+    background: rgb(var(--paper-rgb) / 0.28);
+    border-radius: 999px;
+  }
+
+  .app[data-mobile] .line-sheet__item {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    min-height: 48px;
+    padding: 10px 12px 10px 14px;
+    color: var(--c-text-2);
+    font: inherit;
+    font-size: var(--fs-14);
+    line-height: 1.4;
+    text-align: left;
+    background: transparent;
+    border: 0;
+    border-radius: 12px;
+    touch-action: manipulation;
+  }
+
+  .app[data-mobile] .line-sheet__item + .line-sheet__item {
+    margin-top: 2px;
+  }
+
+  .app[data-mobile] .line-sheet__item[aria-checked='true'] {
+    color: var(--c-text);
+    font-weight: var(--fw-medium);
+    background: var(--c-fill);
+  }
+
+  .app[data-mobile] .line-sheet__item:active {
+    background: var(--c-fill-2);
+  }
+
+  .app[data-mobile] .line-sheet__label {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .app[data-mobile] .line-sheet__check {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 24px;
+    margin-left: 12px;
+    color: var(--c-accent);
+  }
+
   .app[data-mobile] .player[data-choosing-episode] :is(.player__top, .player__bottom, .player__center, .player__shade) {
     opacity: 0;
     pointer-events: none;
@@ -2814,6 +3270,10 @@
     width: min(364px, calc(100vw - var(--sp-6)));
     max-height: min(520px, calc(100vh - 116px - var(--sat) - var(--sab)));
     max-height: min(520px, calc(100svh - 116px - var(--sat) - var(--sab)));
+    /* Full-screen blur over live video is expensive on mobile WebView; keep the
+       panel readable with a solid-ish surface while dragging sliders. */
+    background: rgb(var(--ink-rgb) / 0.94);
+    backdrop-filter: none;
   }
 
   .app[data-mobile] .danmu-pop__close {
@@ -3246,6 +3706,8 @@
   }
 
   .app[data-mobile][data-form-factor='phone'] .danmu-pop[data-embedded][data-fullscreen] {
+    /* Portaled to .app, so the stale Android status-bar inset must be cleared here too. */
+    --sat: 0px;
     position: fixed;
     top: 0;
     right: 0;
@@ -3254,8 +3716,8 @@
     z-index: var(--z-popover);
     width: min(360px, 54vw);
     max-height: none;
-    padding: max(var(--sp-3), var(--sat)) max(var(--sp-4), var(--sar)) max(22px, calc(var(--sab) + 14px)) var(--sp-4);
-    background: var(--c-glass-strong);
+    padding: var(--sp-3) max(var(--sp-4), var(--sar)) max(22px, calc(var(--sab) + 14px)) var(--sp-4);
+    background: rgb(var(--ink-rgb) / 0.94);
     border: none;
     border-left: 1px solid var(--c-line-2);
     border-radius: var(--r-lg) 0 0 var(--r-lg);
@@ -3320,7 +3782,7 @@
   .app[data-mobile] .player .spinner {
     border-top-color: var(--paper-50);
     border-right-color: rgb(var(--paper-rgb) / 0.55);
-    filter: drop-shadow(0 1px 2px rgb(0 0 0 / 0.45));
+    will-change: transform;
   }
 
   .app[data-mobile] :is(.mobile-watch__body, .danmu-pop) {
@@ -3342,11 +3804,19 @@
     to { opacity: 1; transform: translateY(0); }
   }
 
-  .app[data-mobile] :is(.page, .player, .fade-in) {
+  /* Tab switches remount tall scroll pages; a full-page opacity animation promotes
+     the entire feed as one layer on Android WebView and stutters. Keep the enter
+     animation for compact surfaces only. */
+  .app[data-mobile] :is(.player, .fade-in) {
     animation: fade-in 150ms var(--ease-out);
   }
 
+  .app[data-mobile] .page {
+    animation: none;
+  }
+
   .app[data-mobile] :is(.player__top, .player__bottom, .player__shade) {
+    will-change: opacity, transform;
     transition: opacity 160ms var(--ease-out), transform 200ms var(--ease-out);
   }
 
@@ -3368,10 +3838,14 @@
   }
 
   .app[data-mobile] :is(.btn:not(.player__skip), .icon-btn, .chip, .ep, .eplist__item, .eps-ranges__tab,
-      .bottom-nav__item, .tablet-rail__item, .topbar__tab, .tablet-categories a, .card__link, a.cast__item,
+      .tablet-rail__item, .topbar__tab, .tablet-categories a, .card__link, a.cast__item,
       .text-btn, .select, .tabs__tab, .m-rank__tab, .rank__item, .suggest__item, .hotlist__item, .card__remove) {
     touch-action: manipulation;
     transition: transform 180ms var(--ease-out), opacity var(--dur-1), color var(--dur-1), background-color var(--dur-1);
+  }
+
+  .app[data-mobile] .bottom-nav__item {
+    touch-action: manipulation;
   }
 
   .app[data-mobile] :is(.card__link, .rank__item, .suggest__item, .hotlist__item) {
@@ -3379,12 +3853,17 @@
   }
 
   .app[data-mobile] :is(.btn:not(.player__skip), .icon-btn, .chip, .ep, .eplist__item, .eps-ranges__tab,
-      .bottom-nav__item, .tablet-rail__item, .topbar__tab, .tablet-categories a, .card__link, a.cast__item,
+      .tablet-rail__item, .topbar__tab, .tablet-categories a, .card__link, a.cast__item,
       .text-btn, .select, .tabs__tab, .m-rank__tab, .rank__item, .suggest__item, .hotlist__item, .card__remove):active {
     scale: none;
     transform: scale(var(--press-scale, 0.96));
     opacity: 0.8;
     transition-duration: 65ms;
+  }
+
+  .app[data-mobile] .bottom-nav__item:active {
+    opacity: 0.58;
+    transition-duration: 0s;
   }
 
   @media (prefers-reduced-motion: reduce) {

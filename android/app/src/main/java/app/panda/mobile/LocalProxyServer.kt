@@ -1,10 +1,10 @@
 package app.panda.mobile
 
 import app.panda.tv.net.TlsCompat
+import app.panda.tv.net.PublicNetwork
 import com.google.gson.Gson
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
-import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -27,7 +27,6 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
-import java.net.UnknownHostException
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -55,7 +54,10 @@ class LocalProxyServer(
     private val onInstallApk: ((File) -> String)? = null,
     private val context: android.content.Context? = null,
 ) {
-    private val tvBox by lazy { context?.let { app.panda.tv.tvbox.TvBoxNativeHost(it, { port }) } }
+    private val tvBox by lazy { context?.let { app.panda.tv.tvbox.TvBoxNativeHost(it, { port }, onCloudLogin = { scope, provider, specs ->
+        onNativeAction?.invoke(NativeAction("cloud-login", gson.toJsonTree(mapOf("scope" to scope, "provider" to provider.id,
+            "specs" to specs.map { mapOf("url" to it.url, "md5" to it.md5) })).asJsonObject))
+    }) } }
     internal var casting: MobileCasting? = null
     private val gson = Gson()
     private val running = AtomicBoolean(false)
@@ -96,16 +98,7 @@ class LocalProxyServer(
     }
     private val publicClient by lazy {
         httpClient.newBuilder()
-            .dns(object : Dns {
-                override fun lookup(hostname: String): List<InetAddress> {
-                    val allowFakeIp = !isIpLiteral(hostname)
-                    return Dns.SYSTEM.lookup(hostname).also { addresses ->
-                        if (addresses.isEmpty() || addresses.any { !isPublicAddress(it, allowFakeIp) }) {
-                            throw UnknownHostException("Non-public upstream address")
-                        }
-                    }
-                }
-            })
+            .dns(PublicNetwork.safeDns())
             .followRedirects(false)
             .build()
     }
@@ -116,6 +109,11 @@ class LocalProxyServer(
 
     val origin: String
         get() = "http://127.0.0.1:$port"
+
+    internal fun saveCloudLogin(payload: JsonObject, credential: String) {
+        val data = payload.deepCopy().apply { addProperty("credential", credential) }
+        checkNotNull(tvBox) { "网盘服务不可用" }.request("cloud-save", app.panda.tv.model.Json.parseObject(gson.toJson(data)))
+    }
 
     fun start(): Int {
         if (running.get() && port > 0) return port
@@ -177,13 +175,20 @@ class LocalProxyServer(
         val headers: Map<String, String>,
         val body: ByteArray,
     )
+    private class HttpReadException(val status: Int) : Exception()
 
     private fun handleClient(socket: Socket) {
         socket.use { sock ->
             sock.soTimeout = 15_000
             val input = BufferedInputStream(sock.getInputStream())
             val output = sock.getOutputStream()
-            val req = readHttpRequest(input) ?: run {
+            val req = try {
+                readHttpRequest(input)
+            } catch (error: HttpReadException) {
+                val message = if (error.status == 413) "Payload Too Large" else "Bad Request"
+                writeResponse(output, error.status, mapOf("Content-Type" to "text/plain"), message.toByteArray())
+                return
+            } ?: run {
                 writeResponse(output, 400, mapOf("Content-Type" to "text/plain"), "Bad Request".toByteArray())
                 return
             }
@@ -308,7 +313,7 @@ class LocalProxyServer(
     private fun readHttpRequest(input: BufferedInputStream, mediaOnly: Boolean = false): HttpReq? {
         val headerBuf = ByteArrayOutputStream()
         var matched = 0
-        while (headerBuf.size() < 65_536) {
+        while (headerBuf.size() < MAX_HTTP_HEADER_BYTES) {
             val b = input.read()
             if (b == -1) return null
             headerBuf.write(b)
@@ -340,14 +345,23 @@ class LocalProxyServer(
             headers[line.substring(0, colon).trim().lowercase(Locale.US)] = line.substring(colon + 1).trim()
         }
 
-        val contentLength = headers["content-length"]?.toIntOrNull()?.coerceIn(0, 8 * 1024 * 1024) ?: 0
-        if (mediaOnly && (contentLength != 0 || (method != "GET" && method != "HEAD"))) return null
+        val declaredLength = headers["content-length"]?.let { raw ->
+            if (raw.isEmpty() || raw.any { it !in '0'..'9' }) throw HttpReadException(400)
+            raw.toLongOrNull() ?: Long.MAX_VALUE
+        } ?: 0L
+        if (mediaOnly && (declaredLength != 0L || (method != "GET" && method != "HEAD"))) return null
+        if (declaredLength > MAX_HTTP_BODY_BYTES) throw HttpReadException(413)
+        val contentLength = declaredLength.toInt()
         val body = ByteArray(contentLength)
         var readTotal = 0
-        while (readTotal < contentLength) {
-            val n = input.read(body, readTotal, contentLength - readTotal)
-            if (n <= 0) break
-            readTotal += n
+        try {
+            while (readTotal < contentLength) {
+                val n = input.read(body, readTotal, contentLength - readTotal)
+                if (n <= 0) throw HttpReadException(400)
+                readTotal += n
+            }
+        } catch (_: IOException) {
+            throw HttpReadException(400)
         }
 
         val qIdx = target.indexOf('?')
@@ -367,7 +381,7 @@ class LocalProxyServer(
             }
         }
 
-        return HttpReq(method, path, query, headers, if (readTotal == contentLength) body else body.copyOf(readTotal))
+        return HttpReq(method, path, query, headers, body)
     }
 
     private fun isAuthorizedHeader(req: HttpReq): Boolean = req.headers["x-panda-token"] == sessionKey
@@ -427,6 +441,9 @@ class LocalProxyServer(
                 if (k.equals("content-type", ignoreCase = true)) contentType = v
                 reqBuilder.header(k, v)
             }
+        }
+        if (publicOnly && customHeaders?.entrySet()?.none { it.key.equals("sec-fetch-mode", ignoreCase = true) } != false) {
+            reqBuilder.header("Sec-Fetch-Mode", "cors")
         }
         if (method == "POST") {
             val mediaType = (contentType ?: "application/json; charset=utf-8").toMediaTypeOrNull()
@@ -618,7 +635,11 @@ class LocalProxyServer(
 
     private fun serveCastMedia(socket: Socket, media: CastMedia, fetched: CountDownLatch) {
         socket.soTimeout = 4_000
-        val req = readHttpRequest(BufferedInputStream(socket.getInputStream()), mediaOnly = true) ?: return
+        val req = try {
+            readHttpRequest(BufferedInputStream(socket.getInputStream()), mediaOnly = true)
+        } catch (_: HttpReadException) {
+            return
+        } ?: return
         val output = socket.getOutputStream()
         val playlist = media.playlists[req.path]
         val resource = media.resources[req.path]
@@ -966,6 +987,8 @@ class LocalProxyServer(
         }
         private val REDIRECTS = setOf(301, 302, 303, 307, 308)
         private const val MAX_ROUTE_BYTES = 2 * 1024 * 1024
+        private const val MAX_HTTP_HEADER_BYTES = 65_536
+        private const val MAX_HTTP_BODY_BYTES = 8L * 1024 * 1024
 
         internal fun isIpLiteral(raw: String): Boolean {
             val host = raw.trimEnd('.').trimStart('[').trimEnd(']')
@@ -983,26 +1006,7 @@ class LocalProxyServer(
         }
 
         internal fun isPublicAddress(address: InetAddress, allowFakeIp: Boolean = false): Boolean {
-            val bytes = address.address
-            val a = bytes[0].toInt() and 0xff
-            val b = bytes[1].toInt() and 0xff
-            val c = bytes[2].toInt() and 0xff
-            val d = bytes[3].toInt() and 0xff
-            if (bytes.size == 4) {
-                return a in 1..223 && a != 10 && a != 127 && !(a == 100 && b in 64..127) &&
-                    !(a == 169 && b == 254) && !(a == 172 && b in 16..31) &&
-                    !(a == 192 && b == 168) && (allowFakeIp || !(a == 198 && b in 18..19))
-            }
-            if (bytes.size == 16) {
-                val isV4Mapped = (0..9).all { bytes[it].toInt() == 0 } &&
-                    (bytes[10].toInt() and 0xff) == 0xff && (bytes[11].toInt() and 0xff) == 0xff
-                val isNat64 = a == 0x00 && b == 0x64 && c == 0xff && d == 0x9b && (4..11).all { bytes[it].toInt() == 0 }
-                if (isV4Mapped || isNat64) {
-                    return isPublicAddress(InetAddress.getByAddress(bytes.copyOfRange(12, 16)), allowFakeIp)
-                }
-            }
-            return a in 0x20..0x3f && !(a == 0x20 && b == 2) &&
-                !(a == 0x20 && b == 1 && ((c == 0x0d && d == 0xb8) || (c == 0 && d == 0)))
+            return PublicNetwork.isPublicAddress(address.hostAddress.orEmpty(), allowFakeIp)
         }
 
         fun generateSecret(): String {
@@ -1092,6 +1096,7 @@ class LocalProxyServer(
             404 -> "Not Found"
             405 -> "Method Not Allowed"
             409 -> "Conflict"
+            413 -> "Payload Too Large"
             500 -> "Internal Server Error"
             501 -> "Not Implemented"
             502 -> "Bad Gateway"

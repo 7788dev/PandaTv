@@ -2,11 +2,12 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useSta
 import { Switch } from '@base-ui/react/switch'
 import type { ChannelFilters, ChannelQuery, ChannelSort, HistoryEntry, HomeFeed, MediaItem, MediaType, Page, RankBoard, Settings } from '../contract/types'
 import { DEFAULT_DANMU, QUALITIES, SPEEDS } from '../contract/constants'
-import { avatarText, continuing, episodeRanges, episodeToPlay, groupHistory, playLabel, rangeOf, rankSub, speedLabel, statusText } from '../contract/rules'
+import { avatarText, continuing, episodeCountText, episodeRanges, episodeToPlay, groupHistory, playLabel, rangeOf, rankSub, speedLabel, statusText } from '../contract/rules'
 import { fmt, t } from '../contract/copy'
 import logo from './brand/logo-mark.svg?url'
 import type { Detail, SearchResults } from '../shared/api'
 import { extra } from '../copy.extra'
+import { useFullscreenLayout } from './fullscreen-layout'
 import { Cast, ContinueCard, dataAttr, EmptyState, EpisodeCells, EpisodeRangeBar, ErrorState, FavoriteButton, HistoryRemoveButton, Icon, IconButton, MediaCard, MediaImage, MetaRow, PosterBox, SelectMenu, Shelf, SkeletonCard, SkeletonGrid, Spinner, Tabs } from './components'
 import { EpisodePicker, EpisodePreview } from './MobileEpisodes'
 import { errorText, useCatalogueRevision, useConfirm, useNotify, useRemote, useUser } from './state'
@@ -430,6 +431,7 @@ function EpisodeSection({ item, current }: { item: MediaItem; current?: number }
     <header className="section__head">
       <div className="section__title-row">
         <h2 className="section__title">{t.detail.episodes}</h2>
+        <span className="watch-eps__count">{episodeCountText(item)}</span>
       </div>
       <EpisodeRangeBar ranges={ranges} activeFrom={range.from} onSelect={setSelected} />
     </header>
@@ -442,8 +444,8 @@ function EpisodeSection({ item, current }: { item: MediaItem; current?: number }
 }
 
 export function MobileWatchPage({ id, initialEpisode, initialKey, startFullscreen }: { id: string; initialEpisode: number; initialKey?: string; startFullscreen: boolean }) {
-  const [started, setStarted] = useState(startFullscreen)
   const [fullscreen, setFullscreen] = useState(startFullscreen)
+  const fullscreenView = useFullscreenLayout(fullscreen)
   const [episodesOpen, setEpisodesOpen] = useState(false)
   const episodesButton = useRef<HTMLButtonElement>(null)
   const formFactor = useDeviceLayout(window.panda.app.platform)
@@ -462,7 +464,6 @@ export function MobileWatchPage({ id, initialEpisode, initialKey, startFullscree
   }, [notify])
 
   useEffect(() => {
-    if (!started) return
     const unsubscribe = window.panda.window.subscribe(value => setFullscreen(value.fullscreen))
     if (startFullscreen) {
       void window.panda.window.fullscreen(true).catch(error => notify(errorText(error)))
@@ -473,7 +474,7 @@ export function MobileWatchPage({ id, initialEpisode, initialKey, startFullscree
       unsubscribe()
       void window.panda.window.fullscreen(false).catch(() => {})
     }
-  }, [started, startFullscreen, notify])
+  }, [startFullscreen, notify])
 
   useEffect(() => {
     if (!fullscreen) return
@@ -501,24 +502,23 @@ export function MobileWatchPage({ id, initialEpisode, initialKey, startFullscree
     setEpisodesOpen(false)
     setSelected({ episode, key, manual })
     setCurrentEpisode(episode || undefined)
-    setStarted(true)
   }, [])
 
   const item: Detail | undefined = result.data ? { ...(enriched.data ?? result.data), ...availability.data,
     ...(result.data.type === 'variety' ? { unit: '期' as const } : {}) } : undefined
   const showEpisodes = Boolean(episodesOpen && !fullscreen && item?.episodes)
   const historyEpisode = history && (availability.data ? episodeToPlay(availability.data, history.episode, history.episodeKey) : history.episode)
-  const activeEpisode = currentEpisode ?? historyEpisode ?? (started ? 1 : undefined)
+  const activeEpisode = currentEpisode ?? historyEpisode ?? 1
   const leaveLoading = () => {
     if (fullscreen) exitFullscreen()
     else back('/')
   }
 
-  return <main className="mobile-watch" data-fullscreen={dataAttr(fullscreen)}>
+  return <main className="mobile-watch" data-fullscreen={dataAttr(fullscreen)} data-fullscreen-view={dataAttr(fullscreenView)}>
     <div className="mobile-watch__stage">
-      {started && <MediaImage src={item?.backdrop ?? item?.poster} className="mobile-watch__ambient" />}
+      <MediaImage src={item?.backdrop ?? item?.poster} className="mobile-watch__ambient" />
       <div className="mobile-watch__player">
-        {started ? <Suspense fallback={<div className="player" data-embedded="" aria-busy="true" data-waiting="">
+        <Suspense fallback={<div className="player" data-embedded="" aria-busy="true" data-waiting="">
           <header className="player__top"><IconButton name="arrow-left" className="icon-btn--lg" label={fullscreen ? t.player.exitFullscreen : t.action.back} onClick={leaveLoading} /></header>
           <div className="player__center"><span className="spinner" role="status" aria-label={extra.loading} /></div>
         </div>}>
@@ -527,19 +527,15 @@ export function MobileWatchPage({ id, initialEpisode, initialKey, startFullscree
             episode={selected.episode}
             requestedKey={selected.key}
             embedded
+            fullscreenLayout={fullscreenView}
             manualSelection={selected.manual}
             onEpisodeChange={ep => setCurrentEpisode(ep)}
             onSelectEpisode={selectEpisode}
           />
-        </Suspense> : <div className="mobile-watch__preview">
-          {item && <MediaImage src={item.backdrop ?? item.poster} className="mobile-watch__art" eager />}
-          <div className="player__shade" />
-          <header className="player__top"><IconButton name="arrow-left" className="icon-btn--lg" label={t.action.back} onClick={leaveLoading} /></header>
-          {item && <button className="btn btn--primary" type="button" onClick={() => selectEpisode(selected.episode, selected.key)}><Icon name="play" />{playLabel(item, history)}</button>}
-        </div>}
+        </Suspense>
       </div>
     </div>
-    <div className="mobile-watch__info" inert={fullscreen}>
+    <div className="mobile-watch__info" inert={fullscreenView}>
     <div className="mobile-watch__body" inert={showEpisodes} aria-hidden={showEpisodes}>
       {result.error ? <ErrorState error={result.error} retry={result.reload} /> : !item ? <div className="watch-head watch-head--loading" aria-busy="true">
         <span className="skel skel--text" />
@@ -550,7 +546,7 @@ export function MobileWatchPage({ id, initialEpisode, initialKey, startFullscree
             <h1 className="watch-head__title">{item.title}</h1>
             <FavoriteButton id={id} compact />
           </div>
-          <MetaRow item={item} className="watch-head__meta" region max={4} />
+          <MetaRow item={item} className="watch-head__meta" region max={4} completion />
           <Synopsis text={item.synopsis ?? ''} mobileItem={item} />
         </section>
         {availability.loading && !availability.data && item.type !== 'movie'
@@ -580,6 +576,7 @@ export function MobileWatchPage({ id, initialEpisode, initialKey, startFullscree
 }
 
 export function DetailPage({ id }: { id: string }) {
+  const [prepareAt] = useState(() => performance.now() + DWELL_MS)
   const result = useRemote(() => window.panda.data.subject(id), [id])
   const enriched = useRemote(() => window.panda.data.detail(id), [id])
   const related = useRemote(() => window.panda.data.related(id), [id])
@@ -596,16 +593,17 @@ export function DetailPage({ id }: { id: string }) {
   // would get is chosen meanwhile, so the picture comes at once. A failure here is not theirs to see.
   useEffect(() => {
     if (!hasAvailability) return
-    const timer = setTimeout(() => void window.panda.data.playback(id, historyEpisode, playbackPreferences.wantedQuality({ quality: historyQuality }), historyKey).catch(() => {}), DWELL_MS)
+    const timer = setTimeout(() => void window.panda.data.playback(id, historyEpisode,
+      playbackPreferences.wantedQuality({ quality: historyQuality }), historyKey).catch(() => {}), Math.max(0, prepareAt - performance.now()))
     return () => clearTimeout(timer)
-  }, [id, hasAvailability, historyEpisode, historyKey, historyQuality])
+  }, [id, prepareAt, hasAvailability, historyEpisode, historyKey, historyQuality])
   if (result.error) return <main className="page"><ErrorState error={result.error} retry={result.reload} /></main>
   if (!result.data) return <main className="page"><SkeletonGrid count={7} /></main>
   const item: Detail = { ...(enriched.data ?? result.data), ...availability.data }
   return <main className="page page--bleed">
     <div className="detail__backdrop"><MediaImage src={item.backdrop ?? item.poster} className="detail__bg" eager ambient={!item.backdrop} /><div className="detail__shade" /></div>
     <div className="detail__head"><PosterBox item={item} className="detail__poster" /><div className="detail__info"><div className="detail__identity"><h1 className="detail__title">{item.title}</h1>
-      {item.originalTitle && item.originalTitle !== item.title && <div className="detail__orig">{item.originalTitle}</div>}<MetaRow item={item} className="detail__meta" region max={3} /></div>
+      {item.originalTitle && item.originalTitle !== item.title && <div className="detail__orig">{item.originalTitle}</div>}<MetaRow item={item} className="detail__meta" region max={3} completion /></div>
       <div className="detail__body"><div className="detail__actions"><a className="btn btn--primary btn--lg" href={`#/play/${id}`}><Icon name="play" />{playLabel(item, history)}</a><FavoriteButton id={id} /></div>
       {item.synopsis && <Synopsis text={item.synopsis} />}
       {(item.directors?.length || item.cast?.length) ? <dl className="credits">{item.directors?.length ? <div><dt>{t.detail.director}</dt><dd>{item.directors.join(' / ')}</dd></div> : null}{item.cast?.length ? <div><dt>{t.detail.starring}</dt><dd>{item.cast.map(person => person.name).join(' / ')}</dd></div> : null}</dl> : null}</div>

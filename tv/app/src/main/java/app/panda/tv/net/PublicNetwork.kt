@@ -1,8 +1,11 @@
 package app.panda.tv.net
 
+import okhttp3.Dns
+import okhttp3.OkHttpClient
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.net.Inet4Address
 import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.URI
@@ -91,6 +94,7 @@ object PublicNetwork {
             val embedded = listOf(words[6] shr 8, words[6] and 255, words[7] shr 8, words[7] and 255).joinToString(".")
             return isPublicAddress(embedded, allowFakeIp)
         }
+        if (words[0] == 0x2001 && words[1] == 0x0002 && words[2] == 0) return allowFakeIp
         return first in 0x2000..0x3fff && first != 0x2002 && !(first == 0x2001 && words[1] in setOf(0, 0x0db8))
     }
 
@@ -99,8 +103,19 @@ object PublicNetwork {
         if (addresses.isEmpty() || addresses.any { !isPublicAddress(it.hostAddress.orEmpty(), allowFakeIp) }) {
             throw UnknownHostException(NOT_PUBLIC)
         }
-        return addresses
+        if (!allowFakeIp || addresses.none(::isFakeIpAddress)) return addresses
+        return addresses.sortedBy { if (it is Inet4Address) 0 else 1 }
     }
+
+    fun safeDns(upstream: Dns = Dns.SYSTEM): Dns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> =
+            checkedAddresses(hostname, upstream.lookup(hostname))
+    }
+
+    fun publicHttpClientBuilder(): OkHttpClient.Builder = OkHttpClient.Builder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .dns(safeDns())
 
     fun validatePublicUrl(raw: String): URI {
         val uri = try {
@@ -173,8 +188,10 @@ object PublicNetwork {
             } catch (e: Exception) {
                 throw PublicNetworkException("网络请求失败或超时", e)
             }
-            if (resolved.isEmpty() || resolved.any { !isPublicAddress(it.hostAddress ?: "", allowFakeIp = true) }) {
-                throw PublicNetworkException(NOT_PUBLIC)
+            try {
+                checkedAddresses(host, resolved.toList())
+            } catch (e: UnknownHostException) {
+                throw PublicNetworkException(NOT_PUBLIC, e)
             }
         }
         val conn = (URL(uri.toString()).openConnection() as HttpURLConnection).apply {
@@ -275,6 +292,19 @@ object PublicNetwork {
             out[i] = v
         }
         return out
+    }
+
+    private fun isFakeIpAddress(address: InetAddress): Boolean {
+        val bytes = address.address
+        if (bytes.size == 4) {
+            val first = bytes[0].toInt() and 0xff
+            val second = bytes[1].toInt() and 0xff
+            return first == 198 && (second == 18 || second == 19)
+        }
+        return bytes.size == 16 &&
+            (bytes[0].toInt() and 0xff) == 0x20 && (bytes[1].toInt() and 0xff) == 0x01 &&
+            (bytes[2].toInt() and 0xff) == 0x00 && (bytes[3].toInt() and 0xff) == 0x02 &&
+            (bytes[4].toInt() and 0xff) == 0x00 && (bytes[5].toInt() and 0xff) == 0x00
     }
 
     private fun parseIpv6(ip: String): IntArray? {

@@ -9,6 +9,8 @@ Apache License, Version 2.0 (Apache-2.0.txt)
   Guava and FailureAccess
   JSpecify annotations
   ZXing Core
+  DanmakuFlameMaster (https://github.com/bilibili/DanmakuFlameMaster)
+    Copyright (C) 2013-2015 Chen Hui <calmer91@gmail.com>
 
 Other licenses:
 

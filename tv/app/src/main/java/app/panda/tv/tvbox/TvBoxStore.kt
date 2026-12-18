@@ -5,12 +5,18 @@ import app.panda.tv.storage.writeAtomic
 import java.io.File
 import java.util.UUID
 
+const val BUILTIN_DRPY_ID = "official-drpy"
+
+private fun List<String?>.firstUserRoute() = firstOrNull { it != null && it != BUILTIN_DRPY_ID }
+
 data class TvBoxStoreState(
     val routes: List<TvBoxRouteEntry> = emptyList(),
     val activeRouteId: String? = null,
     val activeSiteKey: String? = null,
     val builtInEnabled: Boolean = true,
+    val drpyEnabled: Boolean = true,
     val enabledRouteOrder: List<String?> = buildList {
+        if (drpyEnabled) add(BUILTIN_DRPY_ID)
         if (builtInEnabled) add(null)
         addAll(routes.filter { it.enabled }.map { it.id })
     },
@@ -147,8 +153,8 @@ class TvBoxStore(private val file: File) {
         val snapshot: TvBoxStoreState
         val targets: List<(TvBoxStoreState) -> Unit>
         synchronized(lock) {
-            val next = state.copy(activeRouteId = null, activeSiteKey = null, builtInEnabled = true,
-                routes = state.routes.map { it.copy(enabled = false) }, enabledRouteOrder = listOf(null))
+            val next = state.copy(activeRouteId = null, activeSiteKey = null, builtInEnabled = true, drpyEnabled = true,
+                routes = state.routes.map { it.copy(enabled = false) }, enabledRouteOrder = listOf(BUILTIN_DRPY_ID, null))
             persistLocked(next)
             state = next
             snapshot = state
@@ -162,13 +168,42 @@ class TvBoxStore(private val file: File) {
         val snapshot: TvBoxStoreState
         val targets: List<(TvBoxStoreState) -> Unit>
         synchronized(lock) {
-            require(routeId == null || state.routes.any { it.id == routeId }) { "线路已删除" }
+            require(routeId == null || routeId == BUILTIN_DRPY_ID || state.routes.any { it.id == routeId }) { "线路已删除" }
             if ((routeId in state.enabledRouteOrder) == enabled) return state
-            val order = state.enabledRouteOrder.setRouteEnabled(routeId, enabled)
+            val order = if (routeId == BUILTIN_DRPY_ID && enabled) listOf(routeId) + state.enabledRouteOrder
+                else state.enabledRouteOrder.setRouteEnabled(routeId, enabled)
             val routes = state.routes.map { if (it.id == routeId) it.copy(enabled = enabled) else it }
-            val active = state.activeRouteId?.takeIf { it in order } ?: order.firstOrNull { it != null }
+            val active = state.activeRouteId?.takeIf { it in order } ?: order.firstUserRoute()
             val next = state.copy(routes = routes, builtInEnabled = if (routeId == null) enabled else state.builtInEnabled,
+                drpyEnabled = BUILTIN_DRPY_ID in order,
                 activeRouteId = active, activeSiteKey = null, enabledRouteOrder = order)
+            persistLocked(next)
+            state = next
+            snapshot = next
+            targets = listeners.toList()
+        }
+        for (listener in targets) listener(snapshot)
+        return snapshot
+    }
+
+    fun promoteRoute(routeId: String?): TvBoxStoreState {
+        val snapshot: TvBoxStoreState
+        val targets: List<(TvBoxStoreState) -> Unit>
+        synchronized(lock) {
+            require(routeId == null || routeId == BUILTIN_DRPY_ID || state.routes.any { it.id == routeId }) { "线路已删除" }
+            val order = listOf(routeId) + state.enabledRouteOrder.filterNot { it == routeId }
+            val routes = state.routes.map { if (it.id == routeId) it.copy(enabled = true) else it }
+            val builtIn = if (routeId == null) true else state.builtInEnabled
+            val active = routeId?.takeUnless { it == BUILTIN_DRPY_ID } ?: state.activeRouteId?.takeIf { it in order } ?: order.firstUserRoute()
+            val next = state.copy(
+                routes = routes,
+                builtInEnabled = builtIn,
+                drpyEnabled = BUILTIN_DRPY_ID in order,
+                activeRouteId = active,
+                activeSiteKey = null,
+                enabledRouteOrder = order,
+            )
+            if (next == state) return state
             persistLocked(next)
             state = next
             snapshot = next
@@ -193,12 +228,13 @@ class TvBoxStore(private val file: File) {
     }
 
     fun deleteRoute(routeId: String): TvBoxStoreState {
+        require(routeId != BUILTIN_DRPY_ID) { "内置 DRPY 线路不能删除" }
         val snapshot: TvBoxStoreState
         val targets: List<(TvBoxStoreState) -> Unit>
         synchronized(lock) {
             val remaining = state.routes.filter { it.id != routeId }
             val order = state.enabledRouteOrder.setRouteEnabled(routeId, false)
-            val nextActive = if (state.activeRouteId == routeId) order.firstOrNull { it != null } else state.activeRouteId
+            val nextActive = if (state.activeRouteId == routeId) order.firstUserRoute() else state.activeRouteId
             val next = state.copy(
                 routes = remaining,
                 activeRouteId = nextActive,
@@ -222,13 +258,16 @@ class TvBoxStore(private val file: File) {
             val routes = Json.list(root["routes"]).mapNotNull { parseRoute(it, legacyActive) }
             val activeRouteId = legacyActive?.takeIf { id -> routes.any { it.id == id && it.enabled } }
             val activeSiteKey = Json.text(root["activeSiteKey"])
-            val restored = TvBoxStoreState(routes, activeRouteId, activeSiteKey, root["builtInEnabled"] as? Boolean ?: (activeRouteId == null))
+            val restored = TvBoxStoreState(routes, activeRouteId, activeSiteKey,
+                builtInEnabled = root["builtInEnabled"] as? Boolean ?: (activeRouteId == null),
+                drpyEnabled = root["drpyEnabled"] as? Boolean ?: true)
             val validIds = restored.enabledRouteOrder
             val savedOrder = Json.list(root["enabledRouteOrder"])
                 .filter { it == null || it is String }
                 .map { it as String? }
                 .filter { it in validIds }
-            restored.copy(enabledRouteOrder = (savedOrder + validIds).distinct())
+            val initial = if (restored.drpyEnabled && BUILTIN_DRPY_ID !in savedOrder) listOf(BUILTIN_DRPY_ID) else emptyList()
+            restored.copy(enabledRouteOrder = (initial + savedOrder + validIds).distinct())
         } catch (_: Exception) {
             TvBoxStoreState()
         }
@@ -236,7 +275,7 @@ class TvBoxStore(private val file: File) {
 
     private fun parseRoute(raw: Any?, legacyActive: String?): TvBoxRouteEntry? {
         val row = Json.row(raw)
-        val id = Json.text(row["id"])?.takeIf { it.isNotBlank() } ?: return null
+        val id = Json.text(row["id"])?.takeUnless { it == BUILTIN_DRPY_ID } ?: return null
         val name = Json.text(row["name"])?.takeIf { it.isNotBlank() } ?: "自定义线路"
         val url = Json.text(row["url"]).orEmpty()
         val rawJson = Json.text(row["rawJson"])
@@ -267,6 +306,7 @@ class TvBoxStore(private val file: File) {
             "activeRouteId" to next.activeRouteId,
             "activeSiteKey" to next.activeSiteKey,
             "builtInEnabled" to next.builtInEnabled,
+            "drpyEnabled" to next.drpyEnabled,
             "enabledRouteOrder" to next.enabledRouteOrder,
             "routes" to next.routes.map { r ->
                 linkedMapOf<String, Any?>(

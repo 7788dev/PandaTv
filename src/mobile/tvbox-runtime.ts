@@ -1,7 +1,7 @@
 import type { LocalSpiders } from '../shared/local-spiders'
 import { CombinedSpiders, RemoteSpiders, type SpiderEndpoint } from '../shared/remote-spiders'
 import { deadline } from '../shared/request-deadline'
-import { readRoute } from './custom-routes'
+import { readRoute, readSpiderRoute } from './custom-routes'
 import { getNativeConfigSync, loadNativeConfig, type NativeHostConfig } from './native-bridge'
 
 let nextSniffRequest = 0
@@ -41,7 +41,7 @@ export function mobileSpiders() {
   const lazyJs: LocalSpiders = {
     run: async (source, call, signal) => {
       if (disposed || signal?.aborted) throw new Error('TVBox 请求已取消')
-      loading ??= import('./js-spider').then(({ createMobileJsSpiders }) => js = createMobileJsSpiders(readRoute)).catch(error => {
+      loading ??= import('./js-spider').then(({ createMobileJsSpiders }) => js = createMobileJsSpiders(readSpiderRoute)).catch(error => {
         loading = undefined
         throw error
       })

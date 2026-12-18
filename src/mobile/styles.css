@@ -44,7 +44,7 @@
   .app[data-mobile] .mobile-watch,
   .app[data-mobile] .mobile-watch__preview,
   .app[data-mobile] .mobile-watch__art,
-  .app[data-mobile] .mobile-watch[data-fullscreen] .mobile-watch__stage,
+  .app[data-mobile] .mobile-watch[data-fullscreen-view] .mobile-watch__stage,
   .app[data-mobile] .player__danmu,
   .app[data-mobile] .player__panel-scrim,
   .app[data-mobile] .player__error-art,
@@ -133,7 +133,15 @@
   .app[data-mobile] .card__media { height: 0; padding-top: 150%; }
   .app[data-mobile] .card--wide .card__media { padding-top: 56.25%; }
   .app[data-mobile] .card__media .img { position: absolute; top: 0; left: 0; }
-  .app[data-mobile] .mobile-watch:not([data-fullscreen]) .mobile-watch__player { height: 56.25vw; max-height: 62vh; }
+  .app[data-mobile] .mobile-watch:not([data-fullscreen-view]) .mobile-watch__player { height: 56.25vw; max-height: 62vh; }
+}
+
+@media (orientation: landscape) {
+  .app[data-mobile][data-form-factor='phone'] .mobile-watch[data-fullscreen] .mobile-watch__player { height: 100%; max-height: none; }
+}
+
+@media (orientation: portrait) {
+  .app[data-mobile][data-form-factor='phone'] .mobile-watch[data-fullscreen-view]:not([data-fullscreen]) .mobile-watch__player { height: 56.25vw; max-height: 62vh; }
 }
 
 @supports not (padding: max(1px, 2px)) {

@@ -27,6 +27,10 @@ abstract class CopyBundledAssets : DefaultTask() {
     @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val sourceRules: RegularFileProperty
 
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val drpyRules: RegularFileProperty
+
     @get:InputDirectory
     @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val scriptRuntime: DirectoryProperty
@@ -39,6 +43,7 @@ abstract class CopyBundledAssets : DefaultTask() {
         fileSystemOperations.sync {
             from(documents) { into("legal") }
             from(sourceRules)
+            from(drpyRules)
             from(scriptRuntime) { into("tvbox-js") }
             into(outputDirectory)
         }
@@ -47,6 +52,7 @@ abstract class CopyBundledAssets : DefaultTask() {
 
 val bundledAssets = tasks.register<CopyBundledAssets>("copyBundledAssets") {
     sourceRules.set(rootProject.file("../resources/play-sources.json"))
+    drpyRules.set(rootProject.file("../resources/drpy/official-routes.json"))
     scriptRuntime.set(rootProject.file("../dist-tvbox"))
     documents.from(rootProject.files(
         "../LICENSE",
@@ -174,6 +180,7 @@ configurations.all {
 dependencies {
     implementation("androidx.core:core:1.13.1")
     implementation("androidx.graphics:graphics-path:1.0.1")
+    implementation("com.github.ctiao:dfm:0.9.25")
     implementation("androidx.media3:media3-exoplayer:1.8.1")
     implementation("androidx.media3:media3-exoplayer-hls:1.8.1")
     implementation("androidx.leanback:leanback-grid:1.0.0")

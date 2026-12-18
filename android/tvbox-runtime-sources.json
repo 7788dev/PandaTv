@@ -18,6 +18,8 @@
   "app/panda/tv/tvbox/SpiderCloudFiles.kt",
   "app/panda/tv/tvbox/SpiderJarTrust.kt",
   "app/panda/tv/tvbox/CloudDriveStore.kt",
+  "app/panda/tv/tvbox/CloudDriveScopes.kt",
+  "app/panda/tv/tvbox/CloudDriveAuth.kt",
   "app/panda/tv/tvbox/TvBoxNativeHost.kt",
   "app/panda/tv/tvbox/TvBoxSniffer.kt",
   "app/panda/tv/tvbox/TvBoxJsRuntime.kt"

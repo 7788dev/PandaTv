@@ -42,6 +42,21 @@ export const statusText = (it: MediaItem): string | null =>
 
 const episodeUnit = (it: MediaItem) => it.unit ?? (it.type === 'variety' ? '期' : '集')
 
+/** Actual source episodes / the metadata provider's complete episode count. */
+export function episodeCountText(it: MediaItem): string | null {
+  if (!it.episodes) return null
+  const available = it.episodeNumbers?.length ?? it.episodes
+  const unit = episodeUnit(it)
+  if (it.totalEpisodes) return `${available}/${it.totalEpisodes}${unit}`
+  return `${available}${unit}`
+}
+
+export function seriesStatusText(it: MediaItem): string | null {
+  if (!it.totalEpisodes || !it.episodes || it.type === 'movie') return null
+  const available = it.episodeNumbers?.filter(number => number <= it.totalEpisodes!).length ?? it.episodes
+  return available >= it.totalEpisodes ? '已完结' : '连载中'
+}
+
 /** 第12集 / 第5期 */
 export const episodeLabel = (it: MediaItem, n: number): string => fmt(t.status.episode, { n, unit: episodeUnit(it) })
 
@@ -61,13 +76,15 @@ export const wideImage = (it: MediaItem): string | null => it.backdrop ?? it.pos
  * @param region 是否带地区（详情页、搜索首条带；卡片、主推不带）
  * @param genres 最多带几个类型（详情页 3 个，其余 2 个）
  */
-export const metaParts = (it: MediaItem, { region = false, genres = 2 } = {}): string[] => {
+export const metaParts = (it: MediaItem, { region = false, genres = 2, completion = false } = {}): string[] => {
   const parts: string[] = []
   if (it.year) parts.push(String(it.year))
   if (region && it.region) parts.push(it.region)
   if (it.genres.length) parts.push(it.genres.slice(0, genres).join(' / '))
   const status = statusText(it)
   if (status) parts.push(status)
+  const seriesStatus = completion ? seriesStatusText(it) : null
+  if (seriesStatus && !parts.includes(seriesStatus)) parts.push(seriesStatus)
   return parts
 }
 

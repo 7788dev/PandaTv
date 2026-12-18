@@ -10,6 +10,8 @@ public final class Proxy {
         if (value > 0 && value <= 65535) port = value;
     }
 
+    public static int getPort() { return port; }
+
     public static String getUrl() { return getUrl(true); }
 
     public static String getUrl(boolean local) {

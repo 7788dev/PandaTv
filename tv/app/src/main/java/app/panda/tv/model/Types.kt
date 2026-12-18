@@ -63,6 +63,7 @@ data class MediaItem(
     val synopsis: String? = null,
     val runtime: Int? = null,
     val episodes: Int? = null,
+    val totalEpisodes: Int? = null,
     val status: String? = null,
     val unit: String? = null,
     val episodeTitles: List<String>? = null,
@@ -182,6 +183,7 @@ data class Settings(
     val volume: Double = 0.8,
     val muted: Boolean = false,
     val fontSize: TvFontSize = TvFontSize.STANDARD,
+    val liveRenderMode: LiveRenderMode = LiveRenderMode.SURFACE_VIEW,
 )
 
 data class UserState(
@@ -226,6 +228,7 @@ sealed class StateAction {
         val volume: Double? = null,
         val muted: Boolean? = null,
         val fontSize: TvFontSize? = null,
+        val liveRenderMode: LiveRenderMode? = null,
     ) : StateAction()
 }
 

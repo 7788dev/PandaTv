@@ -3,8 +3,8 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import type { HistoryEntry, MediaItem, Playback, Settings } from '../src/contract/types';
 import {
-  clock, episodeHeading, episodeLabel, episodeRanges, episodeToPlay, historyRecord, nextEpisode, playableEpisodes,
-  isFinished, metaParts, playLabel, progressPercent, progressText,
+  clock, episodeCountText, episodeHeading, episodeLabel, episodeRanges, episodeToPlay, historyRecord, nextEpisode, playableEpisodes,
+  isFinished, metaParts, playLabel, progressPercent, progressText, seriesStatusText,
   resumePosition, scoreText, statusText, upNextSeconds,
 } from '../src/contract/rules';
 import {
@@ -371,6 +371,10 @@ const vectors = {
   rules: {
     scoreText: [scoreText(baseItem), scoreText({ ...baseItem, score: undefined }), scoreText({ ...baseItem, score: 0 })],
     statusText: [statusText(baseItem), statusText(filmItem), statusText({ ...filmItem, runtime: undefined })],
+    episodeCountText: [episodeCountText({ ...baseItem, episodes: 24, totalEpisodes: 50 }), episodeCountText({ ...baseItem, totalEpisodes: 30 }),
+      episodeCountText({ ...baseItem, episodes: 50, totalEpisodes: 50, episodeNumbers: [1, 2, 50] })],
+    seriesStatusText: [seriesStatusText({ ...baseItem, episodes: 24, totalEpisodes: 50 }), seriesStatusText({ ...baseItem, totalEpisodes: 30 }),
+      seriesStatusText({ ...baseItem, episodes: 50, totalEpisodes: 50, episodeNumbers: [1, 2, 50] }), seriesStatusText(baseItem)],
     episodeLabel: [episodeLabel(baseItem, 5), episodeLabel({ ...baseItem, unit: '期' }, 3)],
     episodeHeading: [episodeHeading(baseItem, 5), episodeHeading(filmItem, 1)],
     metaParts: [metaParts(baseItem, { region: true, genres: 3 }), metaParts(filmItem, { region: false, genres: 2 })],

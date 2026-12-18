@@ -155,6 +155,7 @@ object Normalize {
             originalTitle = Json.text(source["original_title"]),
             synopsis = Json.text(source["intro"]),
             runtime = runtime,
+            totalEpisodes = totalEpisodes.takeIf { rawKind == "tv" },
             directors = directors.takeIf { it.isNotEmpty() },
             cast = cast.takeIf { it.isNotEmpty() },
         )

@@ -15,6 +15,10 @@ import android.os.ParcelFileDescriptor
 import android.os.Parcelable
 import android.os.Process
 import android.os.SystemClock
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructPollfd
 import android.webkit.WebView
 import app.panda.tv.model.Json
 import app.panda.tv.net.PublicNetwork
@@ -30,7 +34,9 @@ import java.io.DataOutputStream
 import java.io.File
 import java.io.FilterInputStream
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.io.InputStream
+import java.net.SocketTimeoutException
 import java.net.URI
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -87,9 +93,9 @@ internal class TvBoxPluginProcess(private val context: Context, private val chan
 
     fun clearFailure(sha256: String) { failedPlugins.remove(sha256) }
 
-    fun <T> call(operation: String, arguments: List<String>, resultType: Class<T>, plugin: String?): T? {
+    fun <T> call(operation: String, arguments: List<String>, resultType: Class<T>, plugin: String?, timeoutMs: Long = 0L): T? {
         val args = gson.toJson(arguments)
-        fun read(): T? = request(operation, args, plugin).input.use { input ->
+        fun read(): T? = request(operation, args, plugin, timeoutMs).input.use { input ->
             gson.fromJson(PublicNetwork.readLimited(input, -1, MAX_RESULT).toString(Charsets.UTF_8), resultType)
         }
         return try { read() } catch (error: PluginProcessExited) {
@@ -157,14 +163,39 @@ internal class TvBoxPluginProcess(private val context: Context, private val chan
         }
     }
 
-    private fun request(operation: String, args: String, plugin: String?): Response {
+    private fun awaitPipeReadable(pipe: ParcelFileDescriptor, deadlineMs: Long) {
+        if (deadlineMs <= 0L) return
+        val pollFd = StructPollfd().apply {
+            fd = pipe.fileDescriptor
+            events = OsConstants.POLLIN.toShort()
+        }
+        while (true) {
+            if (Thread.currentThread().isInterrupted) throw InterruptedIOException("请求已取消")
+            val remaining = deadlineMs - SystemClock.elapsedRealtime()
+            if (remaining <= 0L) throw SocketTimeoutException("TVBox 插件响应超时")
+            val ready = try {
+                Os.poll(arrayOf(pollFd), remaining.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+            } catch (error: ErrnoException) {
+                if (error.errno == OsConstants.EINTR) {
+                    if (Thread.currentThread().isInterrupted) throw InterruptedIOException("请求已取消")
+                    continue
+                }
+                throw IOException("TVBox 插件读取失败", error)
+            }
+            if (ready == 0) throw SocketTimeoutException("TVBox 插件响应超时")
+            return
+        }
+    }
+
+    private fun request(operation: String, args: String, plugin: String?, timeoutMs: Long = 0L): Response {
         checkPlugin(plugin)
         if (args.length > MAX_ARGUMENTS) throw IOException("TVBox 插件请求过大")
         val target = connected()
         checkPlugin(plugin)
+        val deadlineMs = if (timeoutMs > 0L) SystemClock.elapsedRealtime() + timeoutMs else 0L
         var proxyPlugin: String? = null
         fun asProcessError(error: Throwable): Throwable {
-            if (error is PluginProcessExited) return error
+            if (error is PluginProcessExited || error is InterruptedIOException) return error
             val dead = error is DeadObjectException || !target.isBinderAlive || error.message == "Remote side is dead"
             if (!dead) return error
             // Only a proxy whose owner was identified by the worker can attribute a process crash to a JAR.
@@ -185,9 +216,14 @@ internal class TvBoxPluginProcess(private val context: Context, private val chan
             reply.readException()
             val pipe = ParcelFileDescriptor.CREATOR.createFromParcel(reply)
             input = DataInputStream(object : FilterInputStream(ParcelFileDescriptor.AutoCloseInputStream(pipe)) {
-                override fun read(): Int = runCatching { super.read() }.getOrElse { throw asProcessError(it) }
-                override fun read(b: ByteArray, off: Int, len: Int): Int =
-                    runCatching { super.read(b, off, len) }.getOrElse { throw asProcessError(it) }
+                override fun read(): Int {
+                    awaitPipeReadable(pipe, deadlineMs)
+                    return runCatching { super.read() }.getOrElse { throw asProcessError(it) }
+                }
+                override fun read(b: ByteArray, off: Int, len: Int): Int {
+                    awaitPipeReadable(pipe, deadlineMs)
+                    return runCatching { super.read(b, off, len) }.getOrElse { throw asProcessError(it) }
+                }
             })
             if (operation == "proxy") proxyPlugin = input.readUTF().takeIf { it.isNotEmpty() }
             val size = input.readInt()
@@ -325,6 +361,7 @@ class TvBoxPluginService : Service() {
     }
 
     private fun invoke(runtime: TvBoxSpiderRuntime, operation: String, args: Array<String>): Any? {
+        if (operation == "cloud-providers") return runtime.cloudProviders(args[0]).map { it.id }
         if (operation == "cloud") {
             runtime.syncActiveSpiderCloudCredentials()
             return null

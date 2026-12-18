@@ -21,10 +21,14 @@ import { mp4Chapters } from './chapters'
 import type { SourceHealthStore } from '../health/store'
 import { customLines, needsCustomDetail, readCustomCatalogue, readCustomDetail, resolveCustomEpisode } from '../../shared/custom-catalogue'
 import { headersForTarget } from '../../shared/custom-route-address'
-import { checkRoutePool, customMediaScope, enabledSources, isCustomSource, type CustomRoutes, type RoutePool } from '../../shared/custom-routes'
+import { checkRoutePool, customMediaScope, enabledSources, isCustomSource, type RoutePool } from '../../shared/custom-routes'
+import { isBuiltinDrpy } from '../../shared/drpy-manifest'
+import type { PlaybackRouteSource } from '../../shared/playback-routes'
 import { readRoute } from './custom-routes'
-import type { LocalSpiders } from '../../shared/local-spiders'
+import { EpisodeLoginRequiredError, JS_PLUGIN_CATALOGUE_TIMEOUT_MS, type LocalSpiders } from '../../shared/local-spiders'
 import { beginPlaybackMetric } from '../../shared/playback-metrics'
+import { episodeCatalogueNumbers, episodeCatalogueReference } from '../../shared/episode-catalogue'
+import { matchesPlaybackLine, playbackLineKey, playbackSourceChoices, playbackSourceKey } from '../../shared/playback-sources'
 
 interface RawVod { vod_id?: string | number; vod_name?: string; vod_year?: string | number; type_name?: string; vod_area?: string; vod_play_from?: string; vod_play_url?: string }
 export interface Episode { title: string; url: string; format: 'hls' | 'mp4'; number?: number; routePlay?: { flag: string; entry: string } }
@@ -33,6 +37,7 @@ interface Candidate {
   source: PlaySource; rules: SourceRules; vodId: string; lines: Line[]; dubbed: boolean
   /** Identified on weaker evidence than title, year and category together. */
   weak: boolean
+  metadataMissing?: boolean
   /** Set when the record is the whole serial: how many episodes of it are this work. */
   run?: number
 }
@@ -47,7 +52,11 @@ export interface WorkHints {
 }
 interface Cached<T> { value: T; expires: number }
 interface CatalogueResult { items: Candidate[]; defaultRulesError?: Error }
-interface Catalogue extends CatalogueResult { complete?: Promise<CatalogueResult> }
+interface Catalogue extends CatalogueResult {
+  complete?: Promise<CatalogueResult>
+  official?: { ready: Promise<void>; waitUntil: number }
+  waitForUpdate?: () => Promise<void>
+}
 /** An episode reached on a source: see `probe`. */
 interface Reached { playback: Playback; whole: Promise<void>; shown?: Quality; margin(): number | undefined; /** Bytes of the first segment so far. */ received(): number }
 /** How long a source has to answer with the first bytes of an episode. */
@@ -86,6 +95,8 @@ const SOURCE_GONE_AFTER = 2 * 60000
 // Leave capacity for the last fallback source even when several catalogues are slow.
 const CATALOGUE_CONCURRENCY = 12
 const SEARCH_GRACE_MS = 1_200
+const CONFIRMED_CATALOGUE_GRACE_MS = 300
+const OFFICIAL_CATALOGUE_WAIT_MS = 9_000
 const catalogueLifetime = ({ items, defaultRulesError }: CatalogueResult) => defaultRulesError ? 5_000 : items.length ? 5 * 60_000 : 20_000
 
 interface ResolveOptions {
@@ -109,7 +120,7 @@ interface ServiceOptions {
   onSourceFailure?: (source: string, reason: string, ms: number) => void
   onCatalogueUpdate?: (id: string) => void
   health?: SourceHealthStore
-  routes?: CustomRoutes
+  routes?: PlaybackRouteSource
   spiders?: LocalSpiders
 }
 
@@ -286,7 +297,7 @@ export function parseLines(from: string, value: string): Line[] {
       if (!['https:', 'http:'].includes(url.protocol)) continue
       const format = /\.m3u8$/i.test(url.pathname) ? 'hls' : /\.mp4$/i.test(url.pathname) ? 'mp4' : undefined
       if (!format) continue
-      if (title && /预告|花絮|特辑|解说|彩蛋|幕后|速看|速读|\d+\s*分钟看完|品[《〈]|剧情梗概|整体评价|有声(?:书|小说)|影评|书评|精彩片段/.test(title)) continue
+      if (title && /预告|先导片(?=[.\s【（(]|$)|片头|片尾|花絮|特辑|解说|彩蛋|幕后|速看|速读|\d+\s*分钟看完|品[《〈]|剧情梗概|整体评价|有声(?:书|小说)|影评|书评|精彩片段/.test(title)) continue
       // "第40集完结" and "第30集已完结" are episodes 40 and 30; "第240集上" is half of one and stays unnumbered.
       const numberMatch = /^(?:第)?0*(\d+)(?:集|期|话|回)?(?:已?完结|大结局|完)?$/.exec(title) ?? /^(?:EP|E)0*(\d+)$/i.exec(title)
       episodes.push({ title, url: url.href, format, ...(numberMatch ? { number: Number(numberMatch[1]) } : {}) })
@@ -429,6 +440,8 @@ export class PlaybackService {
   /** Sources whose last request failed: how often in a row, since when, and until when they are left alone. */
   private readonly failures = new Map<string, { count: number; until: number; since: number }>()
   private readonly selected = new Map<string, string>()
+  private readonly selectedLines = new Map<string, string>()
+  private readonly playbackLines = new WeakMap<Playback, string>()
   /** Work → the source its viewer asked for; the next episodes start there too. */
   private readonly preferred = new Map<string, string>()
   private readonly preferenceRevisions = new Map<string, number>()
@@ -463,14 +476,13 @@ export class PlaybackService {
     checkRoutePool(pool)
     if (pool.signal === this.sourcePool?.signal) return this.sourcePool
     this.sourcePool = pool
-    for (const cache of [this.cache, this.inflight, this.resolved, this.selected, this.winners, this.preferred, this.proposals,
+    for (const cache of [this.cache, this.inflight, this.resolved, this.selected, this.selectedLines, this.winners, this.preferred, this.proposals,
       this.selectionIntents, this.preferenceRevisions, this.manualIntents, this.failures, this.behind]) cache.clear()
     return pool
   }
 
   private primary(candidates: Candidate[]): Line | undefined {
-    const verified = candidates.filter(candidate => !candidate.weak)
-    return referenceLine((verified.length ? verified : candidates).flatMap(candidate => candidate.lines))
+    return episodeCatalogueReference(candidates)
   }
 
   private keyAt(candidates: Candidate[], episode: number, single: boolean): string | undefined {
@@ -511,6 +523,7 @@ export class PlaybackService {
     this.trimRevisions()
     this.forgetPrepared(work)
     for (const key of this.selected.keys()) if (key.startsWith(work + ':')) this.selected.delete(key)
+    for (const key of this.selectedLines.keys()) if (key.startsWith(work + ':')) this.selectedLines.delete(key)
   }
 
   async availability(item: MediaItem, hints: WorkHints = {}, preferredEpisode?: number, episodeKey?: string): Promise<Availability> {
@@ -518,32 +531,32 @@ export class PlaybackService {
     const single = hints.single ?? item.type === 'movie'
     const catalogue = await this.candidates(item, hints, pool)
     checkRoutePool(pool)
-    let result: CatalogueResult = catalogue
-    let available = this.catalogueAvailability(result.items, single)
-    if (catalogue.complete && (episodeKey ? !available.episodeKeys?.includes(episodeKey)
-      : preferredEpisode !== undefined && episodeToPlay(available, preferredEpisode) !== preferredEpisode)) {
-      result = await catalogue.complete
+    const availabilityOf = (entries: Candidate[], pending: boolean) =>
+      entries.length ? this.catalogueAvailability(entries, single, hints.totalEpisodes, pending) : {}
+    let available = availabilityOf(catalogue.items, Boolean(catalogue.complete))
+    const incomplete = () => episodeKey ? !available.episodeKeys?.includes(episodeKey)
+      : preferredEpisode !== undefined ? episodeToPlay(available, preferredEpisode) !== preferredEpisode
+      : !single && !available.episodes && !available.episodeTitles?.length && !available.episodeKeys?.length
+    while (catalogue.waitForUpdate && incomplete()) {
+      await catalogue.waitForUpdate()
       checkRoutePool(pool)
-      available = this.catalogueAvailability(result.items, single)
+      available = availabilityOf(catalogue.items, Boolean(catalogue.complete))
     }
-    if (result.defaultRulesError && (preferredEpisode !== undefined || episodeKey !== undefined) &&
-      !this.episodeAttempts(result.items, preferredEpisode ?? 1, single, episodeKey).length) throw result.defaultRulesError
+    if (!catalogue.items.length) throw new Error(extra.sourceUnavailable)
+    if (catalogue.defaultRulesError && (preferredEpisode !== undefined || episodeKey !== undefined) &&
+      !this.episodeAttempts(catalogue.items, preferredEpisode ?? 1, single, episodeKey).length) throw catalogue.defaultRulesError
     return available
   }
 
-  private catalogueAvailability(candidates: Candidate[], single: boolean): Availability {
+  private catalogueAvailability(candidates: Candidate[], single: boolean, totalEpisodes?: number, pending = false): Availability {
     const line = this.primary(candidates)
     if (!line) throw new Error(extra.sourceUnavailable)
     const plan = numbering(line)
     if (single) return {}
-    if (!plan.numeric) return { episodeKeys: positionalKeys(line), ...(plan.count > 1 ? { episodes: plan.count } : {}), ...(plan.titled ? { episodeTitles: line.episodes.map(e => e.title) } : {}) }
-    if (plan.count <= 1) return {}
-    const numbers = new Set<number>()
-    for (const candidate of candidates) for (const line of candidate.lines) {
-      const other = numbering(line)
-      if (other.numeric) for (const number of other.byNumber.keys()) numbers.add(number)
-    }
-    return { episodes: plan.count, ...(numbers.size < plan.count ? { episodeNumbers: [...numbers].sort((a, b) => a - b) } : {}) }
+    if (!plan.numeric) return { episodeKeys: positionalKeys(line), ...(plan.count > 0 ? { episodes: plan.count } : {}), ...(plan.titled ? { episodeTitles: line.episodes.map(e => e.title) } : {}) }
+    const numbers = episodeCatalogueNumbers(candidates, totalEpisodes, pending)
+    const count = Math.max(0, ...numbers)
+    return { episodes: count || undefined, ...(numbers.length < count ? { episodeNumbers: numbers } : {}) }
   }
 
   /**
@@ -569,7 +582,10 @@ export class PlaybackService {
     const known = this.resolved.get(key)
     if ((single || options.episodeKey || fresh) && !propose && !retry && !from && known && known.expires > Date.now() && this.selectionIntents.get(selectionKey)?.key === key) {
       const selected = this.selected.get(selectionKey)
-      if (!selected || !this.options.health?.rankFor(selected, item.id).cooled) {
+      const recheckOfficial = selected && catalogue && !this.preferred.has(item.id) &&
+        pool?.sources.some(isBuiltinDrpy) && !pool.sources.some(source => source.key === selected && isBuiltinDrpy(source)) &&
+        this.episodeAttempts(catalogue.value.items, episode, single, options.episodeKey).some(({ source }) => isBuiltinDrpy(source))
+      if (!recheckOfficial && (!selected || !this.options.health?.rankFor(selected, item.id).cooled)) {
         const result = await known.value
         checkRoutePool(pool)
         return result
@@ -590,7 +606,7 @@ export class PlaybackService {
         if (this.proposals.size >= 512) this.proposals.delete(this.proposals.keys().next().value!)
         this.proposals.set(selectionKey, { id: selectionIntent, accept: () => {
           if (!isCurrent()) return false
-          this.select(item.id, identity, candidate.sourceKey!, from)
+          this.select(item.id, identity, candidate.sourceKey!, from, this.playbackLines.get(candidate))
           const current = [work, cacheIdentity, quality ?? '', this.revision(item.id)].join('|')
           this.cachePlayback(current, task)
           this.selectionIntents.set(selectionKey, { intent: selectionIntent, key: current })
@@ -600,7 +616,7 @@ export class PlaybackService {
       return { ...candidate, selectionId: selectionIntent }
     }
     const chosen = task.then(candidate => {
-      if (isCurrent()) this.select(item.id, identity, candidate.sourceKey!, from)
+      if (isCurrent()) this.select(item.id, identity, candidate.sourceKey!, from, this.playbackLines.get(candidate))
       return candidate
     })
     this.cachePlayback(key, chosen)
@@ -622,10 +638,13 @@ export class PlaybackService {
     return proposal.accept()
   }
 
-  private select(work: string, episode: number | string, source: string, from?: string) {
+  private select(work: string, episode: number | string, source: string, from?: string, line?: string) {
     if (from) this.prefer(work, from)
     if (this.selected.size > 512) this.selected.delete(this.selected.keys().next().value!)
     this.selected.set(work + ':' + episode, source)
+    if (this.selectedLines.size > 512) this.selectedLines.delete(this.selectedLines.keys().next().value!)
+    if (line) this.selectedLines.set(work + ':' + episode, line)
+    else this.selectedLines.delete(work + ':' + episode)
     if (this.winners.size > 256) this.winners.delete(this.winners.keys().next().value!)
     this.winners.set(work, source)
   }
@@ -640,19 +659,19 @@ export class PlaybackService {
   async sources(item: MediaItem, episode: number, hints: WorkHints = {}, episodeKey?: string): Promise<PlaySources> {
     const pool = await this.updateSourcePool()
     const single = hints.single ?? item.type === 'movie'
-    const catalogue = await this.candidates(item, hints, pool)
-    let result: CatalogueResult = catalogue
+    const result = await this.candidates(item, hints, pool)
     let attempts = this.episodeAttempts(result.items, episode, single, episodeKey)
-    if (!attempts.length && catalogue.complete) {
-      result = await catalogue.complete
+    while (!attempts.length && result.waitForUpdate) {
+      await result.waitForUpdate()
+      checkRoutePool(pool)
       attempts = this.episodeAttempts(result.items, episode, single, episodeKey)
     }
     checkRoutePool(pool)
     if (!attempts.length) throw result.defaultRulesError ?? new Error(extra.noEpisode)
-    const list = [...new Map(attempts.map(attempt => [attempt.source.key, { key: attempt.source.key, name: attempt.source.name }])).values()]
     const key = episodeKey ?? this.keyAt(result.items, episode, single)
     const current = (key ? this.selected.get(item.id + ':' + key) : undefined) ?? this.selected.get(item.id + ':' + episode)
-    return { list, ...(current && list.some(entry => entry.key === current) ? { current } : {}) }
+    const currentLine = (key ? this.selectedLines.get(item.id + ':' + key) : undefined) ?? this.selectedLines.get(item.id + ':' + episode)
+    return playbackSourceChoices(attempts, current, currentLine)
   }
 
   private episodeAttempts(candidates: Candidate[], episode: number, single: boolean, episodeKey?: string) {
@@ -683,7 +702,7 @@ export class PlaybackService {
       // episode under different addresses, and each has to be tried on its own.
       const candidateId = createHash('sha256').update(c.source.key + '\n' + target.url +
         (target.routePlay ? '\n' + target.routePlay.flag : '')).digest('hex')
-      return [{ ...c, line, target, candidateId }]
+      return [{ ...c, line, lineName: line.name, target, candidateId }]
     }))
   }
 
@@ -698,16 +717,21 @@ export class PlaybackService {
     const back = (key: string) => Number((this.behind.get(this.behindKey(item.id, key)) ?? 0) > Date.now())
     const winner = this.winners.get(item.id)
     const single = hints.single ?? item.type === 'movie'
-    const catalogue = await this.candidates(item, hints, pool)
-    let complete = catalogue.complete
-    let result: CatalogueResult = catalogue
-    const episodeKey = options.episodeKey ?? this.keyAt(catalogue.items, episode, single)
-    let candidates = this.episodeAttempts(catalogue.items, episode, single, episodeKey)
-    if (!candidates.length && complete) {
-      result = await complete
-      complete = undefined
+    const asked = from ?? (retry ? undefined : this.preferred.get(item.id))
+    const result = await this.candidates(item, hints, pool)
+    if (!from && result.official && (!asked || !result.items.some(candidate => candidate.source.key === playbackSourceKey(asked)))) {
+      await this.waitForOfficial(result.official, pool)
+      checkRoutePool(pool)
+    }
+    let episodeKey = options.episodeKey ?? this.keyAt(result.items, episode, single)
+    let candidates = this.episodeAttempts(result.items, episode, single, episodeKey)
+    while (result.waitForUpdate && (!candidates.length || from && !candidates.some(attempt => matchesPlaybackLine(attempt, from)))) {
+      await result.waitForUpdate()
+      checkRoutePool(pool)
+      episodeKey = options.episodeKey ?? this.keyAt(result.items, episode, single)
       candidates = this.episodeAttempts(result.items, episode, single, episodeKey)
     }
+    let examined = result.items
     checkRoutePool(pool)
     if (!candidates.length) throw result.defaultRulesError ?? new Error(extra.noEpisode)
     const healthRanks = new Map(candidates.map(attempt => [
@@ -718,7 +742,9 @@ export class PlaybackService {
     // addresses stay eligible.
     const excluded = new Set(retry && !from && !options.userRetry ? options.failedCandidates : undefined)
     const recovering = excluded.size > 0
-    const attempts = candidates.filter(attempt => !excluded.has(attempt.candidateId) && (attempt.source.key === from || !healthRanks.get(attempt)!.cooled))
+    const bypassCooldown = (attempt: typeof candidates[number]) =>
+      (from && matchesPlaybackLine(attempt, from)) || isBuiltinDrpy(attempt.source)
+    const attempts = candidates.filter(attempt => !excluded.has(attempt.candidateId) && (bypassCooldown(attempt) || !healthRanks.get(attempt)!.cooled))
     attempts.sort((a, b) => {
       const score = (attempt: typeof a): SourceOrderScore => ({
         behind: Boolean(back(attempt.source.key)) || (healthRanks.get(attempt)?.cooled ?? false),
@@ -729,15 +755,14 @@ export class PlaybackService {
       if (order) return order
       return compareHealthRank(healthRanks.get(a)!, healthRanks.get(b)!)
     })
-    // Give other providers the first chance. The old provider may have recovered in the meantime.
-    const alternatives = retry && previous ? attempts.filter(attempt => attempt.source.key !== previous) : attempts
-    const ordered = alternatives.length ? alternatives : attempts
-    const lastChance = !from && ordered !== attempts ? attempts.filter(attempt => attempt.source.key === previous) : []
+    const deferPrevious = (attempt: typeof attempts[number]) =>
+      retry && attempt.source.key === previous && !((recovering || options.userRetry) && isBuiltinDrpy(attempt.source))
     // The source the viewer asked for is not raced against the others: it plays if it can.
-    const asked = from ?? (retry ? undefined : this.preferred.get(item.id))
-    const own = asked ? attempts.filter(attempt => attempt.source.key === asked) : []
-    const rest = from ? [] : ordered.filter(attempt => !own.includes(attempt))
+    const own = asked ? attempts.filter(attempt => matchesPlaybackLine(attempt, asked)) : []
+    const rest = from ? [] : attempts.filter(attempt => !own.includes(attempt) && !deferPrevious(attempt))
+    const lastChance = from ? [] : attempts.filter(deferPrevious)
     const failed = new Map<typeof attempts[number], unknown>()
+    const loginRequired = new Set<string>()
     // The picture that is enough: the one asked for, and nothing waits for more than 1080P.
     const enough = Math.min(qualityRank[quality ?? '1080P'], qualityRank['1080P'])
     // A picture that could not be read ranks between 480P and 720P: it does not win outright,
@@ -766,7 +791,7 @@ export class PlaybackService {
         for (const [attempt, entry] of live) {
           if (attempt === keep) continue
           // A full turn without a whole segment: slow from here, whatever it is elsewhere.
-          if (!pool?.signal.aborted && Date.now() - entry.started >= turn) {
+          if (attempt.source.key !== keep?.source.key && !pool?.signal.aborted && !loginRequired.has(attempt.source.key) && Date.now() - entry.started >= turn) {
             this.setBack(item.id, attempt.source.key)
             this.options.health?.recordFailure(
               attempt.source.key,
@@ -791,7 +816,9 @@ export class PlaybackService {
         const finished = Date.now()
         const started = startedAt.get(attempt) ?? finished
         if (isCurrent()) this.options.health?.recordSuccess(attempt.source.key, item.id, episode, finished, Math.max(0, finished - started) / 1000, playback.quality)
-        resolve({ ...playback, candidateId: attempt.candidateId, builtIn: !isCustomSource(attempt.source) })
+        const result = { ...playback, candidateId: attempt.candidateId, builtIn: !isCustomSource(attempt.source), builtinDrpy: isBuiltinDrpy(attempt.source) }
+        this.playbackLines.set(result, playbackLineKey(attempt.source.key, attempt.lineName))
+        resolve(result)
       }
       /** The best picture among those held; the earliest of equals. */
       const settleNow = () => { const best = held.reduce((a, b) => compareDelivery(b.score, a.score) > 0 ? b : a); win(best.attempt, best.playback) }
@@ -809,6 +836,7 @@ export class PlaybackService {
         if (margin !== undefined && margin < PLAYBACK_HEADROOM) this.setBack(item.id, attempt.source.key)
         else this.behind.delete(this.behindKey(item.id, attempt.source.key))
         const value = worth(reached.shown)
+        if (isBuiltinDrpy(attempt.source) && reached.playback.format === 'mp4') return win(attempt, reached.playback)
         if (value >= enough && margin !== undefined && margin >= PLAYBACK_HEADROOM) return win(attempt, reached.playback)
         live.delete(attempt)
         held.push({ attempt, playback: reached.playback, score: { picture: value, margin } })
@@ -820,14 +848,17 @@ export class PlaybackService {
         const entry = live.get(attempt)
         live.delete(attempt)
         if (over) return
-        this.setBack(item.id, attempt.source.key)
-        this.options.health?.recordFailure(
-          attempt.source.key,
-          entry?.reached ? 'first-segment' : 'probe',
-          item.id,
-          episode,
-          Date.now(),
-        )
+        if (error instanceof EpisodeLoginRequiredError) loginRequired.add(attempt.source.key)
+        else {
+          this.setBack(item.id, attempt.source.key)
+          this.options.health?.recordFailure(
+            attempt.source.key,
+            entry?.reached ? 'first-segment' : 'probe',
+            item.id,
+            episode,
+            Date.now(),
+          )
+        }
         failed.set(attempt, error)
         start()
         if (live.size) return
@@ -857,6 +888,7 @@ export class PlaybackService {
         const fresh = () => [...live.values()].filter(entry => Date.now() - entry.started < turn).length
         while (next < list.length && fresh() < 3 && live.size < LIVE_MAX) {
           const attempt = list[next++]!, asked = Date.now()
+          if (loginRequired.has(attempt.source.key)) continue
           const finishProbe = beginPlaybackMetric('probe', { workId: item.id, episode, sourceKey: attempt.source.key })
           const entry: { controller: AbortController; started: number; reached?: Reached } = { controller: new AbortController(), started: asked }
           live.set(attempt, entry)
@@ -882,35 +914,74 @@ export class PlaybackService {
       start()
       if (!live.size) reject(new Error('片源暂时无法连接，请重试'))
     })
-    const eligible = (attempt: typeof attempts[number]) => attempt.source.key === from || !this.options.health?.rankFor(attempt.source.key, item.id).cooled
-    for (const group of [own, rest, lastChance]) {
+    const eligible = (attempt: typeof attempts[number]) => bypassCooldown(attempt) || !this.options.health?.rankFor(attempt.source.key, item.id).cooled
+    const byRoute = (list: typeof attempts) => [
+      list.filter(attempt => isBuiltinDrpy(attempt.source)),
+      list.filter(attempt => !isBuiltinDrpy(attempt.source)),
+    ]
+    for (const group of [own, ...byRoute(rest), lastChance]) {
       const list = group.filter(eligible)
       if (list.length) { try { return await contest(list) } catch { /* Continue with the remaining candidates. */ } }
     }
     // An early catalogue can list a broken address while a usable one is still answering.
     const tried = new Set([...failed.keys()].map(attempt => attempt.candidateId))
-    if (complete) result = await complete
-    const all = complete ? this.episodeAttempts(result.items, episode, single, episodeKey) : candidates
+    let all = candidates
+    const untried = (attempt: typeof candidates[number]) => (!from || matchesPlaybackLine(attempt, from)) &&
+      !excluded.has(attempt.candidateId) && !tried.has(attempt.candidateId)
+    while (!from && (examined !== result.items || result.waitForUpdate)) {
+      if (examined === result.items) await result.waitForUpdate?.()
+      checkRoutePool(pool)
+      examined = result.items
+      all = this.episodeAttempts(examined, episode, single, episodeKey)
+      const late = all.filter(attempt => untried(attempt) && eligible(attempt))
+      for (const group of byRoute(late)) {
+        if (!group.length) continue
+        for (const attempt of group) tried.add(attempt.candidateId)
+        try { return await contest(group) } catch { checkRoutePool(pool) }
+      }
+    }
     checkRoutePool(pool)
-    const remaining = all.filter(attempt => (!from || attempt.source.key === from) && !excluded.has(attempt.candidateId) && !tried.has(attempt.candidateId))
-    const late = remaining.filter(eligible)
-    if (late.length) { try { return await contest(late) } catch { /* Try explicitly requested recovery below. */ } }
     // Automatic recovery reaches the addresses that health ranking has set back, too: a line
     // that actually failed in the player has to be used up before the player is told so.
     if (options.userRetry || options.tryCooledLast || recovering) {
-      const cooled = remaining.filter(attempt => !late.includes(attempt))
-      if (cooled.length) { try { return await contest(cooled) } catch { /* Report the media failure. */ } }
+      const cooled = all.filter(attempt => untried(attempt) && !eligible(attempt))
+      for (const group of byRoute(cooled)) {
+        if (group.length) { try { return await contest(group) } catch { checkRoutePool(pool) } }
+      }
     }
-    if (from && !own.length && !all.some(attempt => attempt.source.key === from)) {
-      if (result.defaultRulesError && !pool?.sources.some(source => source.key === from)) throw result.defaultRulesError
+    if (from && !own.length && !all.some(attempt => matchesPlaybackLine(attempt, from))) {
+      if (result.defaultRulesError && !pool?.sources.some(source => source.key === playbackSourceKey(from))) throw result.defaultRulesError
       throw new Error(extra.noEpisode)
     }
     // A reset connection or a deadline says nothing about the episode. Before telling the viewer
     // that it cannot be played, ask once more those that failed that way.
-    const again = [...own, ...rest].filter(attempt => eligible(attempt) && TRANSIENT.test(reason(failed.get(attempt)))).slice(0, 3)
-    if (again.length) { try { return await contest(again) } catch { /* reported below */ } }
+    const again = [...own, ...rest, ...lastChance].filter(attempt => eligible(attempt) && TRANSIENT.test(reason(failed.get(attempt)))).slice(0, 3)
+    for (const group of byRoute(again)) {
+      if (group.length) { try { return await contest(group) } catch { checkRoutePool(pool) } }
+    }
+    if (loginRequired.size) throw new EpisodeLoginRequiredError()
     if (recovering) throw new Error(extra.linesExhausted)
     throw new Error('片源暂时无法连接，请重试')
+  }
+
+  private async waitForOfficial(official: { ready: Promise<void>; waitUntil: number }, pool?: RoutePool) {
+    const waitMs = official.waitUntil - Date.now()
+    if (waitMs <= 0) return
+    await new Promise<void>(resolve => {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      let finished = false
+      const finish = () => {
+        if (finished) return
+        finished = true
+        if (timer) clearTimeout(timer)
+        pool?.signal.removeEventListener('abort', finish)
+        resolve()
+      }
+      if (pool?.signal.aborted) return finish()
+      timer = setTimeout(finish, waitMs)
+      pool?.signal.addEventListener('abort', finish, { once: true })
+      void official.ready.then(finish, finish)
+    })
   }
 
   /** A source that failed or was slow just now is asked after the others for this work. */
@@ -1094,21 +1165,55 @@ export class PlaybackService {
     const cached = this.cache.get(key)
     if (cached && cached.expires > Date.now()) return cached.value
     const active = this.inflight.get(key); if (active) return active
-    const task = this.searchCandidates(item, hints, pool).then(catalogue => {
+    let latestItems: Candidate[] | undefined
+    let current: Catalogue | undefined
+    let update: Promise<void> | undefined
+    let wake: (() => void) | undefined
+    const publish = () => {
+      update = undefined
+      wake?.()
+      wake = undefined
+    }
+    const onUpdate = (items: Candidate[]) => {
+      latestItems = items
+      if (!current || pool?.signal.aborted) return
+      current.items = items
+      publish()
+      if (this.cache.get(key)?.value === current) this.options.onCatalogueUpdate?.(item.id)
+    }
+    const task = this.searchCandidates(item, hints, pool, onUpdate).then(catalogue => {
       checkRoutePool(pool)
-      if (this.inflight.get(key) !== task) return catalogue
-      if (this.cache.size >= 128 && !this.cache.has(key)) this.cache.delete(this.cache.keys().next().value!)
-      const entry = { value: catalogue, expires: Date.now() + catalogueLifetime(catalogue) }
-      this.cache.set(key, entry)
-      void catalogue.complete?.then(result => {
-        if (pool?.signal.aborted || this.cache.get(key) !== entry) return
-        const changed = catalogue.items !== result.items
+      current = catalogue
+      if (latestItems) catalogue.items = latestItems
+      if (this.inflight.get(key) === task) {
+        if (this.cache.size >= 128 && !this.cache.has(key)) this.cache.delete(this.cache.keys().next().value!)
+        this.cache.set(key, { value: catalogue, expires: Date.now() + catalogueLifetime(catalogue) })
+      }
+      if (!catalogue.complete) return catalogue
+      pool?.signal.addEventListener('abort', publish, { once: true })
+      catalogue.waitForUpdate = () => {
+        checkRoutePool(pool)
+        return update ??= new Promise<void>(resolve => { wake = resolve })
+      }
+      const finish = () => {
+        pool?.signal.removeEventListener('abort', publish)
+        catalogue.waitForUpdate = undefined
         catalogue.complete = undefined
+        catalogue.official = undefined
+        publish()
+      }
+      void catalogue.complete.then(result => {
         catalogue.items = result.items
         catalogue.defaultRulesError = result.defaultRulesError
+        finish()
+        const entry = this.cache.get(key)
+        if (pool?.signal.aborted || entry?.value !== catalogue) return
         entry.expires = Date.now() + catalogueLifetime(result)
-        if (changed) this.options.onCatalogueUpdate?.(item.id)
-      }, () => { if (this.cache.get(key) === entry) this.cache.delete(key) })
+        this.options.onCatalogueUpdate?.(item.id)
+      }, () => {
+        if (this.cache.get(key)?.value === catalogue) this.cache.delete(key)
+        finish()
+      })
       return catalogue
     }).finally(() => { if (this.inflight.get(key) === task) this.inflight.delete(key) })
     this.inflight.set(key, task); return task
@@ -1120,13 +1225,14 @@ export class PlaybackService {
    * 2026-11-17 14:17: one of nine did so for a third of the titles). Once the work has been
    * found, the first result is available after the grace period; remaining replies complete the same catalogue.
    */
-  private async searchCandidates(item: MediaItem, hints: WorkHints, pool?: RoutePool): Promise<Catalogue> {
+  private async searchCandidates(item: MediaItem, hints: WorkHints, pool: RoutePool | undefined, onUpdate: (items: Candidate[]) => void): Promise<Catalogue> {
     let successes = 0
     let defaultRulesError: Error | undefined
     type SearchSource = { source: PlaySource; rules: SourceRules }
     const ask = ({ source, rules }: SearchSource, queuedSignal?: AbortSignal) => (isCustomSource(source) ? this.customLimiter : this.limiter).run(async () => {
       checkRoutePool(pool)
-      const timeout = AbortSignal.timeout(this.options.searchTimeoutMs ?? 9000)
+      const jsSite = isCustomSource(source) && source.custom.plugin?.kind === 'js'
+      const timeout = AbortSignal.timeout(this.options.searchTimeoutMs ?? (jsSite ? JS_PLUGIN_CATALOGUE_TIMEOUT_MS : 9000))
       const signal = queuedSignal ? AbortSignal.any([timeout, queuedSignal]) : timeout
       const circuit = this.failures.get(source.key)
       if (circuit && circuit.until > Date.now()) throw new Error('片源冷却中')
@@ -1165,7 +1271,8 @@ export class PlaybackService {
               const parsed = isCustomSource(source) ? customLines(source, exact) : parseLines(String(exact.vod_play_from ?? ''), String(exact.vod_play_url ?? ''))
               const lines = parsed.flatMap(line => range ? runOf(line, range) ?? [] : line)
               if (lines.length) found.push({ source, rules, vodId: id, lines, dubbed: titleKey(String(exact.vod_name)).dubbed,
-                weak: Boolean(match.weak) || isCustomSource(source) && (!Number.parseInt(String(exact.vod_year ?? ''), 10) || !classifySourceType(exact.type_name ?? '')),
+                weak: Boolean(match.weak) || isCustomSource(source) && !Number.parseInt(String(exact.vod_year ?? ''), 10),
+                metadataMissing: isCustomSource(source) && (!Number.parseInt(String(exact.vod_year ?? ''), 10) || !classifySourceType(exact.type_name ?? '')),
                 ...(range ? { run: range.last - range.first + 1 } : {}) })
             }
             if (found.length) break search
@@ -1190,9 +1297,15 @@ export class PlaybackService {
       // its full turn after acquiring a slot; changing routes cancels the waiting work.
       const timeout = AbortSignal.timeout(this.options.searchTimeoutMs ?? 9000)
       const signal = pool ? AbortSignal.any([timeout, pool.signal]) : timeout
-      return sources.map(entry => ask(entry, isCustomSource(entry.source) ? pool?.signal : signal))
+      return sources.map(entry => ask(entry, isCustomSource(entry.source) && !isBuiltinDrpy(entry.source) ? pool?.signal : signal))
     }
     const flat = (results: PromiseSettledResult<Candidate[]>[]) => results.flatMap(result => result.status === 'fulfilled' ? result.value : [])
+    const poolSources = enabledSources([], pool)
+    const officialSources = poolSources.filter(isBuiltinDrpy)
+    const officialWaitUntil = Date.now() + Math.min(this.options.searchTimeoutMs ?? OFFICIAL_CATALOGUE_WAIT_MS, OFFICIAL_CATALOGUE_WAIT_MS)
+    const pendingOfficial = new Set(officialSources)
+    let resolveOfficial: (() => void) | undefined
+    const officialReady = officialSources.length ? new Promise<void>(resolve => { resolveOfficial = resolve }) : undefined
     const got: Candidate[] = []
     let first: Candidate[] | undefined
     let publishHead!: (items: Candidate[]) => void
@@ -1201,27 +1314,55 @@ export class PlaybackService {
     let loadingDefaults = pool?.builtInEnabled !== false
     // A catalogue whose last search failed is not waited for at all once the work is found.
     const awaited = new Set<PlaySource>()
+    let publishAt = Infinity
     const publish = () => {
       if (first || !got.length) return
+      if (timer) { clearTimeout(timer); timer = undefined }
       first = rank([...got])
       publishHead(first)
     }
+    const record = (value: Candidate[], source: PlaySource) => {
+      if (!value.length) return
+      got.push(...value)
+      if (!first) {
+        if (isBuiltinDrpy(source) && value.some(candidate => !candidate.weak)) {
+          publish()
+          return
+        }
+        const verified = value.filter(candidate => !candidate.weak)
+        if (verified.length) {
+          const single = hints.single ?? item.type === 'movie'
+          const confirmed = !isCustomSource(source) && (single || verified.some(candidate =>
+            candidate.lines.some(line => numbering(line).numeric) && episodeCatalogueNumbers([candidate], hints.totalEpisodes, true).length > 0))
+          const delay = this.options.searchGraceMs ?? (confirmed ? CONFIRMED_CATALOGUE_GRACE_MS : SEARCH_GRACE_MS)
+          const target = performance.now() + delay
+          if (target >= publishAt) return
+          publishAt = target
+          if (timer) clearTimeout(timer)
+          timer = setTimeout(publish, delay)
+        }
+        return
+      }
+      const previous = first
+      const updated = rank([...got])
+      if (updated.length === previous.length && updated.every((entry, index) => entry === previous[index])) return
+      first = updated
+      onUpdate(updated)
+    }
     const settled = (source: PlaySource) => {
       awaited.delete(source)
+      if (pendingOfficial.delete(source) && !pendingOfficial.size) resolveOfficial?.()
       if (!loadingDefaults && !awaited.size) publish()
     }
     const search = (sources: PlaySource[], rules: SourceRules) => {
       const requests = sources.sort((a, b) => b.priority - a.priority).map(source => ({ source, rules }))
       for (const { source } of requests) if (!this.failures.has(source.key)) awaited.add(source)
-      const asks = query(requests).map((answer, i) => answer.then(value => {
-        if (!first && value.length) {
-          got.push(...value)
-          if (got.some(candidate => !candidate.weak)) timer ??= setTimeout(publish, this.options.searchGraceMs ?? SEARCH_GRACE_MS)
-        }
-        settled(requests[i]!.source)
+      const asks = query(requests).map((answer, requestIndex) => answer.then(value => {
+        record(value, requests[requestIndex]!.source)
+        settled(requests[requestIndex]!.source)
         return value
-      }, error => { settled(requests[i]!.source); throw error }))
-      return Promise.allSettled(asks).then(results => results.map((result, i) => ({ ...requests[i]!, result })))
+      }, error => { settled(requests[requestIndex]!.source); throw error }))
+      return Promise.allSettled(asks).then(results => results.map((result, requestIndex) => ({ ...requests[requestIndex]!, result })))
     }
     const searchDefault = async () => {
       if (!loadingDefaults) return []
@@ -1235,11 +1376,11 @@ export class PlaybackService {
       if (!awaited.size) publish()
       return answers
     }
-    const complete = Promise.all([search(enabledSources([], pool), EMPTY_SOURCE_RULES), searchDefault()]).then(async groups => {
+    const complete = Promise.all([search(poolSources, EMPTY_SOURCE_RULES), searchDefault()]).then(async groups => {
       checkRoutePool(pool)
       const answers = groups.flat()
       let found = flat(answers.map(({ result }) => result))
-      if (found.length) return { items: first && got.length === found.length ? first : rank(found), defaultRulesError }
+      if (found.length) return { items: rank(found), defaultRulesError }
 
       // A catalogue can carry the only copy of the work. Give recent failures a second chance.
       let silent = answers.filter(({ result }) => result.status === 'rejected')
@@ -1264,7 +1405,14 @@ export class PlaybackService {
       }
       return { items: rank(found), defaultRulesError }
     }).finally(() => clearTimeout(timer))
-    return Promise.race([head.then(items => ({ items, complete })), complete])
+    return Promise.race([
+      head.then((items): Catalogue => ({
+        items,
+        complete,
+        ...(officialReady ? { official: { ready: officialReady, waitUntil: officialWaitUntil } } : {}),
+      })),
+      complete,
+    ])
   }
 }
 

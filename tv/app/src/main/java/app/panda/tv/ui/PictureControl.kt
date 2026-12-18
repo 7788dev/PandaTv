@@ -3,16 +3,15 @@ package app.panda.tv.ui
 import android.content.Context
 import android.view.Gravity
 import android.view.KeyEvent
-import android.view.SurfaceView
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import androidx.media3.common.VideoSize
 
-/** Resize the video surface alone. Keep subtitles, danmu, and remote controls within the viewport. */
+/** Resize the video output view alone. Keep subtitles, danmu, and remote controls within the viewport. */
 internal class PictureControl(
     private val root: FrameLayout,
-    private val surface: SurfaceView,
+    private val output: View,
     private var key: String,
 ) {
     private val ctx = root.context
@@ -55,12 +54,12 @@ internal class PictureControl(
         val size = video ?: return
         if (root.width <= 0 || root.height <= 0 || size.width <= 0 || size.height <= 0) return
         val (width, height) = preview.dimensions(root.width, root.height, size.width, size.height, size.pixelWidthHeightRatio, zoom, ratio)
-        val params = surface.layoutParams as FrameLayout.LayoutParams
+        val params = output.layoutParams as FrameLayout.LayoutParams
         if (params.width == width && params.height == height) return
         params.width = width
         params.height = height
         params.gravity = Gravity.CENTER
-        surface.layoutParams = params
+        output.layoutParams = params
     }
 
     fun open(dismiss: () -> Unit) {

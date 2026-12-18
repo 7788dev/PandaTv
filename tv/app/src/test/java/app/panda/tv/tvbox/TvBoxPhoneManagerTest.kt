@@ -27,6 +27,31 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 class TvBoxPhoneManagerTest {
+    @Test fun `paired spider requests require the pairing key and stream only opaque media capabilities`() {
+        val calls = ArrayList<Pair<String, Map<String, Any?>>>()
+        val capability = "12345678-1234-1234-1234-123456789abc"
+        val server = TvBoxLanServer(
+            tvBoxStore = TvBoxStore(File(tempFolder.root, "gateway-routes.json")),
+            cloudStore = CloudDriveStore(File(tempFolder.root, "gateway-clouds.json")),
+            onPushRoute = { _, _, _ -> error("Unexpected route import") },
+            onSpiderRequest = { operation, payload -> calls.add(operation to payload); mapOf("text" to "fixture-response") },
+            onSpiderMedia = { id, _ -> if (id == capability) arrayOf(200, "video/mp4", java.io.ByteArrayInputStream("fixture-media".toByteArray())) else null },
+            lanAddress = { "127.0.0.1" }, managementPort = 0,
+            managementKeyFile = File(tempFolder.root, "gateway-key"),
+        )
+        try {
+            val phone = TvBoxPhoneFixture(checkNotNull(server.startManagement()).pairingUrl)
+            assertEquals(401, phone.request("/api/spider/run", """{"call":{"action":"search"}}""", token = null).first)
+            assertTrue(calls.isEmpty())
+            assertTrue(phone.post("/api/spider/run", """{"call":{"action":"search"}}""").contains("fixture-response"))
+            assertEquals("run", calls.single().first)
+            assertEquals("search", Json.row(calls.single().second["call"])["action"])
+            assertEquals(200, phone.request("/api/spider/media/$capability", token = null).first)
+            assertEquals("fixture-media", phone.request("/api/spider/media/$capability", token = null).second)
+            assertEquals(401, phone.request("/api/spider/private", token = null).first)
+            assertEquals(400, phone.request("/api/spider/media/22345678-1234-1234-1234-123456789abc", token = null).first)
+        } finally { server.stop() }
+    }
     @get:Rule
     val tempFolder = TemporaryFolder()
 
@@ -84,6 +109,7 @@ class TvBoxPhoneManagerTest {
     fun `phone switches replace cached playback and preserve enabled route precedence`() = runBlocking {
         val routeFile = File(tempFolder.root, "routes.json")
         val routes = TvBoxStore(routeFile)
+        routes.setEnabled(BUILTIN_DRPY_ID, false)
         val first = routes.upsertRoute("第一条", "https://first.example.org/tvbox.json", activate = false)
         val second = routes.upsertRoute("第二条", "https://second.example.org/tvbox.json", activate = false)
         val builtInRequests = AtomicInteger()
@@ -252,6 +278,198 @@ class TvBoxPhoneManagerTest {
             phone.post("/api/route/delete", """{"id":"$routeId"}""")
             assertTrue(lives.get().sources.isEmpty())
             assertTrue(routes.get().routes.isEmpty())
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun `phone route primary endpoint promotes route precedence and status reports pending plugins`() {
+        val routesFile = File(tempFolder.root, "routes.json")
+        val routes = TvBoxStore(routesFile)
+        routes.setEnabled(BUILTIN_DRPY_ID, false)
+        val custom = routes.upsertRoute("自定义线路", "https://custom.example.org/tvbox.json", activate = false)
+        routes.setEnabled(custom.id, true)
+        assertEquals(listOf(null, custom.id), routes.get().enabledRouteOrder)
+
+        val server = TvBoxLanServer(
+            tvBoxStore = routes,
+            cloudStore = CloudDriveStore(File(tempFolder.root, "cloud.json")),
+            onPushRoute = { _, _, _ -> error("Unexpected import") },
+            onPromoteRoute = { routes.promoteRoute(it) },
+            pendingPluginCount = { if (it.id == custom.id) 2 else 0 },
+            lanAddress = { "127.0.0.1" },
+        )
+        try {
+            val phone = TvBoxPhoneFixture(server.startPairing().url)
+            val status = Json.parseObject(phone.get("/api/status"))
+            val routeList = Json.list(status["routes"]).map { Json.row(it) }
+            assertEquals(2L, (routeList.single()["pendingPlugins"] as Number).toLong())
+
+            phone.post("/api/route/primary", """{"id":"${custom.id}"}""")
+            assertEquals(listOf(custom.id, null), TvBoxStore(routesFile).get().enabledRouteOrder)
+
+            phone.post("/api/route/primary", """{"id":null}""")
+            assertEquals(listOf(null, custom.id), TvBoxStore(routesFile).get().enabledRouteOrder)
+
+            assertEquals(400, phone.request("/api/route/primary", """{"id":"missing"}""").first)
+            assertEquals(400, phone.request("/api/route/primary", """{"id":123}""").first)
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun `phone drpy upload validates canonicalizes and rejects unsupported configs`() {
+        val routes = TvBoxStore(File(tempFolder.root, "drpy-routes.json"))
+        val saved = ArrayList<String>()
+        val server = TvBoxLanServer(
+            tvBoxStore = routes,
+            cloudStore = CloudDriveStore(File(tempFolder.root, "cloud.json")),
+            onPushRoute = { _, _, _ -> error("Unexpected push") },
+            onSaveRoute = { id, name, url, raw ->
+                saved.add(raw.orEmpty())
+                val config = TvBoxConfigParser.parseDrpy(raw.orEmpty())
+                TvBoxImportResult(route = routes.upsertRoute(name, url, rawJson = raw, siteCount = config.sites.size,
+                    activate = false, routeId = id))
+            },
+            lanAddress = { "127.0.0.1" },
+        )
+        try {
+            val phone = TvBoxPhoneFixture(server.startPairing().url)
+            val single = """{"name":"单站规则","sites":[{"key":"mine","name":"我的源","type":3,"api":"assets://panda/drpy.js","searchable":1,"ext":{"script":"var rule = { title: '我的源' };"}}]}"""
+            assertEquals(401, phone.request("/api/drpy/save", Json.stringify(mapOf("rawJson" to single)), token = null).first)
+            assertTrue(saved.isEmpty())
+            assertTrue(routes.get().routes.isEmpty())
+
+            val savedSingle = Json.parseObject(phone.post("/api/drpy/save", Json.stringify(mapOf("name" to "客厅 DRPY", "rawJson" to single))))
+            assertEquals(true, savedSingle["ok"])
+            assertEquals(1L, (savedSingle["siteCount"] as Number).toLong())
+            val singleRoute = routes.get().routes.single()
+            assertEquals(Json.text(savedSingle["id"]), singleRoute.id)
+            assertEquals("客厅 DRPY", singleRoute.name)
+            assertEquals("", singleRoute.url)
+            assertFalse(singleRoute.enabled)
+            assertEquals(1, singleRoute.siteCount)
+            val singleCanonical = Json.parseObject(requireNotNull(singleRoute.rawJson))
+            val singleSite = Json.row(Json.list(singleCanonical["sites"]).single())
+            assertEquals("mine", Json.text(singleSite["key"]))
+            assertEquals("assets://panda/drpy.js", Json.text(singleSite["api"]))
+            assertEquals("var rule = { title: '我的源' };", Json.row(singleSite["ext"])["script"])
+            assertFalse(singleCanonical.containsKey("spider"))
+
+            val multi = """
+                {
+                  // 用户自编多站规则
+                  "name": "多站规则",
+                  "sites": [
+                    {"key": "one", "name": "一号", "type": 3, "api": "assets://panda/drpy.js", "ext": {"script": "var rule = { title: '一号' };"}},
+                    {"key": "two", "name": "二号", "type": 3, "api": "https://rules.example.org/custom.mjs?rev=1", "searchable": 0, "ext": "{\"token\":\"abc\"}"},
+                  ],
+                }
+            """.trimIndent()
+            val savedMulti = Json.parseObject(phone.post("/api/drpy/save", Json.stringify(mapOf("rawJson" to multi))))
+            assertEquals(2L, (savedMulti["siteCount"] as Number).toLong())
+            assertEquals("多站规则", Json.text(savedMulti["name"]))
+            val multiRoute = routes.get().routes.first { it.id == Json.text(savedMulti["id"]) }
+            assertEquals("多站规则", multiRoute.name)
+            assertEquals(2, multiRoute.siteCount)
+            val multiCanonical = Json.parseObject(requireNotNull(multiRoute.rawJson))
+            val multiSites = Json.list(multiCanonical["sites"]).map { Json.row(it) }
+            assertEquals(listOf("one", "two"), multiSites.map { Json.text(it["key"]) })
+            assertEquals("assets://panda/drpy.js", Json.text(multiSites[0]["api"]))
+            assertEquals("https://rules.example.org/custom.mjs?rev=1", Json.text(multiSites[1]["api"]))
+            assertEquals(0L, (multiSites[1]["searchable"] as Number).toLong())
+
+            val beforeRejected = saved.size
+            val badConfigs = listOf(
+                """{"sites":[{"key":"cms","type":1,"api":"https://example.org/api.php/provide/vod/"}]}""",
+                """{"spider":"https://evil.example.org/a.jar","sites":[{"key":"jar","type":3,"api":"csp_Evil","jar":"https://evil.example.org/a.jar"}]}""",
+                """{"sites":[{"key":"asset","type":3,"api":"assets://panda/other.js"}]}""",
+                """{"sites":[{"key":"missing","type":3,"api":"assets://panda/drpy.js"}]}""",
+                """{"sites":[{"key":"local","type":3,"api":"http://127.0.0.1/rule.js"}]}""",
+                """{"sites":[{"key":"dup","type":3,"api":"https://rules.example.org/a.js"},{"key":"dup","type":3,"api":"https://rules.example.org/b.js"}]}""",
+            )
+            for (bad in badConfigs) {
+                val response = phone.request("/api/drpy/save", Json.stringify(mapOf("rawJson" to bad)))
+                assertEquals(400, response.first)
+                assertEquals(false, Json.parseObject(response.second)["ok"])
+                assertEquals(beforeRejected, saved.size)
+                assertEquals(2, routes.get().routes.size)
+            }
+            val oversize = "{\"sites\":[{\"key\":\"big\",\"type\":3,\"api\":\"assets://panda/drpy.js\",\"ext\":{\"script\":\"" + "a".repeat(2 * 1024 * 1024) + "\"}}]}"
+            val oversizeResponse = phone.request("/api/drpy/save", Json.stringify(mapOf("rawJson" to oversize)))
+            assertEquals(400, oversizeResponse.first)
+            assertEquals(beforeRejected, saved.size)
+            assertEquals(2, routes.get().routes.size)
+            assertEquals(400, phone.request("/api/drpy/save", """{"name":"空"}""").first)
+            assertEquals(beforeRejected, saved.size)
+            assertEquals(2, routes.get().routes.size)
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun `phone status and detail expose built in drpy and controls use the official route id`() {
+        val routesFile = File(tempFolder.root, "official-drpy-routes.json")
+        val routes = TvBoxStore(routesFile)
+        val detailIds = ArrayList<String>()
+        val server = TvBoxLanServer(
+            tvBoxStore = routes,
+            cloudStore = CloudDriveStore(File(tempFolder.root, "cloud.json")),
+            onPushRoute = { _, _, _ -> error("Unexpected import") },
+            onRouteDetail = { id ->
+                detailIds.add(id)
+                mapOf(
+                    "sites" to listOf(mapOf("name" to "爱看（官方）", "api" to "assets://panda/drpy.js")),
+                    "configText" to """{"name":"爱看","sites":[{"api":"assets://panda/drpy.js"}]}""",
+                )
+            },
+            lanAddress = { "127.0.0.1" },
+        )
+        try {
+            val phone = TvBoxPhoneFixture(server.startPairing().url)
+            val initial = Json.parseObject(phone.get("/api/status"))
+            assertEquals(true, initial["drpyEnabled"])
+            assertEquals(listOf(BUILTIN_DRPY_ID, null), Json.list(initial["enabledRouteOrder"]))
+            assertEquals(true, initial["builtInEnabled"])
+
+            val detail = Json.row(Json.parseObject(phone.get("/api/route/detail?id=$BUILTIN_DRPY_ID"))["detail"])
+            assertEquals(BUILTIN_DRPY_ID, Json.text(detail["id"]))
+            assertEquals("内置 DRPY 线路", Json.text(detail["name"]))
+            assertEquals(true, detail["enabled"])
+            assertEquals(true, detail["builtIn"])
+            val site = Json.row(Json.list(detail["sites"]).single())
+            assertEquals("爱看（官方）", Json.text(site["name"]))
+            assertEquals("assets://panda/drpy.js", Json.text(site["api"]))
+            assertEquals("""{"name":"爱看","sites":[{"api":"assets://panda/drpy.js"}]}""", Json.text(detail["configText"]))
+            assertEquals(listOf(BUILTIN_DRPY_ID), detailIds)
+
+            phone.post("/api/route/enabled", """{"id":"$BUILTIN_DRPY_ID","enabled":false}""")
+            assertFalse(routes.get().drpyEnabled)
+            assertTrue(routes.get().builtInEnabled)
+            val disabledStatus = Json.parseObject(phone.get("/api/status"))
+            assertEquals(false, disabledStatus["drpyEnabled"])
+            assertEquals(listOf(null), Json.list(disabledStatus["enabledRouteOrder"]))
+            val disabledDetail = Json.row(Json.parseObject(phone.get("/api/route/detail?id=$BUILTIN_DRPY_ID"))["detail"])
+            assertEquals(false, disabledDetail["enabled"])
+
+            phone.post("/api/route/enabled", """{"id":"$BUILTIN_DRPY_ID","enabled":true}""")
+            assertTrue(routes.get().drpyEnabled)
+            assertEquals(listOf(BUILTIN_DRPY_ID, null), routes.get().enabledRouteOrder)
+
+            val custom = routes.upsertRoute("自定义线路", "https://custom.example.org/tvbox.json", activate = false)
+            routes.setEnabled(custom.id, true)
+            assertEquals(listOf(BUILTIN_DRPY_ID, null, custom.id), routes.get().enabledRouteOrder)
+            phone.post("/api/route/primary", """{"id":null}""")
+            assertEquals(listOf(null, BUILTIN_DRPY_ID, custom.id), TvBoxStore(routesFile).get().enabledRouteOrder)
+            phone.post("/api/route/primary", """{"id":"$BUILTIN_DRPY_ID"}""")
+            assertEquals(listOf(BUILTIN_DRPY_ID, null, custom.id), TvBoxStore(routesFile).get().enabledRouteOrder)
+            val finalStatus = Json.parseObject(phone.get("/api/status"))
+            assertEquals(true, finalStatus["drpyEnabled"])
+            assertEquals(listOf(BUILTIN_DRPY_ID, null, custom.id), Json.list(finalStatus["enabledRouteOrder"]))
+            assertEquals(listOf(BUILTIN_DRPY_ID, BUILTIN_DRPY_ID), detailIds)
         } finally {
             server.stop()
         }

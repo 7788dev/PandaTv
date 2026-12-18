@@ -45,6 +45,21 @@ object Rules {
 
     private fun episodeUnit(it: MediaItem) = it.unit ?: if (it.type == MediaType.VARIETY) "期" else "集"
 
+    fun episodeCountText(it: MediaItem): String? {
+        val count = it.episodes ?: return null
+        val available = it.episodeNumbers?.size ?: count
+        val unit = episodeUnit(it)
+        return if (it.totalEpisodes != null) "$available/${it.totalEpisodes}$unit" else "$available$unit"
+    }
+
+    fun seriesStatusText(it: MediaItem): String? {
+        val total = it.totalEpisodes ?: return null
+        val count = it.episodes ?: return null
+        if (it.type == MediaType.MOVIE) return null
+        val available = it.episodeNumbers?.count { number -> number <= total } ?: count
+        return if (available >= total) "已完结" else "连载中"
+    }
+
     fun episodeLabel(it: MediaItem, n: Int): String =
         Copy.fmt(Copy.Status.EPISODE, "n" to n, "unit" to episodeUnit(it))
 
@@ -62,12 +77,13 @@ object Rules {
 
     fun wideImage(it: MediaItem): String? = it.backdrop ?: it.poster
 
-    fun metaParts(it: MediaItem, region: Boolean = false, genres: Int = 2): List<String> {
+    fun metaParts(it: MediaItem, region: Boolean = false, genres: Int = 2, completion: Boolean = false): List<String> {
         val parts = ArrayList<String>(4)
         it.year?.let { if (it > 0) parts.add(it.toString()) }
         if (region && !it.region.isNullOrEmpty()) parts.add(it.region)
         if (it.genres.isNotEmpty()) parts.add(it.genres.take(genres).joinToString(" / "))
         statusText(it)?.let { parts.add(it) }
+        if (completion) seriesStatusText(it)?.takeIf { it !in parts }?.let(parts::add)
         return parts
     }
 

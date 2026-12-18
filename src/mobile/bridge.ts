@@ -1,6 +1,9 @@
 import type { AppNotice, PandaBridge, UpdateDownloadProgress, WindowState } from '../shared/api'
+import { extra } from '../copy.extra'
 import { mobileCast } from './casting'
 import type { CustomRoutes } from '../shared/custom-routes'
+import type { DrpyRoutes } from '../shared/drpy-routes'
+import { CombinedPlaybackRoutes } from '../shared/playback-routes'
 import { MobileDoubanService } from './douban'
 import { loadNativeConfig, nativeAction } from './native-bridge'
 import type { MobilePlaybackService } from './playback'
@@ -12,14 +15,20 @@ export async function installMobileBridge(): Promise<PandaBridge> {
   const cfg = await loadNativeConfig()
   const douban = new MobileDoubanService()
   let routesFlight: Promise<CustomRoutes> | undefined
+  let drpyFlight: Promise<DrpyRoutes> | undefined
   let playbackFlight: Promise<MobilePlaybackService> | undefined
   const catalogueListeners = new Set<(id: string) => void>()
-  const getRoutes = () => routesFlight ??= import('./custom-routes').then(({ mobileCustomRoutes }) => mobileCustomRoutes()).catch(error => {
+  const getRoutes = () => routesFlight ??= import('./custom-routes').then(({ mobileCustomRoutes }) => mobileCustomRoutes(cfg.platform)).catch(error => {
     routesFlight = undefined
     throw error
   })
-  const getPlayback = () => playbackFlight ??= Promise.all([import('./playback'), getRoutes()]).then(([{ MobilePlaybackService }, routes]) => {
-    const playback = new MobilePlaybackService(douban, routes)
+  const getDrpy = () => drpyFlight ??= import('./drpy-routes').then(({ mobileDrpyRoutes }) => mobileDrpyRoutes()).catch(error => {
+    drpyFlight = undefined
+    throw error
+  })
+  const getPlayback = () => playbackFlight ??= Promise.all([import('./playback'), getRoutes(), getDrpy()])
+    .then(([{ MobilePlaybackService }, routes, drpy]) => {
+    const playback = new MobilePlaybackService(douban, new CombinedPlaybackRoutes(routes, drpy), routes.spiders)
     playback.onCatalogueUpdate(id => { for (const listener of catalogueListeners) listener(id) })
     return playback
   }).catch(error => {
@@ -27,6 +36,7 @@ export async function installMobileBridge(): Promise<PandaBridge> {
     throw error
   })
   const withRoutes = <T>(call: (routes: CustomRoutes) => Promise<T>) => getRoutes().then(call)
+  const withDrpy = <T>(call: (drpy: DrpyRoutes) => Promise<T>) => getDrpy().then(call)
   const withPlayback = <T>(call: (playback: MobilePlaybackService) => Promise<T>) => getPlayback().then(call)
   let danmu: Promise<InstanceType<typeof import('../main/danmu/service').DanmuService>> | undefined
   const danmuStarts = new Map<string, AbortController>()
@@ -64,7 +74,7 @@ export async function installMobileBridge(): Promise<PandaBridge> {
 
   const bridge: PandaBridge = {
     cast: mobileCast(cfg),
-    routes: {
+    routes: cfg.platform === 'android' ? {
       get: () => withRoutes(routes => routes.get()),
       config: id => withRoutes(routes => routes.config(id)),
       builtInSources: () => withPlayback(playback => playback.builtInSources()),
@@ -73,10 +83,28 @@ export async function installMobileBridge(): Promise<PandaBridge> {
       setEnabled: (id, enabled) => withRoutes(routes => routes.setEnabled(id, enabled)),
       selectChild: (id, childUrl) => withRoutes(routes => routes.selectChild(id, childUrl)),
       remove: id => withRoutes(routes => routes.remove(id)),
-      ...(cfg.platform === 'android' ? {
         plugins: (id: string) => withRoutes(routes => routes.plugins(id)),
         approvePlugin: (id: string, review: Parameters<CustomRoutes['approvePlugin']>[1]) => withRoutes(routes => routes.approvePlugin(id, review)),
-      } : {}),
+        cloudDrives: (id: string) => withRoutes(routes => routes.cloudDrives(id)),
+        loginCloudDrive: (id: string, provider: Parameters<CustomRoutes['loginCloudDrive']>[1]) => withRoutes(routes => routes.loginCloudDrive(id, provider)),
+        saveCloudDrive: (id: string, provider: Parameters<CustomRoutes['saveCloudDrive']>[1], credential: string) => withRoutes(routes => routes.saveCloudDrive(id, provider, credential)),
+        logoutCloudDrive: (id: string, provider: Parameters<CustomRoutes['logoutCloudDrive']>[1]) => withRoutes(routes => routes.logoutCloudDrive(id, provider)),
+    } : {
+      get: () => withRoutes(routes => routes.get()),
+      builtInSources: () => withPlayback(playback => playback.builtInSources()),
+      setEnabled: (id, enabled) => id === null
+        ? withRoutes(routes => routes.setEnabled(null, enabled))
+        : Promise.reject(new Error(extra.customRouteUnsupportedDevice)),
+    },
+    drpy: {
+      get: () => withDrpy(drpy => drpy.get()),
+      config: groupId => withDrpy(drpy => drpy.config(groupId)),
+      setEnabled: enabled => withDrpy(drpy => drpy.setEnabled(enabled)),
+      setGroupEnabled: (groupId, enabled) => withDrpy(drpy => drpy.setGroupEnabled(groupId, enabled)),
+      setSiteEnabled: (siteId, enabled) => withDrpy(drpy => drpy.setSiteEnabled(siteId, enabled)),
+      upload: (name, input) => withDrpy(drpy => drpy.upload(name, input)),
+      refresh: groupId => withDrpy(drpy => drpy.refresh(groupId)),
+      remove: groupId => withDrpy(drpy => drpy.remove(groupId)),
     },
     data: {
       home: () => douban.home(),
@@ -180,6 +208,13 @@ export async function installMobileBridge(): Promise<PandaBridge> {
         emitWindowState()
         return fullscreenRequest
       },
+      ...(cfg.platform === 'android' ? {
+        requestNativeFullscreenOrientation: async () => {
+          await fullscreenRequest.catch(() => {})
+          if (!windowState.fullscreen || !appliedFullscreen) return
+          await nativeAction('fullscreen-orientation', {})
+        },
+      } : {}),
       getState: async () => ({ ...windowState }),
       subscribe: listener => {
         windowListeners.add(listener)

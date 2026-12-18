@@ -5,7 +5,6 @@ import { isIP } from 'node:net'
 import { watchHandshake } from '../handshake'
 import { directEgress } from '../egress'
 import { headersForTarget, validatePublicPort } from '../../shared/custom-route-address'
-import { isRegisteredTvBoxMedia } from './tvbox-media'
 
 export { allowedPort } from '../../shared/custom-route-address'
 
@@ -38,10 +37,8 @@ export function validatePublicUrl(raw: string | URL): URL {
   return url
 }
 
-/** Paired plugin hosts expose only opaque media capabilities; all other targets stay public. */
 export function validateMediaUrl(raw: string | URL): URL {
-  const url = new URL(raw)
-  return isRegisteredTvBoxMedia(url) ? url : validatePublicUrl(url)
+  return validatePublicUrl(raw)
 }
 
 const dnsCache = new Map<string, { addresses: dns.LookupAddress[]; expires: number }>()
@@ -132,18 +129,17 @@ const route = egress ? { localAddress: egress.localAddress } : {}
 const httpAgent = new http.Agent({ keepAlive: true, maxSockets: 8, lookup: publicLookup, ...route })
 const httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 12, lookup: publicLookup, ...route })
 
-export interface NetworkOptions { timeoutMs?: number; /** Deadline for a new connection to finish connecting; see watchHandshake. */ handshakeMs?: number; signal?: AbortSignal; headers?: Record<string, string>; method?: 'GET' | 'HEAD' | 'POST'; body?: string; followRedirects?: boolean }
+export interface NetworkOptions { timeoutMs?: number; /** Deadline for a new connection to finish connecting; see watchHandshake. */ handshakeMs?: number; signal?: AbortSignal; headers?: Record<string, string>; method?: 'GET' | 'HEAD' | 'POST'; body?: string; followRedirects?: boolean; allowHttpErrors?: boolean }
 export interface NetworkResponse { response: IncomingMessage; url: URL }
 
 export async function openPublic(raw: string | URL, options: NetworkOptions = {}, depth = 0): Promise<NetworkResponse> {
-  const input = new URL(raw)
-  const native = isRegisteredTvBoxMedia(input)
-  const url = native ? input : validatePublicUrl(raw)
+  const url = validatePublicUrl(raw)
   if (depth > 5) throw new Error('网络重定向次数过多')
   const response = await new Promise<IncomingMessage>((resolve, reject) => {
     const request = (url.protocol === 'https:' ? https : http).request(url, {
-      method: options.method ?? 'GET', agent: native ? false : url.protocol === 'https:' ? httpsAgent : httpAgent,
-      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36', 'Accept': '*/*', 'Accept-Encoding': 'identity', 'Referer': `${url.origin}/`, ...options.headers },
+      method: options.method ?? 'GET', agent: url.protocol === 'https:' ? httpsAgent : httpAgent,
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+        'Accept': '*/*', 'Accept-Encoding': 'identity', 'Sec-Fetch-Mode': 'cors', 'Referer': `${url.origin}/`, ...options.headers },
       signal: options.signal,
     }, resolve)
     request.setTimeout(options.timeoutMs ?? 12000, () => request.destroy(new Error('连接超时')))
@@ -181,10 +177,11 @@ export class NetworkHttpError extends Error {
 export async function getText(raw: string | URL, options: NetworkOptions = {}, limit = 4 * 1024 * 1024): Promise<{ text: string; url: URL; status?: number; headers?: Record<string, string> }> {
   const result = await openPublic(raw, options)
   const status = result.response.statusCode ?? 500
-  if (status < 200 || status >= 300) { result.response.destroy(); throw new NetworkHttpError(status) }
+  if ((status < 200 || status >= 300) && !options.allowHttpErrors) { result.response.destroy(); throw new NetworkHttpError(status) }
   const body = await readLimited(result.response, limit)
   return { text: body.toString('utf8').replace(/^\uFEFF/, ''), url: result.url, status,
-    headers: Object.fromEntries(Object.entries(result.response.headers).flatMap(([key, value]) => typeof value === 'string' ? [[key, value]] : [])) }
+    headers: Object.fromEntries(Object.entries(result.response.headers).flatMap(([key, value]) =>
+      typeof value === 'string' ? [[key, value]] : Array.isArray(value) ? [[key, value.join('\n')]] : [])) }
 }
 
 export class WorkLimiter {

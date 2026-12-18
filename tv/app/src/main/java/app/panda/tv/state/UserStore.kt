@@ -3,6 +3,7 @@ package app.panda.tv.state
 import app.panda.tv.model.Constants
 import app.panda.tv.model.HistoryEntry
 import app.panda.tv.model.Json
+import app.panda.tv.model.LiveRenderMode
 import app.panda.tv.model.Quality
 import app.panda.tv.model.Settings
 import app.panda.tv.model.StateAction
@@ -142,6 +143,7 @@ class UserStore(private val file: File) {
                         volume = vol,
                         muted = action.muted ?: cur.muted,
                         fontSize = action.fontSize ?: cur.fontSize,
+                        liveRenderMode = action.liveRenderMode ?: cur.liveRenderMode,
                     )
                 )
             }
@@ -185,7 +187,8 @@ class UserStore(private val file: File) {
             val volume = (m["volume"] as? Number)?.toDouble()?.takeIf { it.isFinite() && it in 0.0..1.0 } ?: d.volume
             val muted = (m["muted"] as? Boolean) ?: d.muted
             val fontSize = TvFontSize.fromWire(m["fontSize"] as? String) ?: d.fontSize
-            return Settings(autoNext, skipIntro, quality, speed, volume, muted, fontSize)
+            val liveRenderMode = LiveRenderMode.fromWire(m["liveRenderMode"] as? String) ?: d.liveRenderMode
+            return Settings(autoNext, skipIntro, quality, speed, volume, muted, fontSize, liveRenderMode)
         }
 
         fun serialize(state: UserState): String {
@@ -209,6 +212,7 @@ class UserStore(private val file: File) {
                     "volume" to state.settings.volume,
                     "muted" to state.settings.muted,
                     "fontSize" to state.settings.fontSize.wire,
+                    "liveRenderMode" to state.settings.liveRenderMode.wire,
                 ),
             )
             return Json.stringify(root)

@@ -164,7 +164,7 @@ class TvRecoveryTest {
             Json.stringify(mapOf("list" to listOf(mapOf("vod_id" to 1, "vod_name" to admissionSerial.title,
                 "vod_year" to "2023", "type_name" to "电视剧", "vod_play_from" to "mp4", "vod_play_url" to eps))))
         }, searchGraceMs = 20)
-        assertNull(p.availability(admissionSerial).episodes)
+        assertEquals(1, p.availability(admissionSerial).episodes)
         assertEquals(1, p.sources(admissionSerial, 1).list.size)
         val final = async { p.availability(admissionSerial, complete = true) }
         val requestedEpisode = async { p.prepareItem(admissionSerial, 5) }

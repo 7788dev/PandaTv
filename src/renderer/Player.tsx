@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { Dialog } from '@base-ui/react/dialog'
 import { Slider } from '@base-ui/react/slider'
 import type Hls from 'hls.js'
-import type { DanmuColorMode, MediaItem, Playback, Quality, Speed } from '../contract/types'
+import type { DanmuColorMode, MediaItem, Playback, Quality, Settings, Speed } from '../contract/types'
 import type { IconName } from './icons/names'
 import { DANMU_AREAS, DANMU_COLOR_MODES, DANMU_MAX_BLOCK_WORD_LENGTH, DANMU_MAX_BLOCK_WORDS, DANMU_SPEEDS, DEFAULT_DANMU, HISTORY_SAVE_SECONDS, OSD_MS, PLAYER_IDLE_MS, QUALITIES, SEARCH_QUERY_MAX, SEEK_STEP_SECONDS, SPEEDS, UNMUTE_VOLUME, VOLUME_STEP } from '../contract/constants'
 import { clock, endPosition, episodeHeading, episodeToPlay, nextEpisode, resumePosition, showSkipIntro, speedButtonLabel, speedLabel, startPosition, upNextSeconds, volumeIcon } from '../contract/rules'
@@ -16,18 +16,21 @@ import { shouldTakeOver } from '../shared/rules/buffer'
 import type { BufferSample, BufferScene, FrameSample, SwitchEvent } from '../shared/rules/types'
 import { dataAttr, Icon, IconButton, MediaImage, SelectMenu } from './components'
 import { EpisodePicker } from './MobileEpisodes'
+import { MobileLinePicker } from './MobileLinePicker'
 import { DanmuOverlay } from './DanmuOverlay'
 import { AirPlayCasting, DlnaCasting } from './PlayerCasting'
 import { usePlayerGestures } from './player-gestures'
+import { playerPointerRatio } from './player-coordinates'
+import { useFullscreenLayout } from './fullscreen-layout'
 import { countBlockedDanmu } from './danmu-engine'
 import { errorText, useCatalogueRevision, useNotify, useRemote, useUser } from './state'
 import { back, episodePath, go, registerBackHandler } from './router'
-import { bufferedRanges, playbackBuffer, playbackHistory, playbackProgress, qualityLevelIndex, resolutionQuality } from './player-model'
+import { bufferedRanges, needsStartupSeek, playbackBuffer, playbackHistory, playbackProgress, qualityLevelIndex, resolutionQuality } from './player-model'
 import { createFrameRateState, sampleFrameRate } from './playback-adaptation'
 import { playbackPreferences as sessionPreferences } from './playback-preferences'
 import { StartupWatchdog } from './startup-watchdog'
 import { beginPlaybackMetric, recordPlaybackMetric } from '../shared/playback-metrics'
-import { scorePlaybackOffsets, videoFrameSample, waitForSeek } from './playback-alignment'
+import { scorePlaybackOffsets, switchOffset, videoFrameSample, waitForSeek } from './playback-alignment'
 import { isAppleMobile, isMobilePlatform } from './device'
 import { checkAbort } from './abort'
 
@@ -40,31 +43,76 @@ const STALL_MS = 20_000
 // cannot change (no source carries the work or the episode) are shown at once.
 const RESOLVE_TRIES = 2
 const RESOLVE_AGAIN_MS = 800
-const FINAL_ANSWERS: string[] = [extra.sourceUnavailable, extra.noEpisode, extra.notFound, extra.invalidInput, extra.unsupportedPlayback, extra.linesExhausted, extra.customRouteNoneEnabled]
+const FINAL_ANSWERS: string[] = [extra.sourceUnavailable, extra.episodeLoginRequired, extra.noEpisode, extra.notFound, extra.invalidInput, extra.unsupportedPlayback, extra.linesExhausted, extra.customRouteNoneEnabled]
 const finalAnswer = (error: unknown) => error instanceof Error && FINAL_ANSWERS.includes(error.message)
 /** The next episode is prepared when this little of the current one is left. */
 const PREPARE_NEXT_SECONDS = 90
 const clamp = (value: number, min = 0, max = 1) => Math.min(max, Math.max(min, value))
 type ClockState = { position: number; duration: number; buffered: { start: number; end: number }[] }
 
-function PlaybackError({ error, retry, lines, onChangeLine }: {
-  error: unknown; retry(): void; lines?: PlaySources; onChangeLine?(key: string): void
+function PlaybackError({ error, retry, lines, onChangeLine, portalContainer }: {
+  error: unknown; retry(): void; lines?: PlaySources; onChangeLine?(key: string): void; portalContainer?: HTMLElement | null
 }) {
   const message = errorText(error)
   const mobile = isMobilePlatform(window.panda.app.platform)
   const alternatives = lines?.list.filter(entry => entry.key !== lines.current) ?? []
+  const alternativeItems = alternatives.map(entry => ({ value: entry.key, label: entry.name }))
   const missing = message === extra.sourceUnavailable || message === extra.noEpisode
   return <div className="player__error empty" role="alert">
     {!mobile && <Icon name="alert" size="xl" />}
     <p className="empty__text">{mobile && <Icon name={missing ? 'search-x' : 'alert'} />}{message}</p>
     {mobile ? <div className="player__recovery">
       <button type="button" className="btn btn--primary" onClick={retry}><Icon name="refresh" size="sm" />{t.action.retry}</button>
-      {onChangeLine && alternatives.length > 0 && <SelectMenu className="btn" label={extra.chooseLine} align="center" value=""
-        items={alternatives.map(entry => ({ value: entry.key, label: entry.name }))} onChange={onChangeLine}>
-        {extra.chooseLine}<Icon name="chevron-down" size="sm" />
-      </SelectMenu>}
+      {onChangeLine && alternatives.length > 0 && (typeof WeakRef !== 'undefined'
+        ? <MobileLinePicker className="btn" label={extra.chooseLine} value="" items={alternativeItems} onChange={onChangeLine}>
+          {extra.chooseLine}<Icon name="chevron-down" size="sm" />
+        </MobileLinePicker>
+        : <SelectMenu className="btn" label={extra.chooseLine} align="center" value="" portalContainer={portalContainer}
+          items={alternativeItems} onChange={onChangeLine}>
+          {extra.chooseLine}<Icon name="chevron-down" size="sm" />
+        </SelectMenu>)}
     </div> : <button className="btn" onClick={retry}>{t.action.retry}</button>}
   </div>
+}
+
+interface LocalDanmuSettings {
+  enabled: boolean
+  opacity: number
+  fontSize: number
+  area: number
+  speed: number
+  colorMode: DanmuColorMode
+  blockWords: string[]
+}
+
+function localDanmuFrom(settings: Settings): LocalDanmuSettings {
+  return {
+    enabled: settings.danmuEnabled ?? DEFAULT_DANMU.enabled,
+    opacity: settings.danmuOpacity ?? DEFAULT_DANMU.opacity,
+    fontSize: settings.danmuFontSize ?? DEFAULT_DANMU.fontSize,
+    area: settings.danmuArea ?? DEFAULT_DANMU.area,
+    speed: settings.danmuSpeed ?? DEFAULT_DANMU.speed,
+    colorMode: (settings.danmuColorMode ?? DEFAULT_DANMU.colorMode) as DanmuColorMode,
+    blockWords: settings.danmuBlockWords ? [...settings.danmuBlockWords] : [...DEFAULT_DANMU.blockWords],
+  }
+}
+
+function mergeLocalDanmu(current: LocalDanmuSettings, patch: Partial<Settings>): LocalDanmuSettings {
+  return {
+    enabled: patch.danmuEnabled ?? current.enabled,
+    opacity: patch.danmuOpacity ?? current.opacity,
+    fontSize: patch.danmuFontSize ?? current.fontSize,
+    area: patch.danmuArea ?? current.area,
+    speed: patch.danmuSpeed ?? current.speed,
+    colorMode: patch.danmuColorMode ?? current.colorMode,
+    blockWords: patch.danmuBlockWords ?? current.blockWords,
+  }
+}
+
+function sameLocalDanmu(a: LocalDanmuSettings, b: LocalDanmuSettings): boolean {
+  return a.enabled === b.enabled && a.opacity === b.opacity && a.fontSize === b.fontSize &&
+    a.area === b.area && a.speed === b.speed && a.colorMode === b.colorMode &&
+    a.blockWords.length === b.blockWords.length && a.blockWords.every((word, index) => word === b.blockWords[index])
 }
 
 export default function Player({
@@ -72,6 +120,7 @@ export default function Player({
   episode: requested,
   requestedKey,
   embedded = false,
+  fullscreenLayout,
   manualSelection = false,
   onEpisodeChange,
   onSelectEpisode,
@@ -80,6 +129,7 @@ export default function Player({
   episode: number
   requestedKey?: string
   embedded?: boolean
+  fullscreenLayout?: boolean
   manualSelection?: boolean
   onEpisodeChange?: (episode: number, key?: string) => void
   onSelectEpisode?: (episode: number, key?: string, manual?: boolean) => void
@@ -142,6 +192,7 @@ export default function Player({
     episodeKey={initial.key}
     catalogueRevision={catalogueRevision}
     embedded={embedded}
+    fullscreenLayout={fullscreenLayout}
     manualSelection={manualSelection}
     onSelectEpisode={onSelectEpisode}
   />
@@ -153,6 +204,7 @@ function PlayerMedia({
   episodeKey,
   catalogueRevision,
   embedded = false,
+  fullscreenLayout,
   manualSelection,
   onSelectEpisode,
 }: {
@@ -161,6 +213,7 @@ function PlayerMedia({
   episodeKey?: string
   catalogueRevision: number
   embedded?: boolean
+  fullscreenLayout?: boolean
   manualSelection: boolean
   onSelectEpisode?: (episode: number, key?: string, manual?: boolean) => void
 }) {
@@ -170,11 +223,15 @@ function PlayerMedia({
   const notify = useNotify()
   const root = useRef<HTMLDivElement>(null)
   const video = useRef<HTMLVideoElement>(null)
+  const seekBar = useRef<HTMLDivElement>(null)
+  const currentTimeLabel = useRef<HTMLTimeElement>(null)
+  const seekDragging = useRef(false)
+  const seekDragFrame = useRef(0)
+  const seekDragPending = useRef<{ ratio: number; position: number } | null>(null)
   const inlinePress = useRef(false)
   const handoff = useRef<HTMLImageElement>(null)
   const handoffPending = useRef(false)
   const bridgeActive = useRef(false)
-  const fallbackRequested = useRef(false)
   // Keep the last source that showed a picture until a replacement shows one too.
   const activeSource = useRef<Playback | null>(null)
   const sourceHealthy = useRef(false)
@@ -251,6 +308,7 @@ function PlayerMedia({
     return result.catch(error => { finish('failed'); throw error })
   }, [item.id, requested, episodeKey, quality, request.revision], true, request.revision)
   const [lines, setLines] = useState<PlaySources>()
+  const [pendingLine, setPendingLine] = useState<string>()
   const [resolveTries, setResolveTries] = useState(0)
   // The same cached error can recur in a later request. Track the request that triggered the retry.
   const [askedAgain, setAskedAgain] = useState<number | null>(null)
@@ -264,7 +322,7 @@ function PlayerMedia({
     void window.panda.data.playbackRules().then(value => { if (active) playbackRules.current = value }, () => {})
     return () => { active = false }
   }, [])
-  useEffect(() => { setResolveTries(0) }, [item.id, episode])
+  useEffect(() => { setResolveTries(0); setPendingLine(undefined) }, [item.id, episode])
   useEffect(() => { if (playback.data) setResolveTries(0) }, [playback.data])
   useEffect(() => {
     if (!resolvingAgain || retryingRequest) return
@@ -288,6 +346,7 @@ function PlayerMedia({
   const [danmuQuery, setDanmuQuery] = useState<{ keyword?: string; candidateId?: string; revision: number }>({ revision: 0 })
   const [cancelled, setCancelled] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
+  const fullscreenView = useFullscreenLayout(fullscreen, fullscreenLayout)
   const [idle, setIdle] = useState(false)
   const [osd, setOsd] = useState<{ name: IconName; text: string } | null>(null)
   const [levels, setLevels] = useState<{ quality: Quality; index: number; bitrate: number }[]>([])
@@ -300,28 +359,104 @@ function PlayerMedia({
   const busy = (!bridgingActiveLine && playback.loading) || waiting || (resolvingAgain && !bridgingActiveLine)
   const latest = useRef({ item, episode, settings: state.settings, panelOpen, danmuOpen, dragPosition, error, cancelled, volume, muted, hasAlternative, fullscreen, casting })
   latest.current = { item, episode, settings: state.settings, panelOpen, danmuOpen, dragPosition, error, cancelled, volume, muted, hasAlternative, fullscreen, casting }
-  const danmuEnabled = state.settings.danmuEnabled ?? DEFAULT_DANMU.enabled
-  const danmuOpacity = state.settings.danmuOpacity ?? DEFAULT_DANMU.opacity
-  const danmuFontSize = state.settings.danmuFontSize ?? DEFAULT_DANMU.fontSize
-  const danmuArea = state.settings.danmuArea ?? DEFAULT_DANMU.area
-  const danmuSpeed = state.settings.danmuSpeed ?? DEFAULT_DANMU.speed
-  const danmuColorMode: DanmuColorMode = state.settings.danmuColorMode ?? DEFAULT_DANMU.colorMode
-  const danmuBlockWords = state.settings.danmuBlockWords ?? DEFAULT_DANMU.blockWords
-  const mini = Boolean(embedded && !fullscreen)
+  const [danmuLocal, setDanmuLocal] = useState<LocalDanmuSettings>(() => localDanmuFrom(state.settings))
+  const danmuPending = useRef<Partial<Settings>>({})
+  const danmuSaveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => {
+    if (danmuSaveTimer.current !== undefined || Object.keys(danmuPending.current).length) return
+    const next = localDanmuFrom(state.settings)
+    setDanmuLocal(current => sameLocalDanmu(current, next) ? current : next)
+  }, [state.settings])
+  useEffect(() => () => {
+    clearTimeout(danmuSaveTimer.current)
+    danmuSaveTimer.current = undefined
+    const patch = danmuPending.current
+    danmuPending.current = {}
+    if (Object.keys(patch).length) void dispatch({ type: 'settings', patch }).catch(() => {})
+  }, [dispatch])
+  useEffect(() => {
+    const v = video.current
+    if (!v) return
+    let raf = 0
+    let lastSecond = -1
+    const sync = () => {
+      const duration = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0
+      if (duration <= 0) return
+      const ratio = Math.max(0, Math.min(1, (v.currentTime || 0) / duration))
+      seekBar.current?.style.setProperty('--p-ratio', String(ratio))
+      seekBar.current?.style.setProperty('--p', `${ratio * 100}%`)
+      if (currentTimeLabel.current) currentTimeLabel.current.textContent = clock(v.currentTime || 0)
+      lastSecond = Math.floor(v.currentTime || 0)
+    }
+    const paint = () => {
+      raf = 0
+      if (!v.paused && !v.ended && !v.seeking && latest.current.dragPosition === null) {
+        const duration = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0
+        if (duration > 0) {
+          const ratio = Math.max(0, Math.min(1, (v.currentTime || 0) / duration))
+          seekBar.current?.style.setProperty('--p-ratio', String(ratio))
+          seekBar.current?.style.setProperty('--p', `${ratio * 100}%`)
+          const second = Math.floor(v.currentTime || 0)
+          if (second !== lastSecond && currentTimeLabel.current) {
+            lastSecond = second
+            currentTimeLabel.current.textContent = clock(v.currentTime || 0)
+          }
+        }
+      }
+      raf = requestAnimationFrame(paint)
+    }
+    const start = () => {
+      if (!raf) {
+        lastSecond = -1
+        raf = requestAnimationFrame(paint)
+      }
+    }
+    const stop = () => {
+      if (raf) {
+        cancelAnimationFrame(raf)
+        raf = 0
+      }
+    }
+    const onPause = () => { stop(); sync() }
+    const onSeeked = () => sync()
+    v.addEventListener('play', start)
+    v.addEventListener('playing', start)
+    v.addEventListener('pause', onPause)
+    v.addEventListener('ended', onPause)
+    v.addEventListener('seeked', onSeeked)
+    if (!v.paused && !v.ended) start()
+    return () => {
+      stop()
+      v.removeEventListener('play', start)
+      v.removeEventListener('playing', start)
+      v.removeEventListener('pause', onPause)
+      v.removeEventListener('ended', onPause)
+      v.removeEventListener('seeked', onSeeked)
+    }
+  }, [])
+  const danmuEnabled = danmuLocal.enabled
+  const danmuOpacity = danmuLocal.opacity
+  const danmuFontSize = danmuLocal.fontSize
+  const danmuArea = danmuLocal.area
+  const danmuSpeed = danmuLocal.speed
+  const danmuColorMode = danmuLocal.colorMode
+  const danmuBlockWords = danmuLocal.blockWords
+  const mini = Boolean(embedded && !fullscreenView)
   const platform = window.panda?.app.platform ?? 'win32'
   const mobile = isMobilePlatform(platform)
   const mobileWatch = embedded && mobile
-  const mobileFullscreen = Boolean(mobileWatch && fullscreen)
+  const mobileFullscreen = Boolean(mobileWatch && fullscreenView)
+  const activeFullscreenGestures = mobileFullscreen && fullscreen
   const appleMobile = isAppleMobile(platform)
   const hideControls = idle && !error && !busy && !casting
-  const danmuOptions = {
+  const danmuOptions = useMemo(() => ({
     opacity: danmuOpacity,
     fontSize: danmuFontSize,
     area: danmuArea,
     speed: danmuSpeed,
     colorMode: danmuColorMode,
     blockWords: danmuBlockWords,
-  }
+  }), [danmuOpacity, danmuFontSize, danmuArea, danmuSpeed, danmuColorMode, danmuBlockWords])
   const blockedDanmuCount = useMemo(() => countBlockedDanmu(danmuData?.comments ?? [], danmuBlockWords), [danmuData?.comments, danmuBlockWords])
   const episodeTitle = item.episodeTitles?.[episode - 1]
   const end = endPosition(currentMedia ?? {}, time.duration, state.settings)
@@ -337,7 +472,7 @@ function PlayerMedia({
     idleTimer.current = setTimeout(() => {
       const current = latest.current
       const hovered = !mobile && Boolean(root.current?.querySelector('.player__top:hover, .player__bottom:hover, .danmu-pop:hover, :focus-visible'))
-      const occupied = video.current?.paused || video.current?.seeking || current.panelOpen || current.danmuOpen || current.dragPosition !== null || current.error || document.querySelector('.menu, .cast-dialog') || hovered
+      const occupied = video.current?.paused || video.current?.seeking || current.panelOpen || current.danmuOpen || current.dragPosition !== null || current.error || document.querySelector('.menu, .cast-dialog, .line-sheet') || hovered
       if (occupied) wake()
       else setIdle(true)
     }, PLAYER_IDLE_MS)
@@ -467,6 +602,7 @@ function PlayerMedia({
   // An automatic retry after a real failure is not spending a switch budget: every line
   // address still has to be tried. Only the preventive low-buffer switch is rate-limited.
   const retry = (automatic = false, failure?: 'probe' | 'stall', failed?: Playback) => {
+    setPendingLine(undefined)
     if (automatic) {
       if (failed?.candidateId) failedCandidates.current.add(failed.candidateId)
       showOsd('refresh', extra.restoringSource)
@@ -485,7 +621,7 @@ function PlayerMedia({
       userRetry: !automatic, retryFailure: failure, failedCandidates: rejected }))
   }
   const changeLine = (key: string) => {
-    if (key === lines?.current) return
+    if (key === lines?.current || key === pendingLine) return
     failedCandidates.current.clear()
     pendingSwitch.current?.abort()
     bufferSamples.current = []
@@ -495,10 +631,9 @@ function PlayerMedia({
     const canBridge = Boolean(sourceHealthy.current && activeSource.current && started.current && video.current && video.current.readyState >= 2)
     handoffPending.current = canBridge
     bridgeActive.current = canBridge
-    fallbackRequested.current = false
     setWaiting(!canBridge); setReady(canBridge); setIdle(false)
     setResolveTries(0)
-    showOsd('refresh', extra.switchingLine)
+    setPendingLine(key)
     setRequest(value => ({ revision: value.revision + 1, retry: false, from: key }))
   }
   const changeQuality = (value: Quality) => {
@@ -522,8 +657,23 @@ function PlayerMedia({
     if (mobileFullscreen) return
     void window.panda.window.fullscreen(!fullscreen).catch(error => notify(errorText(error)))
   }
-  const updateDanmuSetting = (patch: Partial<typeof state.settings>) => {
-    void dispatch({ type: 'settings', patch }).catch(error => notify(errorText(error)))
+  const flushDanmuSettings = () => {
+    clearTimeout(danmuSaveTimer.current)
+    danmuSaveTimer.current = undefined
+    const patch = danmuPending.current
+    danmuPending.current = {}
+    if (Object.keys(patch).length) {
+      void dispatch({ type: 'settings', patch }).catch(error => { if (mounted.current) notify(errorText(error)) })
+    }
+  }
+  const updateDanmuSetting = (patch: Partial<Settings>) => {
+    setDanmuLocal(current => mergeLocalDanmu(current, patch))
+    danmuPending.current = { ...danmuPending.current, ...patch }
+    clearTimeout(danmuSaveTimer.current)
+    danmuSaveTimer.current = setTimeout(() => {
+      danmuSaveTimer.current = undefined
+      flushDanmuSettings()
+    }, 300)
   }
   const addDanmuBlockWords = (raw: string) => {
     const incoming = raw
@@ -553,7 +703,7 @@ function PlayerMedia({
     if (danmuBlockWords.length) updateDanmuSetting({ danmuBlockWords: [] })
   }
   const toggleDanmu = () => {
-    const nextEnabled = !(latest.current.settings.danmuEnabled ?? DEFAULT_DANMU.enabled)
+    const nextEnabled = !danmuEnabled
     updateDanmuSetting({ danmuEnabled: nextEnabled })
     showOsd('subtitles', nextEnabled ? extra.danmuOn : extra.danmuOff)
     if (!nextEnabled) setDanmuOpen(false)
@@ -581,21 +731,23 @@ function PlayerMedia({
 
   useEffect(() => {
     if (!playback.error || resolvingAgain) return
-    if (request.from) {
-      if (!fallbackRequested.current) {
-        fallbackRequested.current = true
-        setResolveTries(0)
-        setAskedAgain(null)
-        retry(true)
-      }
+    if (notifiedSwitchFailure.current === request.revision) return
+    if (request.from && (mobile || !sourceHealthy.current)) {
+      notifiedSwitchFailure.current = request.revision
+      setResolveTries(0)
+      setAskedAgain(null)
+      retry(true)
       return
     }
-    if (!bridgingActiveLine || notifiedSwitchFailure.current === request.revision) return
+    if (!bridgingActiveLine && !request.from) return
     notifiedSwitchFailure.current = request.revision
+    handoffPending.current = false
+    bridgeActive.current = false
+    setPendingLine(undefined)
     setWaiting(false)
     setReady(true)
     notify(extra.lineSwitchFailed)
-  }, [bridgingActiveLine, playback.error, resolvingAgain, request.from, request.revision, notify])
+  }, [bridgingActiveLine, playback.error, resolvingAgain, request.from, request.revision, mobile, notify])
 
   useEffect(() => {
     mounted.current = true
@@ -610,7 +762,7 @@ function PlayerMedia({
       if (xy !== lastXY) { lastXY = xy; controls.current.wake() }
     }
     const keyboard = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || latest.current.panelOpen || document.querySelector('.menu[data-open], .cast-dialog, .episode-sheet')) return
+      if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || latest.current.panelOpen || document.querySelector('.menu[data-open], .cast-dialog, .episode-sheet, .line-sheet')) return
       const target = event.target as HTMLElement
       const onSlider = Boolean(target.closest('.slider'))
       if (!onSlider && target.matches('input,textarea,[contenteditable=true]') && !(event.key === 'Escape' && latest.current.danmuOpen)) return
@@ -759,6 +911,9 @@ function PlayerMedia({
       // actually decoded. A source that never showed a picture has no anchor to check.
       if (origin && fromKey && source.sourceKey && fromKey !== source.sourceKey) {
         const rules = playbackRules.current ?? await window.panda.data.playbackRules()
+        const manualBuiltin = Boolean(pendingLine && request.from === pendingLine && originAttached &&
+          ((source.builtinDrpy && origin.builtIn) || (origin.builtinDrpy && source.builtIn)))
+        const fromDuration = originAttached && Number.isFinite(v.duration) ? v.duration : origin.duration
         // A seek during frame verification invalidates the old anchor. The old media
         // stays attached and retains its clock, event handlers and playback intent.
         for (;;) {
@@ -777,25 +932,28 @@ function PlayerMedia({
             elapsedMs: 0,
           }
           let verdict = await window.panda.data.align(input)
+          let decodedDuration: number | undefined
           checkAbort(signal)
           if (revision !== seekRevision.current) continue
           if (verdict.candidateOffsets?.length) {
             const frame = anchor?.frame ?? (originAttached ? videoFrameSample(v) : undefined)
-            if (!frame?.valid) throw new Error('frames-unavailable')
+            if (!frame || (!frame.valid && !manualBuiltin)) throw new Error('frames-unavailable')
             const samplePosition = anchor?.position ?? v.currentTime
-            const { samples, elapsedMs } = await scorePlaybackOffsets(source, samplePosition,
+            const measured = await scorePlaybackOffsets(source, samplePosition,
               verdict.candidateOffsets.slice(0, rules.alignment.sampleLimit), frame, rules.alignment.frameBudgetMs, START_MS, signal, nativeHls)
             checkAbort(signal)
             if (revision !== seekRevision.current) continue
-            verdict = await window.panda.data.align({ ...input, position: samplePosition, samples, elapsedMs })
+            decodedDuration = measured.decodedDuration
+            verdict = await window.panda.data.align({ ...input, position: samplePosition, samples: measured.samples, elapsedMs: measured.elapsedMs })
           }
           checkAbort(signal)
           if (revision !== seekRevision.current) continue
-          recordPlaybackMetric({ stage: 'alignment', outcome: verdict.verified || verdict.layer === 'offset-cache' ? 'ready' : 'rejected',
+          const accepted = switchOffset(verdict, manualBuiltin, fromDuration, decodedDuration, rules.alignment)
+          recordPlaybackMetric({ stage: 'alignment', outcome: accepted !== undefined ? 'ready' : 'rejected',
             at: Date.now(), elapsedMs: verdict.elapsedMs, workId: item.id, episode, sourceKey: source.sourceKey,
-            reason: verdict.reason, offsetSeconds: verdict.offsetSeconds, fromDuration: origin.duration, toDuration: source.duration })
-          if (verdict.offsetSeconds === undefined || (verdict.layer !== 'offset-cache' && !verdict.verified)) throw new Error(verdict.reason ?? 'no-match')
-          offset = verdict.offsetSeconds
+            reason: accepted === undefined ? verdict.reason : undefined, offsetSeconds: accepted, fromDuration, toDuration: decodedDuration ?? source.duration })
+          if (accepted === undefined) throw new Error(verdict.reason ?? 'no-match')
+          offset = accepted
           break
         }
       }
@@ -949,7 +1107,7 @@ function PlayerMedia({
       const takeOver = () => {
         if (!active || failed || !positioned || v.seeking || v.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return false
         const target = clamp(media.targetPosition, 0, Math.max(0, v.duration - 0.1))
-        if (!sourceStarted && Math.abs(v.currentTime - target) > (reattaching && v.paused ? 0.25 : 1)) {
+        if (!sourceStarted && needsStartupSeek(v.currentTime, target, source.format, { initial: !origin, appleMobile, reattaching, paused: v.paused })) {
           // WebKit can emit seeked with the old clock while loading a paused replacement.
           // Confirm its timeline before releasing the last source's frame or reporting success.
           if (++media.positionTries > 3) fail()
@@ -965,6 +1123,10 @@ function PlayerMedia({
         }
         finishFrame('ready')
         finishRequest?.('ready', { sourceKey: source.sourceKey, format: source.format })
+        if (!started.current && !signal.aborted && pendingLine && request.from === pendingLine) {
+          setPendingLine(undefined)
+          showOsd('check', extra.lineSwitched)
+        }
         startup.finish()
         sourceStarted = true; started.current = true; activeSource.current = source; sourceHealthy.current = true
         captureFrame(v)
@@ -1001,7 +1163,7 @@ function PlayerMedia({
       on('pause', () => {
         if (reattaching) return
         recoveryProgressFrom = undefined
-        startup.setEnabled(false); frameState = createFrameRateState(); setPaused(true); setWaiting(false); setIdle(false); void save()
+        startup.setEnabled(false); frameState = createFrameRateState(); setPaused(true); setWaiting(false); setIdle(false); refresh(); void save()
       })
       on('waiting', () => {
         finishStall ??= beginPlaybackMetric('stall', { workId: item.id, episode, sourceKey: source.sourceKey })
@@ -1221,7 +1383,7 @@ function PlayerMedia({
       handoffPending.current = false
       bridgeActive.current = false
       setWaiting(false)
-      if (sourceHealthy.current) { setReady(true); notify(extra.lineSwitchFailed) }
+      if (sourceHealthy.current) { setPendingLine(undefined); setReady(true); notify(extra.lineSwitchFailed) }
       // This line could not take over (its picture could not be verified, for one); keep
       // it out of the next automatic attempt and let the player try the remaining lines.
       else retry(true, undefined, source)
@@ -1247,9 +1409,22 @@ function PlayerMedia({
     setIdle(true)
   }
   const gestures = usePlayerGestures({
-    video, idle: hideControls, enabled: mobileFullscreen && ready && !casting && !danmuOpen && !panelOpen && !error,
+    video, idle: hideControls, enabled: activeFullscreenGestures && ready && !casting && !danmuOpen && !panelOpen && !error,
     onToggle: play, onSeek: seekTo, onReveal: wake, onHide: hide,
   })
+  useEffect(() => {
+    if (!mobileFullscreen) return
+    const onFocus = (event: FocusEvent) => {
+      const target = event.target
+      if (!(target instanceof HTMLElement)) return
+      const inputType = target instanceof HTMLInputElement ? target.type : ''
+      const needsKeyboard = target.tagName === 'TEXTAREA' || target.isContentEditable ||
+        (target.tagName === 'INPUT' && ['text', 'search', 'email', 'url', 'tel', 'password'].includes(inputType))
+      if (needsKeyboard) void window.panda.window.requestNativeFullscreenOrientation?.().catch(() => {})
+    }
+    document.addEventListener('focusin', onFocus)
+    return () => document.removeEventListener('focusin', onFocus)
+  }, [mobileFullscreen])
   const legacyTouch = mobile && typeof window.PointerEvent === 'undefined'
   const onVideoClick = (event: React.MouseEvent<HTMLVideoElement>) => {
     // Releasing a fullscreen hold after Back can still synthesize a click on
@@ -1266,11 +1441,10 @@ function PlayerMedia({
   const position = gestures.preview?.position ?? dragPosition ?? time.position
 
   const ratio = (event: React.MouseEvent<HTMLElement>) => {
-    const bounds = event.currentTarget.getBoundingClientRect()
-    return bounds.width ? clamp((event.clientX - bounds.left) / bounds.width) : 0
+    return clamp(playerPointerRatio(event.currentTarget, event.clientX, event.clientY))
   }
   const Shell = embedded ? 'div' : 'main'
-  const danmuPanel = danmuOpen ? <div className="danmu-pop" role="region" aria-label={extra.danmuSettings} data-embedded={dataAttr(embedded)} data-fullscreen={dataAttr(fullscreen)}>
+  const danmuPanel = danmuOpen ? <div className="danmu-pop" role="region" aria-label={extra.danmuSettings} data-embedded={dataAttr(embedded)} data-fullscreen={dataAttr(fullscreenView)}>
     <div className="danmu-pop__head">
       <span className="danmu-pop__title">{extra.danmuSettings}</span>
       <span className="danmu-pop__status">
@@ -1336,7 +1510,15 @@ function PlayerMedia({
       <button type="submit" className="btn btn--sm btn--primary">{extra.danmuRematch}</button>
     </form>
   </div> : null
-  const appHost = embedded ? (root.current?.closest('.app') ?? document.body) : null
+  const appHost = embedded ? ((root.current?.closest('.app') as HTMLElement | null) ?? document.body) : null
+  const lineItems = lines?.list.map(entry => ({ value: entry.key, label: entry.name })) ?? []
+  const lineValue = lines?.current ?? ''
+  const feedback = pendingLine ? { name: 'refresh' as const, text: extra.switchingLine } : osd
+  const linePicker = lines && lines.list.length > 0 ? (mobile && !legacyPicker
+    ? <MobileLinePicker className="btn btn--ghost" label={extra.line} value={lineValue} items={lineItems}
+      onChange={changeLine} onOpenChange={open => { if (open) setDanmuOpen(false); wake() }}>{extra.line}</MobileLinePicker>
+    : <SelectMenu className="btn btn--ghost" label={extra.line} side="top" portalContainer={appHost}
+      value={lineValue} items={lineItems} onChange={changeLine}>{extra.line}</SelectMenu>) : null
   const shade = <div className="player__shade" />
   const showingSourceNotice = sourceNotice === noticeKey && !error && !casting
   const mobileError = mobile && Boolean(error)
@@ -1350,7 +1532,7 @@ function PlayerMedia({
     onPointerDown={mobile ? undefined : wake} onFocus={wake} onKeyDown={wake}>
     <video className="player__video" ref={video} playsInline preload="auto" crossOrigin="anonymous" poster={embedded ? undefined : (item.backdrop ?? undefined)}
       onPointerDownCapture={() => { inlinePress.current = mini }}
-      {...(mobileFullscreen ? gestures.handlers : {})} onContextMenu={mobile ? event => event.preventDefault() : undefined}
+      {...(activeFullscreenGestures ? gestures.handlers : {})} onContextMenu={mobile ? event => event.preventDefault() : undefined}
       onClick={onVideoClick} onDoubleClick={mobile ? undefined : toggleFullscreen} />
     <img className="player__handoff" ref={handoff} alt="" aria-hidden="true" />
     {mobileError && <MediaImage className="player__error-art" src={item.backdrop ?? item.poster} />}
@@ -1379,7 +1561,7 @@ function PlayerMedia({
     {!casting && !gestures.preview && <div className="player__center">
       <button className="player__bigplay" aria-label={t.player.play} tabIndex={-1} onClick={play} disabled={!ready}><Icon name="play" /></button>
       {busy && !error && <span className="spinner" role="status" aria-label={extra.loading} />}
-      {error ? <PlaybackError error={error} retry={() => retry()} lines={lines} onChangeLine={changeLine} /> : null}
+      {error ? <PlaybackError error={error} retry={() => retry()} lines={lines} onChangeLine={changeLine} portalContainer={appHost} /> : null}
     </div>}
     {gestures.boosting || gestures.preview ? <div className="player__gesture" data-speed={dataAttr(gestures.boosting)} role="status">
       {gestures.preview ? <>
@@ -1387,16 +1569,17 @@ function PlayerMedia({
         <time>{clock(position)}</time>
         <span>{gestures.preview.delta > 0 ? '+' : ''}{fmt(t.player.seconds, { n: gestures.preview.delta })}</span>
       </> : <><Icon name="forward" /><span>{fmt(extra.holdSpeed, { speed: gestures.holdRate })}</span></>}
-    </div> : <div className="osd" role="status" data-open={dataAttr(osd)}>{osd && <><Icon name={osd.name} /><span>{osd.text}</span></>}</div>}
+    </div> : <div className="osd" role="status" data-open={dataAttr(feedback)}>{feedback && <><Icon name={feedback.name} /><span>{feedback.text}</span></>}</div>}
     <button className="btn btn--glass player__skip" data-open={dataAttr(!casting && showSkipIntro(time.position, currentMedia ?? {}, state.settings) && upNext === null && !panelOpen)} onClick={() => { if (currentMedia?.intro) seekTo(currentMedia.intro.end) }}>{t.player.skipIntro}</button>
     <div className="upnext" data-open={dataAttr(upNext !== null && !panelOpen)}><div className="upnext__label">{upNext !== null && fmt(t.player.upNext, { n: upNext })}</div><div className="upnext__title">{upcoming !== undefined && episodeHeading(item, upcoming)}</div><div className="upnext__actions"><button className="btn btn--primary btn--sm" onClick={next}>{t.player.playNow}</button><button className="btn btn--ghost btn--sm" onClick={() => setCancelled(true)}>{t.action.cancel}</button></div></div>
     <div className="player__bottom" data-has-next={dataAttr(mobileFullscreen && hasNext)} hidden={casting || mobileError} inert={casting || hideControls || mobileError} onPointerDown={mobile ? wake : undefined}>
-      <div className="seek" role="slider" tabIndex={ready ? 0 : -1} aria-label={t.player.seek} aria-disabled={!ready} aria-valuemin={0} aria-valuemax={time.duration} aria-valuenow={Math.floor(position)} aria-valuetext={clock(position)} data-dragging={dataAttr(dragPosition !== null)}
-        style={{ '--p': (time.duration ? 100 * position / time.duration : 0) + '%', '--h': hover * 100 + '%' } as CSSProperties}
+      <div className="seek" ref={seekBar} role="slider" tabIndex={ready ? 0 : -1} aria-label={t.player.seek} aria-disabled={!ready} aria-valuemin={0} aria-valuemax={time.duration} aria-valuenow={Math.floor(position)} aria-valuetext={clock(position)} data-dragging={dataAttr(dragPosition !== null)}
+        style={{ '--p-ratio': time.duration ? position / time.duration : 0, '--p': time.duration ? 100 * position / time.duration + '%' : '0%', '--h': hover * 100 + '%' } as CSSProperties}
         onClick={legacyTouch && ready ? event => seekTo(ratio(event) * time.duration) : undefined}
         onPointerDown={event => {
           if (!ready || !event.isPrimary || event.button !== 0) return
           event.currentTarget.setPointerCapture(event.pointerId)
+          seekDragging.current = true
           const p = ratio(event)
           setHover(p)
           setDragPosition(p * time.duration)
@@ -1404,16 +1587,27 @@ function PlayerMedia({
         onPointerMove={event => {
           if (!event.isPrimary) return
           const p = ratio(event)
-          setHover(p)
-          if (dragPosition !== null) setDragPosition(p * time.duration)
+          seekDragPending.current = { ratio: p, position: p * time.duration }
+          if (seekDragFrame.current) return
+          seekDragFrame.current = requestAnimationFrame(() => {
+            seekDragFrame.current = 0
+            const pending = seekDragPending.current
+            seekDragPending.current = null
+            if (!pending) return
+            setHover(pending.ratio)
+            if (seekDragging.current) setDragPosition(pending.position)
+          })
         }}
         onPointerUp={event => {
           if (!event.isPrimary || !event.currentTarget.hasPointerCapture(event.pointerId)) return
+          seekDragging.current = false
+          if (seekDragFrame.current) { cancelAnimationFrame(seekDragFrame.current); seekDragFrame.current = 0 }
+          seekDragPending.current = null
           if (ready) seekTo(ratio(event) * time.duration)
           setDragPosition(null)
         }}
-        onPointerCancel={() => setDragPosition(null)}
-        onLostPointerCapture={() => setDragPosition(null)}
+        onPointerCancel={() => { seekDragging.current = false; setDragPosition(null) }}
+        onLostPointerCapture={() => { seekDragging.current = false; setDragPosition(null) }}
         onKeyDown={event => {
           if (!ready || event.ctrlKey || event.metaKey || event.altKey) return
           const step = event.key === 'ArrowRight' || event.key === 'ArrowUp' ? SEEK_STEP_SECONDS
@@ -1439,12 +1633,12 @@ function PlayerMedia({
               setVolume(level + direction * VOLUME_STEP, event.key === 'ArrowUp' || event.key === 'ArrowDown')
             }} /></Slider.Track></Slider.Control>
           </Slider.Root>
-        </div><div className="player__time"><time>{clock(position)}</time>{time.duration > 0 && <span><span className="player__time-divider"> / </span><time>{clock(time.duration)}</time></span>}</div>
+        </div><div className="player__time"><time ref={currentTimeLabel}>{clock(position)}</time>{time.duration > 0 && <span><span className="player__time-divider"> / </span><time>{clock(time.duration)}</time></span>}</div>
       </div><div className="player__group">
         {mini && <div className="player__mini-actions">
-          <SelectMenu className="btn btn--ghost" label={t.player.speed} side="top" value={speed} items={SPEEDS.map(value => ({ value, label: speedLabel(value) }))} onChange={changeSpeed}>{speedButtonLabel(speed)}</SelectMenu>
-          {choices.length > 1 && <SelectMenu className="btn btn--ghost" label={t.player.quality} side="top" value={actualQuality ?? currentMedia?.quality ?? quality} items={choices.map(value => ({ value, label: value }))} onChange={changeQuality}>{actualQuality ?? currentMedia?.quality ?? t.player.quality}</SelectMenu>}
-          {lines && lines.list.length > 1 && <SelectMenu className="btn btn--ghost" label={extra.line} side="top" value={lines.current ?? ''} items={lines.list.map(entry => ({ value: entry.key, label: entry.name }))} onChange={changeLine}>{extra.line}</SelectMenu>}
+          <SelectMenu className="btn btn--ghost" label={t.player.speed} side="top" portalContainer={appHost} value={speed} items={SPEEDS.map(value => ({ value, label: speedLabel(value) }))} onChange={changeSpeed}>{speedButtonLabel(speed)}</SelectMenu>
+          {choices.length > 1 && <SelectMenu className="btn btn--ghost" label={t.player.quality} side="top" portalContainer={appHost} value={actualQuality ?? currentMedia?.quality ?? quality} items={choices.map(value => ({ value, label: value }))} onChange={changeQuality}>{actualQuality ?? currentMedia?.quality ?? t.player.quality}</SelectMenu>}
+          {linePicker}
         </div>}
         <div className="player__danmu-wrap">
           <IconButton name="subtitles" className={`player__danmu-btn${danmuEnabled ? ' player__danmu-btn--on' : ''}`} label={danmuEnabled ? extra.danmuDisable : extra.danmuEnable} shortcut="D" onClick={toggleDanmu} side="top" />
@@ -1454,15 +1648,15 @@ function PlayerMedia({
         {!mini && item.episodes && (legacyPicker
           ? <button ref={pickerButton} className="btn btn--ghost player__episodes" aria-expanded={panelOpen} onClick={() => setPanelOpen(true)}>{t.player.episodes}</button>
           : <Dialog.Trigger className="btn btn--ghost player__episodes">{t.player.episodes}</Dialog.Trigger>)}
-        {!mini && <SelectMenu className="btn btn--ghost" label={t.player.speed} side="top" value={speed} items={SPEEDS.map(value => ({ value, label: speedLabel(value) }))} onChange={changeSpeed}>{speedButtonLabel(speed)}</SelectMenu>}
-        {!mini && choices.length > 1 && <SelectMenu className="btn btn--ghost" label={t.player.quality} side="top" value={actualQuality ?? currentMedia?.quality ?? quality} items={choices.map(value => ({ value, label: value }))} onChange={changeQuality}>{actualQuality ?? currentMedia?.quality ?? t.player.quality}</SelectMenu>}
-        {!mini && lines && lines.list.length > 1 && <SelectMenu className="btn btn--ghost" label={extra.line} side="top" value={lines.current ?? ''} items={lines.list.map(entry => ({ value: entry.key, label: entry.name }))} onChange={changeLine}>{extra.line}</SelectMenu>}
+        {!mini && <SelectMenu className="btn btn--ghost" label={t.player.speed} side="top" portalContainer={appHost} value={speed} items={SPEEDS.map(value => ({ value, label: speedLabel(value) }))} onChange={changeSpeed}>{speedButtonLabel(speed)}</SelectMenu>}
+        {!mini && choices.length > 1 && <SelectMenu className="btn btn--ghost" label={t.player.quality} side="top" portalContainer={appHost} value={actualQuality ?? currentMedia?.quality ?? quality} items={choices.map(value => ({ value, label: value }))} onChange={changeQuality}>{actualQuality ?? currentMedia?.quality ?? t.player.quality}</SelectMenu>}
+        {!mini && linePicker}
         {!embedded && document.pictureInPictureEnabled && <IconButton name="pip" label={t.player.pip} onClick={() => void pip()} disabled={!ready} side="top" />}
         {!mobileFullscreen && <IconButton name={fullscreen ? 'fullscreen-exit' : 'fullscreen'} label={fullscreen ? t.player.exitFullscreen : t.player.fullscreen} shortcut="F" onClick={toggleFullscreen} side="top" />}
       </div></div>
     </div>
     {embedded && danmuPanel && appHost && createPortal(<>
-      {fullscreen && <div className="danmu-sheet__scrim" onClick={() => setDanmuOpen(false)} />}
+      {fullscreenView && <div className="danmu-sheet__scrim" onClick={() => setDanmuOpen(false)} />}
       {danmuPanel}
     </>, appHost)}
     {item.episodes && legacyPicker && panelOpen && <>

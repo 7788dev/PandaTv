@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import type { MediaItem } from '../src/contract/types'
 import { SOURCE_RULES_URL } from '../src/shared/source-rules'
-import { CustomRoutes } from '../src/shared/custom-routes'
+import { CustomRoutes, parseDrpyRoute, type CustomSource } from '../src/shared/custom-routes'
+import { EpisodeLoginRequiredError, type LocalSpiders } from '../src/shared/local-spiders'
+import type { CloudDriveProvider } from '../src/shared/cloud-drives'
 
 const mocks = vi.hoisted(() => ({
   proxyFetch: vi.fn(),
@@ -82,6 +84,72 @@ function vodResponse(url: string, entries: string[]) {
   return { status: 200, url, headers: {}, text: JSON.stringify({ list: entries.length ? [{
     vod_id: 1, vod_name: show.title, vod_year: '2025', vod_play_from: 'main', vod_play_url: entries.join('#'),
   }] : [] }) }
+}
+
+const mp4Bytes = new Uint8Array([0, 0, 0, 16, 102, 116, 121, 112, 105, 115, 111, 109, 0, 0, 0, 0])
+
+function officialDrpySource(key: string, priority: number): CustomSource {
+  const parsed = parseDrpyRoute(JSON.stringify({
+    sites: [{ key, name: key, type: 3, api: 'assets://panda/drpy.js', ext: { script: 'var rule = {}' } }],
+  }), 'official')
+  return { ...parsed.sites[0]!.source, priority }
+}
+
+function makeOfficialService(sources: CustomSource[], run: LocalSpiders['run']) {
+  const douban = { subject: vi.fn(async () => show), getMetadata: vi.fn(() => ({ aliases: [] })) }
+  const signal = new AbortController().signal
+  const routes = {
+    pool: vi.fn(async () => ({ builtInEnabled: true, sources, signal })),
+    spiders: { run } as LocalSpiders,
+  } as unknown as CustomRoutes
+  return trackService(douban as never, routes)
+}
+
+function mockOfficialSources(options: {
+  searchDelay?: (source: CustomSource) => number
+  episodes?: (source: CustomSource) => number[]
+  playerDelay?: (source: CustomSource) => number
+  media?: (source: CustomSource, id: string) => string
+  onPlayer?: (source: CustomSource, id: string) => void
+} = {}): LocalSpiders['run'] {
+  return async (source, call, signal) => {
+    const url = new URL('https://ikan.example.org/')
+    const wait = async (ms = 0) => {
+      if (ms > 0) await new Promise(resolve => setTimeout(resolve, ms))
+      if (signal?.aborted) throw new Error('DRPY request timed out')
+    }
+    if (call.action === 'search') {
+      await wait(options.searchDelay?.(source))
+      return { url, text: JSON.stringify({ list: [{ vod_id: source.name + '-vod', vod_name: show.title }] }) }
+    }
+    if (call.action === 'detail') {
+      const episodes = options.episodes?.(source) ?? [1, 2]
+      return { url, text: JSON.stringify({ list: [{
+        vod_id: call.id, vod_name: show.title, vod_year: String(show.year), type_name: '电视剧',
+        vod_play_from: 'official', vod_play_url: episodes.map(number => `第${number}集$ep-${number}`).join('#'),
+      }] }) }
+    }
+    if (call.action === 'player') {
+      options.onPlayer?.(source, call.id)
+      await wait(options.playerDelay?.(source))
+      const media = options.media?.(source, call.id) ?? `https://media.example.org/${source.name}-${call.id}.mp4`
+      return { url, text: JSON.stringify({ url: media, parse: 0 }) }
+    }
+    throw new Error('Unexpected spider action: ' + call.action)
+  }
+}
+
+async function makeJarService(sites: Array<{ key: string; name: string; api: string }>, run: LocalSpiders['run'], loggedIn: CloudDriveProvider[] = ['quark', 'uc', 'baidu']) {
+  const spiders: LocalSpiders = { run, cloudStates: async scopes => Object.fromEntries(scopes.map(scope => [scope, loggedIn.map(provider => ({
+    provider, name: provider, loggedIn: true, browserLogin: true, credentialKind: 'Cookie',
+  }))])) }
+  const routes = new CustomRoutes({ read: () => null, write: () => {} }, async () => { throw Error('Unexpected import request') }, spiders)
+  const { routes: [route] } = await routes.add('catalogue regression', JSON.stringify({
+    spider: 'https://box.example.org/plugin.jar', sites: sites.map(site => ({ ...site, type: 3 })),
+  }))
+  await routes.setEnabled(route!.id, true)
+  await routes.setEnabled(null, false)
+  return trackService({ subject: async () => show, getMetadata: () => ({ aliases: [] }) } as never, routes)
 }
 
 describe('MobilePlaybackService regressions', () => {
@@ -254,6 +322,93 @@ describe('MobilePlaybackService regressions', () => {
     }
   })
 
+  it.each([false, true])('skips mirrors only for the episode requiring site login (other site: %s)', async fallback => {
+    vi.useFakeTimers()
+    try {
+      const attempts: string[] = []
+      const spiders: LocalSpiders = { async run(source, call, signal) {
+        const url = new URL('https://box.example.org/')
+        if (call.action === 'player') {
+          attempts.push(call.id)
+          if (source.name === 'First' && call.id.endsWith('-2')) throw new EpisodeLoginRequiredError()
+          return { url, text: JSON.stringify({ url: 'https://media.example.org/' + call.id + '.mp4', parse: 0 }) }
+        }
+        await new Promise(resolve => setTimeout(resolve, source.name === 'First' ? 10_000 : 13_000))
+        if (signal?.aborted) throw Error('Catalogue timed out')
+        const lines = source.name === 'First' ? ['primary', 'backup'] : ['other']
+        return { url, text: JSON.stringify({ list: [{
+          vod_id: source.name, vod_name: show.title, vod_year: show.year, type_name: '电视剧',
+          vod_play_from: lines.join('$$$'),
+          vod_play_url: lines.map(line => '第1集$' + line + '-1#第2集$' + line + '-2').join('$$$'),
+        }] }) }
+      } }
+      const routes = new CustomRoutes({ read: () => null, write: () => {} }, async () => { throw Error('Unexpected import') }, spiders)
+      const names = fallback ? ['First', 'Other'] : ['First']
+      const { routes: [route] } = await routes.add('DRPY', JSON.stringify({ sites: names.map(name => ({
+        key: name, name, type: 3, api: 'assets://panda/drpy.js',
+      })) }))
+      await routes.setEnabled(route!.id, true)
+      await routes.setEnabled(null, false)
+      stubFetch(async () => new Response(new Uint8Array([0, 0, 0, 16, 102, 116, 121, 112, 105, 115, 111, 109, 0, 0, 0, 0])))
+      const service = trackService({ subject: async () => show, getMetadata: () => ({ aliases: [] }) } as never, routes)
+      const second = service.playback(show.id, 2).catch(error => error)
+      await vi.advanceTimersByTimeAsync(14_000)
+      if (fallback) {
+        expect(decodeURIComponent((await second).url)).toContain('other-2.mp4')
+        expect(attempts).toEqual(['primary-2', 'other-2'])
+      } else {
+        expect(await second).toBeInstanceOf(EpisodeLoginRequiredError)
+        expect(attempts).toEqual(['primary-2'])
+        const first = await service.playback(show.id, 1)
+        expect(decodeURIComponent(first.url)).toContain('primary-1.mp4')
+      }
+    } finally { vi.useRealTimers() }
+  })
+
+  it.each([false, true])('probes independent DRPY sites while one site is busy (late catalogue: %s)', async late => {
+    vi.useFakeTimers()
+    try {
+      const attempts: string[] = []
+      const spiders: LocalSpiders = { async run(source, call) {
+        const url = new URL('https://box.example.org/')
+        if (call.action === 'player') {
+          attempts.push(call.id)
+          if (call.id !== 'other-2') await new Promise(resolve => setTimeout(resolve, 6_000))
+          if (call.id !== (late ? 'other-2' : 'backup-2')) throw Error('Line unavailable')
+          return { url, text: JSON.stringify({ url: 'https://media.example.org/' + call.id + '.mp4', parse: 0 }) }
+        }
+        if (late && source.name === 'Other') await new Promise(resolve => setTimeout(resolve, 3_000))
+        const lines = source.name === 'First' ? ['primary', 'backup', 'last'] : ['other']
+        return { url, text: JSON.stringify({ list: [{
+          vod_id: source.name, vod_name: show.title, vod_year: show.year, type_name: '电视剧',
+          vod_play_from: lines.join('$$$'),
+          vod_play_url: lines.map(line => '第1集$' + line + '-1#第2集$' + line + '-2').join('$$$'),
+        }] }) }
+      } }
+      const routes = new CustomRoutes({ read: () => null, write: () => {} }, async () => { throw Error('Unexpected import') }, spiders)
+      const { routes: [route] } = await routes.add('DRPY', JSON.stringify({ sites: ['First', 'Other'].map(name => ({
+        key: name, name, type: 3, api: 'assets://panda/drpy.js',
+      })) }))
+      await routes.setEnabled(route!.id, true)
+      await routes.setEnabled(null, false)
+      stubFetch(async () => new Response(new Uint8Array([0, 0, 0, 16, 102, 116, 121, 112, 105, 115, 111, 109, 0, 0, 0, 0])))
+      const service = trackService({ subject: async () => show, getMetadata: () => ({ aliases: [] }) } as never, routes)
+      let played: string | undefined
+      const pending = service.playback(show.id, 2).then(playback => { played = decodeURIComponent(playback.url) })
+      await vi.advanceTimersByTimeAsync(4_000)
+      expect(attempts.sort()).toEqual(['other-2', 'primary-2'])
+      if (late) expect(played).toContain('other-2.mp4')
+      else {
+        await vi.advanceTimersByTimeAsync(9_000)
+        expect(played).toContain('backup-2.mp4')
+      }
+      await pending
+    } finally {
+      await vi.advanceTimersByTimeAsync(6_000)
+      vi.useRealTimers()
+    }
+  })
+
   it.each([0, 4_000])('plays an Android JAR HLS capability with a %i ms proxy response through the production mobile paths', async proxyDelay => {
     const origin = 'http://127.0.0.1:9876'
     const manifestPath = '/__panda/spider/media/12345678-1234-1234-1234-123456789abc'
@@ -373,6 +528,33 @@ describe('MobilePlaybackService regressions', () => {
     expect(cancel).toHaveBeenCalledTimes(1)
   })
 
+  it('starts a large MP4 as soon as the split signature is verified', async () => {
+    mocks.proxyFetch.mockImplementation(async (url: string) => {
+      if (url === SOURCE_RULES_URL) return { status: 200, url, text: rulesManifest }
+      return vodResponse(url, url.includes('mixed.example') ? ['第1集$https://media.example.org/large.mp4'] : [])
+    })
+    const response = new Response(mp4Bytes, { status: 206, headers: { 'Content-Length': '16384' } })
+    const reader = response.body!.getReader()
+    const read = vi.spyOn(reader, 'read')
+      .mockResolvedValueOnce({ done: false, value: mp4Bytes.subarray(0, 8) })
+      .mockResolvedValueOnce({ done: false, value: mp4Bytes.subarray(8) })
+      .mockResolvedValue({ done: true, value: undefined })
+    vi.spyOn(response.body!, 'getReader').mockReturnValue(reader)
+    const cancel = vi.spyOn(reader, 'cancel')
+    stubFetch(async () => response)
+    expect((await makeService().playback(show.id, 1)).format).toBe('mp4')
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(cancel).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the first available episode of an ongoing series in the catalogue', async () => {
+    mocks.proxyFetch.mockImplementation(async (url: string) => {
+      if (url === SOURCE_RULES_URL) return { status: 200, url, text: rulesManifest }
+      return vodResponse(url, ['第1集$https://media.example.org/1.mp4'])
+    })
+    expect(await makeService().availability(show.id)).toEqual({ episodes: 1 })
+  })
+
   it('waits for verified TVBox metadata and keeps longer cloud file catalogues from replacing it', async () => {
     const spiders = { run: vi.fn(async (source, call) => {
       const verified = source.name === 'Verified'
@@ -408,6 +590,223 @@ describe('MobilePlaybackService regressions', () => {
     expect(list.episodeKeys).toHaveLength(3)
     expect((await service.sources(show.id, 3, list.episodeKeys![2])).list.map(entry => entry.key)).toEqual(['mixed'])
     expect((await service.playbackFrom(show.id, 3, 'mixed')).url).toContain('3.mp4')
+  })
+
+  it('retains exact-year TVBox sources with missing or genre-only type metadata', async () => {
+    const types: Record<string, string> = { Missing: '', Genre: '古装,剧情', Verified: '国产/剧集' }
+    const service = await makeJarService(Object.keys(types).map(name => ({ key: name, name, api: 'csp_' + name })), async source => ({
+      url: new URL('http://127.0.0.1:9978'), text: JSON.stringify({ list: [{
+        vod_id: source.name, vod_name: show.title, vod_year: show.year, type_name: types[source.name],
+        vod_play_from: 'main', vod_play_url: `第1集$${source.name}-1#第2集$${source.name}-2`,
+      }] }),
+    }))
+    expect((await service.sources(show.id, 1)).list.map(source => source.name).sort()).toEqual(['Genre', 'Missing', 'Verified'])
+  })
+
+  it('keeps numbered episodes when a cloud catalogue also contains filenames and auxiliary clips', async () => {
+    const service = await makeJarService([
+      { key: 'cloud', name: 'Cloud', api: 'csp_Cloud' }, { key: 'regular', name: 'Regular', api: 'csp_Regular' },
+    ], async source => {
+      const cloud = source.name === 'Cloud'
+      const numbered = Array.from({ length: 24 }, (_, i) => `${cloud ? '[1.7GB]Show.S01E' + String(i + 1).padStart(2, '0') + '.mp4【4K】' : '第' + (i + 1) + '集'}$${source.name}-${i + 1}`).join('#')
+      const files = Array.from({ length: 24 }, (_, i) => `[1.0GB]${String(i + 1).padStart(2, '0')}~4K.mp4【剧集】$file-${i + 1}`)
+      files.push('[48MB]片头.mp4【片头尾】$opening', '[83MB]片尾.mp4【片头尾】$closing', '[48MB]片头.mp4【另一个版本】$opening-2', '[83MB]片尾.mp4【另一个版本】$closing-2')
+      return { url: new URL('http://127.0.0.1:9978'), text: JSON.stringify({ list: [{
+        vod_id: source.name, vod_name: show.title, vod_year: show.year, type_name: cloud ? '古装' : '',
+        vod_play_from: cloud ? '夸克原画$$$百度原画' : 'main', vod_play_url: numbered + (cloud ? '$$$' + files.join('#') : ''),
+      }] }) }
+    })
+    expect(await service.availability(show.id)).toEqual({ episodes: 24 })
+    expect((await service.sources(show.id, 1)).list.map(source => source.name).sort()).toEqual(['Cloud / 夸克原画', 'Cloud / 百度原画', 'Regular'])
+    expect((await service.sources(show.id, 24)).list.map(source => source.name).sort()).toEqual(['Cloud / 夸克原画', 'Cloud / 百度原画', 'Regular'])
+  })
+
+  it('merges late verified TVBox results without discarding earlier exact-year sources', async () => {
+    vi.useFakeTimers()
+    try {
+      const service = await makeJarService([
+        { key: 'early', name: 'Early', api: 'csp_Early' }, { key: 'late', name: 'Late', api: 'csp_Late' },
+      ], async source => {
+        const late = source.name === 'Late'
+        if (late) await new Promise(resolve => setTimeout(resolve, 3_200))
+        return { url: new URL('http://127.0.0.1:9978'), text: JSON.stringify({ list: [{
+          vod_id: source.name, vod_name: show.title, vod_year: show.year, type_name: late ? '电视剧' : '',
+          vod_play_from: 'main', vod_play_url: `第1集$${source.name}-1#第2集$${source.name}-2`,
+        }] }) }
+      })
+      const pending = service.sources(show.id, 1)
+      await vi.advanceTimersByTimeAsync(2_600)
+      expect((await pending).list.map(source => source.name)).toEqual(['Early'])
+      await vi.advanceTimersByTimeAsync(800)
+      expect((await service.sources(show.id, 1)).list.map(source => source.name).sort()).toEqual(['Early', 'Late'])
+      expect(await service.availability(show.id)).toEqual({ episodes: 2 })
+    } finally {
+      await vi.advanceTimersByTimeAsync(4_000)
+      vi.useRealTimers()
+    }
+  })
+
+  it('lists and selects each flag of one JAR station and preserves selection after a late station arrives', async () => {
+    vi.useFakeTimers()
+    try {
+      const played: Array<{ flag: string; id: string }> = []
+      const service = await makeJarService([
+        { key: 'first', name: 'First', api: 'csp_First' }, { key: 'late', name: 'Late', api: 'csp_Late' },
+      ], async (source, call) => {
+        if (call.action === 'player') {
+          played.push({ flag: call.flag, id: call.id })
+          return { url: new URL('https://box.example.org/'), text: JSON.stringify({
+            url: `https://media.example.org/${call.flag}/${call.id}.mp4`, parse: 0,
+          }) }
+        }
+        if (source.name === 'Late') await new Promise(resolve => setTimeout(resolve, 3_200))
+        return { url: new URL('https://box.example.org/'), text: JSON.stringify({ list: [{
+          vod_id: source.name, vod_name: show.title, vod_year: show.year, type_name: '电视剧',
+          vod_play_from: 'first$$$second', vod_play_url: '第1集$opaque-1#第2集$opaque-2$$$第1集$opaque-1#第2集$opaque-2',
+        }] }) }
+      })
+      const initial = service.sources(show.id, 1)
+      await vi.advanceTimersByTimeAsync(2_600)
+      const choices = await initial
+      expect(choices.list.map(choice => choice.name)).toEqual(['First / first', 'First / second'])
+      const first = choices.list[0]!, second = choices.list[1]!
+      await service.playbackFrom(show.id, 1, first.key)
+      const proposed = await service.prepareSwitch(show.id, 1, { quality: '1080P', from: second.key })
+      expect(decodeURIComponent(proposed.url)).toContain('/second/opaque-1.mp4')
+      expect((await service.sources(show.id, 1)).current).toBe(first.key)
+      expect(await service.acceptSwitch(show.id, 1, proposed.selectionId)).toBe(true)
+      await vi.advanceTimersByTimeAsync(800)
+      const extended = await service.sources(show.id, 1)
+      expect(extended.list).toHaveLength(4)
+      expect(extended.current).toBe(second.key)
+      expect((await service.sources(show.id, 2)).list.find(choice => choice.name === second.name)?.key).toBe(second.key)
+      await service.playbackFrom(show.id, 2, second.key)
+      expect((await service.sources(show.id, 2)).current).toBe(second.key)
+      expect(played).toEqual([{ flag: 'first', id: 'opaque-1' }, { flag: 'second', id: 'opaque-1' }, { flag: 'second', id: 'opaque-2' }])
+    } finally {
+      await vi.advanceTimersByTimeAsync(4_000)
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps direct flags and stations visible even when they share a media address', async () => {
+    mocks.proxyFetch.mockImplementation(async (url: string) => {
+      if (url === SOURCE_RULES_URL) return { status: 200, url, text: rulesManifest }
+      return { status: 200, url, text: JSON.stringify({ list: [{
+        vod_id: 1, vod_name: show.title, vod_year: show.year, type_name: '电视剧', vod_play_from: 'first$$$second',
+        vod_play_url: '第1集$https://media.example.org/shared.mp4$$$第1集$https://media.example.org/shared.mp4',
+      }] }) }
+    })
+    const service = makeService()
+    const choices = await service.sources(show.id, 1)
+    expect(choices.list.map(choice => choice.name)).toEqual(['Mixed / first', 'Mixed / second', 'Numbered / first', 'Numbered / second'])
+    const selected = choices.list.find(choice => choice.name === 'Numbered / second')!
+    await service.playbackFrom(show.id, 1, selected.key)
+    expect((await service.sources(show.id, 1)).current).toBe(selected.key)
+  })
+
+  it('does not restart the initial grace period for every matching catalogue response', async () => {
+    vi.useFakeTimers()
+    try {
+      const service = await makeJarService([
+        { key: 'first', name: 'First', api: 'csp_First' }, { key: 'second', name: 'Second', api: 'csp_Second' },
+        { key: 'third', name: 'Third', api: 'csp_Third' },
+      ], async source => {
+        const delay = source.name === 'Second' ? 1_000 : source.name === 'Third' ? 2_000 : 0
+        if (delay) await new Promise(resolve => setTimeout(resolve, delay))
+        return { url: new URL('http://127.0.0.1:9978'), text: JSON.stringify({ list: [{
+          vod_id: source.name, vod_name: show.title, vod_year: show.year, type_name: '电视剧',
+          vod_play_from: 'main', vod_play_url: `第1集$${source.name}-1#第2集$${source.name}-2`,
+        }] }) }
+      })
+      let initial: Awaited<ReturnType<MobilePlaybackService['sources']>> | undefined
+      const pending = service.sources(show.id, 1).then(result => { initial = result })
+      await vi.advanceTimersByTimeAsync(1_300)
+      expect(initial?.list.map(source => source.name).sort()).toEqual(['First', 'Second'])
+      await vi.advanceTimersByTimeAsync(800)
+      await pending
+      expect((await service.sources(show.id, 1)).list.map(source => source.name).sort()).toEqual(['First', 'Second', 'Third'])
+    } finally {
+      await vi.advanceTimersByTimeAsync(4_000)
+      vi.useRealTimers()
+    }
+  })
+
+  it('publishes late matching sources while unrelated repository searches are still pending', async () => {
+    vi.useFakeTimers()
+    try {
+      const service = await makeJarService([
+        { key: 'early', name: 'Early', api: 'csp_Early' }, { key: 'late', name: 'Late', api: 'csp_Late' },
+        { key: 'slow', name: 'Slow', api: 'csp_Slow' },
+      ], async source => {
+        const delay = source.name === 'Late' ? 3_200 : source.name === 'Slow' ? 7_000 : 0
+        if (delay) await new Promise(resolve => setTimeout(resolve, delay))
+        return { url: new URL('http://127.0.0.1:9978'), text: JSON.stringify({ list: source.name === 'Slow' ? [] : [{
+          vod_id: source.name, vod_name: show.title, vod_year: show.year,
+          vod_play_from: 'main', vod_play_url: `第1集$${source.name}-1#第2集$${source.name}-2`,
+        }] }) }
+      })
+      const revisions = vi.fn()
+      service.onCatalogueUpdate(revisions)
+      const pending = service.sources(show.id, 1)
+      await vi.advanceTimersByTimeAsync(2_600)
+      expect((await pending).list.map(source => source.name)).toEqual(['Early'])
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect((await service.sources(show.id, 1)).list.map(source => source.name).sort()).toEqual(['Early', 'Late'])
+      expect(revisions).toHaveBeenCalledTimes(2)
+    } finally {
+      await vi.advanceTimersByTimeAsync(10_000)
+      vi.useRealTimers()
+    }
+  })
+
+  it('starts a late playable source after an empty cloud player without waiting for unrelated searches', async () => {
+    vi.useFakeTimers()
+    try {
+      const service = await makeJarService([
+        { key: 'cloud', name: 'Cloud', api: 'csp_Cloud' }, { key: 'late', name: 'Late', api: 'csp_Late' },
+        { key: 'slow', name: 'Slow', api: 'csp_Slow' },
+      ], async (source, call) => {
+        if (call.action === 'player') return { url: new URL('http://127.0.0.1:9978'), text: JSON.stringify({
+          url: source.name === 'Cloud' ? '' : 'https://media.example.org/late.m3u8', type: 'hls', parse: 0,
+        }) }
+        const delay = source.name === 'Late' ? 3_200 : source.name === 'Slow' ? 7_000 : 0
+        if (delay) await new Promise(resolve => setTimeout(resolve, delay))
+        return { url: new URL('http://127.0.0.1:9978'), text: JSON.stringify({ list: source.name === 'Slow' ? [] : [{
+          vod_id: source.name, vod_name: show.title, vod_year: show.year,
+          vod_play_from: source.name === 'Cloud' ? '夸克原画' : 'main', vod_play_url: `第1集$${source.name}-1#第2集$${source.name}-2`,
+        }] }) }
+      })
+      mocks.proxyFetch.mockImplementation(async (url: string) => ({
+        status: 200, url, text: '#EXTM3U\n#EXTINF:6,\nsegment.ts\n#EXT-X-ENDLIST', headers: {},
+      }))
+      stubFetch(async () => new Response(new Uint8Array(188).fill(0x47)))
+      let played: Awaited<ReturnType<MobilePlaybackService['playback']>> | undefined
+      const pending = service.playback(show.id, 1).then(result => { played = result })
+      await vi.advanceTimersByTimeAsync(6_000)
+      expect(played?.sourceKey).toBeDefined()
+      expect((await service.sources(show.id, 1)).list.find(source => source.key === played?.sourceKey)?.name).toBe('Late')
+      await vi.advanceTimersByTimeAsync(1_100)
+      await pending
+    } finally {
+      await vi.advanceTimersByTimeAsync(10_000)
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps successful catalogues cached when an unrelated provider fails', async () => {
+    mocks.proxyFetch.mockImplementation(async (url: string) => {
+      if (url === SOURCE_RULES_URL) return { status: 200, url, text: rulesManifest }
+      if (url.includes('num.example.org')) throw Error('Unrelated provider unavailable')
+      return vodResponse(url, ['第1集$https://media.example.org/1.mp4', '第2集$https://media.example.org/2.mp4'])
+    })
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    const service = makeService()
+    expect(await service.availability(show.id)).toEqual({ episodes: 2 })
+    clock.mockReturnValue(now + 6_000)
+    expect((await service.sources(show.id, 1)).list.map(source => source.key)).toEqual(['mixed'])
+    expect(mocks.proxyFetch.mock.calls.filter(([url]) => String(url).includes('mixed.example.org'))).toHaveLength(1)
   })
 
   it('sends first queries to later catalogues before retrying aliases on the first six', async () => {
@@ -622,5 +1021,513 @@ describe('MobilePlaybackService regressions', () => {
     expect(playback.format).toBe('hls')
     expect(playback.sourceKey).toBe('mixed')
     expect(mocks.registerPlaylist).toHaveBeenCalled()
+  })
+
+  it('publishes weak TVBox guard catalogue results without waiting for slow sources', async () => {
+    const spiders: LocalSpiders = {
+      configure: async () => {},
+      run: async source => {
+        if (source.api === 'csp_Slow') {
+          await new Promise(resolve => setTimeout(resolve, 3_200))
+          return { url: new URL('https://slow.example.org'), text: JSON.stringify({ list: [] }) }
+        }
+        return {
+          url: new URL('https://fast.example.org'),
+          text: JSON.stringify({ list: [{
+            vod_id: 'w1', vod_name: show.title, type_name: '电视剧', vod_play_from: '线路',
+            vod_play_url: '第1集$https://media.example.org/1.m3u8#第2集$https://media.example.org/2.m3u8',
+          }] }),
+        }
+      },
+    }
+    const routes = new CustomRoutes({ read: () => null, write: () => {} }, async () => { throw Error('Unexpected import request') }, spiders)
+    const { routes: [route] } = await routes.add('guarded', JSON.stringify({
+      spider: 'https://box.example.org/spider.jar',
+      sites: [
+        { key: 'fast', type: 3, api: 'csp_Fast' },
+        { key: 'slow', type: 3, api: 'csp_Slow' },
+      ],
+    }))
+    await routes.setEnabled(route!.id, true)
+    await routes.setEnabled(null, false)
+    const service = trackService({ subject: async () => show, getMetadata: () => ({ aliases: [] }) } as never, routes)
+    const started = Date.now()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('availability waited for the slow plugin source')), 5_000)
+    })
+    try {
+      const availability = await Promise.race([service.availability(show.id), timeout])
+      expect(availability.episodes).toBe(2)
+      expect(Date.now() - started).toBeLessThan(4_500)
+    } finally {
+      clearTimeout(timer)
+    }
+  })
+
+  it('waits for pending catalogue episodes instead of returning an empty detail list', async () => {
+    vi.useFakeTimers()
+    try {
+      const service = await makeJarService([
+        { key: 'early', name: 'Early', api: 'csp_Early' },
+        { key: 'late', name: 'Late', api: 'csp_Late' },
+      ], async source => {
+        if (source.name === 'Late') {
+          await new Promise(resolve => setTimeout(resolve, 3_200))
+          return { url: new URL('http://127.0.0.1:9978'), text: JSON.stringify({ list: [] }) }
+        }
+        return { url: new URL('http://127.0.0.1:9978'), text: JSON.stringify({ list: [{
+          vod_id: 'early', vod_name: show.title, vod_year: show.year, type_name: '电视剧',
+          vod_play_from: 'main', vod_play_url: '第1集 高清$early-1#第2集 高清$early-2',
+        }] }) }
+      })
+      const pending = service.availability(show.id)
+      await vi.advanceTimersByTimeAsync(1_300)
+      let settled = false
+      void pending.then(() => { settled = true })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(settled).toBe(false)
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(await pending).toEqual({ episodes: 2 })
+    } finally {
+      await vi.advanceTimersByTimeAsync(4_000)
+      vi.useRealTimers()
+    }
+  })
+
+  it('notifies detail views when a pending early catalogue completes with the same source list', async () => {
+    vi.useFakeTimers()
+    try {
+      const service = await makeJarService([
+        { key: 'early', name: 'Early', api: 'csp_Early' },
+        { key: 'late', name: 'Late', api: 'csp_Late' },
+      ], async source => {
+        if (source.name === 'Late') {
+          await new Promise(resolve => setTimeout(resolve, 3_200))
+          return { url: new URL('http://127.0.0.1:9978'), text: JSON.stringify({ list: [] }) }
+        }
+        return { url: new URL('http://127.0.0.1:9978'), text: JSON.stringify({ list: [{
+          vod_id: 'early', vod_name: show.title, vod_year: show.year, type_name: '电视剧',
+          vod_play_from: 'main', vod_play_url: '第1集$early-1#第2集$early-2',
+        }] }) }
+      })
+      const updates = vi.fn()
+      service.onCatalogueUpdate(updates)
+      const pending = service.sources(show.id, 1)
+      await vi.advanceTimersByTimeAsync(1_300)
+      expect((await pending).list).toHaveLength(1)
+      expect(updates).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(updates).toHaveBeenCalledTimes(2)
+      expect(await service.availability(show.id)).toEqual({ episodes: 2 })
+    } finally {
+      await vi.advanceTimersByTimeAsync(4_000)
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([false, true])('waits for built-in DRPY instead of probing an ordinary catalogue that arrived first (offline manifest: %s)', async offline => {
+    vi.useFakeTimers()
+    try {
+      const official = officialDrpySource('ikanpp-official', 512)
+      const players: string[] = []
+      const run = mockOfficialSources({
+        searchDelay: () => 6_300,
+        onPlayer: (_source, id) => players.push(id),
+      })
+      mocks.proxyFetch.mockImplementation(async (url: string) => {
+        if (offline && url === SOURCE_RULES_URL) throw new Error('CDN unavailable')
+        if (url === SOURCE_RULES_URL) return { status: 200, url, text: rulesManifest }
+        if (new URL(url).hostname === 'mixed.example.org') return vodResponse(url, [
+          '第1集$https://media.example.org/mixed-1.mp4', '第2集$https://media.example.org/mixed-2.mp4',
+        ])
+        return vodResponse(url, [])
+      })
+      const media: string[] = []
+      stubFetch(async url => {
+        if (offline && url === './resources/play-sources.json') return new Response(rulesManifest)
+        media.push(new URL(url).searchParams.get('u')!)
+        return new Response(mp4Bytes)
+      })
+      const service = makeOfficialService([official], run)
+      const shown = vi.fn()
+      const catalogue = service.availability(show.id).then(shown)
+      let played: Awaited<ReturnType<MobilePlaybackService['playback']>> | undefined
+      let settled = false
+      const pending = service.playback(show.id, 1).then(playback => { played = playback; settled = true })
+      await vi.advanceTimersByTimeAsync(400)
+      expect(shown).toHaveBeenCalledWith({ episodes: 2 })
+      await catalogue
+      await vi.advanceTimersByTimeAsync(5_700)
+      expect(settled).toBe(false)
+      expect(players).toEqual([])
+      expect(media).toEqual([])
+      await vi.advanceTimersByTimeAsync(700)
+      await pending
+      expect(played?.sourceKey).toBe(official.key)
+      expect(decodeURIComponent(played!.url)).toContain('ikanpp-official-ep-1.mp4')
+      expect(media).toEqual(['https://media.example.org/ikanpp-official-ep-1.mp4'])
+      expect((await service.sources(show.id, 1)).list[0]?.key).toBe(official.key)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('falls back to ordinary sources when built-in DRPY is missing the requested episode', async () => {
+    vi.useFakeTimers()
+    try {
+      const official = officialDrpySource('ikanpp-official', 512)
+      const players: string[] = []
+      const run = mockOfficialSources({
+        episodes: () => [1],
+        onPlayer: (_source, id) => players.push(id),
+      })
+      mocks.proxyFetch.mockImplementation(async (url: string) => {
+        if (url === SOURCE_RULES_URL) return { status: 200, url, text: rulesManifest }
+        if (new URL(url).hostname === 'mixed.example.org') return vodResponse(url, [
+          '第1集$https://media.example.org/mixed-1.mp4', '第2集$https://media.example.org/mixed-2.mp4',
+        ])
+        return vodResponse(url, [])
+      })
+      const media: string[] = []
+      stubFetch(async url => {
+        media.push(new URL(url).searchParams.get('u')!)
+        return new Response(mp4Bytes)
+      })
+      const service = makeOfficialService([official], run)
+      const pending = service.playback(show.id, 2)
+      await vi.advanceTimersByTimeAsync(500)
+      const playback = await pending
+      expect(playback.sourceKey).toBe('mixed')
+      expect(decodeURIComponent(playback.url)).toContain('mixed-2.mp4')
+      expect(players).toEqual([])
+      expect(media).toEqual(['https://media.example.org/mixed-2.mp4'])
+    } finally { vi.useRealTimers() }
+  })
+
+  it('falls back quickly when built-in DRPY has no matching record', async () => {
+    vi.useFakeTimers()
+    try {
+      const official = officialDrpySource('ikanpp-official', 512)
+      const run = mockOfficialSources({ searchDelay: () => 100, episodes: () => [] })
+      mocks.proxyFetch.mockImplementation(async (url: string) => {
+        if (url === SOURCE_RULES_URL) return { status: 200, url, text: rulesManifest }
+        if (new URL(url).hostname === 'mixed.example.org') return vodResponse(url, [
+          '第1集$https://media.example.org/mixed-1.mp4', '第2集$https://media.example.org/mixed-2.mp4',
+        ])
+        return vodResponse(url, [])
+      })
+      stubFetch(async () => new Response(mp4Bytes))
+      const service = makeOfficialService([official], run)
+      let settled = false
+      const pending = service.playback(show.id, 1).then(playback => { settled = true; return playback })
+      await vi.advanceTimersByTimeAsync(500)
+      expect(settled).toBe(true)
+      expect((await pending).sourceKey).toBe('mixed')
+    } finally { vi.useRealTimers() }
+  })
+
+  it('keeps the ordinary catalogue grace period when DRPY returns no matches', async () => {
+    vi.useFakeTimers()
+    try {
+      const official = officialDrpySource('ikanpp-official', 512)
+      const run = mockOfficialSources({ searchDelay: () => 100, episodes: () => [] })
+      mocks.proxyFetch.mockImplementation(async (url: string) => {
+        if (url === SOURCE_RULES_URL) return { status: 200, url, text: rulesManifest }
+        if (!url.includes('mixed.example')) await new Promise(resolve => setTimeout(resolve, 250))
+        return vodResponse(url, ['第1集$https://media.example.org/1.mp4'])
+      })
+      const service = makeOfficialService([official], run)
+      const pending = service.sources(show.id, 1)
+      await vi.advanceTimersByTimeAsync(600)
+      expect((await pending).list.map(source => source.key).sort()).toEqual(['mixed', 'num'])
+    } finally { vi.useRealTimers() }
+  })
+
+  it('starts a verified fallback without waiting for an unrelated slow catalogue and adds late episodes', async () => {
+    vi.useFakeTimers()
+    try {
+      const official = officialDrpySource('ikanpp-official', 512)
+      const run = mockOfficialSources({ episodes: () => [] })
+      mocks.proxyFetch.mockImplementation(async (url: string) => {
+        if (url === SOURCE_RULES_URL) return { status: 200, url, text: rulesManifest }
+        const entries = ['第1集$https://media.example.org/1.mp4', '第2集$https://media.example.org/2.mp4']
+        if (url.includes('num.example')) {
+          await new Promise(resolve => setTimeout(resolve, 2_000))
+          entries.push('第3集$https://media.example.org/3.mp4')
+        }
+        return vodResponse(url, entries)
+      })
+      stubFetch(async () => new Response(mp4Bytes))
+      const service = makeOfficialService([official], run)
+      const started = vi.fn()
+      const pending = service.playback(show.id, 1).then(started)
+      await vi.advanceTimersByTimeAsync(400)
+      expect(started).toHaveBeenCalledWith(expect.objectContaining({ sourceKey: 'mixed' }))
+      await pending
+      expect(await service.availability(show.id)).toEqual({ episodes: 2 })
+      await vi.advanceTimersByTimeAsync(1_700)
+      expect(await service.availability(show.id)).toEqual({ episodes: 3 })
+    } finally { vi.useRealTimers() }
+  })
+
+  it('accepts a slow but playable ordinary source after a DRPY miss', async () => {
+    vi.useFakeTimers()
+    try {
+      const official = officialDrpySource('ikanpp-official', 512)
+      mocks.proxyFetch.mockImplementation(async (url: string) => {
+        if (url === SOURCE_RULES_URL) return { status: 200, url, text: rulesManifest }
+        return vodResponse(url, url.includes('mixed.example') ? ['第1集$https://media.example.org/1.mp4'] : [])
+      })
+      stubFetch(async url => {
+        if (url.includes('1.mp4')) await new Promise(resolve => setTimeout(resolve, 4_500))
+        return new Response(mp4Bytes)
+      })
+      const service = makeOfficialService([official], mockOfficialSources({ episodes: () => [] }))
+      const pending = service.playback(show.id, 1)
+      await vi.advanceTimersByTimeAsync(6_000)
+      expect((await pending).sourceKey).toBe('mixed')
+    } finally { vi.useRealTimers() }
+  })
+
+  it('cools built-in DRPY after a media probe failure and skips it for the next automatic episode', async () => {
+    vi.useFakeTimers()
+    try {
+      const official = officialDrpySource('ikanpp-official', 512)
+      const players: string[] = []
+      const run = mockOfficialSources({
+        onPlayer: (_source, id) => players.push(id),
+        media: (_source, id) => `https://media.example.org/official-${id}.mp4`,
+      })
+      mocks.proxyFetch.mockImplementation(async (url: string) => {
+        if (url === SOURCE_RULES_URL) return { status: 200, url, text: rulesManifest }
+        if (new URL(url).hostname === 'mixed.example.org') return vodResponse(url, [
+          '第1集$https://media.example.org/mixed-1.mp4', '第2集$https://media.example.org/mixed-2.mp4',
+        ])
+        return vodResponse(url, [])
+      })
+      const media: string[] = []
+      stubFetch(async url => {
+        const target = new URL(url).searchParams.get('u')!
+        media.push(target)
+        return target.includes('official-') ? new Response('', { status: 404 }) : new Response(mp4Bytes)
+      })
+      const service = makeOfficialService([official], run)
+      const firstPending = service.playback(show.id, 1)
+      await vi.advanceTimersByTimeAsync(500)
+      const first = await firstPending
+      expect(first.sourceKey).toBe('mixed')
+      expect((await service.health(show.id)).globals.find(row => row.sourceKey === official.key)?.cooled).toBe(true)
+      expect(players).toEqual(['ep-1'])
+      const triedBefore = media.length
+      const secondPending = service.playback(show.id, 2)
+      await vi.advanceTimersByTimeAsync(500)
+      const second = await secondPending
+      expect(second.sourceKey).toBe('mixed')
+      expect(players).toEqual(['ep-1'])
+      expect(media.slice(triedBefore)).toEqual(['https://media.example.org/mixed-2.mp4'])
+    } finally { vi.useRealTimers() }
+  })
+
+  it('falls back after the built-in DRPY catalogue wait expires', async () => {
+    vi.useFakeTimers()
+    try {
+      const official = officialDrpySource('ikanpp-official', 512)
+      const run: LocalSpiders['run'] = async (_source, call, signal) => {
+        const url = new URL('https://ikan.example.org/')
+        if (call.action === 'player') return { url, text: JSON.stringify({ url: 'https://media.example.org/official-1.mp4', parse: 0 }) }
+        await new Promise(resolve => setTimeout(resolve, 30_000))
+        if (signal?.aborted) throw new Error('aborted')
+        return { url, text: JSON.stringify({ list: [] }) }
+      }
+      mocks.proxyFetch.mockImplementation(async (url: string) => {
+        if (url === SOURCE_RULES_URL) return { status: 200, url, text: rulesManifest }
+        if (new URL(url).hostname === 'mixed.example.org') return vodResponse(url, [
+          '第1集$https://media.example.org/mixed-1.mp4', '第2集$https://media.example.org/mixed-2.mp4',
+        ])
+        return vodResponse(url, [])
+      })
+      const media: string[] = []
+      stubFetch(async url => {
+        media.push(new URL(url).searchParams.get('u')!)
+        return new Response(mp4Bytes)
+      })
+      const service = makeOfficialService([official], run)
+      let settled = false
+      const pending = service.playback(show.id, 1).then(playback => { settled = true; return playback })
+      await vi.advanceTimersByTimeAsync(8_800)
+      expect(settled).toBe(false)
+      expect(media).toEqual([])
+      await vi.advanceTimersByTimeAsync(400)
+      const playback = await pending
+      expect(playback.sourceKey).toBe('mixed')
+      expect(decodeURIComponent(playback.url)).toContain('mixed-1.mp4')
+      expect(media).toEqual(['https://media.example.org/mixed-1.mp4'])
+    } finally { vi.useRealTimers() }
+  })
+
+  it('times out a hung built-in DRPY media probe and falls back to ordinary sources', async () => {
+    vi.useFakeTimers()
+    try {
+      const official = officialDrpySource('ikanpp-official', 512)
+      const run = mockOfficialSources({ media: () => 'https://media.example.org/official-hang.mp4' })
+      mocks.proxyFetch.mockImplementation(async (url: string) => {
+        if (url === SOURCE_RULES_URL) return { status: 200, url, text: rulesManifest }
+        if (new URL(url).hostname === 'mixed.example.org') return vodResponse(url, [
+          '第1集$https://media.example.org/mixed-1.mp4', '第2集$https://media.example.org/mixed-2.mp4',
+        ])
+        return vodResponse(url, [])
+      })
+      const media: string[] = []
+      stubFetch(async (url, options) => {
+        const target = new URL(url).searchParams.get('u')!
+        media.push(target)
+        if (!target.includes('official-hang')) return new Response(mp4Bytes)
+        return await new Promise<Response>((_resolve, reject) => {
+          options?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+        })
+      })
+      const service = makeOfficialService([official], run)
+      let settled = false
+      const pending = service.playback(show.id, 1).then(playback => { settled = true; return playback })
+      await vi.advanceTimersByTimeAsync(5_800)
+      expect(settled).toBe(false)
+      await vi.advanceTimersByTimeAsync(400)
+      const playback = await pending
+      expect(playback.sourceKey).toBe('mixed')
+      expect(decodeURIComponent(playback.url)).toContain('mixed-1.mp4')
+      expect(media).toEqual(['https://media.example.org/official-hang.mp4', 'https://media.example.org/mixed-1.mp4'])
+    } finally { vi.useRealTimers() }
+  })
+
+  it('orders multiple built-in DRPY routes by manifest priority even when a lower-priority route is ready first', async () => {
+    vi.useFakeTimers()
+    try {
+      const high = officialDrpySource('ikan-high', 512)
+      const low = officialDrpySource('ikan-low', 511)
+      const players: string[] = []
+      const run = mockOfficialSources({
+        searchDelay: source => source.name === 'ikan-high' ? 300 : 50,
+        playerDelay: source => source.name === 'ikan-high' ? 200 : 0,
+        onPlayer: source => players.push(source.name),
+      })
+      mocks.proxyFetch.mockImplementation(async (url: string) => {
+        if (url === SOURCE_RULES_URL) return { status: 200, url, text: rulesManifest }
+        return vodResponse(url, [])
+      })
+      stubFetch(async () => new Response(mp4Bytes))
+      const service = makeOfficialService([low, high], run)
+      let settled = false
+      const pending = service.playback(show.id, 1).then(playback => { settled = true; return playback })
+      await vi.advanceTimersByTimeAsync(400)
+      expect(settled).toBe(false)
+      expect(players).toContain('ikan-low')
+      await vi.advanceTimersByTimeAsync(300)
+      const playback = await pending
+      expect(playback.sourceKey).toBe(high.key)
+      expect(decodeURIComponent(playback.url)).toContain('ikan-high-ep-1.mp4')
+    } finally { vi.useRealTimers() }
+  })
+
+  it('falls back to the next built-in DRPY priority when the preferred route fails', async () => {
+    vi.useFakeTimers()
+    try {
+      const high = officialDrpySource('ikan-high', 512)
+      const low = officialDrpySource('ikan-low', 511)
+      const players: string[] = []
+      const run = mockOfficialSources({
+        onPlayer: source => players.push(source.name),
+        media: source => source.name === 'ikan-high'
+          ? 'https://media.example.org/ikan-high-bad.mp4'
+          : 'https://media.example.org/ikan-low-good.mp4',
+      })
+      mocks.proxyFetch.mockImplementation(async (url: string) => {
+        if (url === SOURCE_RULES_URL) return { status: 200, url, text: rulesManifest }
+        return vodResponse(url, [])
+      })
+      stubFetch(async url => {
+        const target = new URL(url).searchParams.get('u')!
+        return target.includes('high-bad') ? new Response('', { status: 404 }) : new Response(mp4Bytes)
+      })
+      const service = makeOfficialService([low, high], run)
+      const pending = service.playback(show.id, 1)
+      await vi.advanceTimersByTimeAsync(500)
+      const playback = await pending
+      expect(playback.sourceKey).toBe(low.key)
+      expect(decodeURIComponent(playback.url)).toContain('ikan-low-good.mp4')
+      expect(players).toEqual(expect.arrayContaining(['ikan-high', 'ikan-low']))
+    } finally { vi.useRealTimers() }
+  })
+
+  it('honors a manual source selection without waiting for or probing built-in DRPY', async () => {
+    vi.useFakeTimers()
+    try {
+      const official = officialDrpySource('ikanpp-official', 512)
+      const players: string[] = []
+      const run: LocalSpiders['run'] = async (_source, call, signal) => {
+        const url = new URL('https://ikan.example.org/')
+        if (call.action === 'player') {
+          players.push(call.id)
+          return { url, text: JSON.stringify({ url: 'https://media.example.org/official-1.mp4', parse: 0 }) }
+        }
+        await new Promise(resolve => setTimeout(resolve, 30_000))
+        if (signal?.aborted) throw new Error('aborted')
+        return { url, text: JSON.stringify({ list: [] }) }
+      }
+      mocks.proxyFetch.mockImplementation(async (url: string) => {
+        if (url === SOURCE_RULES_URL) return { status: 200, url, text: rulesManifest }
+        if (new URL(url).hostname === 'mixed.example.org') return vodResponse(url, [
+          '第1集$https://media.example.org/mixed-1.mp4', '第2集$https://media.example.org/mixed-2.mp4',
+        ])
+        return vodResponse(url, [])
+      })
+      const media: string[] = []
+      stubFetch(async url => {
+        media.push(new URL(url).searchParams.get('u')!)
+        return new Response(mp4Bytes)
+      })
+      const service = makeOfficialService([official], run)
+      const pending = service.playbackFrom(show.id, 1, 'mixed')
+      await vi.advanceTimersByTimeAsync(1_500)
+      const playback = await pending
+      expect(playback.sourceKey).toBe('mixed')
+      expect(decodeURIComponent(playback.url)).toContain('mixed-1.mp4')
+      expect(players).toEqual([])
+      expect(media).toEqual([])
+    } finally { vi.useRealTimers() }
+  })
+
+  it('keeps failed candidates excluded during automatic recovery while manual selection remains available', async () => {
+    vi.useFakeTimers()
+    try {
+      const official = officialDrpySource('ikanpp-official', 512)
+      const players: string[] = []
+      const run = mockOfficialSources({ onPlayer: (_source, id) => players.push(id) })
+      mocks.proxyFetch.mockImplementation(async (url: string) => {
+        if (url === SOURCE_RULES_URL) return { status: 200, url, text: rulesManifest }
+        if (new URL(url).hostname === 'mixed.example.org') return vodResponse(url, [
+          '第1集$https://media.example.org/mixed-1.mp4', '第2集$https://media.example.org/mixed-2.mp4',
+        ])
+        return vodResponse(url, [])
+      })
+      stubFetch(async () => new Response(mp4Bytes))
+      const service = makeOfficialService([official], run)
+      const firstPending = service.playback(show.id, 1)
+      await vi.advanceTimersByTimeAsync(500)
+      const first = await firstPending
+      expect(first.sourceKey).toBe(official.key)
+      expect(first.candidateId).toBeDefined()
+      const recoveryPending = service.prepareSwitch(show.id, 1, {
+        quality: '1080P', failedCandidates: [first.candidateId!],
+      })
+      await vi.advanceTimersByTimeAsync(500)
+      const recovered = await recoveryPending
+      expect(recovered.sourceKey).toBe('mixed')
+      expect(recovered.candidateId).not.toBe(first.candidateId)
+      expect(players).toEqual(['ep-1'])
+      const manualPending = service.playbackFrom(show.id, 1, official.key)
+      await vi.advanceTimersByTimeAsync(500)
+      const manual = await manualPending
+      expect(manual.sourceKey).toBe(official.key)
+      expect(players).toEqual(['ep-1', 'ep-1'])
+    } finally { vi.useRealTimers() }
   })
 })

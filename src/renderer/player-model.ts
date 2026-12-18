@@ -1,4 +1,4 @@
-import type { HistoryEntry, Quality } from '../contract/types'
+import type { HistoryEntry, Playback, Quality } from '../contract/types'
 import { historyRecord } from '../contract/rules'
 
 export function playbackHistory(id: string, episode: number, position: number, duration: number, next: number | boolean | undefined, at = Date.now(), keys?: readonly string[]): HistoryEntry | null {
@@ -29,6 +29,12 @@ export function playbackProgress(previous: number, current: number, seeking: boo
   if (seeking || !Number.isFinite(current) || current < 0) return undefined
   if (!Number.isFinite(previous) || previous < 0) return current
   return Math.abs(current - previous) > 0.05 ? current : undefined
+}
+
+export function needsStartupSeek(current: number, target: number, format: Playback['format'],
+  options: { initial: boolean; appleMobile: boolean; reattaching: boolean; paused: boolean }): boolean {
+  if (target === 0 && format === 'mp4' && options.initial && !options.appleMobile && !options.reattaching) return false
+  return Math.abs(current - target) > (options.reattaching && options.paused ? 0.25 : 1)
 }
 
 /** The highest-bitrate level carrying the requested picture, or undefined where the source lacks it. */
