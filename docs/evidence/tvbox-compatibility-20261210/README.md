@@ -1,6 +1,6 @@
 # TVBox 验收证据
 
-完整范围、网络环境、插件指纹和限制见 [验收报告](../../tvbox-compatibility-20261210.md)。
+完整范围、网络环境、插件指纹和限制见 [验收报告](../../reports/2026-12-10-tvbox-compatibility.md)。
 
 - [playback.json](playback.json)：三组公开配置在 TV、桌面、Android 手机上的九组持续播放采样。
 - [checks.json](checks.json)：本地最终单测、UI 回归、构建与原生渲染统计。

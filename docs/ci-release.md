@@ -81,4 +81,4 @@ TV 必须复用原密钥，工作流核对既有证书 SHA256 `d49e8eaee47712b2d
 
 云端 CI 的 Electron 回归使用离线 fixture 检查 UI、布局与本地媒体控制；移动端与平板端通过编译后的 `dist-mobile/` 前端包结合轻量原生外壳单测（Android JUnit 4 `LocalProxyServerTest` + iOS XCTest `PandaShellTests`）与打包校验（APK `assets/web/` 与 IPA `UIDeviceFamily = [1, 2]` / `MinimumOSVersion = 15.0` / `WebBundle/index.html`）守门。TV 导航、焦点和播放分别用 [导航脚本](../scripts/verify-tv-navigation.py)、[动效脚本](../scripts/verify-tv-motion.py) 与 [播放切换脚本](../scripts/verify-tv-playback-transitions.py) 核验。
 
-发布脚本测试为 `npm run test:release`。完整验证记录见 [CI 接入证据](evidence/ci-release.txt)。
+本地运行 `npm run test:release` 检查发布脚本。具体版本的构建和发布结果以对应提交的 [Actions 记录](https://github.com/7788dev/PandaTv/actions) 为准。
