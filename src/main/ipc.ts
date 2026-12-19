@@ -108,7 +108,7 @@ function alignEndpoint(value: unknown): AlignEndpoint {
   const sourceKey = string(raw.sourceKey, 40)
   const duration = raw.duration === undefined ? undefined : decimal(raw.duration)
   const durationSource = raw.durationSource === undefined ? undefined
-    : ['hls-extinf', 'mp4-moov', 'missing'].includes(String(raw.durationSource))
+    : ['hls-extinf', 'mp4-moov', 'media-element', 'missing'].includes(String(raw.durationSource))
       ? raw.durationSource as DurationSource : invalid()
   const fingerprint = raw.fingerprint === undefined ? undefined : string(raw.fingerprint, 80)
   return {

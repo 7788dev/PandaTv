@@ -61,18 +61,18 @@ export function nativeRect(element: Element): DOMRect {
 }
 
 /**
- * Measures the mobile picture bounds in the player's logical coordinate space.
- * CSS-rotated Android fullscreen swaps the axis-aligned client rect, so width and
- * height are unswapped before laying out the danmu layer.
+ * Measures the mobile player surface in the player's logical coordinate space.
+ * The comment layer spans the whole player width so comments cross pillarbox
+ * bars instead of being clipped at the picture edge. CSS-rotated Android
+ * fullscreen swaps the axis-aligned client rect, so width and height are
+ * unswapped before laying out the danmu layer.
  */
 export function measureMobileDanmuViewport(video: HTMLVideoElement, mini: boolean): DanmuViewport {
   const rect = nativeRect(video)
   const rotated = isPlayerRotated(video)
   const surfaceWidth = rotated ? rect.height : rect.width
   const surfaceHeight = rotated ? rect.width : rect.height
-  const scale = video.videoWidth && video.videoHeight
-    ? Math.min(surfaceWidth / video.videoWidth, surfaceHeight / video.videoHeight)
-    : 0
+  const ready = Boolean(video.videoWidth && video.videoHeight)
   const player = video.parentElement
   const topControls = player?.querySelector<HTMLElement>('.player__top')
   const bottomControls = player?.querySelector<HTMLElement>('.player__bottom')
@@ -88,8 +88,8 @@ export function measureMobileDanmuViewport(video: HTMLVideoElement, mini: boolea
   const headerBottom = contentHeight ? Math.ceil((headerHeight + safeTop + contentHeight) / 2) : headerHeight
 
   return {
-    width: Math.floor(video.videoWidth * scale),
-    height: scale ? Math.floor(surfaceHeight) : 0,
+    width: ready ? Math.floor(surfaceWidth) : 0,
+    height: ready ? Math.floor(surfaceHeight) : 0,
     portraitInline: mini && window.innerHeight > window.innerWidth,
     topControls: headerBottom,
     bottomControls: bottomControls?.offsetHeight ?? 0,

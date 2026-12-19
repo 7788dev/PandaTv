@@ -1284,7 +1284,7 @@ test('Android fullscreen route picker stays on the right and scrolls by touch af
   }
 })
 
-test('Android fullscreen danmu uses the upright picture bounds after rotation', async ({ page, browserName }) => {
+test('Android fullscreen danmu spans the upright player bounds after rotation', async ({ page, browserName }) => {
   test.skip(browserName !== 'chromium', 'Android phone rotation runtime')
   const portrait = { width: 390, height: 844 }
   await page.setViewportSize(portrait)
@@ -1318,13 +1318,15 @@ test('Android fullscreen danmu uses the upright picture bounds after rotation', 
       const app = document.querySelector<HTMLElement>('.app')!
       const video = document.querySelector<HTMLVideoElement>('.player__video')!
       const scale = Math.min(app.clientWidth / video.videoWidth, app.clientHeight / video.videoHeight)
-      return { width: Math.floor(video.videoWidth * scale), height: app.clientHeight }
+      return { width: app.clientWidth, height: app.clientHeight, pictureWidth: Math.floor(video.videoWidth * scale) }
     })
     await expect.poll(() => layer.evaluate(element => ({
       width: Math.round(parseFloat(element.style.width)),
       height: Math.round(parseFloat(element.style.height)),
-    }))).toEqual(expected)
+    }))).toEqual({ width: expected.width, height: expected.height })
     expect(expected.width).toBeGreaterThan(expected.height)
+    // Pillarboxed pictures keep the full player width so comments are not clipped at the picture edge.
+    expect(expected.pictureWidth).toBeLessThan(expected.width)
     const bullets = layer.locator('.player__danmu-stage > div')
     const scrolling = bullets.filter({ hasText: '全屏弹幕' }).first()
     await expect(scrolling).toBeVisible({ timeout: 5_000 })
@@ -2010,7 +2012,7 @@ test('a slow default catalogue cannot block playback or change the requested epi
   } finally { slow.open(); await pending }
 })
 
-test('mobile shows verified episodes while built-in DRPY loads and starts the official stream', async ({ page, browserName }) => {
+test('mobile shows verified episodes while built-in DRPY loads, starts it and switches back while paused', async ({ page, browserName }) => {
   const host = await videoHost()
   page.once('close', host.close)
   const { files, sources } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android', host.origin)
@@ -2065,6 +2067,22 @@ test('mobile shows verified episodes while built-in DRPY loads and starts the of
   const video = page.locator('.player__video')
   await expect.poll(() => video.evaluate((node: HTMLVideoElement) => node.readyState)).toBeGreaterThanOrEqual(2)
   expect([...new Set(media)]).toEqual(['https://media.fixture.example.org/official-1.mp4'])
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0.5)
+  await page.locator('.player__play').tap()
+  await expect(video).toHaveJSProperty('paused', true)
+  const position = await video.evaluate((v: HTMLVideoElement) => v.currentTime)
+  const lines = await page.evaluate(id => window.panda.data.sources(id, 1), work)
+  const official = lines.list.find(line => line.name.includes('爱看'))!
+  expect(lines.current).toBe(official.key)
+  for (const target of [lines.list.find(line => line.key === 'a')!, official]) {
+    await page.getByRole('button', { name: extra.line, exact: true }).tap()
+    await page.getByRole('menuitemradio', { name: target.name, exact: true }).tap()
+    await expect.poll(() => page.evaluate(async key => (await window.panda.sources.metrics()).events.some(event =>
+      event.stage === 'switch' && event.outcome === 'ready' && event.sourceKey === key), target.key), { timeout: 15000 }).toBe(true)
+    expect(await page.evaluate(async id => (await window.panda.data.sources(id, 1)).current, work)).toBe(target.key)
+    await expect(video).toHaveJSProperty('paused', true)
+    expect(await video.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeCloseTo(position, 1)
+  }
 })
 
 test('mobile late catalogue responses extend the line menu and preserve the inline player', async ({ page, browserName }) => {

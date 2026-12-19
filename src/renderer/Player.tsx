@@ -30,7 +30,7 @@ import { createFrameRateState, sampleFrameRate } from './playback-adaptation'
 import { playbackPreferences as sessionPreferences } from './playback-preferences'
 import { StartupWatchdog } from './startup-watchdog'
 import { beginPlaybackMetric, recordPlaybackMetric } from '../shared/playback-metrics'
-import { scorePlaybackOffsets, switchOffset, videoFrameSample, waitForSeek } from './playback-alignment'
+import { manualSwitchOffset, scorePlaybackOffsets, videoFrameSample, waitForSeek } from './playback-alignment'
 import { isAppleMobile, isMobilePlatform } from './device'
 import { checkAbort } from './abort'
 
@@ -732,7 +732,7 @@ function PlayerMedia({
   useEffect(() => {
     if (!playback.error || resolvingAgain) return
     if (notifiedSwitchFailure.current === request.revision) return
-    if (request.from && (mobile || !sourceHealthy.current)) {
+    if (request.from && !sourceHealthy.current) {
       notifiedSwitchFailure.current = request.revision
       setResolveTries(0)
       setAskedAgain(null)
@@ -747,7 +747,7 @@ function PlayerMedia({
     setWaiting(false)
     setReady(true)
     notify(extra.lineSwitchFailed)
-  }, [bridgingActiveLine, playback.error, resolvingAgain, request.from, request.revision, mobile, notify])
+  }, [bridgingActiveLine, playback.error, resolvingAgain, request.from, request.revision, notify])
 
   useEffect(() => {
     mounted.current = true
@@ -911,12 +911,25 @@ function PlayerMedia({
       // actually decoded. A source that never showed a picture has no anchor to check.
       if (origin && fromKey && source.sourceKey && fromKey !== source.sourceKey) {
         const rules = playbackRules.current ?? await window.panda.data.playbackRules()
+        // A manual switch to or from the built-in DRPY route, or between built-in
+        // routes, trusts matching durations when frame verification finds no match.
+        // Imported third-party routes otherwise rejected every switch between
+        // different encodes of the same episode.
         const manualBuiltin = Boolean(pendingLine && request.from === pendingLine && originAttached &&
-          ((source.builtinDrpy && origin.builtIn) || (origin.builtinDrpy && source.builtIn)))
-        const fromDuration = originAttached && Number.isFinite(v.duration) ? v.duration : origin.duration
+          (source.builtinDrpy || origin.builtinDrpy || (source.builtIn && origin.builtIn)))
+        const measuredFrom = originAttached && Number.isFinite(v.duration) && v.duration > 0 ? v.duration : undefined
+        const fromDuration = measuredFrom ?? origin.duration
+        const endpoint = (sourceKey: string, duration: number | undefined, declared: Playback['durationSource'], fingerprint?: string) => {
+          const measured = duration !== undefined && Number.isFinite(duration) && duration > 0
+          const durationSource: 'hls-extinf' | 'mp4-moov' | 'media-element' | 'missing' =
+            measured && (declared === 'hls-extinf' || declared === 'mp4-moov') ? declared
+              : measured ? 'media-element' : 'missing'
+          return { sourceKey, ...(measured ? { duration } : {}), durationSource, fingerprint }
+        }
+        const from = endpoint(fromKey, fromDuration, origin.durationSource, origin.manifestFingerprint)
         // A seek during frame verification invalidates the old anchor. The old media
         // stays attached and retains its clock, event handlers and playback intent.
-        for (;;) {
+        alignment: for (;;) {
           checkAbort(signal)
           if (v.seeking && sourceHealthy.current) await waitForSeek(v, signal)
           // Only a source that is still healthy can be sampled now; a failed one supplies
@@ -924,37 +937,55 @@ function PlayerMedia({
           const anchor = !sourceHealthy.current && lastFrame.current?.source === origin ? lastFrame.current : undefined
           const revision = seekRevision.current
           const position = anchor?.position ?? (originAttached ? v.currentTime : retryPosition.current ?? 0)
-          const input = {
-            workId: item.id, episode, position,
-            from: { sourceKey: fromKey, duration: origin.duration, durationSource: origin.durationSource, fingerprint: origin.manifestFingerprint },
-            to: { sourceKey: source.sourceKey, duration: source.duration, durationSource: source.durationSource, fingerprint: source.manifestFingerprint },
-            capability: 'frames' as const,
-            elapsedMs: 0,
-          }
-          let verdict = await window.panda.data.align(input)
+          let toDuration = source.duration
+          let toSource = source.durationSource
           let decodedDuration: number | undefined
-          checkAbort(signal)
-          if (revision !== seekRevision.current) continue
-          if (verdict.candidateOffsets?.length) {
-            const frame = anchor?.frame ?? (originAttached ? videoFrameSample(v) : undefined)
-            if (!frame || (!frame.valid && !manualBuiltin)) throw new Error('frames-unavailable')
-            const samplePosition = anchor?.position ?? v.currentTime
-            const measured = await scorePlaybackOffsets(source, samplePosition,
-              verdict.candidateOffsets.slice(0, rules.alignment.sampleLimit), frame, rules.alignment.frameBudgetMs, START_MS, signal, nativeHls)
+          for (let pass = 0; ; pass++) {
+            const input = {
+              workId: item.id, episode, position,
+              from,
+              to: endpoint(source.sourceKey, toDuration, toSource, source.manifestFingerprint),
+              capability: 'frames' as const,
+              elapsedMs: 0,
+            }
+            let verdict = await window.panda.data.align(input)
             checkAbort(signal)
-            if (revision !== seekRevision.current) continue
-            decodedDuration = measured.decodedDuration
-            verdict = await window.panda.data.align({ ...input, position: samplePosition, samples: measured.samples, elapsedMs: measured.elapsedMs })
+            if (revision !== seekRevision.current) continue alignment
+            if (verdict.candidateOffsets?.length) {
+              const frame = anchor?.frame ?? (originAttached ? videoFrameSample(v) : undefined)
+              if (!frame || (!frame.valid && !manualBuiltin)) throw new Error('frames-unavailable')
+              const samplePosition = anchor?.position ?? v.currentTime
+              const measured = await scorePlaybackOffsets(source, samplePosition,
+                verdict.candidateOffsets.slice(0, rules.alignment.sampleLimit), frame, rules.alignment.frameBudgetMs, START_MS, signal, nativeHls,
+                rules.alignment.similarityThreshold)
+              checkAbort(signal)
+              if (revision !== seekRevision.current) continue alignment
+              decodedDuration = measured.decodedDuration
+              verdict = await window.panda.data.align({ ...input, position: samplePosition, samples: measured.samples, elapsedMs: measured.elapsedMs })
+            }
+            // A line without a declared duration (usually MP4) only reveals its length
+            // after sampling. Retry once with that measurement so a duration-derived
+            // offset (for example an ad-prefixed third-party cut) is sampled too.
+            if (pass === 0 && verdict.reason === 'no-match' && (toDuration === undefined || toSource === 'missing') &&
+                decodedDuration !== undefined && Number.isFinite(decodedDuration) && decodedDuration > 0 && from.duration !== undefined) {
+              toDuration = decodedDuration
+              toSource = 'media-element'
+              continue
+            }
+            checkAbort(signal)
+            if (revision !== seekRevision.current) continue alignment
+            const manualSwitch = Boolean(pendingLine && request.from === pendingLine && originAttached)
+            // An explicit line switch keeps the clock when the rules judged both durations
+            // consistent but frame samples found no match (watermarks, inserted ads or
+            // re-encoded cuts). Different-length cuts still fail the duration judge.
+            const accepted = manualSwitchOffset(verdict, manualBuiltin, manualSwitch, fromDuration, decodedDuration, rules.alignment)
+            recordPlaybackMetric({ stage: 'alignment', outcome: accepted !== undefined ? 'ready' : 'rejected',
+              at: Date.now(), elapsedMs: verdict.elapsedMs, workId: item.id, episode, sourceKey: source.sourceKey,
+              reason: accepted === undefined ? verdict.reason : undefined, offsetSeconds: accepted, fromDuration, toDuration: decodedDuration ?? toDuration })
+            if (accepted === undefined) throw new Error(verdict.reason ?? 'no-match')
+            offset = accepted
+            break alignment
           }
-          checkAbort(signal)
-          if (revision !== seekRevision.current) continue
-          const accepted = switchOffset(verdict, manualBuiltin, fromDuration, decodedDuration, rules.alignment)
-          recordPlaybackMetric({ stage: 'alignment', outcome: accepted !== undefined ? 'ready' : 'rejected',
-            at: Date.now(), elapsedMs: verdict.elapsedMs, workId: item.id, episode, sourceKey: source.sourceKey,
-            reason: accepted === undefined ? verdict.reason : undefined, offsetSeconds: accepted, fromDuration, toDuration: decodedDuration ?? source.duration })
-          if (accepted === undefined) throw new Error(verdict.reason ?? 'no-match')
-          offset = accepted
-          break
         }
       }
       const Hls = source.format === 'hls' && !nativeHls ? (await import('hls.js')).default : undefined
@@ -1089,7 +1120,7 @@ function PlayerMedia({
           positioned = true
           // hls.js has already started there; a file is moved to it here.
           const target = clamp(media.targetPosition, 0, Math.max(0, v.duration - 0.1))
-          if (target > 0 && (reattaching || Math.abs(v.currentTime - target) > 1)) v.currentTime = target
+          if (target > 0 && (reattaching || Math.abs(v.currentTime - target) > (v.paused ? 0.1 : 1))) v.currentTime = target
         }
         refresh()
         if (playRequested.current) void v.play().catch(error => {

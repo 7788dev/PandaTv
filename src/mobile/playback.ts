@@ -117,9 +117,11 @@ const CATALOGUE_WEAK_GRACE_MS = 2_500
 const CATALOGUE_UPDATE_MS = 250
 const CATALOGUE_TIMEOUT_MS = 9_000
 const CATALOGUE_CONCURRENCY = 6
-const BUILTIN_DRPY_CATALOGUE_WAIT_MS = CATALOGUE_TIMEOUT_MS
-const BUILTIN_DRPY_PROBE_MS = 7_000
-const BUILTIN_DRPY_CANDIDATE_PROBE_MS = 6_000
+// The built-in DRPY spider performs several sequential requests (search, detail, session, play)
+// on a phone connection; a tight budget made it lose the priority race to third-party lines.
+const BUILTIN_DRPY_CATALOGUE_WAIT_MS = 12_000
+const BUILTIN_DRPY_PROBE_MS = 12_000
+const BUILTIN_DRPY_CANDIDATE_PROBE_MS = 10_000
 const STARTUP_PROBE_MS = 9_000
 const CANDIDATE_PROBE_MS = 6_500
 const JS_PLUGIN_STARTUP_PROBE_MS = 20_000
@@ -398,7 +400,7 @@ export class MobilePlaybackService {
           vodId,
           lines: lines.map(orderMixedEpisodes),
           dubbed: /(?:国语|粤语|英语|日语|韩语)/.test(String(raw.vod_name ?? '')),
-          weak: Boolean(hit.weak) || isCustomSource(source) && !Number.parseInt(String(raw.vod_year ?? ''), 10),
+          weak: Boolean(hit.weak) || isCustomSource(source) && !isBuiltinDrpy(source) && !Number.parseInt(String(raw.vod_year ?? ''), 10),
           metadataMissing: isCustomSource(source) && (!Number.parseInt(String(raw.vod_year ?? ''), 10) || !classifySourceType(raw.type_name ?? '')),
         })
       }
@@ -756,7 +758,10 @@ export class MobilePlaybackService {
 
   private async prepareOption(opt: ResolvedOption, quality: Quality, pool: RoutePool, signal = pool.signal): Promise<PreparedOption> {
     const custom = isCustomSource(opt.source) ? opt.source : undefined
-    const sourceFields = { sourceKey: opt.source.key, candidateId: opt.candidateId, builtIn: !custom }
+    const sourceFields = {
+      sourceKey: opt.source.key, candidateId: opt.candidateId, builtIn: !custom,
+      builtinDrpy: isBuiltinDrpy(opt.source),
+    }
     const resolved = custom ? await resolveCustomEpisode(custom, opt.episode, readRoute, signal, this.spiders) : undefined
     const target = resolved ?? opt.episode
     checkRoutePool(pool)
@@ -1199,7 +1204,13 @@ export class MobilePlaybackService {
       return this.resolveEpisode(id, episode, options, pool)
     }
     if (cached && (cached.playlistRevision === undefined || cached.playlistRevision === this.playlistRevision)) {
-      return Promise.resolve(cached.playback)
+      // An earlier prefetch may have fallen back before the official catalogue
+      // arrived, or while its media was temporarily unavailable.
+      const catalogue = this.catalogues.get(id)
+      const recheckOfficial = !cached.playback.builtinDrpy && pool.sources.some(isBuiltinDrpy) &&
+        (!catalogue || this.optionsForEpisode(catalogue, episode, options.episodeKey).some(opt => isBuiltinDrpy(opt.source)))
+      if (!recheckOfficial) return Promise.resolve(cached.playback)
+      this.playbacks.delete(key)
     }
     const pending = this.playbackFlights.get(key)
     const manual = Boolean(options.tryCooledLast)
@@ -1227,13 +1238,15 @@ export class MobilePlaybackService {
     let catalogue = await this.catalogue(id, pool, options.userRetry)
     checkRoutePool(pool)
     const { from, quality } = options
-    const hasBuiltinDrpy = !from && pool.sources.some(isBuiltinDrpy)
-    if (hasBuiltinDrpy && catalogue.builtinDrpy) {
-      const healthyOfficial = pool.sources.some(source => isBuiltinDrpy(source) &&
-        (options.userRetry || !this.playbackState?.health.rankFor(source.key, id).cooled))
+    // Cooldowns guide recovery within a failed attempt. A new episode or an
+    // explicit retry always gives the enabled built-in route its first chance.
+    const freshStart = !options.retry || options.userRetry
+    const eligibleSource = (source: PlaySource) => options.userRetry || (freshStart && isBuiltinDrpy(source)) ||
+      !this.playbackState?.health.rankFor(source.key, id).cooled
+    if (!from && catalogue.builtinDrpy && pool.sources.some(source => isBuiltinDrpy(source) && eligibleSource(source))) {
       const waitUntil = Math.min(catalogue.builtinDrpy.waitUntil, resolvedAt + BUILTIN_DRPY_CATALOGUE_WAIT_MS + BUILTIN_DRPY_PROBE_MS)
       const waitMs = waitUntil - performance.now()
-      if (healthyOfficial && waitMs > 0) {
+      if (waitMs > 0) {
         const wait = deadline(pool.signal, waitMs)
         try {
           const snapshot = await consume(catalogue.builtinDrpy.ready, wait.signal)
@@ -1268,9 +1281,10 @@ export class MobilePlaybackService {
     const tryOptions = async (list: ResolvedOption[], allowCooled = false) => {
       const untried = (candidates: ResolvedOption[]) => candidates.filter(opt => !tried.has(opt.candidateId) && !loginRequired.has(opt.source.key) &&
         (from || !failed.has(opt.candidateId)) &&
-        (from || options.userRetry || allowCooled || !this.playbackState?.health.rankFor(opt.source.key, id).cooled))
+        (from || allowCooled || eligibleSource(opt.source)))
       const eligible = untried(list)
       if (!eligible.length) return
+      const priority = !from && !allowCooled ? eligible.filter(opt => isBuiltinDrpy(opt.source)) : []
       if (probe) {
         const runProbe = async (candidates: ResolvedOption[], preferSourcePriority = false, budgetMs?: number) => {
           if (!candidates.length) return
@@ -1288,24 +1302,17 @@ export class MobilePlaybackService {
             if (!budget.signal.aborted) lastError = error
           }
         }
-        if (!from && !allowCooled) {
-          const priority = eligible.filter(opt => isBuiltinDrpy(opt.source) &&
-            !this.playbackState?.health.rankFor(opt.source.key, id).cooled)
-          if (priority.length) {
-            const found = await runProbe(priority, true, BUILTIN_DRPY_PROBE_MS)
-            if (found) return found
-          }
+        if (priority.length) {
+          const found = await runProbe(priority, true, BUILTIN_DRPY_PROBE_MS)
+          if (found) return found
         }
         const rest = untried(list)
         if (!rest.length) return
         return await runProbe(rest)
       }
-      const healthyPriority = !from && !allowCooled
-        ? eligible.filter(opt => isBuiltinDrpy(opt.source) && !this.playbackState?.health.rankFor(opt.source.key, id).cooled)
-          .sort((a, b) => b.source.priority - a.source.priority)
-        : []
-      const ordered = healthyPriority.length
-        ? [...healthyPriority, ...eligible.filter(opt => !healthyPriority.includes(opt))]
+      priority.sort((a, b) => b.source.priority - a.source.priority)
+      const ordered = priority.length
+        ? [...priority, ...eligible.filter(opt => !priority.includes(opt))]
         : eligible
       for (const opt of ordered) {
         if (budget.signal.aborted) break
