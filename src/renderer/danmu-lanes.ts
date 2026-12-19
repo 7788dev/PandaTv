@@ -64,7 +64,7 @@ export class DanmuLaneScheduler {
     if (!laneCount) return
     const rate = layout.playbackRate !== undefined && Number.isFinite(layout.playbackRate) && layout.playbackRate > 0
       ? layout.playbackRate : 1
-    const topLast = Math.min(laneCount - 1, Math.floor(laneCount / 2))
+    const topLast = Math.min(laneCount - 2, Math.floor(laneCount / 2))
     const topLanes = laneRange(0, topLast)
     const bottomLanes = laneRange(topLast + 1, laneCount - 1)
     // Keep the majority of lanes free of fixed reservations so scrolling comments
@@ -80,7 +80,11 @@ export class DanmuLaneScheduler {
       if (!lanes.length) continue
       const start = Math.max(0, comment.at)
       const end = start + Math.max(0, comment.duration) * rate + FIXED_TAIL_MS
-      const overlaps = (lane: number) => this.reservations[lane]!.some(entry => start < entry.end && end > entry.start)
+      // Reservations are appended in start-time order and never overlap within a lane.
+      const overlaps = (lane: number) => {
+        const entries = this.reservations[lane]!
+        return entries.length > 0 && start < entries[entries.length - 1]!.end
+      }
       let busy = 0
       for (let lane = 0; lane < laneCount; lane++) if (overlaps(lane)) busy++
       if (busy >= maxReserved) continue
@@ -120,7 +124,17 @@ export class DanmuLaneScheduler {
         leave: nowMs + Math.max(0, (startX + bullet.bulletWidth - bandLeft) / speed),
       }
     }
-    for (const entry of this.reservations[lane] ?? []) {
+    const reserved = this.reservations[lane] ?? []
+    let first = 0, end = reserved.length
+    while (first < end) {
+      const middle = Math.floor((first + end) / 2)
+      if (reserved[middle]!.end <= nowMs) first = middle + 1
+      else end = middle
+    }
+    const offScreen = nowMs + (startX + bullet.bulletWidth) / speed
+    for (let index = first; index < reserved.length; index++) {
+      const entry = reserved[index]!
+      if (entry.start >= offScreen) break
       const { enter, leave } = crosses(entry.width)
       if (leave > entry.start && enter < entry.end) return true
     }

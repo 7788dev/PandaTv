@@ -1,5 +1,5 @@
 import { Dialog } from '@base-ui/react/dialog'
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { memo, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { fmt, t } from '../contract/copy'
 import { extra } from '../copy.extra'
 import type { CustomRoutesSnapshot } from '../shared/custom-routes'
@@ -7,7 +7,7 @@ import type { DrpyGroupSummary, DrpyRoutesSnapshot } from '../shared/drpy-routes
 import { MAX_ROUTE_BYTES, MAX_ROUTE_NAME } from '../shared/custom-route-constants'
 import { ErrorState, Icon, Spinner, Tabs } from './components'
 import { isMobilePlatform } from './device'
-import { registerBackHandler } from './router'
+import { useBackHandler } from './router'
 import { errorText, useRemote } from './state'
 import type { CloudDriveState } from '../shared/cloud-drives'
 
@@ -29,7 +29,7 @@ const titles: Record<RouteView['kind'], string> = {
   drpyRemove: extra.drpyRemove,
 }
 
-export function RouteSettings() {
+export const RouteSettings = memo(function RouteSettings() {
   const routes = window.panda.routes
   const drpy = window.panda.drpy
   const tvBoxEnabled = Boolean(routes.add)
@@ -66,13 +66,7 @@ export function RouteSettings() {
     else navigate({ kind: 'list' })
   }
 
-  useEffect(() => {
-    if (!open) return
-    return registerBackHandler(() => {
-      if (!status) back()
-      return true
-    })
-  }, [open, view, status])
+  useBackHandler(open, () => { if (!status) back() })
 
   useEffect(() => {
     if (!open) return
@@ -267,7 +261,7 @@ export function RouteSettings() {
       </Dialog.Viewport>
     </Dialog.Portal>
   </Dialog.Root>
-}
+})
 
 function DrpyView({ snapshot, loading, error, retry }: {
   snapshot?: DrpyRoutesSnapshot
@@ -548,13 +542,7 @@ function CloudDrives({ id }: { id: string }) {
     credentialTrigger.current = trigger
     setSelected(provider); setCredential(''); setProblem('')
   }
-  useEffect(() => {
-    if (!selected) return
-    return registerBackHandler(() => {
-      if (!pending) closeCredential()
-      return true
-    })
-  }, [selected, pending])
+  useBackHandler(Boolean(selected), () => { if (!pending) closeCredential() })
   useEffect(() => {
     if (result.loading || pending) return
     const timer = setTimeout(result.reload, 2_000)
@@ -598,12 +586,12 @@ function CloudDrives({ id }: { id: string }) {
               <Dialog.Title className="dialog__title">{selected?.name}{extra.cloudDriveCredential}</Dialog.Title>
               <Dialog.Close className="icon-btn icon-btn--sm" aria-label={t.action.close} disabled={Boolean(pending)}><Icon name="close" /></Dialog.Close>
             </div>
-            <Dialog.Description className="dialog__desc">{fmt(extra.cloudDrivePaste, { kind: selected?.credentialKind ?? 'Cookie' })}</Dialog.Description>
+            <Dialog.Description className="dialog__desc">{extra.cloudDrivePaste}</Dialog.Description>
             <form className="route-settings__form" onSubmit={event => {
               event.preventDefault()
               if (selected) void change(selected, () => routes.saveCloudDrive!(id, selected.provider, credential))
             }}>
-              <label>{selected?.name} {selected?.credentialKind}
+              <label>{selected?.name} {selected?.credentialKind ?? 'Cookie'}
                 <textarea ref={credentialInput} className="route-settings__input" value={credential} onChange={event => setCredential(event.target.value)} rows={4}
                   autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} maxLength={16_384} disabled={Boolean(pending)} required />
               </label>
@@ -638,7 +626,7 @@ function RouteForm({ action, initialName = '', initialInput = '', busy, feedback
   }
   return <form className="route-settings__form" onSubmit={submit}>
     <label>{extra.customRouteName}
-      <input className="route-settings__input" value={name} onChange={event => setName(event.target.value)} maxLength={MAX_ROUTE_NAME} disabled={busy} />
+      <input className="route-settings__input" placeholder={extra.optional} value={name} onChange={event => setName(event.target.value)} maxLength={MAX_ROUTE_NAME} disabled={busy} />
     </label>
     <label>{extra.customRouteConfig}
       <textarea className="route-settings__input" value={input} onChange={event => setInput(event.target.value)}

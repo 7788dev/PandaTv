@@ -125,11 +125,11 @@
 
 ## 界面预览
 
-点击截图查看原图。桌面截图来自 Windows，手机、平板和电视截图来自 Android 模拟器。手机逻辑尺寸为 390 × 844，平板横屏为 1180 × 820。
+点击截图查看原图。桌面截图来自 Windows，电视截图来自 Android 模拟器。手机和平板使用移动端构建，分别以 390 × 844 和 1180 × 820 的逻辑尺寸截图，播放画面为本地测试片段。
 
 ### 桌面 · Windows / macOS / Linux
 
-按 <kbd>Ctrl</kbd> + <kbd>K</kbd> 打开全局搜索，macOS 使用 <kbd>⌘</kbd> + <kbd>K</kbd>。可按片名或拼音首字母查找作品。
+按 <kbd>Ctrl</kbd> + <kbd>K</kbd> 打开全局搜索，macOS 使用 <kbd>⌘</kbd> + <kbd>K</kbd>。可按片名、全拼或拼音首字母查找作品。
 
 | 全局搜索与作品匹配 | 作品详情与分集选择 |
 | :---: | :---: |
@@ -141,11 +141,11 @@
 
 ### 手机 · iPhone / Android
 
-顶部搜索支持拼音首字母。左右滑动选集条，点「全部选集」可按区间浏览长剧或直接输入集数。
+顶部搜索支持全拼和首字母。左右滑动选集条，点「全部选集」可按区间浏览长剧或直接输入集数。
 
 | 首页推荐与底部导航 | 频道筛选与 3 列海报网格 | 竖屏播放与横滑选集 |
 | :---: | :---: | :---: |
-| [![手机端首页展示顶部搜索、频道标签、推荐轮播与底部导航](docs/screenshots/mobile-home-765883aec4.webp)](docs/screenshots/mobile-home-765883aec4.webp) | [![手机端频道页展示类型、地区、年份筛选与 3 列海报网格](docs/screenshots/mobile-channel-55223d92e3.webp)](docs/screenshots/mobile-channel-55223d92e3.webp) | [![手机端竖屏播放页在播放器下方展示影片简介、收藏入口和横向选集条](docs/screenshots/mobile-detail-4d47c23c2a.webp)](docs/screenshots/mobile-detail-4d47c23c2a.webp) |
+| [![手机端首页展示顶部搜索、频道标签、推荐轮播与底部导航](docs/screenshots/mobile-home-5b7a5bc120.webp)](docs/screenshots/mobile-home-5b7a5bc120.webp) | [![手机端频道页展示类型、地区、年份筛选与 3 列海报网格](docs/screenshots/mobile-channel-374c0db94b.webp)](docs/screenshots/mobile-channel-374c0db94b.webp) | [![手机端竖屏播放页在播放器下方展示影片简介、收藏入口和横向选集条](docs/screenshots/mobile-detail-179721a503.webp)](docs/screenshots/mobile-detail-179721a503.webp) |
 
 ### 平板 · iPad / Android
 
@@ -153,11 +153,11 @@
 
 | 横屏首页 | 横屏播放与选集 |
 | :---: | :---: |
-| [![平板横屏首页展示侧边导航、顶部搜索、推荐轮播与右侧榜单](docs/screenshots/tablet-home-fcea58e4b5.webp)](docs/screenshots/tablet-home-fcea58e4b5.webp) | [![平板横屏播放页左侧播放视频，右侧展示简介、选集和演职员](docs/screenshots/tablet-detail-6dfb1ffece.webp)](docs/screenshots/tablet-detail-6dfb1ffece.webp) |
+| [![平板横屏首页展示侧边导航、顶部搜索、推荐轮播与右侧榜单](docs/screenshots/tablet-home-30559b102a.webp)](docs/screenshots/tablet-home-30559b102a.webp) | [![平板横屏播放页左侧播放视频，右侧展示简介、选集和演职员](docs/screenshots/tablet-detail-c68f624b3d.webp)](docs/screenshots/tablet-detail-c68f624b3d.webp) |
 
 ### Android TV
 
-用遥控器左右切换频道，按确定键多选类型、地区和年份，按返回键收起筛选。开屏按确定键可跳过动画，启动音效可在「设置 → 显示与声音」关闭。
+用遥控器输入 `LBXX` 或 `labixiaoxin` 都能查找《蜡笔小新》。左右切换频道，按确定键多选类型、地区和年份，按返回键收起筛选。开屏按确定键可跳过动画，启动音效可在「设置 → 显示与声音」关闭。
 
 | 高清剧照与首页推荐 | 频道菜单 |
 | :---: | :---: |

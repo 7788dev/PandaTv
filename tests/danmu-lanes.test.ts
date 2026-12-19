@@ -8,6 +8,16 @@ function comment(id: string, at: number, mode: DanmuLaneComment['mode'], duratio
 }
 
 describe('mobile danmu fixed/scroll lane guard', () => {
+  it('allows either fixed mode in a two-lane portrait player while keeping a lane free', () => {
+    const scheduler = new DanmuLaneScheduler()
+    scheduler.configure({ laneCount: 2, fontSize: 14, containerWidth: 320 }, [
+      comment('bottom', 0, 'bottom'), comment('busy', 100, 'top'), comment('top', 5000, 'top'),
+    ], measure)
+    expect(scheduler.fixedLane('bottom')).toBe(1)
+    expect(scheduler.fixedLane('busy')).toBeUndefined()
+    expect(scheduler.fixedLane('top')).toBe(0)
+  })
+
   it('reserves non-overlapping top and bottom lanes for fixed comments', () => {
     const scheduler = new DanmuLaneScheduler()
     scheduler.configure({ laneCount: 6, fontSize: 20, containerWidth: 685 }, [

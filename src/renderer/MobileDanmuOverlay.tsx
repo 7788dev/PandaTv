@@ -21,9 +21,6 @@ import { isPlayerRotated } from './player-coordinates'
 
 const emptyComments: NonNullable<DanmuOverlayProps['comments']> = []
 
-const areaKey = (area: { start: number; end: number; lines: number }) =>
-  `${area.start.toFixed(4)}:${area.end.toFixed(4)}:${area.lines}`
-
 export const MobileDanmuOverlay = memo(function MobileDanmuOverlay({
   videoRef,
   comments = emptyComments,
@@ -104,12 +101,16 @@ export const MobileDanmuOverlay = memo(function MobileDanmuOverlay({
       const base = measureMobileDanmuViewport(video, miniRef.current)
       host.style.width = `${base.width}px`
       host.style.height = `${base.height}px`
-      const avoidBand = avoidNoticeRef.current ? measureDanmuAvoidBand(stage, video, base.height) : undefined
+      const avoidBand = avoidNoticeRef.current ? measureDanmuAvoidBand(host, video, base.height) : undefined
       const viewport = avoidBand ? { ...base, avoidBand } : base
       // Compute the base band without folding the notice into its padding. The
       // avoid-band pass may fall back to the full band when no clear lane fits.
       const rendered = renderOptions(optionsRef.current, base, true, miniRef.current)
       const placement = mobileDanmuPlacement(base, rendered, optionsRef.current, avoidBand)
+      // danmu.js repositions active comments relative to zero on font changes. Put the
+      // inset on the stage so existing and newly added comments share the same origin.
+      stage.style.top = `${placement.area.start * base.height}px`
+      stage.style.height = `${placement.area.lines * placement.channelSize}px`
       if (!miniRef.current && topControls && heading && base.width) {
         // The picture may be narrower than the player. Measure both edges in
         // unrotated coordinates, without including control fade transforms.
@@ -168,22 +169,22 @@ export const MobileDanmuOverlay = memo(function MobileDanmuOverlay({
       highScorePriority: false,
       bulletOffset: 0,
       interval: MOBILE_DANMU_SCHEDULE_LEAD_MS,
-      area: initial.placement.area,
+      area: { start: 0, end: 1, lines: initial.placement.area.lines },
       channelSize: initial.placement.channelSize,
     })
     const uninstallLanes = installDanmuLaneGuard(engine, scheduler)
 
     let appliedFontSize = initial.placement.fontSize
     let appliedChannelSize = initial.placement.channelSize
-    let appliedAreaKey = areaKey(initial.placement.area)
     let appliedOpacity = initial.placement.opacity
     let appliedScrollDuration = initial.placement.scrollDuration
     let appliedWidth = initial.viewport.width
     let appliedHeight = initial.viewport.height
 
     const applyPlacement = (next: MobileDanmuPlacement, viewport: DanmuViewport) => {
+      const lanesChanged = next.area.lines !== laneLayout.placement.area.lines || next.fontSize !== laneLayout.placement.fontSize
       laneLayout = { placement: next, viewport }
-      configureLanes()
+      if (lanesChanged) configureLanes()
       const fontChanged = next.fontSize !== appliedFontSize || next.channelSize !== appliedChannelSize
       if (fontChanged) {
         for (const comment of pool) comment.style.fontSize = `${next.fontSize}px`
@@ -191,13 +192,7 @@ export const MobileDanmuOverlay = memo(function MobileDanmuOverlay({
         appliedFontSize = next.fontSize
         appliedChannelSize = next.channelSize
       }
-      const nextAreaKey = areaKey(next.area)
-      let reflowed = false
-      if (fontChanged || nextAreaKey !== appliedAreaKey) {
-        engine.setArea({ start: next.area.start, end: next.area.end, lines: next.area.lines })
-        appliedAreaKey = nextAreaKey
-        reflowed = true
-      }
+      if (lanesChanged || fontChanged) engine.setArea({ start: 0, end: 1, lines: next.area.lines })
       if (next.opacity !== appliedOpacity) {
         engine.setOpacity(next.opacity)
         appliedOpacity = next.opacity
@@ -211,7 +206,7 @@ export const MobileDanmuOverlay = memo(function MobileDanmuOverlay({
       }
       stage.style.fontSize = `${next.fontSize}px`
       const sizeChanged = viewport.width !== appliedWidth || viewport.height !== appliedHeight
-      if (sizeChanged && !reflowed) engine.resize()
+      if (sizeChanged && !lanesChanged && !fontChanged) engine.resize()
       appliedWidth = viewport.width
       appliedHeight = viewport.height
     }
@@ -334,6 +329,8 @@ export const MobileDanmuOverlay = memo(function MobileDanmuOverlay({
       stage.innerHTML = ''
       stage.style.opacity = ''
       stage.style.fontSize = ''
+      stage.style.top = ''
+      stage.style.height = ''
       if (ownRect) Object.defineProperty(stage, 'getBoundingClientRect', ownRect)
       else delete (stage as unknown as { getBoundingClientRect?: unknown }).getBoundingClientRect
       if (ownAppend) Object.defineProperty(stage, 'appendChild', ownAppend)

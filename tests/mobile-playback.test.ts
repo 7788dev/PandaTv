@@ -593,6 +593,21 @@ describe('MobilePlaybackService regressions', () => {
     expect((await service.playbackFrom(show.id, 3, 'mixed')).url).toContain('3.mp4')
   })
 
+  it('checks episode evidence after loading the full record and keeps a cross-category source selectable', async () => {
+    mocks.proxyFetch.mockImplementation(async (url: string) => {
+      if (url === SOURCE_RULES_URL) return { status: 200, url, text: rulesManifest }
+      const api = new URL(url)
+      const series = { vod_id: 1, vod_name: show.title, vod_year: show.year, type_name: url.includes('mixed.example') ? '日韩动漫' : '电视剧' }
+      const list = api.searchParams.get('ids') === '1'
+        ? [{ ...series, vod_play_from: 'main', vod_play_url: '第01集$https://media.example.org/one.m3u8#第02集$https://media.example.org/two.m3u8' }]
+        : [series, { ...series, vod_id: 2, type_name: '动作片', vod_play_url: '正片$https://media.example.org/film.m3u8' }]
+      return { status: 200, url, headers: {}, text: JSON.stringify({ list }) }
+    })
+    const service = makeService()
+    expect(await service.availability(show.id)).toEqual({ episodes: 2 })
+    expect((await service.sources(show.id, 2)).list.map(entry => entry.key).sort()).toEqual(['mixed', 'num'])
+  })
+
   it('retains exact-year TVBox sources with missing or genre-only type metadata', async () => {
     const types: Record<string, string> = { Missing: '', Genre: '古装,剧情', Verified: '国产/剧集' }
     const service = await makeJarService(Object.keys(types).map(name => ({ key: name, name, api: 'csp_' + name })), async source => ({
@@ -681,9 +696,10 @@ describe('MobilePlaybackService regressions', () => {
       expect(extended.list).toHaveLength(4)
       expect(extended.current).toBe(second.key)
       expect((await service.sources(show.id, 2)).list.find(choice => choice.name === second.name)?.key).toBe(second.key)
-      await service.playbackFrom(show.id, 2, second.key)
+      await service.playback(show.id, 2)
       expect((await service.sources(show.id, 2)).current).toBe(second.key)
       expect(played).toEqual([{ flag: 'first', id: 'opaque-1' }, { flag: 'second', id: 'opaque-1' }, { flag: 'second', id: 'opaque-2' }])
+      expect((await service.sources(show.id, 2)).manual).toBe(true)
     } finally {
       await vi.advanceTimersByTimeAsync(4_000)
       vi.useRealTimers()
@@ -1530,6 +1546,21 @@ describe('MobilePlaybackService regressions', () => {
       const manual = await manualPending
       expect(manual).toMatchObject({ sourceKey: official.key, builtinDrpy: true })
       expect(players).toEqual(['ep-1', 'ep-1'])
+      await service.playbackFrom(show.id, 1, 'mixed')
+      const next = await service.playback(show.id, 2)
+      expect(next.sourceKey).toBe('mixed')
+      expect((await service.retryPlayback(show.id, 2)).sourceKey).toBe('mixed')
+      await expect(service.prepareSwitch(show.id, 2, {
+        quality: '1080P', retry: true, failedCandidates: [next.candidateId!],
+      })).rejects.toThrow('当前找到的线路都未能播放')
+      expect(players).toEqual(['ep-1', 'ep-1'])
+      const automatic = service.prepareSwitch(show.id, 2, { quality: '1080P', automatic: true })
+      await vi.advanceTimersByTimeAsync(500)
+      const reset = await automatic
+      expect(reset.sourceKey).toBe(official.key)
+      expect((await service.sources(show.id, 2)).manual).toBe(true)
+      expect(await service.acceptSwitch(show.id, 2, reset.selectionId)).toBe(true)
+      expect((await service.sources(show.id, 2)).manual).toBeFalsy()
     } finally { vi.useRealTimers() }
   })
 })

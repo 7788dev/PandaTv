@@ -209,7 +209,7 @@ object Copy {
     }
 
     object Extra {
-        const val SEARCH_INITIALS_PLACEHOLDER = "片名 / 首字母"
+        const val SEARCH_INITIALS_PLACEHOLDER = "片名、拼音或首字母"
         const val LOADING = "加载中"
         const val LOAD_MORE = "加载更多"
         const val SAVE_ERROR = "保存失败"
@@ -239,6 +239,8 @@ object Copy {
         const val LINE = "线路"
         const val SWITCHING_LINE = "正在切换线路"
         const val LINE_SWITCH_FAILED = "切换未成功，保留当前线路"
+        const val AUTOMATIC_LINE = "自动选择"
+        const val MANUAL_LINE_FAILED = "所选线路暂时无法播放，请重试或切换线路"
         const val PERSON_WORKS = "全部作品"
         const val PERSON_NOT_FOUND = "未找到这位影人"
         const val RECOVERY_DESCRIPTION = "可恢复上次备份，或重置本机数据。恢复和重置都会保留原文件。"
