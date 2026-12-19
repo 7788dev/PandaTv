@@ -770,14 +770,16 @@ test('mobile video gestures only operate in fullscreen and restore the chosen ra
   await expect(watch.locator('.player')).not.toHaveAttribute('data-mini', '')
   await press(250)
   await expect(gesture).toContainText('2×')
+  await expect(gesture).toBeHidden({ timeout: 1200 })
   await expect(video).toHaveJSProperty('playbackRate', 2)
   await release()
   await expect(video).toHaveJSProperty('playbackRate', 1.25)
-  await expect(gesture).toBeHidden()
   await press(100)
+  await expect(gesture).toContainText('2×')
   await expect(video).toHaveJSProperty('playbackRate', 2)
   await move(100, 420)
   await expect(video).toHaveJSProperty('playbackRate', 1.25)
+  await expect(gesture).toBeHidden()
   await release()
   await doubleTap()
   await expect(video).toHaveJSProperty('paused', true)
@@ -998,6 +1000,19 @@ async function logicalBox(page: Page, selector: string) {
   }, selector)
 }
 
+async function selectFullscreenSpeed(page: Page) {
+  await page.getByRole('button', { name: '倍速', exact: true }).tap()
+  const speedMenu = page.getByRole('menu', { name: '倍速' })
+  await expect(speedMenu).toBeVisible()
+  const bounds = await logicalBox(page, '[role="menu"][aria-label="倍速"]')
+  expect(bounds.left).toBeGreaterThan(bounds.appWidth / 2)
+  expect(bounds.right).toBeCloseTo(bounds.appWidth, 0)
+  await expect(speedMenu.getByRole('menuitemradio', { name: '1.0×' })).toHaveAttribute('aria-checked', 'true')
+  await speedMenu.getByRole('menuitemradio', { name: '1.25×' }).tap()
+  await expect(speedMenu).toBeHidden()
+  await expect(page.locator('video.player__video')).toHaveJSProperty('playbackRate', 1.25)
+}
+
 async function lineSheetScroll(page: Page) {
   return page.evaluate(() => {
     const list = document.querySelector<HTMLElement>('.line-sheet__body')!
@@ -1102,6 +1117,7 @@ for (const device of fullscreenDevices) {
       const midpoint = await page.evaluate(() => innerWidth / 2)
       expect(pause!.x + pause!.width / 2).toBeLessThan(midpoint)
       expect(speed!.x + speed!.width / 2).toBeGreaterThan(midpoint)
+      await selectFullscreenSpeed(page)
       await expect(watch.getByRole('button', { name: '退出全屏', exact: true })).toHaveCount(1)
       if (device.platform === 'android') {
         expect(await page.evaluate(() => window.__pandaHandleBack?.())).toBe('handled')
@@ -1284,7 +1300,7 @@ test('Android fullscreen route picker stays on the right and scrolls by touch af
   }
 })
 
-test('Android fullscreen danmu uses the upright picture bounds after rotation', async ({ page, browserName }) => {
+test('Android fullscreen danmu spans the upright player bounds after rotation', async ({ page, browserName }) => {
   test.skip(browserName !== 'chromium', 'Android phone rotation runtime')
   const portrait = { width: 390, height: 844 }
   await page.setViewportSize(portrait)
@@ -1318,13 +1334,15 @@ test('Android fullscreen danmu uses the upright picture bounds after rotation', 
       const app = document.querySelector<HTMLElement>('.app')!
       const video = document.querySelector<HTMLVideoElement>('.player__video')!
       const scale = Math.min(app.clientWidth / video.videoWidth, app.clientHeight / video.videoHeight)
-      return { width: Math.floor(video.videoWidth * scale), height: app.clientHeight }
+      return { width: app.clientWidth, height: app.clientHeight, pictureWidth: Math.floor(video.videoWidth * scale) }
     })
     await expect.poll(() => layer.evaluate(element => ({
       width: Math.round(parseFloat(element.style.width)),
       height: Math.round(parseFloat(element.style.height)),
-    }))).toEqual(expected)
+    }))).toEqual({ width: expected.width, height: expected.height })
     expect(expected.width).toBeGreaterThan(expected.height)
+    // Pillarboxed pictures keep the full player width so comments are not clipped at the picture edge.
+    expect(expected.pictureWidth).toBeLessThan(expected.width)
     const bullets = layer.locator('.player__danmu-stage > div')
     const scrolling = bullets.filter({ hasText: '全屏弹幕' }).first()
     await expect(scrolling).toBeVisible({ timeout: 5_000 })
@@ -1351,6 +1369,107 @@ test('Android fullscreen danmu uses the upright picture bounds after rotation', 
   } finally {
     await page.setViewportSize(portrait)
   }
+})
+
+test('fixed mobile danmu does not overlap scrolling danmu in rotated fullscreen', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', 'Android phone rotation runtime')
+  const portrait = { width: 390, height: 844 }
+  await page.setViewportSize(portrait)
+  const host = await videoHost()
+  page.once('close', host.close)
+  await mobileFixture(page, 'android', host.origin)
+  await page.route(`${host.origin}/__panda/seg/test-token?*`, route => route.continue())
+  await page.route(`${host.origin}/__panda/native/*`, route => route.fulfill({ status: 204 }))
+
+  try {
+    await page.goto(host.origin + '/#/settings')
+    await expect(page.locator('.app')).toBeVisible()
+    await page.evaluate(() => {
+      const comments: Array<[number, 1 | 4 | 5, number, string]> = []
+      for (let index = 0; index < 250; index++) {
+        comments.push([2.5 + index * 0.1, 1, index % 2 ? 0x79d4a1 : 0xffffff, `滚动弹幕 ${index + 1}`])
+      }
+      for (let index = 0; index < 48; index++) {
+        comments.push([3 + index * 0.5, 5, 0xffd302, `固定顶部 ${index + 1}`])
+      }
+      comments.sort((left, right) => left[0] - right[0])
+      window.panda.danmu!.fetch = async () => ({ comments, candidates: [], totalRaw: comments.length })
+    })
+    await page.evaluate(id => { location.hash = '#/detail/' + id }, work)
+    const watch = page.locator('.mobile-watch')
+    const video = watch.locator('.player__video')
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.readyState), { timeout: 15_000 }).toBeGreaterThanOrEqual(2)
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.currentTime)).toBeGreaterThan(0.4)
+    await watch.getByRole('button', { name: '全屏', exact: true }).tap()
+    await expect(watch).toHaveAttribute('data-fullscreen', '')
+    await expect.poll(() => page.locator('.app').evaluate(element => getComputedStyle(element).transform)).not.toBe('none')
+    // The built-in source notice reserves the upper band for 13s; remove it so the
+    // rotated fullscreen player keeps its normal multi-lane danmu area.
+    await page.evaluate(() => {
+      document.querySelector('.player__source-notice')?.remove()
+      window.dispatchEvent(new Event('resize'))
+    })
+    await page.waitForTimeout(300)
+
+    const report = await page.evaluate(async () => {
+      const violations: Array<{ fixed: string; scroll: string; overlapX: number; overlapY: number }> = []
+      let scrollSeen = 0, fixedSeen = 0, samples = 0
+      const until = performance.now() + 6_000
+      while (performance.now() < until) {
+        // Failed addBullet attempts leave recycled elements parked outside the clipped
+        // stage; only placed bullets carry data-line-index.
+        const items = Array.from(document.querySelectorAll<HTMLElement>('.player__danmu-stage > div'))
+          .filter(element => element.hasAttribute('data-line-index') && element.style.top !== '')
+          .map(element => ({ text: element.textContent ?? '', rect: element.getBoundingClientRect() }))
+          .filter(item => item.rect.width > 1 && item.rect.height > 1)
+        const fixed = items.filter(item => item.text.startsWith('固定'))
+        const scroll = items.filter(item => item.text.startsWith('滚动'))
+        scrollSeen += scroll.length
+        fixedSeen += fixed.length
+        samples++
+        for (const left of fixed) {
+          for (const right of scroll) {
+            const overlapX = Math.min(left.rect.right, right.rect.right) - Math.max(left.rect.left, right.rect.left)
+            const overlapY = Math.min(left.rect.bottom, right.rect.bottom) - Math.max(left.rect.top, right.rect.top)
+            if (overlapX > 1 && overlapY > 1) violations.push({ fixed: left.text, scroll: right.text, overlapX, overlapY })
+          }
+        }
+        await new Promise(resolve => setTimeout(resolve, 120))
+      }
+      return { scrollSeen, fixedSeen, samples, violations: violations.slice(0, 8) }
+    })
+    expect(report.samples).toBeGreaterThan(10)
+    expect(report.scrollSeen).toBeGreaterThan(0)
+    expect(report.fixedSeen).toBeGreaterThan(0)
+    expect(report.violations).toEqual([])
+  } finally {
+    await page.setViewportSize(portrait)
+  }
+})
+
+test('a narrow phone keeps the reduced-motion source warning on one line and out of the controls', async ({ page, browserName }) => {
+  await page.setViewportSize({ width: 320, height: 685 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const host = await videoHost()
+  page.once('close', host.close)
+  const { sources, files } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android', host.origin)
+  sources.splice(1)
+  const user = initialUserState()
+  user.settings.muted = true
+  files.set(primary, JSON.stringify(user))
+  await page.route(host.origin + '/__panda/seg/test-token?*', route => route.continue())
+  await openInlinePlayer(page, host.origin)
+  const notice = page.locator('.player__source-notice-pill')
+  await expect(notice).toBeVisible({ timeout: 15_000 })
+  await expect(notice).toHaveText(extra.compactSourceAdNotice)
+  const bounds = (await notice.boundingBox())!
+  expect(bounds.x).toBeGreaterThanOrEqual(0)
+  expect(bounds.x + bounds.width).toBeLessThanOrEqual(320)
+  expect(bounds.height).toBeLessThanOrEqual(24)
+  await page.locator('.player__video').tap()
+  await expect(page.locator('.player__play')).toBeVisible()
+  await expect(notice).toHaveCSS('visibility', 'hidden')
+  await expect(page.locator('.player__source-notice-track')).toHaveCSS('animation-play-state', 'paused')
 })
 
 test('mobile danmu runs through danmu.js and follows playback, pause, and seek', async ({ page }) => {
@@ -1403,12 +1522,18 @@ test('mobile danmu runs through danmu.js and follows playback, pause, and seek',
     await watch.locator('.player__danmu-cfg').tap()
     const panel = page.locator('.danmu-pop')
     await expect(panel).toBeVisible()
-    await panel.getByRole('button', { name: '26', exact: true }).tap()
+    const font = panel.getByRole('button', { name: '26', exact: true })
+    const target = (await font.boundingBox())!
+    expect(Math.min(target.width, target.height)).toBeGreaterThanOrEqual(40)
+    await font.tap()
     await expect.poll(() => moving.evaluate(element => element.style.fontSize)).toBe('17px')
     await panel.locator('.danmu-pop__close').tap()
     const layerBeforeIdle = await layer.boundingBox()
     const laneBeforeIdle = (await moving.boundingBox())!.y
     await watch.locator('.player').evaluate(element => { element.setAttribute('data-idle', '') })
+    const notice = (await watch.locator('.player__source-notice-pill').boundingBox())!
+    expect(notice.height).toBeLessThanOrEqual(24)
+    expect(notice.y + notice.height).toBeLessThanOrEqual(laneBeforeIdle)
     expect(await layer.evaluate(element => getComputedStyle(element).transform)).toBe('none')
     const layerWhileIdle = await layer.boundingBox()
     expect(Math.abs(layerWhileIdle!.y - layerBeforeIdle!.y)).toBeLessThan(1)
@@ -1511,11 +1636,7 @@ test('Android phone turns the app in place so fullscreen does not wait for a win
     await watch.locator('.player__play').tap()
     await expect(video).toHaveJSProperty('paused', false)
 
-    await watch.getByRole('button', { name: '倍速', exact: true }).tap()
-    await expect(page.locator('.layer-popover')).toBeVisible()
-    expect(await page.locator('.layer-popover').evaluate(element => Boolean(element.closest('.app')))).toBe(true)
-    await page.locator('.menu__item').filter({ hasText: '1.0×' }).tap()
-    await expect(page.locator('.layer-popover')).toBeHidden()
+    await selectFullscreenSpeed(page)
     await watch.locator('.player__danmu-cfg').tap()
     const danmuPanel = page.locator('.danmu-pop')
     await expect(danmuPanel).toBeVisible()
@@ -1723,6 +1844,51 @@ const openSettings = async (page: Page) => {
   await page.goto(origin + '/#/settings')
   await expectSettingsReady(page)
 }
+
+test('focused settings controls and nested Back work on WebViews without WeakRef', async ({ page }) => {
+  await mobileFixture(page, 'android')
+  await page.setViewportSize({ width: 320, height: 685 })
+  await page.addInitScript(() => { Reflect.deleteProperty(window, 'WeakRef') })
+  await openSettings(page)
+  const manage = page.getByRole('button', { name: extra.routeManage, exact: true })
+  const dialog = page.getByRole('dialog', { name: extra.routeManageTitle })
+  const back = async () => expect(await page.evaluate(() => window.__pandaHandleBack?.())).toBe('handled')
+  for (let i = 0; i < 2; i++) {
+    // The focus manager records an active trigger, but skips the document body.
+    await manage.focus()
+    await manage.press('Enter')
+    await expect(dialog).toBeVisible()
+    await dialog.getByRole('button', { name: extra.customRouteAdd, exact: true }).tap()
+    await expect(page.locator('.route-settings__add')).toBeVisible()
+    await back()
+    await expect(dialog).toBeVisible()
+    await back()
+    await expect(page.locator('.route-settings__dialog')).toHaveCount(0)
+  }
+  const quality = page.locator('.settings .select').first()
+  await quality.tap()
+  const menu = page.getByRole('menu')
+  await expect(menu).toBeVisible()
+  await expect(menu.getByRole('menuitemradio', { checked: true })).toBeFocused()
+  await page.setViewportSize({ width: 685, height: 320 })
+  await expect(menu).toBeInViewport({ ratio: 0.99 })
+  await page.keyboard.press('End')
+  await page.keyboard.press('Enter')
+  await expect(quality).toHaveText('480P')
+  await page.setViewportSize({ width: 320, height: 685 })
+  await quality.tap()
+  await expect(menu.getByRole('menuitemradio', { name: '480P' })).toHaveAttribute('aria-checked', 'true')
+  await back()
+  await expect(menu).toBeHidden()
+  await expect(quality).toBeFocused()
+  const clear = page.getByRole('button', { name: '清空观看历史' })
+  await clear.focus()
+  await clear.press('Enter')
+  await expect(page.locator('.dialog')).toBeVisible()
+  await back()
+  await expect(page.locator('.dialog')).toHaveCount(0)
+  await expectSettingsReady(page)
+})
 
 test('a new install reads the bundled source manifest during a CDN outage', async ({ page, browserName }) => {
   const { failures, files } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
@@ -2010,7 +2176,7 @@ test('a slow default catalogue cannot block playback or change the requested epi
   } finally { slow.open(); await pending }
 })
 
-test('mobile shows verified episodes while built-in DRPY loads and starts the official stream', async ({ page, browserName }) => {
+test('mobile shows verified episodes while built-in DRPY loads, starts it and switches back while paused', async ({ page, browserName }) => {
   const host = await videoHost()
   page.once('close', host.close)
   const { files, sources } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android', host.origin)
@@ -2064,7 +2230,39 @@ test('mobile shows verified episodes while built-in DRPY loads and starts the of
   await expect(strip).toHaveCount(3)
   const video = page.locator('.player__video')
   await expect.poll(() => video.evaluate((node: HTMLVideoElement) => node.readyState)).toBeGreaterThanOrEqual(2)
-  expect([...new Set(media)]).toEqual(['https://media.fixture.example.org/official-1.mp4'])
+  // This short fixture can already be inside the next-episode preload window on WebKit.
+  expect(media[0]).toBe('https://media.fixture.example.org/official-1.mp4')
+  const startup = media.filter(url => url !== 'https://media.fixture.example.org/official-2.mp4')
+  expect([...new Set(startup)]).toEqual(['https://media.fixture.example.org/official-1.mp4'])
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0.5)
+  await page.locator('.player__play').tap()
+  await expect(video).toHaveJSProperty('paused', true)
+  const position = await video.evaluate((v: HTMLVideoElement) => v.currentTime)
+  const lines = await page.evaluate(id => window.panda.data.sources(id, 1), work)
+  const official = lines.list.find(line => line.name.includes('爱看'))!
+  expect(lines.current).toBe(official.key)
+  for (const target of [lines.list.find(line => line.key === 'a')!, official]) {
+    await page.getByRole('button', { name: extra.line, exact: true }).tap()
+    await page.getByRole('menuitemradio', { name: target.name, exact: true }).tap()
+    await expect.poll(() => page.evaluate(async key => (await window.panda.sources.metrics()).events.some(event =>
+      event.stage === 'switch' && event.outcome === 'ready' && event.sourceKey === key), target.key), { timeout: 15000 }).toBe(true)
+    expect(await page.evaluate(async id => (await window.panda.data.sources(id, 1)).current, work)).toBe(target.key)
+    await expect(video).toHaveJSProperty('paused', true)
+    expect(await video.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeCloseTo(position, 1)
+  }
+  await page.getByRole('button', { name: extra.line, exact: true }).tap()
+  await page.getByRole('menuitemradio', { name: 'a', exact: true }).tap()
+  await expect.poll(() => page.evaluate(async id => (await window.panda.data.sources(id, 1)).current, work)).toBe('a')
+  await strip.nth(1).tap()
+  await expect.poll(() => page.evaluate(async id => (await window.panda.data.sources(id, 2)).current, work)).toBe('a')
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0.3)
+  await strip.nth(2).tap()
+  await expect(page.locator('.player__error')).toContainText(extra.manualLineFailed)
+  expect(media.some(url => url.endsWith('official-3.mp4'))).toBe(false)
+  await page.getByRole('button', { name: extra.chooseLine, exact: true }).tap()
+  await page.getByRole('menuitemradio', { name: extra.automaticLine, exact: true }).tap()
+  await expect.poll(() => page.evaluate(async id => (await window.panda.data.sources(id, 3)).current, work)).toBe(official.key)
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0.3)
 })
 
 test('mobile late catalogue responses extend the line menu and preserve the inline player', async ({ page, browserName }) => {
@@ -3357,6 +3555,93 @@ test('Android filter rows respond to swipes, select revealed chips, and retain v
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360)
 })
 
+test.describe('high-density narrow phone', () => {
+  test.use({ viewport: { width: 320, height: 685 }, deviceScaleFactor: 3.375 })
+
+  test('Android compacts the layout while preserving system bar clearance', async ({ page, browserName }) => {
+    const android = browserName === 'chromium'
+    await mobileFixture(page, android ? 'android' : 'ios')
+    await page.goto(origin + '/#/settings')
+    await expectSettingsReady(page)
+    const layout = await page.evaluate(() => {
+      document.documentElement.style.setProperty('--android-sab', '35px')
+      const viewport = window.visualViewport!
+      const dock = document.querySelector('.bottom-nav')!.getBoundingClientRect()
+      return {
+        width: innerWidth,
+        right: document.documentElement.scrollWidth,
+        clearance: (viewport.height - dock.bottom) * viewport.scale,
+      }
+    })
+    expect(layout.width).toBe(android ? 340 : 320)
+    expect(layout.right).toBe(layout.width)
+    expect(Math.abs(layout.clearance - 35)).toBeLessThan(1)
+    await page.getByRole('button', { name: extra.routeManage, exact: true }).tap()
+    await expect(page.getByRole('dialog', { name: extra.routeManageTitle })).toBeVisible()
+  })
+})
+
+test('phone continue target, portraits and player Back survive a missing credits response', async ({ page, browserName }) => {
+  const host = await videoHost()
+  page.once('close', host.close)
+  const { files, sources } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android', host.origin)
+  sources.splice(1)
+  await page.route(host.origin + '/__panda/seg/test-token?*', route => route.continue())
+  const title = '回归影片'
+  const user = initialUserState()
+  user.settings.muted = true
+  user.history = [{ id: work, episode: 1, position: 6, duration: 30, at: Date.now() }]
+  files.set(primary, JSON.stringify(user))
+  files.set('meta-store', JSON.stringify([{ updatedAt: Date.now(), kind: 'movie', item: { id: work, title, type: 'movie', genres: [] } }]))
+  files.set('home-v1', JSON.stringify({ version: 1, at: Date.now(), lists: {
+    tv: [], movies: [work], variety: [], anime: [], doc: [], tvRank: [], movieRank: [], animeRank: [],
+  } }))
+  await page.route('**/__panda/fetch', route => {
+    const url = new URL(route.request().postDataJSON().url)
+    if (url.pathname.endsWith('/celebrity/5001')) return route.fulfill({ json: { title: '王明' } })
+    if (url.pathname.endsWith('/celebrity/5001/works')) return route.fulfill({ json: { works: [], total: 0 } })
+    if (!url.pathname.endsWith('/movie/1001')) return route.fallback()
+    return route.fulfill({ json: { id: '1001', title, type: 'movie', year: 2023, actors: [
+      { id: '5001', name: '王明', avatar: { normal: 'https://img1.doubanio.com/view/celebrity/public/p1.jpg' } },
+      { name: '林晓' },
+    ] } })
+  })
+  await page.route('**/__panda/img/**', route => route.fulfill({
+    contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="320"><rect width="200" height="320" fill="navy"/></svg>',
+  }))
+  await page.setViewportSize({ width: 320, height: 685 })
+  await page.goto(host.origin + '/#/')
+  const card = page.locator('.shelf .card--wide[data-id]').first()
+  await expect(card).toBeVisible()
+  const media = (await card.locator('.card__media').boundingBox())!
+  const play = (await card.locator('.card__play--center').boundingBox())!
+  expect(play.x + play.width / 2).toBeCloseTo(media.x + media.width / 2, 0)
+  expect(play.y + play.height / 2).toBeCloseTo(media.y + media.height / 2, 0)
+  await page.touchscreen.tap(play.x + play.width / 2, play.y + play.height / 2)
+  const portrait = page.locator('.cast__avatar img')
+  await expect(portrait).toHaveAttribute('data-loaded', '')
+  await expect(portrait).toHaveCSS('opacity', '1')
+  expect(await portrait.boundingBox()).toMatchObject({ width: 54, height: 54 })
+  await expect(page.locator('.cast__avatar').last()).toHaveText('林')
+  await page.locator('a.cast__item').tap()
+  await expect(page.locator('.page__head--person .page__title')).toHaveText('王明')
+  await expect(page.locator('.bottom-nav')).toHaveCount(0)
+  await expect(page.locator('html')).toHaveCSS('--bottom-nav-h', '0px')
+  await page.locator('.topbar__back').tap()
+  await expect(portrait).toHaveAttribute('data-loaded', '')
+  const backButton = page.locator('.player__top .icon-btn').first()
+  await expect.poll(() => page.locator('video').evaluate((v: HTMLVideoElement) => v.readyState)).toBeGreaterThanOrEqual(2)
+  await page.locator('.player__danmu-cfg').tap()
+  await expect(page.locator('.danmu-pop')).toBeVisible()
+  await backButton.tap()
+  await expect(page.locator('.danmu-pop')).toHaveCount(0)
+  await expect(page.locator('.mobile-watch')).toBeVisible()
+  await backButton.tap()
+  await expect(page).toHaveURL(host.origin + '/#/')
+  await expect(card).toBeVisible()
+  await expect(page.locator('.bottom-nav')).toBeVisible()
+})
+
 test('phone search suggestions stay above the channel tabs', async ({ page }) => {
   await mobileFixture(page, 'android')
   await page.goto(`${origin}/#/`)
@@ -3403,6 +3688,12 @@ test('phone search keeps recent terms and returns to the search home after conse
   await input.fill('回归影片')
   await input.press('Enter')
   await expect(page.locator('.feature__title')).toHaveText('回归影片')
+  const actions = page.locator('.feature__actions .btn')
+  const [play, detail] = await actions.evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().toJSON()))
+  expect(detail.x - play.x - play.width).toBeGreaterThanOrEqual(7)
+  expect(detail.width).toBeCloseTo(play.width, 0)
+  expect(detail.y).toBeCloseTo(play.y, 0)
+  expect(detail.height).toBeCloseTo(44, 2)
   await expect(navigation).toHaveCount(0)
   await input.tap()
   await input.fill('新的关键词')

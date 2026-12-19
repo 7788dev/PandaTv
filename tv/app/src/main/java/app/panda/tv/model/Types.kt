@@ -210,6 +210,7 @@ data class SourceOption(
 data class PlaySources(
     val list: List<SourceOption>,
     val current: String? = null,
+    val manual: Boolean = false,
 )
 
 sealed class StateAction {

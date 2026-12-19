@@ -5,7 +5,6 @@ import android.content.ClipData
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.ApplicationInfo
-import android.graphics.Color
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -67,7 +66,7 @@ class MainActivity : Activity() {
         }
 
         rootLayout = FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#0E0D0B"))
+            setBackgroundColor(getColor(R.color.ink_950))
         }
         setContentView(rootLayout)
 
@@ -292,7 +291,7 @@ class MainActivity : Activity() {
     }
 
     private fun createWebView(server: LocalProxyServer): WebView = WebView(this).apply {
-        setBackgroundColor(Color.parseColor("#0E0D0B"))
+        setBackgroundColor(getColor(R.color.ink_950))
         overScrollMode = View.OVER_SCROLL_NEVER
         settings.apply {
             javaScriptEnabled = true

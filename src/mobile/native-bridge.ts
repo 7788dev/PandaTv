@@ -1,4 +1,5 @@
 import type { MobilePlatform } from '../shared/api'
+import { extra } from '../copy.extra'
 import { MAX_ROUTE_BYTES } from '../shared/custom-route-constants'
 import { toBase64Url } from '../shared/hash'
 import { apiHeaders } from '../shared/custom-route-address'
@@ -282,7 +283,7 @@ export async function nativeAction(name: 'fullscreen' | 'fullscreen-orientation'
       body: JSON.stringify(payload),
       signal: controller.signal,
     })
-    if (!response.ok && name === 'fullscreen') throw new Error('全屏切换未完成，请重试')
+    if (!response.ok && name === 'fullscreen') throw new Error(extra.fullscreenFailed)
   } catch (error) {
     if (name === 'fullscreen' || name === 'fullscreen-orientation') throw error
   } finally {

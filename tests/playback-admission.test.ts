@@ -120,7 +120,18 @@ describe('source admission and selection ownership', () => {
       expect((await client.resolve(movie, 1)).sourceKey).toBe(official)
       expect(probes).toEqual(['official', 'a', 'official'])
     }
-    if (mode === 'manual') expect((await client.resolve(movie, 1)).sourceKey).toBe('a')
+    if (mode === 'manual') {
+      expect((await client.resolve(movie, 1)).sourceKey).toBe('a')
+      expect((await client.resolve(movie, 1, undefined, true, {}, undefined, undefined, false, { userRetry: true })).sourceKey).toBe('a')
+      await expect(client.resolve(movie, 1, undefined, true, {}, undefined, 'stall', true,
+        { failedCandidates: [first.candidateId!] })).rejects.toThrow(extra.linesExhausted)
+      expect(probes.every(source => source === 'a')).toBe(true)
+      const reset = await client.resolve(movie, 1, undefined, false, {}, undefined, undefined, true, { automatic: true })
+      expect(reset.sourceKey).toBe(official)
+      expect((await client.sources(movie, 1)).manual).toBe(true)
+      expect(client.acceptSwitch(movie.id, 1, reset.selectionId!)).toBe(true)
+      expect((await client.sources(movie, 1)).manual).toBeFalsy()
+    }
   })
 
   it('exhausts built-in DRPY mirrors before third-party playback even when the decoder cools their shared site', async () => {
@@ -859,7 +870,7 @@ describe('source admission and selection ownership', () => {
     try {
       const archive = health(), client = await service(['a', 'b'], { health: archive })
       transport.openPublic.mockImplementation(async (url: string) => response(url))
-      await client.resolve(movie, 1, undefined, false, {}, 'a')
+      expect((await client.resolve(movie, 1)).sourceKey).toBe('a')
       expect((await client.resolve(movie, 1, undefined, true, {}, undefined, 'probe')).sourceKey).toBe('b')
       now += 31_000
       transport.openPublic.mockClear()
