@@ -35,7 +35,7 @@ class TitleSearchIndex(dictionaryJson: String, titles: String) {
             val parts = line.split('\t', limit = 3)
             if (parts.size != 3 || !KEY.matches(parts[0])) continue
             // The generator stores NFKC titles. The index counts letters and digits only.
-            val title = parts[2].filter { it.isLetterOrDigit() }
+            val title = parts[2].filter { isTitleCharacter(it.code) }
             if (title.length != parts[0].length) continue
             index(Entry(title, parts[0], parts[1]))
             count++
@@ -148,7 +148,7 @@ class TitleSearchIndex(dictionaryJson: String, titles: String) {
             val hit = match(entry, query, expression) ?: continue
             if (found.size == limit && hit.score >= found.last().second) continue
             val term = entry.title.substring(hit.offset, hit.offset + hit.length)
-            if (term.none { it.code in 0x3400..0x9FFF || it.code in 0xF900..0xFAFF }) continue
+            if (term.none { it == '〇' || it.code in 0x3400..0x9FFF || it.code in 0xF900..0xFAFF }) continue
             val previous = found.indexOfFirst { it.first == term }
             if (previous >= 0) {
                 if (found[previous].second <= hit.score) continue
@@ -190,6 +190,9 @@ class TitleSearchIndex(dictionaryJson: String, titles: String) {
             return query.takeIf { INITIALS_QUERY.matches(it) && it.any { letter -> letter in 'a'..'z' } }
         }
 
+        // Ideographic zero is a letter number, so isLetterOrDigit alone drops it from years.
+        private fun isTitleCharacter(code: Int) = code == '〇'.code || Character.isLetterOrDigit(code)
+
         fun titleCharacters(title: String): List<String> {
             val normalized = INVISIBLE.replace(Normalizer.normalize(title, Normalizer.Form.NFKC), "")
             val characters = ArrayList<String>()
@@ -197,7 +200,7 @@ class TitleSearchIndex(dictionaryJson: String, titles: String) {
             while (at < normalized.length) {
                 val code = Character.codePointAt(normalized, at)
                 val size = Character.charCount(code)
-                if (Character.isLetterOrDigit(code)) characters.add(normalized.substring(at, at + size))
+                if (isTitleCharacter(code)) characters.add(normalized.substring(at, at + size))
                 at += size
             }
             return characters

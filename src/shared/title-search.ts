@@ -162,7 +162,7 @@ export class TitleSearchIndex {
       const match = entryMatch(entry, query, expression, this.dictionary);
       if (!match || (found.length === limit && match.score >= found[limit - 1].score)) continue;
       const term = entry.title.slice(match.offset, match.offset + match.length);
-      if (!/[\u3400-\u9FFF\uF900-\uFAFF]/.test(term)) continue;
+      if (!/[〇\u3400-\u9FFF\uF900-\uFAFF]/.test(term)) continue;
       const previous = found.findIndex(row => row.term === term);
       if (previous >= 0) {
         if (found[previous].score <= match.score) continue;

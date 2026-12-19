@@ -262,6 +262,7 @@ it('initials are real query hints with correct Chinese numeric and polyphonic ma
   const index = new TitleSearchIndex(dictionary, readFileSync('resources/search-titles.tsv', 'utf8'))
   for (const [input, title] of [['LBXX', '蜡笔小新'], ['la bi xiao xin', '蜡笔小新'], ['zhenhuanzhuan', '甄嬛传'],
     ['chongqingsenlin', '重庆森林'], ['changandelizhi', '长安的荔枝'], ['lvdeshui', '驴得水'], ['nüerguo', '女儿国'],
+    ['ELEWNDOL', '二〇二五年的欧陆'], ['erlingerwuniandeoulu', '二〇二五年的欧陆'],
     ['liulangdiqiu2', '流浪地球2'], ['nihaolihuanying', '你好李焕英'], ['mingzhentankenanbaiwanmeiyuandewulengxing', '名侦探柯南百万美元的五棱星']]) {
     expect(index.hints(input)[0]).toBe(title)
     expect(index.score(title, input)).toBeLessThan(index.score(title + '剧场版', input))

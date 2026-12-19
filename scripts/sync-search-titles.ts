@@ -91,11 +91,13 @@ async function collect(source: typeof sources[number]) {
   return { key: source.key, api: source.api, requests, categories: evidence, records };
 }
 
+const hanCharacter = /[〇\u3400-\u9FFF\uF900-\uFAFF]/;
+
 function catalogueReadings(lines: string[]) {
   const characters = new Set<string>();
   for (const line of lines) {
     const title = line.split('\t')[2] ?? '';
-    for (const character of title) if (/[\u3400-\u9fff\uf900-\ufaff]/.test(character)) characters.add(character);
+    for (const character of title) if (hanCharacter.test(character)) characters.add(character);
   }
   const readings: Record<string, string[]> = {};
   for (const character of [...characters].sort()) {
@@ -108,7 +110,7 @@ function catalogueReadings(lines: string[]) {
 function initialsData() {
   const variants: { [code: string]: string } = {};
   const ranges: Array<[number, string]> = [];
-  for (const [from, end] of [[0x3400, 0xA000], [0xF900, 0xFB00]]) {
+  for (const [from, end] of [[0x3400, 0xA000], [0xF900, 0xFB00], [0x3007, 0x3008]]) {
     let letters = '';
     for (let code = from; code < end; code++) {
       const character = String.fromCodePoint(code);
@@ -123,7 +125,7 @@ function initialsData() {
 }
 
 function titleLine(title: string): string | undefined {
-  if (!/[\u3400-\u9FFF\uF900-\uFAFF]/.test(title)) return;
+  if (!hanCharacter.test(title)) return;
   const letters = pinyin(title, { pattern: 'first', type: 'array', toneType: 'none' }).join('').toLowerCase().replace(/[^a-z0-9]/g, '');
   const options = polyphonic(title, { pattern: 'first', type: 'array', toneType: 'none' }).map(group => [...new Set(group.map(v => v.toLowerCase()).filter(v => /^[a-z0-9]$/.test(v)))].join('')).filter(Boolean);
   const characters = Array.from(title.replace(/[^\p{L}\p{N}]/gu, ''));
@@ -136,8 +138,7 @@ async function main() {
   const dictionaryPath = join(resources, 'search-initials.json');
   if (rebuildReadings) {
     const lines = readFileSync(join(resources, 'search-titles.tsv'), 'utf8').split(/\r?\n/).slice(2);
-    const dictionary = JSON.parse(readFileSync(dictionaryPath, 'utf8'));
-    dictionary.readings = catalogueReadings(lines);
+    const dictionary = { ...initialsData(), readings: catalogueReadings(lines) };
     writeFileSync(dictionaryPath, JSON.stringify(dictionary) + '\n');
     return;
   }

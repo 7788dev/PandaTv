@@ -247,6 +247,20 @@
         ]
       },
       {
+        "query": "ELEWNDOL",
+        "initial": "elewndol",
+        "terms": [
+          "二〇二五年的欧陆"
+        ]
+      },
+      {
+        "query": "erlingerwuniandeoulu",
+        "initial": "erlingerwuniandeoulu",
+        "terms": [
+          "二〇二五年的欧陆"
+        ]
+      },
+      {
         "query": "mingzhentankenanbaiwanmeiyuandewulengxing",
         "initial": "mingzhentankenanbaiwanmeiyuandewulengxing",
         "terms": [
@@ -298,6 +312,16 @@
       {
         "title": "驴得水",
         "query": "lvdeshui",
+        "score": -0.5
+      },
+      {
+        "title": "二〇二五年的欧陆",
+        "query": "ELEWNDOL",
+        "score": 0
+      },
+      {
+        "title": "二〇二五年的欧陆",
+        "query": "erlingerwuniandeoulu",
         "score": -0.5
       },
       {
