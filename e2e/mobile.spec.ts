@@ -1355,6 +1355,82 @@ test('Android fullscreen danmu spans the upright player bounds after rotation', 
   }
 })
 
+test('fixed mobile danmu does not overlap scrolling danmu in rotated fullscreen', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', 'Android phone rotation runtime')
+  const portrait = { width: 390, height: 844 }
+  await page.setViewportSize(portrait)
+  const host = await videoHost()
+  page.once('close', host.close)
+  await mobileFixture(page, 'android', host.origin)
+  await page.route(`${host.origin}/__panda/seg/test-token?*`, route => route.continue())
+  await page.route(`${host.origin}/__panda/native/*`, route => route.fulfill({ status: 204 }))
+
+  try {
+    await page.goto(host.origin + '/#/settings')
+    await expect(page.locator('.app')).toBeVisible()
+    await page.evaluate(() => {
+      const comments: Array<[number, 1 | 4 | 5, number, string]> = []
+      for (let index = 0; index < 250; index++) {
+        comments.push([2.5 + index * 0.1, 1, index % 2 ? 0x79d4a1 : 0xffffff, `滚动弹幕 ${index + 1}`])
+      }
+      for (let index = 0; index < 48; index++) {
+        comments.push([3 + index * 0.5, 5, 0xffd302, `固定顶部 ${index + 1}`])
+      }
+      comments.sort((left, right) => left[0] - right[0])
+      window.panda.danmu!.fetch = async () => ({ comments, candidates: [], totalRaw: comments.length })
+    })
+    await page.evaluate(id => { location.hash = '#/detail/' + id }, work)
+    const watch = page.locator('.mobile-watch')
+    const video = watch.locator('.player__video')
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.readyState), { timeout: 15_000 }).toBeGreaterThanOrEqual(2)
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.currentTime)).toBeGreaterThan(0.4)
+    await watch.getByRole('button', { name: '全屏', exact: true }).tap()
+    await expect(watch).toHaveAttribute('data-fullscreen', '')
+    await expect.poll(() => page.locator('.app').evaluate(element => getComputedStyle(element).transform)).not.toBe('none')
+    // The built-in source notice reserves the upper band for 13s; remove it so the
+    // rotated fullscreen player keeps its normal multi-lane danmu area.
+    await page.evaluate(() => {
+      document.querySelector('.player__source-notice')?.remove()
+      window.dispatchEvent(new Event('resize'))
+    })
+    await page.waitForTimeout(300)
+
+    const report = await page.evaluate(async () => {
+      const violations: Array<{ fixed: string; scroll: string; overlapX: number; overlapY: number }> = []
+      let scrollSeen = 0, fixedSeen = 0, samples = 0
+      const until = performance.now() + 6_000
+      while (performance.now() < until) {
+        // Failed addBullet attempts leave recycled elements parked outside the clipped
+        // stage; only placed bullets carry data-line-index.
+        const items = Array.from(document.querySelectorAll<HTMLElement>('.player__danmu-stage > div'))
+          .filter(element => element.hasAttribute('data-line-index') && element.style.top !== '')
+          .map(element => ({ text: element.textContent ?? '', rect: element.getBoundingClientRect() }))
+          .filter(item => item.rect.width > 1 && item.rect.height > 1)
+        const fixed = items.filter(item => item.text.startsWith('固定'))
+        const scroll = items.filter(item => item.text.startsWith('滚动'))
+        scrollSeen += scroll.length
+        fixedSeen += fixed.length
+        samples++
+        for (const left of fixed) {
+          for (const right of scroll) {
+            const overlapX = Math.min(left.rect.right, right.rect.right) - Math.max(left.rect.left, right.rect.left)
+            const overlapY = Math.min(left.rect.bottom, right.rect.bottom) - Math.max(left.rect.top, right.rect.top)
+            if (overlapX > 1 && overlapY > 1) violations.push({ fixed: left.text, scroll: right.text, overlapX, overlapY })
+          }
+        }
+        await new Promise(resolve => setTimeout(resolve, 120))
+      }
+      return { scrollSeen, fixedSeen, samples, violations: violations.slice(0, 8) }
+    })
+    expect(report.samples).toBeGreaterThan(10)
+    expect(report.scrollSeen).toBeGreaterThan(0)
+    expect(report.fixedSeen).toBeGreaterThan(0)
+    expect(report.violations).toEqual([])
+  } finally {
+    await page.setViewportSize(portrait)
+  }
+})
+
 test('mobile danmu runs through danmu.js and follows playback, pause, and seek', async ({ page }) => {
   const portrait = { width: 320, height: 685 }
   await page.setViewportSize(portrait)

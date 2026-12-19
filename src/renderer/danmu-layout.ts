@@ -21,6 +21,8 @@ export interface DanmuViewport {
   safeTop: number
   safeBottom: number
   portraitInline: boolean
+  /** Fitted picture width; used to scale font size independently of pillarbox bars. */
+  pictureWidth?: number
   avoidBand?: DanmuAvoidBand
 }
 
@@ -37,10 +39,11 @@ export const emptyViewport: DanmuViewport = {
 export function renderOptions(options: DanmuRenderOptions, viewport: DanmuViewport, mobile: boolean, mini: boolean): DanmuRenderOptions {
   const base = viewport.avoidBand ? { ...options, avoidBand: viewport.avoidBand } : options
   if (!mobile) return base
+  const scaleWidth = viewport.pictureWidth || viewport.width
   if (viewport.portraitInline) {
     // Reserve the lower half even for bottom-pinned comments. The area preference
     // controls density within the remaining space, independent of fullscreen.
-    const scale = Math.max(0.64, Math.min(0.82, viewport.width / 900))
+    const scale = Math.max(0.64, Math.min(0.82, scaleWidth / 900))
     const top = viewport.topControls + 2
     const topPadding = viewport.avoidBand && top >= viewport.avoidBand.top ? Math.max(top, viewport.avoidBand.bottom) : top
     return {
@@ -48,7 +51,7 @@ export function renderOptions(options: DanmuRenderOptions, viewport: DanmuViewpo
       bottomPadding: Math.max(viewport.bottomControls + 6, Math.ceil(viewport.height / 2) + 4),
     }
   }
-  const fontSize = Math.round(options.fontSize * Math.max(0.75, Math.min(1, viewport.width / 720)))
+  const fontSize = Math.round(options.fontSize * Math.max(0.75, Math.min(1, scaleWidth / 720)))
   const padding = mini ? 8 : 6
   return {
     ...base, fontSize, topPadding: mini ? viewport.topControls + 4 : viewport.safeTop + 2,
@@ -73,6 +76,8 @@ export function measureMobileDanmuViewport(video: HTMLVideoElement, mini: boolea
   const surfaceWidth = rotated ? rect.height : rect.width
   const surfaceHeight = rotated ? rect.width : rect.height
   const ready = Boolean(video.videoWidth && video.videoHeight)
+  const scale = ready ? Math.min(surfaceWidth / video.videoWidth, surfaceHeight / video.videoHeight) : 0
+  const pictureWidth = ready ? Math.floor(video.videoWidth * scale) : 0
   const player = video.parentElement
   const topControls = player?.querySelector<HTMLElement>('.player__top')
   const bottomControls = player?.querySelector<HTMLElement>('.player__bottom')
@@ -91,6 +96,7 @@ export function measureMobileDanmuViewport(video: HTMLVideoElement, mini: boolea
     width: ready ? Math.floor(surfaceWidth) : 0,
     height: ready ? Math.floor(surfaceHeight) : 0,
     portraitInline: mini && window.innerHeight > window.innerWidth,
+    pictureWidth,
     topControls: headerBottom,
     bottomControls: bottomControls?.offsetHeight ?? 0,
     safeTop,
