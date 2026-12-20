@@ -1379,7 +1379,7 @@ test('Android fullscreen danmu spans the upright player bounds after rotation', 
   }
 })
 
-test('fixed mobile danmu does not overlap scrolling danmu in rotated fullscreen', async ({ page, browserName }) => {
+test('mobile danmu scrolls from the first row above fixed comments in rotated fullscreen', async ({ page, browserName }) => {
   test.skip(browserName !== 'chromium', 'Android phone rotation runtime')
   const portrait = { width: 390, height: 844 }
   await page.setViewportSize(portrait)
@@ -1421,34 +1421,39 @@ test('fixed mobile danmu does not overlap scrolling danmu in rotated fullscreen'
 
     const report = await page.evaluate(async () => {
       const violations: Array<{ fixed: string; scroll: string; overlapX: number; overlapY: number }> = []
-      let scrollSeen = 0, fixedSeen = 0, samples = 0
+      let scrollSeen = 0, fixedSeen = 0, samples = 0, together = 0
+      let firstRowUsed = false
+      const stage = document.querySelector<HTMLElement>('.player__danmu-stage')!
       const until = performance.now() + 6_000
       while (performance.now() < until) {
-        // Failed addBullet attempts leave recycled elements parked outside the clipped
-        // stage; only placed bullets carry data-line-index.
-        const items = Array.from(document.querySelectorAll<HTMLElement>('.player__danmu-stage > div'))
-          .filter(element => element.hasAttribute('data-line-index') && element.style.top !== '')
+        const bounds = stage.getBoundingClientRect()
+        const items = Array.from(stage.querySelectorAll<HTMLElement>('[data-line-index]'))
+          .filter(element => element.style.top && element.style.opacity !== '0' && getComputedStyle(element).visibility === 'visible')
           .map(element => ({ text: element.textContent ?? '', rect: element.getBoundingClientRect() }))
-          .filter(item => item.rect.width > 1 && item.rect.height > 1)
+          .filter(({ rect }) => rect.right > bounds.left && rect.left < bounds.right && rect.top < bounds.bottom)
         const fixed = items.filter(item => item.text.startsWith('固定'))
         const scroll = items.filter(item => item.text.startsWith('滚动'))
         scrollSeen += scroll.length
         fixedSeen += fixed.length
+        if (fixed.length && scroll.length) together++
+        if (scroll.some(item => Math.abs(item.rect.top - bounds.top) < 1)) firstRowUsed = true
         samples++
         for (const left of fixed) {
           for (const right of scroll) {
             const overlapX = Math.min(left.rect.right, right.rect.right) - Math.max(left.rect.left, right.rect.left)
             const overlapY = Math.min(left.rect.bottom, right.rect.bottom) - Math.max(left.rect.top, right.rect.top)
-            if (overlapX > 1 && overlapY > 1) violations.push({ fixed: left.text, scroll: right.text, overlapX, overlapY })
+            if (right.rect.bottom > left.rect.top + 1) violations.push({ fixed: left.text, scroll: right.text, overlapX, overlapY })
           }
         }
         await new Promise(resolve => setTimeout(resolve, 120))
       }
-      return { scrollSeen, fixedSeen, samples, violations: violations.slice(0, 8) }
+      return { scrollSeen, fixedSeen, samples, together, firstRowUsed, violations: violations.slice(0, 8) }
     })
     expect(report.samples).toBeGreaterThan(10)
     expect(report.scrollSeen).toBeGreaterThan(0)
     expect(report.fixedSeen).toBeGreaterThan(0)
+    expect(report.together).toBeGreaterThan(0)
+    expect(report.firstRowUsed).toBe(true)
     expect(report.violations).toEqual([])
   } finally {
     await page.setViewportSize(portrait)
