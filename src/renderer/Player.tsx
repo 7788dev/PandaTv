@@ -456,6 +456,7 @@ function PlayerMedia({
   const mobile = isMobilePlatform(platform)
   const mobileWatch = embedded && mobile
   const mobileFullscreen = Boolean(mobileWatch && fullscreenView)
+  const showExitFullscreen = fullscreen || mobileFullscreen
   const activeFullscreenGestures = mobileFullscreen && fullscreen
   const appleMobile = isAppleMobile(platform)
   const danmuOptions = useMemo(() => ({
@@ -664,8 +665,7 @@ function PlayerMedia({
     if (video.current) { video.current.defaultPlaybackRate = value; video.current.playbackRate = value }
   }
   const toggleFullscreen = () => {
-    if (mobileFullscreen) return
-    void window.panda.window.fullscreen(!fullscreen).catch(error => notify(errorText(error)))
+    void window.panda.window.fullscreen(!showExitFullscreen).catch(error => notify(errorText(error)))
   }
   const flushDanmuSettings = () => {
     clearTimeout(danmuSaveTimer.current)
@@ -1706,7 +1706,8 @@ function PlayerMedia({
         {!mini && qualityPicker}
         {!mini && linePicker}
         {!embedded && document.pictureInPictureEnabled && <IconButton name="pip" label={t.player.pip} onClick={() => void pip()} disabled={!ready} side="top" />}
-        {!mobileFullscreen && <IconButton name={fullscreen ? 'fullscreen-exit' : 'fullscreen'} label={fullscreen ? t.player.exitFullscreen : t.player.fullscreen} shortcut="F" onClick={toggleFullscreen} side="top" />}
+        <IconButton className="player__fullscreen" name={showExitFullscreen ? 'fullscreen-exit' : 'fullscreen'}
+          label={showExitFullscreen ? t.player.exitFullscreen : t.player.fullscreen} shortcut="F" onClick={toggleFullscreen} side="top" />
       </div></div>
     </div>
     {embedded && danmuPanel && appHost && createPortal(<>

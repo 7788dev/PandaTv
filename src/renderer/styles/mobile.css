@@ -3659,6 +3659,11 @@
     padding: 0 max(var(--sp-3), var(--sar)) max(var(--sp-3), var(--sab)) max(var(--sp-3), var(--sal));
   }
 
+  .app[data-mobile] .player:not([data-mini]) .player__fullscreen {
+    flex: none;
+    order: 2;
+  }
+
   .app[data-mobile] .player[data-error] {
     background: radial-gradient(ellipse at 50% 40%, var(--ink-800), var(--ink-950));
   }
