@@ -342,11 +342,11 @@ class MainActivity : Activity() {
                     type = "*/*"
                     putExtra(
                         Intent.EXTRA_MIME_TYPES,
-                        arrayOf("application/json", "text/json", "text/plain", "application/octet-stream"),
+                        arrayOf("text/javascript", "application/javascript", "application/x-javascript", "text/plain", "application/octet-stream"),
                     )
                 }
                 return try {
-                    startActivityForResult(Intent.createChooser(picker, "选择 JSON 文件"), FILE_CHOOSER_REQUEST)
+                    startActivityForResult(Intent.createChooser(picker, "选择 JS 文件"), FILE_CHOOSER_REQUEST)
                     true
                 } catch (_: Exception) {
                     fileChooserCallback = null

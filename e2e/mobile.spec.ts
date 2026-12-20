@@ -150,8 +150,8 @@ async function mobileFixture(page: Page, platform: 'android' | 'ios' | 'ipados',
       }
       if (upstream.hostname === 'custom.catalog.example.org') {
         if (!payload.publicOnly) return route.fulfill({ status: 403 })
-        if (upstream.pathname === '/drpy.json') {
-          return route.fulfill({ json: { name: '远程测试线路', sites: [{ key: 'remote', name: '测试站', type: 3, api: './rule.js' }] } })
+        if (upstream.pathname === '/drpy.js') {
+          return route.fulfill({ contentType: 'text/javascript', body: "var rule = { title: '远程测试线路', host: 'https://video.example.org' };" })
         }
         if (upstream.pathname === '/repo.json') {
           return route.fulfill({ json: { sites: [{ name: '仓库 HTTP 片源', type: 4, api: '/vod' }], lives: [{ url: '/live.m3u' }] } })
@@ -2046,7 +2046,7 @@ test('mobile keeps imported HLS filtering independent of the default manifest', 
   expect(await manifest(importedKey)).toEqual(mixed)
 })
 
-test('mobile DRPY switches from a local file to a remote JSON address without pasting rules', async ({ page }) => {
+test('mobile DRPY switches from a local JS file to a remote JS address without pasting rules', async ({ page }) => {
   const { files } = await mobileFixture(page, 'android')
   await openSettings(page)
   await page.getByRole('button', { name: extra.routeManage, exact: true }).click()
@@ -2058,26 +2058,53 @@ test('mobile DRPY switches from a local file to a remote JSON address without pa
   await expect(tab).toHaveCSS('color', await form.locator('.dialog__title').evaluate(title => getComputedStyle(title).color))
   await expect(form.locator('.drpy-upload__primary, textarea')).toHaveCount(0)
   const address = form.getByRole('textbox', { name: extra.drpyRemoteInput, exact: true })
+  await expect(address).toHaveAttribute('placeholder', '或输入远程 JS 地址')
   const submit = form.getByRole('button', { name: extra.customRouteAdd, exact: true })
   await expect(address).toHaveAttribute('type', 'url')
   await expect(submit).toBeDisabled()
   await address.fill('{"sites":[]}')
   await expect(submit).toBeDisabled()
   await address.fill('https://custom.catalog.example.org/old.json')
-  const fileName = 'local-'.repeat(16) + 'example.json'
-  await form.locator('input[type=file]').setInputFiles({
-    name: fileName, mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(drpyRules)),
+  const picker = form.locator('input[type=file]')
+  await expect(picker).toHaveAttribute('accept', /^\.js,/)
+  await picker.setInputFiles({ name: 'old.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(drpyRules)) })
+  await expect(form.getByRole('alert')).toHaveText(extra.drpyFileType)
+  await expect(submit).toBeDisabled()
+  await picker.setInputFiles({ name: 'renamed.js', mimeType: 'text/javascript', buffer: Buffer.from(JSON.stringify(drpyRules)) })
+  await expect(form.getByRole('alert')).toHaveText(extra.drpyScriptFormat)
+  await expect(submit).toBeDisabled()
+  const fileName = 'local-'.repeat(16) + 'example.JS'
+  await picker.setInputFiles({
+    name: fileName, mimeType: 'application/javascript', buffer: Buffer.from(drpyRules.sites[0].ext.script),
   })
   await expect(form.getByText(fileName, { exact: true })).toBeVisible()
   await expect(address).toHaveValue('')
   expect(await form.locator('.route-settings__body').evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
-  const url = 'https://custom.catalog.example.org/drpy.json'
+  const url = 'https://custom.catalog.example.org/drpy.js'
   await address.fill(url)
   await expect(form.getByText(fileName, { exact: true })).toHaveCount(0)
   await expect(address).toHaveCSS('outline-color', await address.evaluate(el => getComputedStyle(el).color))
   await submit.click()
   await expect(settings.getByText('远程测试线路', { exact: true })).toBeVisible()
   expect(JSON.parse(files.get('drpy-routes')!).groups).toMatchObject([{ name: '远程测试线路', kind: 'remote', url }])
+})
+
+test('tablets import the 厂长资源 DRPY script from the file picker', async ({ page, browserName }) => {
+  await page.setViewportSize({ width: 820, height: 1180 })
+  const android = browserName === 'chromium'
+  await mobileFixture(page, android ? 'android' : 'ipados')
+  await page.goto(origin + '/#/settings')
+  await expect(page.locator('.app')).toHaveAttribute('data-form-factor', 'tablet')
+  await page.getByRole('button', { name: extra.routeManage, exact: true }).click()
+  const settings = page.getByRole('dialog', { name: extra.routeManageTitle })
+  await settings.getByRole('button', { name: extra.customRouteAdd, exact: true }).click()
+  const form = page.getByRole('dialog', { name: android ? extra.customRouteAddTitle : extra.drpyUploadSubmit })
+  if (android) await form.getByRole('tab', { name: extra.customRouteAddDrpy, exact: true }).click()
+  await form.locator('input[type=file]').setInputFiles('resources/drpy/changzhang.js')
+  await expect(form.getByText('changzhang.js', { exact: true })).toBeVisible()
+  await form.getByRole('button', { name: extra.customRouteAdd, exact: true }).click()
+  await settings.getByRole('button', { name: fmt(extra.customRouteViewNamed, { name: 'changzhang' }), exact: true }).click()
+  await expect(page.locator('.drpy-site')).toContainText('厂长资源')
 })
 
 test('mobile imports a TVBox repository together with a CMS portal and opens the XML source', async ({ page, browserName }) => {
@@ -2445,7 +2472,7 @@ test('Android plugin settings show a plain cloud management button and isolate p
   expect(shareCloud).toBe(false)
 })
 
-test('iOS shows readonly built-in DRPY, uploads self-authored JSON from Add and plays while built-ins are disabled', async ({ page }) => {
+test('iOS shows readonly built-in DRPY, uploads self-authored JS from Add and plays while built-ins are disabled', async ({ page }) => {
   const host = await videoHost()
   page.once('close', host.close)
   const base = host.origin
@@ -2463,7 +2490,6 @@ test('iOS shows readonly built-in DRPY, uploads self-authored JSON from Add and 
     "  lazy: async function(input, ctx) { return { parse: 0, url: 'https://media.fixture.example.org/a.mp4' }; },",
     '};',
   ].join('\n')
-  const config = { name: 'iOS DRPY', sites: [{ key: 'ios', name: '苹果测试站', type: 3, api: 'assets://panda/drpy.js', ext: { script } }] }
   const builtInLine = '内置 DRPY 线路'
   await page.goto(base + '/#/settings')
   await expect(page.locator('.settings__body')).toBeVisible()
@@ -2521,9 +2547,9 @@ test('iOS shows readonly built-in DRPY, uploads self-authored JSON from Add and 
   await expect(settings).toBeVisible()
   await openAdd()
   await addDialog.locator('input[type=file]').setInputFiles({
-    name: 'ios-drpy.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(config)),
+    name: 'ios-drpy.js', mimeType: 'text/javascript', buffer: Buffer.from(script),
   })
-  await expect(addDialog.getByText('ios-drpy.json', { exact: true })).toBeVisible()
+  await expect(addDialog.getByText('ios-drpy.js', { exact: true })).toBeVisible()
   await expect(address).toHaveValue('')
   await addDialog.getByRole('button', { name: extra.customRouteAdd, exact: true }).click()
   await expect(settings).toBeVisible()
@@ -2548,7 +2574,7 @@ test('iOS shows readonly built-in DRPY, uploads self-authored JSON from Add and 
   await expect(detail.getByRole('heading', { name: 'ios-drpy', exact: true })).toBeVisible()
   await expect(detail.getByText(extra.drpyGroupEnabled, { exact: true })).toBeVisible()
   await expect(detail.locator('.drpy-site').filter({ hasText: '苹果测试站' })).toBeVisible()
-  await expect(detail.getByLabel(extra.drpyConfigText)).toHaveValue(JSON.stringify(config))
+  await expect(detail.getByLabel(extra.drpyConfigText)).toHaveValue(script)
   const disableSite = fmt(extra.drpyDisableSiteNamed, { name: '苹果测试站' })
   const enableSite = fmt(extra.drpyEnableSiteNamed, { name: '苹果测试站' })
   await detail.getByRole('button', { name: disableSite, exact: true }).click()
