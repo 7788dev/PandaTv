@@ -82,20 +82,25 @@ final class PandaProxyAuthenticationTests: XCTestCase {
     XCTAssertEqual(Array(socksReply), [0x05, 0xFF], "SOCKS5 without username/password auth must be rejected")
   }
 
-  // Exercise the real CONNECT/TLS path, including URLSession's session delegate.
-  func testHTTPSConnectAuthenticatesWithoutAPerTaskDelegate() async throws {
+  private func httpsFixture() throws -> (url: URL, body: String, proxy: PublicRouteProxy) {
     let metadataURL = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "https-fixture", withExtension: "json"),
       "Run ios/ci/test.sh to prepare the trusted local HTTPS fixture")
     let metadata = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: metadataURL)) as? [String: Any])
     let portNumber = try XCTUnwrap(metadata["port"] as? Int)
     let fixturePort = try XCTUnwrap(NWEndpoint.Port(rawValue: try XCTUnwrap(UInt16(exactly: portNumber))))
     let fixtureURL = try XCTUnwrap(URL(string: try XCTUnwrap(metadata["url"] as? String)))
-    let fixtureHost = try XCTUnwrap(fixtureURL.host)
     let body = try XCTUnwrap(metadata["body"] as? String)
     let publicAddress = NWEndpoint.Host.ipv4(try XCTUnwrap(IPv4Address("8.8.8.8")))
     let proxy = PublicRouteProxy(resolver: { _ in [publicAddress] }, connector: { _, _ in
       NWConnection(host: .ipv4(.loopback), port: fixturePort, using: .tcp)
     })
+    return (fixtureURL, body, proxy)
+  }
+
+  // Exercise the real CONNECT/TLS path, including URLSession's session delegate.
+  func testHTTPSConnectAuthenticatesWithoutAPerTaskDelegate() async throws {
+    let (fixtureURL, body, proxy) = try httpsFixture()
+    let fixtureHost = try XCTUnwrap(fixtureURL.host)
     try proxy.start()
     defer { proxy.stop() }
     let httpsRequest = URLRequest(url: fixtureURL)
@@ -157,26 +162,23 @@ final class PandaProxyAuthenticationTests: XCTestCase {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("panda-mp4-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: directory) }
-    let clip = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "cast", withExtension: "mp4"))
-    try FileManager.default.copyItem(at: clip, to: directory.appendingPathComponent("clip"))
-    let upstream = LocalProxyServer(webRoot: directory, storageRoot: directory.appendingPathComponent("upstream"),
-      platformName: "ios", appVersion: "test")
-    try upstream.start()
-    defer { upstream.stop() }
-    let port = try XCTUnwrap(NWEndpoint.Port(rawValue: upstream.port))
-    let address = NWEndpoint.Host.ipv4(try XCTUnwrap(IPv4Address("8.8.8.8")))
-    let proxy = PublicRouteProxy(resolver: { _ in [address] }, connector: { _, _ in
-      NWConnection(host: .ipv4(.loopback), port: port, using: .tcp)
-    })
+    let (fixtureURL, _, proxy) = try httpsFixture()
     let server = LocalProxyServer(webRoot: directory, storageRoot: directory.appendingPathComponent("storage"),
       platformName: "ios", appVersion: "test", publicRoutes: proxy)
     try server.start()
     defer { server.stop() }
-    let target = Data("http://media.example.org/clip".utf8).base64EncodedString()
+    let target = Data(fixtureURL.appendingPathComponent("clip").absoluteString.utf8).base64EncodedString()
+    let path = "/__panda/seg/\(server.sessionSecret)?u=\(target)&public=1&format=mp4"
+    var probe = URLRequest(url: try XCTUnwrap(URL(string: server.origin + path)))
+    probe.setValue("bytes=0-16383", forHTTPHeaderField: "Range")
+    let (bytes, response) = try await URLSession.shared.data(for: probe)
+    XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 206)
+    XCTAssertEqual(response.mimeType, "video/mp4")
+    XCTAssertEqual(bytes.dropFirst(4).prefix(4), Data("ftyp".utf8))
     try """
       <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
       <video muted playsinline preload="auto" crossorigin="anonymous"
-        src="/__panda/seg/\(server.sessionSecret)?u=\(target)&amp;public=1&amp;format=mp4"></video>
+        src="\(path.replacingOccurrences(of: "&", with: "&amp;"))"></video>
       """.write(to: directory.appendingPathComponent("fixture.html"), atomically: true, encoding: .utf8)
     let page = try XCTUnwrap(URL(string: server.origin + "/fixture.html"))
     try await assertVideoPlays(page, configuration: WKWebViewConfiguration(), proxy: proxy)
@@ -287,7 +289,7 @@ final class PandaProxyAuthenticationTests: XCTestCase {
           });
         })()
         """)) as? String ?? "unavailable"
-      XCTFail("Media must decode through the preemptively authenticated WebKit proxy (state=\(state))")
+      XCTFail("Media must decode through the proxy (state=\(state))")
     }
     XCTAssertEqual(delegate.proxyChallengeCount, 0, "Preemptive WebKit proxy must never trigger a 407 auth challenge")
     withExtendedLifetime(delegate) {}
