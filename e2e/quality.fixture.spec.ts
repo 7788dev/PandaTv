@@ -687,9 +687,12 @@ test('a decoder error after an HLS seek resumes at the interrupted position', as
   const { page, network } = desktop
   network.state.damagedSegments = ['segment-032.ts']
   await openFixturePlayer(page)
+  const current = () => page.evaluate(() => window.panda.data.sources('db-2001', 1).then(s => s.current))
+  const original = await current()
   await page.locator('.seek').press('PageUp')
   await playing(page, 66, 25000)
   expect(network.state.damagedSegments).toEqual([])
+  expect(await current()).toBe(original)
   await expect(page.locator('.player__error')).toBeHidden()
   await page.keyboard.press('k')
   await expect(page.locator('.player__video')).toHaveJSProperty('paused', true)

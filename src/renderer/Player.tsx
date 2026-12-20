@@ -1088,6 +1088,9 @@ function PlayerMedia({
         const instance = hls.current
         if (!instance || recovered) return fail()
         recovered = true
+        // Reattaching the decoder already retries this address. A second failure
+        // before playback stabilizes should move on to the next candidate.
+        if (source.candidateId) failedCandidates.current.add(source.candidateId)
         if (sourceStarted) {
           captureFrame(v)
           keepPosition()
@@ -1335,9 +1338,12 @@ function PlayerMedia({
         if (advanced !== undefined) { lastPosition = advanced; alive() }
         const rules = playbackRules.current
         // A decoded frame alone does not finish recovery: the replacement must keep advancing.
-        if (failedCandidates.current.size && sourceHealthy.current && waitingAt === undefined && lastPosition > previousPosition) {
+        if ((recovered || failedCandidates.current.size) && sourceHealthy.current && waitingAt === undefined && lastPosition > previousPosition) {
           recoveryProgressFrom ??= lastPosition
-          if (lastPosition - recoveryProgressFrom >= (rules?.buffer.playingRiseWindowSec ?? 5)) failedCandidates.current.clear()
+          if (lastPosition - recoveryProgressFrom >= (rules?.buffer.playingRiseWindowSec ?? 5)) {
+            recovered = false
+            failedCandidates.current.clear()
+          }
         } else recoveryProgressFrom = undefined
         if (rules) {
           const sample = { at: now, position: v.currentTime, ...playbackBuffer(v.buffered, v.currentTime, v.duration) }
