@@ -109,6 +109,7 @@ class MainActivity : Activity() {
             val bottom = bars.bottom / density
             val left = bars.left / density
             val right = bars.right / density
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom / density
             val insetsCss = String.format(
                 Locale.US,
                 "if(document.documentElement){" +
@@ -116,11 +117,13 @@ class MainActivity : Activity() {
                     "document.documentElement.style.setProperty('--android-sab','%.1fpx');" +
                     "document.documentElement.style.setProperty('--android-sal','%.1fpx');" +
                     "document.documentElement.style.setProperty('--android-sar','%.1fpx');" +
+                    "document.documentElement.style.setProperty('--android-ime','%.1fpx');" +
                     "}",
                 top,
                 bottom,
                 left,
                 right,
+                ime,
             )
             if (insetsCss != lastInsetsCss) {
                 lastInsetsCss = insetsCss

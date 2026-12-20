@@ -1108,6 +1108,7 @@ for (const device of fullscreenDevices) {
         expect(first.height).toBeCloseTo(landscape.height)
       } else await page.setViewportSize(landscape)
       await expect(app).toHaveAttribute('data-form-factor', device.formFactor)
+      await expect(watch).toHaveAttribute('data-fullscreen-view', '')
       expect(await video.evaluate((element, previous) => element === previous, original)).toBe(true)
       await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.currentTime)).toBeGreaterThan(startTime)
 
@@ -3733,6 +3734,35 @@ test('phone search keeps recent terms and returns to the search home after conse
   await expect(navigation).toBeVisible()
 })
 
+test('tablet home keeps the anime ranking and its scores available across rotation', async ({ page, browserName }) => {
+  const landscape = { width: 1143, height: 686 }
+  await page.setViewportSize(landscape)
+  const { files } = await mobileFixture(page, browserName === 'webkit' ? 'ipados' : 'android')
+  const at = Date.now()
+  const poster = 'https://img1.doubanio.com/view/photo/s_ratio_poster/public/p1001.jpg'
+  const items = [
+    { id: work, title: '首页推荐', type: 'movie', poster },
+    { id: 'db-1002', title: '暂未评分', type: 'anime', poster },
+    { id: 'db-1003', title: '超长动画片名'.repeat(10), type: 'anime', poster, score: 8.1 },
+    { id: 'db-1004', title: '推荐剧集', type: 'tv', poster },
+  ]
+  files.set('meta-store', JSON.stringify(items.map(item => ({ updatedAt: at, kind: 'movie', item: { ...item, genres: [] } }))))
+  files.set('home-v1', JSON.stringify({ version: 1, at, lists: {
+    tv: ['db-1004'], movies: [work], variety: [], anime: [], doc: [], tvRank: ['db-1004'], movieRank: [work], animeRank: ['db-1002', 'db-1003'],
+  } }))
+  await page.goto(origin + '/#/')
+  for (const size of [landscape, { width: 686, height: 1143 }, landscape]) {
+    await page.setViewportSize(size)
+    const wide = size.width > size.height
+    const score = page.locator(wide ? '.m-hero-side__score' : '.rank__score')
+    await expect(score).toHaveText('8.1')
+    await expect(score).toBeInViewport({ ratio: 1 })
+    await expect(page.getByText('动漫榜', { exact: true })).toHaveCount(1)
+    if (wide) await expect(page.locator('.m-hero-side__head a')).toBeInViewport({ ratio: 1 })
+    expect(await page.evaluate(() => Math.abs(document.documentElement.scrollWidth - visualViewport!.width))).toBeLessThan(1)
+  }
+})
+
 test('tablet channels keep filters aligned and the selection visible across rotation', async ({ page, browserName }) => {
   await page.setViewportSize({ width: 1180, height: 820 })
   await mobileFixture(page, browserName === 'webkit' ? 'ipados' : 'android')
@@ -3771,6 +3801,40 @@ test('tablet channels keep filters aligned and the selection visible across rota
   await expect.poll(async () => (await first.boundingBox())!.y).toBeLessThan(gridTop - 100)
   await page.getByRole('button', { name: extra.showFilters }).tap()
   await expect.poll(async () => (await first.boundingBox())!.y).toBeCloseTo(gridTop, 0)
+})
+
+test('Android tablet keyboard leaves search and the focused route address above the IME', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium')
+  await page.setViewportSize({ width: 1143, height: 686 })
+  await mobileFixture(page, 'android')
+  await page.goto(origin + '/#/settings')
+  await expect(page.locator('.tablet-topbar__title')).toHaveText('设置')
+  const keyboard = (height: number) => page.evaluate(inset => {
+    const style = document.documentElement.style
+    style.setProperty('--android-sat', '24px')
+    style.setProperty('--android-sab', '33px')
+    style.setProperty('--android-ime', inset + 'px')
+  }, height)
+  await keyboard(0)
+  const search = page.locator('.field__input')
+  await search.tap()
+  await expect(page.locator('.hotlist__item').last()).toBeVisible()
+  await keyboard(373)
+  const panel = page.locator('.search__panel')
+  await expect.poll(() => panel.evaluate(el => el.getBoundingClientRect().bottom)).toBeLessThan(313)
+  await keyboard(0)
+  await search.press('Escape')
+  await page.getByRole('button', { name: extra.routeManage, exact: true }).tap()
+  await page.getByRole('button', { name: extra.customRouteAdd, exact: true }).tap()
+  const address = page.locator('.route-settings__add textarea')
+  await address.tap()
+  await keyboard(373)
+  await expect(address).toBeFocused()
+  await expect(address).toBeInViewport({ ratio: 1 })
+  await expect.poll(() => address.evaluate(el => el.getBoundingClientRect().bottom)).toBeLessThan(313)
+  await expect(page.locator('.route-settings__add button[type=submit]')).toBeInViewport({ ratio: 1 })
+  await keyboard(0)
+  await expect(page.locator('.route-settings__add input')).toBeInViewport({ ratio: 1 })
 })
 
 test('tablet search shares the category row and suggestions stay tappable', async ({ page }) => {
