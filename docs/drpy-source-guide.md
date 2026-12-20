@@ -2,8 +2,6 @@
 
 Windows、Linux、macOS 桌面端、Android 手机/平板、Android TV 和 iOS/iPadOS 共用 Panda 的 drpy 规则适配器。它支持本文列出的规则子集，不是完整 drpy2/drpy3 引擎。
 
-想让 AI 根据网址生成文件？[复制 README 中的提示词](../README.md#让-ai-agent-生成线路)，附上站点网址，生成后按下方步骤上传。
-
 ## 内置清单与优先级
 
 应用从 [official-routes.json](../resources/drpy/official-routes.json) 加载内置 DRPY 线路，目前只有「爱看（官方）」。自动播放默认先试爱看，其他目录可同时搜索。未匹配、缺集、超时或播放失败时才尝试其他已启用的片源。TV 上显式指定的首选顺序优先于默认顺序。
