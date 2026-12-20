@@ -56,23 +56,23 @@
 
 ## 线路管理
 
-默认先试内置 DRPY 线路「爱看」，没有匹配、缺集或无法播放时再尝试其他已启用片源。手动选线和电视端的首选顺序优先。内置线路可以查看和停用，不影响自行添加的配置。
+首次播放默认先试内置 DRPY 线路「爱看」，电视端按设置的顺序尝试。自动模式会在本次使用期间记住同一部剧实际播出画面的线路，切集时优先沿用。播放中断时会先在原线路自动重连，缺集或重连失败时再尝试其他已启用线路。手动选线后可切回「自动」。
 
-### 上传配置
+### 添加 DRPY 线路
 
-1. **桌面、手机、平板**：打开「设置 → 线路 → 管理 → 添加」，如有类型选项，选择「DRPY 线路」。上传 JSON 文件，也可以填写直接返回 JSON 的 HTTPS 地址。
-2. **Android TV**：打开「设置 → 线路与直播」，用同一局域网的手机扫码，在手机管理页选择 DRPY 并上传文件。
-3. 确认线路已启用，打开一部影片并手动选中新线路，检查能否播放和切集。上传成功并不代表站点可用。
+1. **桌面、手机、平板** 打开「设置 → 线路 → 管理 → 添加」，如有类型选项，选择「DRPY 线路」。上传一个 `.js` 文件，或填写直接返回脚本的 HTTPS 地址。桌面端也可粘贴脚本。
+2. **Android TV** 打开「设置 → 线路与直播」，用同一局域网的手机扫码，在手机管理页点「上传 JS 文件」，选择文件或粘贴脚本，保存后启用。
+3. 确认线路已启用，打开一部影片并手动选中新线路，检查能否播放和切集。
 
 > [!NOTE]
 > 配置含可执行脚本。导入前请检查脚本访问的域名，不要使用来源不明或包含个人凭证的文件。
 
-[编写指南](docs/drpy-source-guide.md) · [单站 JSON 示例](resources/drpy/ikanpp-official.json) · [HTML 模板](resources/drpy/templates/html.js) · [API 模板](resources/drpy/templates/api.js)
+[编写指南](docs/drpy-source-guide.md) · [HTML 模板](resources/drpy/templates/html.js) · [API 模板](resources/drpy/templates/api.js)
 
 <details>
 <summary><strong>Android 专属：TVBox、扫码管理与网盘权限</strong></summary>
 
-桌面、iPhone 和 iPad 支持内置线路与自定义 DRPY JSON。Android 手机、平板和电视另支持 TVBox 单仓、多仓、Base64 和十六进制加密配置，兼容 XML / JSON 采集接口、HTTP Spider、JavaScript Spider 和 Android JAR 插件。
+桌面、iPhone 和 iPad 支持内置线路与自定义 DRPY 脚本。Android 手机、平板和电视另支持 TVBox 单仓、多仓、Base64 和十六进制加密配置，兼容 XML / JSON 采集接口、HTTP Spider、JavaScript Spider 和 Android JAR 插件。
 
 - **电视管理**：在「线路与直播」中启停线路或调整首选。在可信局域网内扫码配对后，手机可以管理线路、直播源或推送搜索词。电视应用运行时可再次访问电视显示的管理地址，端口为 `9979`。
 - **插件授权**：在「TVBox 插件」或「插件授权」中核对来源和 SHA-256。JAR 在独立进程中执行，但共用应用权限。只授权可信插件，访问已登录网盘需要单独授权。
