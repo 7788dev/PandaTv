@@ -153,6 +153,36 @@ final class PandaProxyAuthenticationTests: XCTestCase {
   }
 
   @MainActor
+  func testWebKitPlaysExtensionlessMP4ThroughThePublicMediaRoute() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("panda-mp4-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let clip = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "cast", withExtension: "mp4"))
+    try FileManager.default.copyItem(at: clip, to: directory.appendingPathComponent("clip"))
+    let upstream = LocalProxyServer(webRoot: directory, storageRoot: directory.appendingPathComponent("upstream"),
+      platformName: "ios", appVersion: "test")
+    try upstream.start()
+    defer { upstream.stop() }
+    let port = try XCTUnwrap(NWEndpoint.Port(rawValue: upstream.port))
+    let address = NWEndpoint.Host.ipv4(try XCTUnwrap(IPv4Address("8.8.8.8")))
+    let proxy = PublicRouteProxy(resolver: { _ in [address] }, connector: { _, _ in
+      NWConnection(host: .ipv4(.loopback), port: port, using: .tcp)
+    })
+    let server = LocalProxyServer(webRoot: directory, storageRoot: directory.appendingPathComponent("storage"),
+      platformName: "ios", appVersion: "test", publicRoutes: proxy)
+    try server.start()
+    defer { server.stop() }
+    let target = Data("http://media.example.org/clip".utf8).base64EncodedString()
+    try """
+      <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+      <video muted playsinline preload="auto" crossorigin="anonymous"
+        src="/__panda/seg/\(server.sessionSecret)?u=\(target)&amp;public=1&amp;format=mp4"></video>
+      """.write(to: directory.appendingPathComponent("fixture.html"), atomically: true, encoding: .utf8)
+    let page = try XCTUnwrap(URL(string: server.origin + "/fixture.html"))
+    try await assertVideoPlays(page, configuration: WKWebViewConfiguration(), proxy: proxy)
+  }
+
+  @MainActor
   func testWebKitDecodesMediaThroughTheAuthenticatedProxy() async throws {
     guard #available(iOS 17.0, *) else { throw XCTSkip("WebKit proxy configuration requires iOS 17") }
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("panda-media-auth-\(UUID().uuidString)")
@@ -180,6 +210,12 @@ final class PandaProxyAuthenticationTests: XCTestCase {
     let configuration = WKWebViewConfiguration()
     configuration.websiteDataStore = .nonPersistent()
     configuration.websiteDataStore.proxyConfigurations = [proxyConfiguration]
+    let page = try XCTUnwrap(URL(string: "http://parser.example.org/fixture.html"))
+    try await assertVideoPlays(page, configuration: configuration, proxy: proxy)
+  }
+
+  @MainActor
+  private func assertVideoPlays(_ page: URL, configuration: WKWebViewConfiguration, proxy: PublicRouteProxy) async throws {
     configuration.allowsInlineMediaPlayback = true
     configuration.mediaTypesRequiringUserActionForPlayback = []
     let view = WKWebView(frame: UIScreen.main.bounds, configuration: configuration)
@@ -193,7 +229,7 @@ final class PandaProxyAuthenticationTests: XCTestCase {
     window.rootViewController = controller
     window.makeKeyAndVisible()
     defer { view.stopLoading(); window.isHidden = true; window.rootViewController = nil; previous?.makeKeyAndVisible() }
-    view.load(URLRequest(url: try XCTUnwrap(URL(string: "http://parser.example.org/fixture.html"))))
+    view.load(URLRequest(url: page))
     let pageDeadline = Date().addingTimeInterval(60)
     var hasVideo = false
     while Date() < pageDeadline {

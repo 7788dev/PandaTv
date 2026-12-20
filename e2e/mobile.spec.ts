@@ -2190,18 +2190,31 @@ test('a slow default catalogue cannot block playback or change the requested epi
 })
 
 test('mobile shows verified episodes while built-in DRPY loads, starts it and switches back while paused', async ({ page, browserName }) => {
+  await checkBuiltinDrpySwitch(page, browserName === 'webkit' ? 'ios' : 'android')
+})
+
+test('iPad switches to an extensionless DRPY MP4 and preserves the paused position', async ({ page, browserName }) => {
+  test.skip(browserName !== 'webkit', 'iPadOS WebKit')
+  await page.setViewportSize({ width: 1024, height: 768 })
+  await checkBuiltinDrpySwitch(page, 'ipados')
+})
+
+async function checkBuiltinDrpySwitch(page: Page, platform: 'android' | 'ios' | 'ipados') {
   const host = await videoHost()
   page.once('close', host.close)
-  const { files, sources } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android', host.origin)
+  const { files, sources } = await mobileFixture(page, platform, host.origin)
   sources.splice(1)
   const user = initialUserState()
   user.settings.muted = true
   files.set(primary, JSON.stringify(user))
   const title = gate()
   const media: string[] = []
+  const formats = new Set<string | null>()
   let linesRequested = false
   await page.route(host.origin + '/__panda/seg/test-token?*', route => {
-    media.push(Buffer.from(new URL(route.request().url()).searchParams.get('u')!, 'base64url').toString())
+    const params = new URL(route.request().url()).searchParams
+    media.push(Buffer.from(params.get('u')!, 'base64url').toString())
+    formats.add(params.get('format'))
     return route.continue()
   })
   await page.route(host.origin + '/__panda/fetch', async route => {
@@ -2229,11 +2242,11 @@ test('mobile shows verified episodes while built-in DRPY loads, starts it and sw
       headers: { 'x-upstream-headers': JSON.stringify({ 'set-cookie': 'play_session=fixture; Path=/' }) }, json: { ok: true },
     })
     if (upstream.pathname === '/api/play') return route.fulfill({ json: {
-      url: 'https://media.fixture.example.org/official-' + upstream.searchParams.get('ep') + '.mp4', kind: 'mp4', line: 'official:s',
+      url: 'https://media.fixture.example.org/official-' + upstream.searchParams.get('ep'), kind: 'mp4', line: 'official:s',
     } })
     return route.fallback()
   })
-  const strip = page.locator('.episode-strip .ep')
+  const strip = page.getByRole('link', { name: /^第\d+集$/ })
   try {
     await page.goto(host.origin + '/#/detail/' + work)
     await expect(strip).toHaveCount(2)
@@ -2244,9 +2257,10 @@ test('mobile shows verified episodes while built-in DRPY loads, starts it and sw
   const video = page.locator('.player__video')
   await expect.poll(() => video.evaluate((node: HTMLVideoElement) => node.readyState)).toBeGreaterThanOrEqual(2)
   // This short fixture can already be inside the next-episode preload window on WebKit.
-  expect(media[0]).toBe('https://media.fixture.example.org/official-1.mp4')
-  const startup = media.filter(url => url !== 'https://media.fixture.example.org/official-2.mp4')
-  expect([...new Set(startup)]).toEqual(['https://media.fixture.example.org/official-1.mp4'])
+  expect(media[0]).toBe('https://media.fixture.example.org/official-1')
+  const startup = media.filter(url => url !== 'https://media.fixture.example.org/official-2')
+  expect([...new Set(startup)]).toEqual(['https://media.fixture.example.org/official-1'])
+  expect([...formats]).toEqual([platform === 'android' ? null : 'mp4'])
   await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0.5)
   await page.locator('.player__play').tap()
   await expect(video).toHaveJSProperty('paused', true)
@@ -2271,12 +2285,12 @@ test('mobile shows verified episodes while built-in DRPY loads, starts it and sw
   await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0.3)
   await strip.nth(2).tap()
   await expect(page.locator('.player__error')).toContainText(extra.manualLineFailed)
-  expect(media.some(url => url.endsWith('official-3.mp4'))).toBe(false)
+  expect(media.some(url => url.endsWith('official-3'))).toBe(false)
   await page.getByRole('button', { name: extra.chooseLine, exact: true }).tap()
   await page.getByRole('menuitemradio', { name: extra.automaticLine, exact: true }).tap()
   await expect.poll(() => page.evaluate(async id => (await window.panda.data.sources(id, 3)).current, work)).toBe(official.key)
   await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0.3)
-})
+}
 
 test('mobile late catalogue responses extend the line menu and preserve the inline player', async ({ page, browserName }) => {
   const host = await videoHost()

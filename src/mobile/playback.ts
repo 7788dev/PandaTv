@@ -791,7 +791,10 @@ export class MobilePlaybackService {
     const wrapMedia = (url: URL) => {
       const address = mediaAddress(url.href)
       if (proxy?.origin !== address.origin) {
-        proxy = { origin: address.origin, wrap: createMediaProxy(referer, scopedHeaders(address), nativeBase) }
+        proxy = {
+          origin: address.origin,
+          wrap: createMediaProxy(referer, scopedHeaders(address), nativeBase, target.format),
+        }
       }
       return proxy.wrap(address.href)
     }
