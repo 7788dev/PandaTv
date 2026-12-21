@@ -221,9 +221,47 @@ final class PublicRouteProxy {
   }
 
   static func validatedAddresses(_ addresses: [NWEndpoint.Host], allowFakeIp: Bool = false) throws -> [NWEndpoint.Host] {
-    guard !addresses.isEmpty, addresses.allSatisfy({ isPublic($0, allowFakeIp: allowFakeIp) }) else { throw URLError(.badURL) }
     var seen = Set<NWEndpoint.Host>()
-    return addresses.filter { seen.insert($0).inserted }
+    let unique = addresses.filter { seen.insert($0).inserted }
+    let validated = unique.filter { isPublic($0, allowFakeIp: allowFakeIp) }
+    // A hostname resolved through a TUN proxy can mix a usable fake-IP with an
+    // address family this validator does not recognise (for example an IPv6
+    // fake-IP pool). The connector only ever dials the pinned list returned
+    // here, so dropping unvalidated entries cannot reach a private address,
+    // while rejecting the whole hostname breaks playback entirely. Literal
+    // IP targets stay strict: every address must validate.
+    guard !validated.isEmpty, allowFakeIp || validated.count == unique.count else { throw URLError(.badURL) }
+    guard validated.contains(where: isFakeIp) else { return validated }
+    // Prefer the IPv4 fake-IP mapping, matching Android/TV: it is the family
+    // TUN proxies have historically restored to the original hostname.
+    return validated.sorted { lhs, rhs in
+      if case .ipv4 = lhs, case .ipv6 = rhs { return true }
+      return false
+    }
+  }
+
+  private static func isFakeIp(_ host: NWEndpoint.Host) -> Bool {
+    switch host {
+    case .ipv4(let address):
+      let bytes = Array(address.rawValue)
+      return bytes[0] == 198 && (18...19).contains(bytes[1])
+    case .ipv6(let address):
+      return isFakeIPv6(Array(address.rawValue))
+    default:
+      return false
+    }
+  }
+
+  // IPv6 fake-IP pools used by TUN proxies when IPv6 is enabled:
+  // 2001:2::/48 (benchmarking range, also allowed on Android/TV),
+  // fc00::/18 (mihomo/sing-box style), and Shadowrocket's
+  // 5368:6164:6f77:726f:636b:6574:f000::/104 ("Shadowrocket" in ASCII).
+  private static func isFakeIPv6(_ bytes: [UInt8]) -> Bool {
+    if bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x00 && bytes[3] == 0x02 &&
+      bytes[4] == 0 && bytes[5] == 0 { return true }
+    if bytes[0] == 0xfc && bytes[1] & 0xc0 == 0 { return true }
+    let shadowrocket: [UInt8] = [0x53, 0x68, 0x61, 0x64, 0x6f, 0x77, 0x72, 0x6f, 0x63, 0x6b, 0x65, 0x74, 0xf0]
+    return Array(bytes.prefix(shadowrocket.count)) == shadowrocket
   }
 
   static func resolveHost(_ rawHost: String) throws -> [NWEndpoint.Host] {
@@ -267,6 +305,7 @@ final class PublicRouteProxy {
       if isV4Mapped || isNat64 {
         return publicIPv4(Array(bytes[12..<16]), allowFakeIp: allowFakeIp)
       }
+      if allowFakeIp && isFakeIPv6(bytes) { return true }
       return (0x20...0x3f).contains(bytes[0]) && !(bytes[0] == 0x20 && bytes[1] == 2) &&
         !(bytes[0] == 0x20 && bytes[1] == 1 && ((bytes[2] == 0x0d && bytes[3] == 0xb8) || (bytes[2] == 0 && bytes[3] == 0)))
     default: return false // An unresolved hostname must never reach the connector.
