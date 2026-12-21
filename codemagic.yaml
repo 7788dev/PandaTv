@@ -31,7 +31,9 @@ workflows:
           export PATH="$(cat "$GITHUB_PATH"):$PATH"
           xcodegen generate --spec ios/project.yml
       - name: Build and verify unsigned IPA
-        script: bash ios/ci/package.sh "$CM_BUILD_DIR/dist"
+        script: |
+          bash ios/ci/package.sh "$CM_BUILD_DIR/dist"
+          cd "$CM_BUILD_DIR/dist"
+          zip -j Panda-iOS-unsigned.zip ./*.ipa ./*.sha256
     artifacts:
-      - dist/*.ipa
-      - dist/*.sha256
+      - dist/Panda-iOS-unsigned.zip
