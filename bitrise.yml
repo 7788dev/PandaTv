@@ -1,0 +1,36 @@
+format_version: '13'
+default_step_lib_source: https://github.com/bitrise-io/bitrise-steplib.git
+
+workflows:
+  ios-ipa:
+    steps:
+      - git-clone@8: {}
+      - script@1:
+          title: Build unsigned IPA
+          inputs:
+            - content: |-
+                #!/usr/bin/env bash
+                set -euo pipefail
+                if ! node --version | grep -q '^v24\.'; then
+                  export NVM_DIR="$HOME/.nvm"
+                  [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
+                  nvm install 24
+                  nvm use 24
+                fi
+                node --version
+                node scripts/ci-release.mjs prepare
+                npm ci --ignore-scripts --no-audit --no-fund --prefer-offline
+                npm run build:mobile
+                npm run sync:mobile:ios
+                export RUNNER_TEMP="$BITRISE_SOURCE_DIR/.tmp-runner"
+                export GITHUB_PATH="$BITRISE_SOURCE_DIR/.tmp-github-path"
+                mkdir -p "$RUNNER_TEMP"
+                : > "$GITHUB_PATH"
+                bash scripts/install-xcodegen.sh
+                export PATH="$(cat "$GITHUB_PATH"):$PATH"
+                xcodegen generate --spec ios/project.yml
+                bash ios/ci/package.sh "$BITRISE_SOURCE_DIR/dist"
+      - deploy-to-bitrise-io@2:
+          title: Upload IPA artifact
+          inputs:
+            - deploy_path: $BITRISE_SOURCE_DIR/dist
