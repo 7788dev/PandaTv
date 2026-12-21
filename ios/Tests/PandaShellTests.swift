@@ -82,20 +82,22 @@ final class PandaShellTests: XCTestCase {
     let nat64Private = NWEndpoint.Host.ipv6(try XCTUnwrap(IPv6Address("64:ff9b::192.168.1.1")))
     XCTAssertThrowsError(try PublicRouteProxy.validatedAddresses([nat64Private], allowFakeIp: true))
 
-    // IPv6 fake-IP pools handed out by TUN proxies with IPv6 enabled must be
-    // accepted for hostnames, and rejected for literal IP targets.
-    for fakeIPv6 in ["5368:6164:6f77:726f:636b:6574:f000::1", "fc00::1", "2001:2::1"] {
-      let host = NWEndpoint.Host.ipv6(try XCTUnwrap(IPv6Address(fakeIPv6)))
-      XCTAssertEqual(try PublicRouteProxy.validatedAddresses([host], allowFakeIp: true), [host])
-      XCTAssertThrowsError(try PublicRouteProxy.validatedAddresses([host], allowFakeIp: false))
-    }
-    // A mixed fake-IP answer dials the IPv4 mapping first.
-    let shadowrocketFake = NWEndpoint.Host.ipv6(
-      try XCTUnwrap(IPv6Address("5368:6164:6f77:726f:636b:6574:f000::42"))
-    )
+    // TUN proxies with IPv6 enabled (e.g. Shadowrocket) answer AAAA with the
+    // IPv4 fake-IP embedded in IPv4-translated form (::ffff:0:xxxx:xxxx).
+    // It must validate like the mapped form for hostnames, and stay rejected
+    // for literal IP targets.
+    let translatedFake = NWEndpoint.Host.ipv6(try XCTUnwrap(IPv6Address("::ffff:0:c612:2a")))
     XCTAssertEqual(
-      try PublicRouteProxy.validatedAddresses([shadowrocketFake, fakeIp], allowFakeIp: true),
-      [fakeIp, shadowrocketFake]
+      try PublicRouteProxy.validatedAddresses([translatedFake], allowFakeIp: true),
+      [translatedFake]
+    )
+    XCTAssertThrowsError(try PublicRouteProxy.validatedAddresses([translatedFake], allowFakeIp: false))
+    let translatedPrivate = NWEndpoint.Host.ipv6(try XCTUnwrap(IPv6Address("::ffff:0:c0a8:101")))
+    XCTAssertThrowsError(try PublicRouteProxy.validatedAddresses([translatedPrivate], allowFakeIp: true))
+    // A mixed fake-IP answer dials the IPv4 mapping first.
+    XCTAssertEqual(
+      try PublicRouteProxy.validatedAddresses([translatedFake, fakeIp], allowFakeIp: true),
+      [fakeIp, translatedFake]
     )
     // An unrecognised address family must not poison a usable hostname
     // answer; the connector only dials the validated pinned list.

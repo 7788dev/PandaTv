@@ -224,10 +224,10 @@ final class PublicRouteProxy {
     var seen = Set<NWEndpoint.Host>()
     let unique = addresses.filter { seen.insert($0).inserted }
     let validated = unique.filter { isPublic($0, allowFakeIp: allowFakeIp) }
-    // A hostname resolved through a TUN proxy can mix a usable fake-IP with an
-    // address family this validator does not recognise (for example an IPv6
-    // fake-IP pool). The connector only ever dials the pinned list returned
-    // here, so dropping unvalidated entries cannot reach a private address,
+    // A hostname resolved through a TUN proxy can mix a usable fake-IP with
+    // an address this validator does not recognise. The connector only ever
+    // dials the pinned list returned here, so dropping unvalidated entries
+    // cannot reach a private address,
     // while rejecting the whole hostname breaks playback entirely. Literal
     // IP targets stay strict: every address must validate.
     guard !validated.isEmpty, allowFakeIp || validated.count == unique.count else { throw URLError(.badURL) }
@@ -246,22 +246,25 @@ final class PublicRouteProxy {
       let bytes = Array(address.rawValue)
       return bytes[0] == 198 && (18...19).contains(bytes[1])
     case .ipv6(let address):
-      return isFakeIPv6(Array(address.rawValue))
+      let bytes = Array(address.rawValue)
+      // IPv4-mapped / IPv4-translated embeddings of a fake-IP.
+      let embedded = Array(bytes[12..<16])
+      return (isV4Mapped(bytes) || isV4Translated(bytes)) &&
+        embedded[0] == 198 && (18...19).contains(embedded[1])
     default:
       return false
     }
   }
 
-  // IPv6 fake-IP pools used by TUN proxies when IPv6 is enabled:
-  // 2001:2::/48 (benchmarking range, also allowed on Android/TV),
-  // fc00::/18 (mihomo/sing-box style), and Shadowrocket's
-  // 5368:6164:6f77:726f:636b:6574:f000::/104 ("Shadowrocket" in ASCII).
-  private static func isFakeIPv6(_ bytes: [UInt8]) -> Bool {
-    if bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x00 && bytes[3] == 0x02 &&
-      bytes[4] == 0 && bytes[5] == 0 { return true }
-    if bytes[0] == 0xfc && bytes[1] & 0xc0 == 0 { return true }
-    let shadowrocket: [UInt8] = [0x53, 0x68, 0x61, 0x64, 0x6f, 0x77, 0x72, 0x6f, 0x63, 0x6b, 0x65, 0x74, 0xf0]
-    return Array(bytes.prefix(shadowrocket.count)) == shadowrocket
+  private static func isV4Mapped(_ bytes: [UInt8]) -> Bool {
+    bytes.prefix(10).allSatisfy({ $0 == 0 }) && bytes[10] == 255 && bytes[11] == 255
+  }
+
+  // IPv4-translated addresses (::ffff:0:0/96), handed out by TUN proxies
+  // such as Shadowrocket for the AAAA side of a fake-IP mapping.
+  private static func isV4Translated(_ bytes: [UInt8]) -> Bool {
+    bytes.prefix(8).allSatisfy({ $0 == 0 }) && bytes[8] == 255 && bytes[9] == 255 &&
+      bytes[10] == 0 && bytes[11] == 0
   }
 
   static func resolveHost(_ rawHost: String) throws -> [NWEndpoint.Host] {
@@ -292,68 +295,7 @@ final class PublicRouteProxy {
       }
       current = record.pointee.ai_next
     }
-    do {
-      let validated = try validatedAddresses(addresses, allowFakeIp: allowFakeIp)
-      logResolution(host: host, resolved: addresses, validated: validated, allowFakeIp: allowFakeIp)
-      return validated
-    } catch {
-      logResolution(host: host, resolved: addresses, validated: [], allowFakeIp: allowFakeIp)
-      throw error
-    }
-  }
-
-  // Diagnostic log for TUN fake-IP conflicts: records the exact addresses a
-  // hostname resolved to and which of them validation dropped, in
-  // panda-storage/public-route-debug.log next to the other app state files.
-  private static let debugLogLock = NSLock()
-
-  private static func logResolution(
-    host: String,
-    resolved: [NWEndpoint.Host],
-    validated: [NWEndpoint.Host],
-    allowFakeIp: Bool
-  ) {
-    let dropped = resolved.filter { !validated.contains($0) }
-    guard !dropped.isEmpty || resolved.contains(where: isFakeIp) else { return }
-    func describe(_ addresses: [NWEndpoint.Host]) -> [String] {
-      addresses.map { address in
-        switch address {
-        case .ipv4(let value): return "\(value)"
-        case .ipv6(let value): return "\(value)"
-        case .name(let name, _): return name
-        @unknown default: return "\(address)"
-        }
-      }
-    }
-    let entry: [String: Any] = [
-      "at": ISO8601DateFormatter().string(from: Date()),
-      "host": host,
-      "allowFakeIp": allowFakeIp,
-      "resolved": describe(resolved),
-      "validated": describe(validated),
-      "dropped": describe(dropped),
-    ]
-    guard let data = try? JSONSerialization.data(withJSONObject: entry),
-      let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-    else { return }
-    let directory = appSupport.appendingPathComponent("panda-storage", isDirectory: true)
-    let file = directory.appendingPathComponent("public-route-debug.log")
-    debugLogLock.lock()
-    defer { debugLogLock.unlock() }
-    try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    if let size = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? Int,
-      size > 256 * 1024 {
-      try? FileManager.default.removeItem(at: file)
-    }
-    var line = data
-    line.append(0x0a)
-    if let handle = try? FileHandle(forWritingTo: file) {
-      defer { try? handle.close() }
-      _ = try? handle.seekToEnd()
-      try? handle.write(contentsOf: line)
-    } else {
-      try? line.write(to: file)
-    }
+    return try validatedAddresses(addresses, allowFakeIp: allowFakeIp)
   }
 
   fileprivate static func isPublic(_ host: NWEndpoint.Host, allowFakeIp: Bool = false) -> Bool {
@@ -361,12 +303,10 @@ final class PublicRouteProxy {
     case .ipv4(let address): return publicIPv4(Array(address.rawValue), allowFakeIp: allowFakeIp)
     case .ipv6(let address):
       let bytes = Array(address.rawValue)
-      let isV4Mapped = bytes.prefix(10).allSatisfy({ $0 == 0 }) && bytes[10] == 255 && bytes[11] == 255
       let isNat64 = bytes[0] == 0x00 && bytes[1] == 0x64 && bytes[2] == 0xff && bytes[3] == 0x9b && bytes[4..<12].allSatisfy({ $0 == 0 })
-      if isV4Mapped || isNat64 {
+      if isV4Mapped(bytes) || isV4Translated(bytes) || isNat64 {
         return publicIPv4(Array(bytes[12..<16]), allowFakeIp: allowFakeIp)
       }
-      if allowFakeIp && isFakeIPv6(bytes) { return true }
       return (0x20...0x3f).contains(bytes[0]) && !(bytes[0] == 0x20 && bytes[1] == 2) &&
         !(bytes[0] == 0x20 && bytes[1] == 1 && ((bytes[2] == 0x0d && bytes[3] == 0xb8) || (bytes[2] == 0 && bytes[3] == 0)))
     default: return false // An unresolved hostname must never reach the connector.
