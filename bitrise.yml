@@ -18,7 +18,7 @@ workflows:
                   nvm use 24
                 fi
                 node --version
-                node scripts/ci-release.mjs prepare
+                GITHUB_ACTIONS=true node scripts/ci-release.mjs prepare
                 npm ci --ignore-scripts --no-audit --no-fund --prefer-offline
                 npm run build:mobile
                 npm run sync:mobile:ios

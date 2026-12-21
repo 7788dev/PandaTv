@@ -14,7 +14,7 @@ workflows:
           include: true
     scripts:
       - name: Check versions and use public registries
-        script: node scripts/ci-release.mjs prepare
+        script: GITHUB_ACTIONS=true node scripts/ci-release.mjs prepare
       - name: Install dependencies
         script: npm ci --ignore-scripts --no-audit --no-fund --prefer-offline
       - name: Build shared mobile web bundle
