@@ -1091,7 +1091,7 @@ test('offline metadata becomes an actionable error and retry returns results wit
   await screenshot(page, join(dir, 'search-recovered.png'))
 })
 
-test('search dismissal restores the submitted query and result navigation reuses one history entry', async () => {
+test('search dismissal restores the submitted query and one back returns to the previous page', async () => {
   const { app, page } = desktop
   if (process.platform === 'win32') {
     await resize(app, 720, 480)
@@ -1124,16 +1124,31 @@ test('search dismissal restores the submitted query and result navigation reuses
   expect(await page.evaluate(() => history.length)).toBe(entries)
   const back = page.locator('.topbar__back')
   await back.click()
-  await expect(page).toHaveURL(/#\/search$/)
+  await expect(page).not.toHaveURL(/#\/search/)
+  await expect(page.locator('.hero__title')).toBeVisible()
+  await expect(page.locator('main.search-home')).toHaveCount(0)
+  await expect(panel).not.toHaveAttribute('data-open')
   await expect(input).toHaveValue('')
-  const home = page.locator('main.search-home')
-  await expect(home.locator('.search__chips a')).toHaveText(['回归剧集', '回归'])
-  await home.getByRole('link', { name: '回归', exact: true }).click()
+  await expect(back).toHaveCount(0)
+
+  await page.locator('nav.nav a[href="#/channel/movie"]').click()
+  await expect(page).toHaveURL(/#\/channel\/movie$/)
+  await expect(page.locator('.page__title')).toHaveText('电影')
+  await page.keyboard.press('Control+k')
+  await input.fill('回归')
+  await input.press('Enter')
+  await expect(page.locator('.feature__title')).toHaveText('回归剧集')
+  await page.locator('.feature__title a').click()
+  await expect(page).toHaveURL(/#\/detail\/db-2001$/)
+  await expect(page.locator('.detail__title')).toHaveText('回归剧集')
+  await page.locator('.topbar__back').click()
+  await expect(page).toHaveURL(/#\/search\?q=/)
   await expect(page.locator('.feature__title')).toHaveText('回归剧集')
   await back.click()
-  await expect(home.getByText('最近搜索')).toBeVisible()
-  await back.click()
-  await expect(page.locator('.hero__title')).toBeVisible()
+  await expect(page).toHaveURL(/#\/channel\/movie$/)
+  await expect(page.locator('.page__title')).toHaveText('电影')
+  await expect(page.locator('main.search-home')).toHaveCount(0)
+  await expect(input).toHaveValue('')
 })
 
 test('search suggestions modal cancellation and favorite state use real IPC and persist across reload', async () => {

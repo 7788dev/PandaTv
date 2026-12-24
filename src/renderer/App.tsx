@@ -67,7 +67,7 @@ function SearchHome() {
   </main>
 }
 
-function SearchBox({ currentQuery, routeKey, searchHome, onOpenChange, phoneRootTab }: { currentQuery: string; routeKey: string; searchHome: boolean; onOpenChange?(open: boolean): void; phoneRootTab?: boolean }) {
+function SearchBox({ currentQuery, routeKey, searchHome, phoneSearchLanding, onOpenChange, phoneRootTab }: { currentQuery: string; routeKey: string; searchHome: boolean; phoneSearchLanding: boolean; onOpenChange?(open: boolean): void; phoneRootTab?: boolean }) {
   const mobile = isMobilePlatform(window.panda?.app.platform)
   const [value, setValue] = useState(currentQuery)
   const [open, setOpen] = useState(false)
@@ -136,7 +136,7 @@ function SearchBox({ currentQuery, routeKey, searchHome, onOpenChange, phoneRoot
   return <div className="search" role="search" ref={root} data-open={dataAttr(open)} onBlur={event => { if (!root.current?.contains(event.relatedTarget as Node)) cancel() }}>
     {phoneRootTab !== undefined && (phoneRootTab && !open
       ? <a className="topbar__logo" href="#/" aria-label={t.nav.home}><img src={logo} alt="" /></a>
-      : <IconButton name="arrow-left" label={t.action.back} className="topbar__back" onClick={open ? dismiss : () => back()} />)}
+      : <IconButton name="arrow-left" label={t.action.back} className="topbar__back" onClick={open ? dismiss : () => back('/', { searchLanding: phoneSearchLanding })} />)}
     <label className="field" data-filled={dataAttr(value)}><Icon name="search" size="sm" className="field__icon" />
       <input className="field__input" type={phoneRootTab === undefined ? 'search' : 'text'} enterKeyHint="search" ref={input} value={value} maxLength={SEARCH_QUERY_MAX} placeholder={mobile ? extra.mobileSearchPlaceholder : extra.searchInitialsPlaceholder} aria-label={t.search.label} autoComplete="off" spellCheck={false}
         role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded={showPanel} aria-controls="search-suggestions" aria-activedescendant={active >= 0 && active < optionCount ? `search-item-${active}` : undefined}
@@ -187,7 +187,7 @@ function isPersonalTab(path: string) {
 
 function Topbar({ path, query, routeKey, scrolled, hidden, formFactor, onSearchOpenChange }: { path: string; query: string; routeKey: string; scrolled: boolean; hidden: boolean; formFactor: FormFactor; onSearchOpenChange(open: boolean): void }) {
   const isPhone = formFactor === 'phone'
-  const searchProps = { currentQuery: query, routeKey, searchHome: path === '/search' && !query }
+  const searchProps = { currentQuery: query, routeKey, searchHome: path === '/search' && !query, phoneSearchLanding: isPhone }
   const showCategories = formFactor !== 'desktop' && isBrowseTab(path)
   const isRootTab = isBrowseTab(path) || (formFactor !== 'desktop' && isPersonalTab(path))
   const nav = useRef<HTMLElement>(null)
@@ -411,11 +411,12 @@ function AppContent() {
     lastScrollTop.current = top
   }
   useEffect(() => {
-    window.__pandaHandleBack = handleBack
+    const handler = () => handleBack({ searchLanding: formFactor === 'phone' })
+    window.__pandaHandleBack = handler
     return () => {
-      if (window.__pandaHandleBack === handleBack) delete window.__pandaHandleBack
+      if (window.__pandaHandleBack === handler) delete window.__pandaHandleBack
     }
-  }, [])
+  }, [formFactor])
   useLayoutEffect(() => {
     const root = document.documentElement
     if (!mobile) {
