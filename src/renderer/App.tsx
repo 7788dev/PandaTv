@@ -2,7 +2,7 @@ import { Component, lazy, Suspense, useCallback, useEffect, useId, useLayoutEffe
 import { createPortal } from 'react-dom'
 import type { MediaItem, MediaType } from '../contract/types'
 import { SCROLLED_PX, SEARCH_QUERY_MAX } from '../contract/constants'
-import { t } from '../contract/copy'
+import { fmt, t } from '../contract/copy'
 import logo from './brand/logo-mark.svg?url'
 import type { WindowState } from '../shared/api'
 import { extra } from '../copy.extra'
@@ -119,11 +119,12 @@ function SearchBox({ currentQuery, routeKey, searchHome, onOpenChange, phoneRoot
   const suggestions = results.data?.suggestions ?? []
   const titles = results.data?.titles ?? []
   const hot = results.data?.hot ?? []
-  const empty = Boolean(query) && !waiting && !results.error && suggestions.length === 0 && titles.length === 0
-  const hasPanel = !query || waiting || Boolean(results.error) || suggestions.length > 0 || titles.length > 0 || empty
   const words = query ? titles : hot
-  const optionCount = !showPanel || waiting || results.error ? 0 : words.length || suggestions.length
+  const submitIndex = words.length || suggestions.length
+  const showSubmit = Boolean(query) && !titles.includes(query) && !suggestions.some(item => item.title === query)
+  const optionCount = !showPanel || waiting || results.error ? 0 : submitIndex + Number(showSubmit)
   const choose = (index: number) => {
+    if (showSubmit && index === submitIndex) return submit(query)
     const word = words[index]
     if (word) return submit(word)
     const item = suggestions[index]
@@ -138,7 +139,7 @@ function SearchBox({ currentQuery, routeKey, searchHome, onOpenChange, phoneRoot
       : <IconButton name="arrow-left" label={t.action.back} className="topbar__back" onClick={open ? dismiss : () => back()} />)}
     <label className="field" data-filled={dataAttr(value)}><Icon name="search" size="sm" className="field__icon" />
       <input className="field__input" type={phoneRootTab === undefined ? 'search' : 'text'} enterKeyHint="search" ref={input} value={value} maxLength={SEARCH_QUERY_MAX} placeholder={mobile ? extra.mobileSearchPlaceholder : extra.searchInitialsPlaceholder} aria-label={t.search.label} autoComplete="off" spellCheck={false}
-        role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded={showPanel && hasPanel} aria-controls="search-suggestions" aria-activedescendant={active >= 0 && active < optionCount ? `search-item-${active}` : undefined}
+        role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded={showPanel} aria-controls="search-suggestions" aria-activedescendant={active >= 0 && active < optionCount ? `search-item-${active}` : undefined}
         onChange={event => { setActive(-1); setValue(event.target.value); setOpen(true) }} onFocus={() => setOpen(true)} onClick={() => setOpen(true)} onKeyDown={event => {
           if (event.nativeEvent.isComposing) return
           const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0
@@ -161,12 +162,17 @@ function SearchBox({ currentQuery, routeKey, searchHome, onOpenChange, phoneRoot
         }} />
       {!mobile && <kbd className="kbd field__hint">{window.panda?.app.platform === 'darwin' ? '⌘ K' : 'Ctrl K'}</kbd>}<button className="field__clear" type="button" aria-label={t.action.clearInput} tabIndex={-1} onClick={() => { setActive(-1); setValue(''); input.current?.focus(); setOpen(true) }}><Icon name="close" size="sm" /></button>
     </label>
-    <div id="search-suggestions" className="search__panel" ref={panel} role={query && optionCount ? 'listbox' : undefined} aria-label={query ? t.search.label : undefined} inert={!showPanel || !hasPanel} data-open={dataAttr(showPanel && hasPanel)} onMouseDown={event => event.preventDefault()} onPointerMove={event => { if (event.movementX || event.movementY) setActive(-1) }}>
+    <div id="search-suggestions" className="search__panel" ref={panel} role={query && optionCount ? 'listbox' : undefined} aria-label={query ? t.search.label : undefined} inert={!showPanel} data-open={dataAttr(showPanel)} onMouseDown={event => event.preventDefault()} onPointerMove={event => { if (event.movementX || event.movementY) setActive(-1) }}>
       {query ? waiting ? <Spinner /> : results.error ? <ErrorState error={results.error} retry={results.reload} /> : titles.length > 0 ? titles.map((title, index) => <a className="suggest__item" role="option" aria-selected={active === index} id={`search-item-${index}`} key={title} href={`#${searchPath(title)}`} data-highlighted={dataAttr(active === index)} onClick={event => chooseSearchLink(event, title, submit)}><Icon name="search" size="sm" /><span className="suggest__text">{title}</span></a>) : suggestions.length > 0 ? suggestions.map((item, index) => <a className="suggest__item" role="option" aria-selected={active === index} id={`search-item-${index}`} key={item.id} href={`#/detail/${item.id}`} data-highlighted={dataAttr(active === index)} onClick={() => {
         dismiss()
         void dispatch({ type: 'search:add', query: searchTerm(item.title) }).catch(error => notify(errorText(error)))
-      }}><Icon name="search" size="sm" /><span className="suggest__text"><Highlight title={item.title} query={query} /></span><span className="suggest__type">{t.nav[item.type]}{item.year ? ` · ${item.year}` : ''}</span></a>) : open ? <EmptyState icon="search-x" text={t.search.empty} /> : null
+      }}><Icon name="search" size="sm" /><span className="suggest__text"><Highlight title={item.title} query={query} /></span><span className="suggest__type">{t.nav[item.type]}{item.year ? ` · ${item.year}` : ''}</span></a>) : null
         : showPanel && <SearchDiscovery hot={hot} waiting={waiting} error={results.error} retry={results.reload} submit={submit} active={active} />}
+      {showSubmit && optionCount > 0 && <a className="suggest__item" role="option" id={'search-item-' + submitIndex}
+        aria-selected={active === submitIndex} data-highlighted={dataAttr(active === submitIndex)} href={'#' + searchPath(query)}
+        onClick={event => chooseSearchLink(event, query, submit)}>
+        <Icon name="search" size="sm" /><span className="suggest__text">{fmt(extra.searchSubmit, { query })}</span>
+      </a>}
     </div>
   </div>
 }

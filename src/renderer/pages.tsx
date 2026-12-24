@@ -501,8 +501,7 @@ export function MobileWatchPage({ id, initialEpisode, initialKey, startFullscree
   const result = useRemote(() => window.panda.data.subject(id), [id])
   const enriched = useRemote(() => window.panda.data.detail(id), [id])
   const related = useRemote(() => window.panda.data.related(id), [id])
-  const catalogueRevision = useCatalogueRevision(id)
-  const availability = useRemote(() => window.panda.data.availability(id), [id, catalogueRevision], true)
+  const availability = useCatalogueQuery(id, retry => window.panda.data.availability(id, undefined, undefined, retry))
   const { state } = useUser()
   const notify = useNotify()
   const history = state.history.find(entry => entry.id === id)
@@ -622,8 +621,7 @@ export function DetailPage({ id }: { id: string }) {
   const result = useRemote(() => window.panda.data.subject(id), [id])
   const enriched = useRemote(() => window.panda.data.detail(id), [id])
   const related = useRemote(() => window.panda.data.related(id), [id])
-  const catalogueRevision = useCatalogueRevision(id)
-  const availability = useRemote(() => window.panda.data.availability(id), [id, catalogueRevision], true)
+  const availability = useCatalogueQuery(id, retry => window.panda.data.availability(id, undefined, undefined, retry))
   const { state } = useUser()
   const history = state.history.find(entry => entry.id === id)
   const preferredEpisode = history?.episode ?? 1
@@ -686,47 +684,94 @@ export function RecoveryPage({ error }: { error: unknown }) {
     </div></div></main>
 }
 
-/** Everything one person worked on. Their name and the list are asked for together; the name arrives first. */
+function useCatalogueQuery<T>(id: string, load: (userRetry: boolean) => Promise<T>) {
+  const revision = useCatalogueRevision(id)
+  // A refresh publishes its own revision. Only the button press may bypass the cache.
+  const retry = useRef(false)
+  const result = useRemote(() => {
+    const requested = retry.current
+    retry.current = false
+    return load(requested)
+  }, [id, revision], true)
+  return { ...result, reload: () => { retry.current = true; result.reload() } }
+}
+
+/** Profile and credits load independently. A profile retry should preserve the open work cards. */
 export function PersonPage({ id }: { id: string }) {
   const person = useRemote(() => window.panda.data.person(id), [id])
   const load = useCallback((cursor?: string) => window.panda.data.personWorks(id, cursor), [id])
-  if (person.error) return <main className="page"><ErrorState error={person.error} retry={person.reload} /></main>
   return <main className="page"><header className="page__head page__head--person">
-    <span className="cast__avatar">{person.data && <MediaImage src={person.data.photo} eager fallback={avatarText(person.data.name)} />}</span>
-    <div className="page__heading"><div className="page__kicker">{extra.personWorks}</div><h1 className="page__title">{person.data?.name ?? extra.loading}</h1></div>
+    {person.error ? <>
+      <h1 className="page__title">{extra.personWorks}</h1>
+      <span role="status">{extra.personInfoUnavailable}</span>
+      <button className="btn btn--sm" onClick={person.reload}>{t.action.retry}</button>
+    </> : <>
+      <span className="cast__avatar">{person.data && <MediaImage src={person.data.photo} eager fallback={avatarText(person.data.name)} />}</span>
+      <div className="page__heading"><div className="page__kicker">{extra.personWorks}</div><h1 className="page__title">{person.data?.name ?? extra.loading}</h1></div>
+    </>}
   </header><PagedGrid load={load} cacheKey={`/person/${id}`} /></main>
 }
 
 export function SearchPage({ query }: { query: string }) {
-  const result = useRemote<SearchResults>(async () => {
+  const fetchResults = useCallback(async () => {
     if (!query) return { items: [] }
     const { data } = window.panda
     return data.searchResults ? data.searchResults(query) : { items: await data.search(query) }
-  }, [query], true, query)
+  }, [query])
+  const result = useRemote<SearchResults>(fetchResults, [query], true, query)
+  const [refreshed, setRefreshed] = useState<{ query: string; data: SearchResults }>()
+  const retriedQuery = useRef('')
+  useEffect(() => {
+    if (!query || result.loading || !result.data?.warning || retriedQuery.current === query) return
+    retriedQuery.current = query
+    let cancelled = false
+    const timer = setTimeout(() => {
+      void fetchResults().then(next => {
+        if (cancelled) return
+        const current = result.data
+        if (!next.warning || next.items.length > (current?.items.length ?? 0) || (next.actors?.length ?? 0) > (current?.actors?.length ?? 0)) {
+          setRefreshed({ query, data: next })
+        }
+      }).catch(() => {})
+    }, 1500)
+    return () => { cancelled = true; clearTimeout(timer) }
+  }, [query, result.loading, result.data, fetchResults])
+  const data = refreshed?.query === query ? refreshed.data : result.data
   const formFactor = useDeviceLayout(window.panda?.app.platform ?? 'win32')
   const isPhone = formFactor === 'phone'
   const [selectedType, setType] = useState('')
   const { dispatch } = useUser()
   const notify = useNotify()
   useEffect(() => { void dispatch({ type: 'search:add', query }).catch(error => notify(errorText(error))) }, [query, dispatch])
-  const present = mediaTypes.filter(value => result.data?.items.some(item => item.type === value))
+  const present = mediaTypes.filter(value => data?.items.some(item => item.type === value))
   const type = present.find(value => value === selectedType) ?? ''
-  const rows = (result.data?.items ?? []).filter(item => !type || item.type === type)
-  const best = rows[0]
-  const warning = result.error && best ? errorText(result.error) : result.data?.warning?.message
-  const warningText = formFactor === 'desktop' ? `${extra.partialSearch} · ${warning}` : extra.partialSearch
+  const rows = (data?.items ?? []).filter(item => !type || item.type === type)
+  const actors = data?.actors ?? []
+  const credited = new Set(actors.flatMap(actor => actor.workIds))
+  const other = rows.filter(item => !credited.has(item.id))
+  const best = other[0]
   const exact = best && best.title.toLowerCase().includes(query.trim().toLowerCase())
-  const cards = exact ? rows.slice(1) : rows
+  const cards = exact ? other.slice(1) : other
   return <main className="page">
     {isPhone ? <>
       <h1 className="sr-only">{query || t.search.label}</h1>
       {present.length > 1 && <div className="m-search-tabs"><Tabs variant="plain" value={type} items={[{ value: '', label: t.search.all }, ...present.map(value => ({ value, label: t.nav[value] }))]} onChange={setType} /></div>}
     </> : <header className="page__head"><div className="page__heading"><div className="page__kicker">{t.search.results}</div><h1 className="page__title">{query || t.search.label}</h1></div>{present.length > 1 && <div className="page__tools"><Tabs variant="plain" value={type} items={[{ value: '', label: t.search.all }, ...present.map(value => ({ value, label: t.nav[value] }))]} onChange={setType} /></div>}</header>}
-    {warning && <div className="setrow search-warning" role="status" aria-busy={result.loading}>
-      <span className="setrow__label">{result.loading ? extra.loading : warningText}</span>
-      <button className="btn btn--sm" onClick={result.reload} disabled={result.loading}>{t.action.retry}</button>
-    </div>}
-    {!best ? result.loading ? <SkeletonGrid /> : result.error ? <ErrorState error={result.error} retry={result.reload} context={extra.searchIncomplete} /> : <EmptyState icon="search-x" text={t.search.empty} /> : <div className="fade-in" key={`${query}:${type}`}>
+    {actors.map(actor => {
+      const works = rows.filter(item => actor.workIds.includes(item.id))
+      if (type && !works.length) return null
+      const sameHeading = !isPhone && actors.length === 1 && actor.name.toLowerCase() === query.trim().toLowerCase()
+      return <section className="actor-results" key={actor.id}>
+        <h2 className="actor-results__title">
+          {!sameHeading && <a href={'#/person/' + actor.id}>{actor.name}</a>}
+          {works.length > 0 && <span>{extra.actingWorks}</span>}
+          <a className="text-btn" href={'#/person/' + actor.id}>{extra.personWorks}</a>
+        </h2>
+        {works.length > 0 && <div className="grid grid--poster">{works.map(item => <MediaCard item={item} key={item.id} />)}</div>}
+      </section>
+    })}
+    {actors.length > 0 && best && <h2 className="actor-results__title">{extra.otherResults}</h2>}
+    {!best && actors.length ? null : !best ? result.loading ? <SkeletonGrid /> : result.error ? <ErrorState error={result.error} retry={result.reload} context={extra.searchIncomplete} /> : <EmptyState icon="search-x" text={t.search.empty} /> : <div className="fade-in" key={`${query}:${type}`}>
       {exact && <div className="feature"><a className="poster feature__poster" href={`#/detail/${best.id}`} tabIndex={-1}><MediaImage src={best.poster} fallback={<span className="card__fallback">{best.title}</span>} /></a><div><h2 className="feature__title"><a href={`#/detail/${best.id}`} title={best.title}>{best.title}</a></h2><MetaRow item={best} className="feature__meta" region />{(best.synopsis || best.tagline) && <p className="feature__tagline">{best.synopsis || best.tagline}</p>}<div className="feature__actions"><a className="btn btn--primary" href={`#/play/${best.id}`}><Icon name="play" />{t.action.play}</a><a className="btn" href={`#/detail/${best.id}`}>{t.action.detail}</a></div></div></div>}
       {cards.length > 0 && <div className="grid grid--poster">{cards.map(item => <MediaCard key={item.id} item={item} />)}</div>}
     </div>}

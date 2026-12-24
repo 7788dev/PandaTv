@@ -506,7 +506,7 @@ jobs:
 
   tv:
     if: inputs.run-tv
-    name: Android TV (API 22+)
+    name: Android TV (API 21+)
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -559,13 +559,16 @@ jobs:
           TV_KEY_PASSWORD: ${{ secrets.TV_KEY_PASSWORD }}
       - name: Unit tests, API compatibility lint and release APK
         run: gradle -p tv --no-daemon --parallel --build-cache testDebugUnitTest lintRelease assembleRelease
-      - name: Verify TV APK assets
+      - name: Verify TV APK minimum SDK and assets
+        env:
+          BUILD_TOOLS: ${{ steps.metadata.outputs.build_tools }}
         run: |
           apk="tv/app/build/outputs/apk/release/$([ "$PANDA_SIGNED_TV" = "true" ] && echo app-release.apk || echo app-release-unsigned.apk)"
+          "$ANDROID_HOME/build-tools/$BUILD_TOOLS/aapt" dump badging "$apk" | grep -Fx "sdkVersion:'21'"
           entries="$(unzip -Z1 "$apk")"
           grep -Fx 'assets/play-sources.json' <<< "$entries"
           unzip -p "$apk" assets/play-sources.json | cmp - resources/play-sources.json
-      - name: Verify release signature (including Android 5.1 v1 signing)
+      - name: Verify release signature (including Android 5.0 v1 signing)
         if: inputs.signed-tv
         shell: bash
         env:
