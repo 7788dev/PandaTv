@@ -99,10 +99,28 @@ class ChannelFilterAndHomeDomesticTest {
         seen.clear()
         val domesticFeed = source.home(domesticOnly = true)
         val domesticTv = domesticFeed.shelves.filterIsInstance<Shelf.RowShelf>().first { it.id == "hot-tv" }.items
+        val domesticMovies = domesticFeed.shelves.filterIsInstance<Shelf.RowShelf>().first { it.id == "new-movie" }.items
+        val tvRank = domesticFeed.shelves.filterIsInstance<Shelf.RankShelf>().first().boards.first { it.moreType == MediaType.TV }.items
         val movieRank = domesticFeed.shelves.filterIsInstance<Shelf.RankShelf>().first().boards.first { it.moreType == MediaType.MOVIE }.items
         assertTrue(seen.any { "tv/recommend" in it && "中国大陆" in it })
         assertTrue(seen.any { "movie/recommend" in it && "中国大陆" in it })
         assertTrue(domesticTv.first().title.startsWith("国产"))
+        assertTrue(domesticMovies.first().title.startsWith("国产"))
+        assertTrue(tvRank.first().title.startsWith("国产"))
         assertTrue(movieRank.first().title.startsWith("国产"))
+        assertTrue(domesticFeed.shelves.none { it is Shelf.RowShelf && it.id in setOf("variety", "anime", "doc") })
+        assertTrue(domesticFeed.shelves.filterIsInstance<Shelf.RankShelf>().flatMap { it.boards }.none { it.moreType == MediaType.ANIME })
+
+        val restartRequests = mutableListOf<String>()
+        val restarted = DoubanDataSource(
+            cacheDir = cacheDir,
+            fetcher = MetadataFetcher { raw, _ ->
+                restartRequests += raw
+                error("Domestic home cache should be usable after restart")
+            },
+        )
+        val cachedDomestic = restarted.home(domesticOnly = true)
+        assertTrue(cachedDomestic.shelves.any { it is Shelf.RowShelf && it.id == "hot-tv" })
+        assertTrue(restartRequests.isEmpty())
     }
 }
