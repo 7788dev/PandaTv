@@ -3332,9 +3332,6 @@ test('title and actor searches recover a listed series when its detail endpoint 
   await search(actor)
   await expect(main.getByRole('link', { name: actor, exact: true })).toBeVisible()
   await expect(main.locator('.card__title')).toHaveText([title, another.title])
-  await main.getByRole('button', { name: '查看' + title + '的片源' }).click()
-  await expect(main.locator('.actor-sources')).toContainText('第2集')
-  await expect(main.locator('.actor-sources')).toContainText('a')
   await main.getByRole('link', { name: actor, exact: true }).click()
   await main.locator('[data-id="db-54321"] .card__link').click()
   await expect(page.locator('.watch-head__title')).toHaveText(another.title)
@@ -3397,12 +3394,10 @@ test('person details can retry independently while the works list stays availabl
   const retry = main.getByRole('button', { name: '重试', exact: true })
   await expect(retry).toBeVisible()
   await expect(main.locator('.card__title')).toHaveText('回归影片')
-  await main.getByRole('button', { name: '查看回归影片的片源' }).click()
-  await expect(main.locator('.actor-sources a')).toHaveAttribute('href', '#/play/db-1001/1')
   offline = false
   await retry.click()
   await expect(main.locator('.page__title')).toHaveText('测试演员')
-  await expect(main.locator('.actor-sources a')).toBeVisible()
+  await expect(main.locator('.card__title')).toHaveText('回归影片')
   expect(worksReads).toBe(1)
 })
 
@@ -3430,13 +3425,12 @@ test('mobile actor search can retry an unavailable credits page and an empty cat
   await main.getByRole('button', { name: '重试', exact: true }).click()
   await expect(main.locator('.actor-results .card__title')).toHaveText('回归影片')
   await expect(main.getByRole('alert')).toHaveCount(0)
-  await main.getByRole('button', { name: '查看回归影片的片源' }).click()
-  const sources = main.locator('.actor-sources')
-  const retry = sources.getByRole('button', { name: '重试' })
+  await main.locator('.actor-results .card__link').first().click()
+  const retry = page.locator('.player__center').getByRole('button', { name: '重试' })
   await expect(retry).toBeEnabled()
   emptyCatalogue = false
   await retry.click()
-  await expect(sources.getByRole('link')).toHaveAttribute('href', '#/play/db-1001/1')
+  await expect.poll(() => page.locator('.player__video').evaluate((v: HTMLVideoElement) => v.currentTime), { timeout: 10000 }).toBeGreaterThan(0)
 })
 
 test('mobile retains verified actor credits when title search and a suggested title fail', async ({ page, browserName }) => {

@@ -713,30 +713,12 @@ export function PersonPage({ id }: { id: string }) {
 }
 
 export function SearchPage({ query }: { query: string }) {
-  const fetchResults = useCallback(async () => {
+  const result = useRemote<SearchResults>(async () => {
     if (!query) return { items: [] }
     const { data } = window.panda
     return data.searchResults ? data.searchResults(query) : { items: await data.search(query) }
-  }, [query])
-  const result = useRemote<SearchResults>(fetchResults, [query], true, query)
-  const [refreshed, setRefreshed] = useState<{ query: string; data: SearchResults }>()
-  const retriedQuery = useRef('')
-  useEffect(() => {
-    if (!query || result.loading || !result.data?.warning || retriedQuery.current === query) return
-    retriedQuery.current = query
-    let cancelled = false
-    const timer = setTimeout(() => {
-      void fetchResults().then(next => {
-        if (cancelled) return
-        const current = result.data
-        if (!next.warning || next.items.length > (current?.items.length ?? 0) || (next.actors?.length ?? 0) > (current?.actors?.length ?? 0)) {
-          setRefreshed({ query, data: next })
-        }
-      }).catch(() => {})
-    }, 1500)
-    return () => { cancelled = true; clearTimeout(timer) }
-  }, [query, result.loading, result.data, fetchResults])
-  const data = refreshed?.query === query ? refreshed.data : result.data
+  }, [query], true, query)
+  const data = result.data
   const formFactor = useDeviceLayout(window.panda?.app.platform ?? 'win32')
   const isPhone = formFactor === 'phone'
   const [selectedType, setType] = useState('')
@@ -750,6 +732,9 @@ export function SearchPage({ query }: { query: string }) {
   const credited = new Set(actors.flatMap(actor => actor.workIds))
   const other = rows.filter(item => !credited.has(item.id))
   const best = other[0]
+  const hasAny = Boolean(best) || actors.length > 0
+  const warning = result.error && hasAny ? errorText(result.error) : data?.warning?.message
+  const warningText = formFactor === 'desktop' ? `${extra.partialSearch} · ${warning}` : extra.partialSearch
   const exact = best && best.title.toLowerCase().includes(query.trim().toLowerCase())
   const cards = exact ? other.slice(1) : other
   return <main className="page">
@@ -757,13 +742,16 @@ export function SearchPage({ query }: { query: string }) {
       <h1 className="sr-only">{query || t.search.label}</h1>
       {present.length > 1 && <div className="m-search-tabs"><Tabs variant="plain" value={type} items={[{ value: '', label: t.search.all }, ...present.map(value => ({ value, label: t.nav[value] }))]} onChange={setType} /></div>}
     </> : <header className="page__head"><div className="page__heading"><div className="page__kicker">{t.search.results}</div><h1 className="page__title">{query || t.search.label}</h1></div>{present.length > 1 && <div className="page__tools"><Tabs variant="plain" value={type} items={[{ value: '', label: t.search.all }, ...present.map(value => ({ value, label: t.nav[value] }))]} onChange={setType} /></div>}</header>}
+    {warning && <div className="setrow search-warning" role="status" aria-busy={result.loading}>
+      <span className="setrow__label">{result.loading ? extra.loading : warningText}</span>
+      <button className="btn btn--sm" onClick={result.reload} disabled={result.loading}>{t.action.retry}</button>
+    </div>}
     {actors.map(actor => {
       const works = rows.filter(item => actor.workIds.includes(item.id))
       if (type && !works.length) return null
-      const sameHeading = !isPhone && actors.length === 1 && actor.name.toLowerCase() === query.trim().toLowerCase()
       return <section className="actor-results" key={actor.id}>
         <h2 className="actor-results__title">
-          {!sameHeading && <a href={'#/person/' + actor.id}>{actor.name}</a>}
+          <a href={'#/person/' + actor.id}>{actor.name}</a>
           {works.length > 0 && <span>{extra.actingWorks}</span>}
           <a className="text-btn" href={'#/person/' + actor.id}>{extra.personWorks}</a>
         </h2>
