@@ -346,19 +346,27 @@ class DoubanDataSource(
         onUpdate: ((HomeFeed) -> Unit)? = null,
     ): AllListsResult = coroutineScope {
         val tvQuery = if (domesticOnly) ChannelQuery(sort = "hot", regions = setOf("中国大陆")) else ChannelQuery(sort = "hot")
-        val tasks = mapOf<String, suspend () -> List<MediaItem>>(
+        val tasks = linkedMapOf<String, suspend () -> List<MediaItem>>(
             "tv" to { channel(MediaType.TV, tvQuery).items.take(14) },
-            "movies" to { chartItems("movie_latest", 20).take(14) },
-            "tvRank" to { chartItems("tv_hot").take(5) },
+            "movies" to {
+                if (domesticOnly) channel(MediaType.MOVIE, ChannelQuery(sort = "new", regions = setOf("中国大陆"))).items.take(14)
+                else chartItems("movie_latest", 20).take(14)
+            },
+            "tvRank" to {
+                if (domesticOnly) channel(MediaType.TV, ChannelQuery(sort = "score", regions = setOf("中国大陆"))).items.take(5)
+                else chartItems("tv_hot").take(5)
+            },
             "movieRank" to {
                 if (domesticOnly) channel(MediaType.MOVIE, ChannelQuery(sort = "hot", regions = setOf("中国大陆"))).items.take(5)
                 else chartItems("movie_real_time_hotest").take(5)
             },
-            "animeRank" to { chartItems("tv_animation").take(5) },
-            "variety" to { channel(MediaType.VARIETY, ChannelQuery(sort = "hot")).items.take(14) },
-            "anime" to { channel(MediaType.ANIME, ChannelQuery(sort = "hot")).items.take(14) },
-            "doc" to { channel(MediaType.DOC, ChannelQuery(sort = "hot")).items.take(14) },
         )
+        if (!domesticOnly) {
+            tasks["animeRank"] = { chartItems("tv_animation").take(5) }
+            tasks["variety"] = { channel(MediaType.VARIETY, ChannelQuery(sort = "hot")).items.take(14) }
+            tasks["anime"] = { channel(MediaType.ANIME, ChannelQuery(sort = "hot")).items.take(14) }
+            tasks["doc"] = { channel(MediaType.DOC, ChannelQuery(sort = "hot")).items.take(14) }
+        }
         val replies = Channel<Pair<String, Result<List<MediaItem>>>>(tasks.size)
         for ((name, read) in tasks) launch(Dispatchers.IO) {
             val result = try {
@@ -474,15 +482,16 @@ class DoubanDataSource(
                 if ((saved["version"] as? Number)?.toInt() != 1) return
                 store.ensureLoaded()
                 val rawLists = Json.row(saved["lists"])
+                val domesticOnly = (saved["domesticOnly"] as? Boolean) ?: false
                 val lists = LinkedHashMap<String, List<MediaItem>>()
-                for (name in HOME_LISTS) {
+                val requiredLists = if (domesticOnly) DOMESTIC_HOME_LISTS else HOME_LISTS
+                for (name in requiredLists) {
                     val ids = Json.list(rawLists[name]).mapNotNull { it as? String }.take(14)
                     val items = ids.mapNotNull { store.get(it)?.item }
                     if (items.isEmpty() || items.size * 2 < ids.size) return
                     lists[name] = items
                 }
                 val now = System.currentTimeMillis()
-                val domesticOnly = (saved["domesticOnly"] as? Boolean) ?: false
                 homeState = CachedHome(if (at > now) 0L else at, lists, domesticOnly)
             } catch (_: Exception) {
             }
@@ -1326,6 +1335,7 @@ class DoubanDataSource(
         private const val CHANNELS_FILE = "channels-v1.json"
         private val READ_SIZES = listOf(PAGE_SIZE, 10)
         private val HERO_LIMITS = mapOf("tv" to 3, "movies" to 2)
+        private val DOMESTIC_HOME_LISTS = listOf("tv", "movies", "tvRank", "movieRank")
         private val HOME_LISTS = listOf("tv", "movies", "variety", "anime", "doc", "tvRank", "movieRank", "animeRank")
     }
 }
