@@ -2886,7 +2886,7 @@
       width: 100vh;
       height: 100vw;
       overflow: hidden;
-      /* The window stays portrait while the app turns 90 degrees. Map the
+      /* While waiting for native landscape, turn the app 90 degrees. Map the
          physical top/bottom safe insets onto the rotated left/right edges. */
       --sat: 0px;
       --sab: 0px;
@@ -3430,7 +3430,14 @@
   }
 
   .app[data-mobile] .player:not([data-mini]) .player__video {
-    touch-action: pan-y;
+    touch-action: none;
+    -webkit-touch-callout: none;
+    transform-origin: center center;
+    will-change: transform;
+  }
+
+  .app[data-mobile] .player:not([data-mini]) .player__handoff {
+    transform-origin: center center;
   }
 
   .app[data-mobile] .player[data-mini] .player__video {

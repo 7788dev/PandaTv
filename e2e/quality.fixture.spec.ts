@@ -2,6 +2,7 @@ import { test, expect } from '@playwright/test'
 import { join } from 'node:path'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { choose, clickPlayerControl, clickPlayerLocator, contrast, fixtureDesktop, openFixturePlayer, playing, resize, screenshot, windowScreenshot } from './quality-desktop'
+import { fixtureSourceRules } from './quality-network'
 import { fmt, t } from '../src/contract/copy'
 import { extra } from '../src/copy.extra'
 
@@ -1012,6 +1013,48 @@ test('real HLS decoding completes episode source seek exit and resume transition
   await expect.poll(() => page.evaluate(async () => (await window.panda.data.sources('db-2001', 2)).manual)).toBeFalsy()
   await playing(page, 59)
   writeFileSync(join(dir, 'playback-cycle.json'), JSON.stringify({ history, quality: await page.locator('.player__video').evaluate(v => ({ frames: (v as HTMLVideoElement).getVideoPlaybackQuality().totalVideoFrames, dropped: (v as HTMLVideoElement).getVideoPlaybackQuality().droppedVideoFrames })) }, null, 2))
+})
+
+test('desktop resolves missing titles through a public credit and lists actor sources on demand', async () => {
+  const { page, dir, network } = desktop
+  // The first lookup reads the installed manifest while the CDN refresh is pending.
+  writeFileSync(join(dir, 'user-data', 'default-sources-v1.json'), JSON.stringify(fixtureSourceRules))
+  const input = page.locator('.field__input')
+  await input.fill('失联剧集')
+  await page.getByRole('option', { name: '搜索“失联剧集”' }).waitFor()
+  await input.press('ArrowDown')
+  await input.press('Enter')
+  await page.locator('.feature__title a').click()
+  expect(network.calls.some(call => call.host === 'b.catalog.qa.example.org' && call.q === '失联剧集')).toBe(true)
+  await expect(page.locator('.detail__title')).toHaveText('失联剧集')
+  await expect(page.locator('main').getByRole('alert')).toHaveCount(0)
+  await input.fill('测试演员')
+  await input.press('Enter')
+  await expect(page.locator('main').getByRole('link', { name: '测试演员', exact: true })).toHaveAttribute('href', '#/person/991')
+  await expect(page.locator('.actor-results .card__title')).toHaveText('失联剧集')
+  await screenshot(page, join(dir, 'actor-sources.png'))
+  await page.locator('main').getByRole('link', { name: '测试演员', exact: true }).click()
+  await expect(page.locator('.page__head--person')).toContainText(extra.personInfoUnavailable)
+  await expect(page.locator('main .card__title')).toHaveText('失联剧集')
+  await page.locator('main .card__link').first().click()
+  await expect(page.locator('.detail__title')).toHaveText('失联剧集')
+  await expect(page.locator('.ep').first()).toHaveAttribute('href', '#/play/db-2991/1')
+})
+
+test('desktop actor source retry refreshes an empty catalogue immediately', async () => {
+  const { page, network } = desktop
+  network.state.emptyCatalogue = true
+  const input = page.locator('.field__input')
+  await input.fill('测试演员')
+  await input.press('Enter')
+  await page.locator('.actor-results .card__link').first().click()
+  await expect(page.locator('.detail__title')).toHaveText('失联剧集')
+  await page.locator('.detail__actions a.btn--primary').click()
+  const retry = page.locator('.player__center').getByRole('button', { name: '重试' })
+  await expect(retry).toBeEnabled()
+  network.state.emptyCatalogue = false
+  await retry.click()
+  await expect.poll(() => page.locator('.player__video').evaluate((v: HTMLVideoElement) => v.currentTime), { timeout: 10000 }).toBeGreaterThan(0)
 })
 
 test('partial search crosses the desktop bridge and retry keeps the selected results on screen', async () => {
