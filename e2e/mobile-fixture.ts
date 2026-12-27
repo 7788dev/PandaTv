@@ -39,6 +39,8 @@ export async function mobileFixture(page: Page, platform: 'android' | 'ios' | 'i
     const request = route.request()
     const url = new URL(request.url())
     if (url.origin !== origin) return route.abort()
+    // WebKit can route same-origin blob URLs here. The browser owns their data.
+    if (url.protocol === 'blob:') return route.continue()
     const path = url.pathname
     // Only the fullscreen action needs to reach the real Android shell.
     if (device && path === '/__panda/native/fullscreen' && request.method() === 'POST') {
