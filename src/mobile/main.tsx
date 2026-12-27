@@ -38,8 +38,9 @@ async function boot() {
     import('react'), import('react-dom/client'), import('../renderer/App'), import('./bridge'),
   ])
   const bridge = await installMobileBridge()
-  // A high display density can put a full-size Android phone in a 320px
-  // viewport. Use the screen's short side so the keyboard can't change scale.
+  // Keep a compact high-density Android phone at the same CSS width as the
+  // native shell. This prevents a 320px CSS viewport from making the phone
+  // layout narrower than the controls were designed for.
   const shortSide = Math.min(screen.width, screen.height)
   const viewport = document.querySelector<HTMLMetaElement>('meta[name="viewport"]')
   if (bridge.app.platform === 'android' && devicePixelRatio >= 3 && shortSide > 0 && shortSide < 340 && viewport) {
