@@ -173,6 +173,14 @@ data class HistoryEntry(
     val catalogue: CatalogueIdentity? = null,
 )
 
+enum class FullscreenClock(val wire: String, val label: String) {
+    CONTROLS("controls", "跟随控件"),
+    ALWAYS("always", "常驻显示"),
+    OFF("off", "关闭");
+
+    fun next(): FullscreenClock = entries[(ordinal + 1) % entries.size]
+}
+
 enum class TvFontSize(val wire: String, val percent: Int) {
     STANDARD("standard", 100),
     LARGE("large", 120),
@@ -196,6 +204,7 @@ data class Settings(
     val liveRenderMode: LiveRenderMode = LiveRenderMode.SURFACE_VIEW,
     val homeDomestic: Boolean = false,
     val lanHistory: Boolean = false,
+    val fullscreenClock: FullscreenClock = FullscreenClock.CONTROLS,
 )
 
 data class UserState(
@@ -253,6 +262,7 @@ sealed class StateAction {
         val liveRenderMode: LiveRenderMode? = null,
         val homeDomestic: Boolean? = null,
         val lanHistory: Boolean? = null,
+        val fullscreenClock: FullscreenClock? = null,
     ) : StateAction()
 }
 

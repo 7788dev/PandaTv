@@ -5,6 +5,7 @@ import {
   DANMU_MAX_BLOCK_WORDS,
   DANMU_SPEEDS,
   DEFAULT_SETTINGS,
+  FULLSCREEN_CLOCK_MODES,
   QUALITIES,
   SPEEDS,
 } from '../contract/constants'
@@ -75,6 +76,12 @@ function settingsPatch(value: unknown): Partial<Settings> {
       const normalized = normalizeBlockWordsPatch(field)
       if (!normalized) throw new Error('INVALID_INPUT')
       result[key] = normalized
+      continue
+    }
+    if (key === 'fullscreenClock') {
+      const mode = FULLSCREEN_CLOCK_MODES.find(mode => mode === field)
+      if (!mode) throw new Error('INVALID_INPUT')
+      result.fullscreenClock = mode
       continue
     }
     const valid = ['autoNext', 'skipIntro', 'muted', 'danmuEnabled', 'lanHistory'].includes(key)

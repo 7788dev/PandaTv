@@ -105,6 +105,8 @@
     "title": "设置",
     "playback": "播放",
     "autoNext": "自动播放下一集",
+    "fullscreenClock": "全屏时钟",
+    "clockModes": { "controls": "跟随控件", "always": "常驻显示", "off": "关闭" },
     "skipIntro": "自动跳过片头片尾",
     "quality": "默认清晰度",
     "speed": "默认倍速",

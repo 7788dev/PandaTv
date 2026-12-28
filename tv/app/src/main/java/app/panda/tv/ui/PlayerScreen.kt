@@ -555,6 +555,7 @@ class PlayerScreen(
             }
         })
         root.addView(topShade, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
+        attachPlayerClock(root, topShade, initialSettings.fullscreenClock)
 
         // Up Next card
         upNextBox.addView(upNextLabelTv)

@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import type Hls from 'hls.js'
 import type { LiveChannel } from '../shared/live'
 import { Icon, IconButton, Spinner } from './components'
-import { clockTime, LiveReplay, replayWindow } from './LiveReplay'
+import { LiveReplay, replayWindow } from './LiveReplay'
+import { clockTime, FullscreenClock } from './FullscreenClock'
+import { useUser } from './state'
 import { isAppleMobile } from './device'
 
 type Phase = 'connecting' | 'playing' | 'paused' | 'failed'
@@ -23,6 +25,9 @@ export function LivePlayer({ source, channel, fullscreen, toggle, step, leave }:
   const [phase, setPhase] = useState<Phase>('connecting')
   const [muted, setMuted] = useState(false)
   const [visible, setVisible] = useState(true)
+  const { state } = useUser()
+  const controls = visible || phase !== 'playing' || panel
+  const clock = fullscreen && state.settings.fullscreenClock !== 'off'
   const hide = useRef<ReturnType<typeof setTimeout>>(undefined)
   const reveal = () => {
     setVisible(true)
@@ -125,15 +130,16 @@ export function LivePlayer({ source, channel, fullscreen, toggle, step, leave }:
     else video.pause()
   }
   return <>
-    <div className="live-video" data-controls={visible || phase !== 'playing' || panel ? '' : undefined}
+    <div className="live-video" data-controls={controls ? '' : undefined}
       onPointerLeave={() => { if (!leave) setVisible(false) }}
       onPointerMove={event => { if (event.pointerType === 'mouse') reveal() }}>
       <video key={attempt.serial} ref={media} playsInline muted={muted} aria-label={channel.name}
         onClick={() => visible ? setVisible(false) : reveal()} onDoubleClick={toggle} />
-      {(leave || fullscreen) && <div className="live-top" inert={panel}>
+      {(leave || fullscreen) && <div className="live-top" inert={panel} data-clock={clock ? '' : undefined}>
         <IconButton name="arrow-left" label={fullscreen ? '退出全屏播放' : '返回频道墙'} onClick={fullscreen ? toggle : leave} />
         {fullscreen && <strong>{channel.name}</strong>}
       </div>}
+      {clock && !panel && (controls || state.settings.fullscreenClock === 'always') && <FullscreenClock />}
       {phase === 'connecting' && <div className="live-center" role="status"><Spinner />{tried ? '正在尝试备用线路' : '正在连接'}</div>}
       {phase === 'failed' && <div className="live-center"><span>{archive ? '回放暂不可用' : '频道暂不可用'}</span>
         <button className="btn btn--sm" onClick={() => choose(line, archive)}><Icon name="refresh" size="sm" />重试</button></div>}

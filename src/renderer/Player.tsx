@@ -15,6 +15,7 @@ import { evaluateSwitch } from '../shared/rules/switch-budget'
 import { shouldTakeOver } from '../shared/rules/buffer'
 import type { BufferSample, BufferScene, FrameSample, SwitchEvent } from '../shared/rules/types'
 import { dataAttr, Icon, IconButton, MediaImage, SelectMenu } from './components'
+import { FullscreenClock } from './FullscreenClock'
 import { EpisodePicker } from './MobileEpisodes'
 import { MobilePlayerPicker } from './MobilePlayerPicker'
 import { DanmuOverlay } from './DanmuOverlay'
@@ -413,6 +414,7 @@ function PlayerMedia({
   const [danmuQuery, setDanmuQuery] = useState<{ keyword?: string; candidateId?: string; revision: number }>({ revision: 0 })
   const [cancelled, setCancelled] = useState(false)
   const fullscreenView = useFullscreenLayout(fullscreen, fullscreenLayout)
+  const showClock = fullscreenView && state.settings.fullscreenClock !== 'off'
   const locked = Boolean(fullscreen && fullscreenLocked)
   const [idle, setIdle] = useState(false)
   const [osd, setOsd] = useState<{ name: IconName; text: string } | null>(null)
@@ -1901,7 +1903,7 @@ function PlayerMedia({
         </div>
       </div>
     </div>}
-    <header className="player__top" inert={hideControls || panelOpen} onPointerDown={mobile ? wake : undefined}>
+    <header className="player__top" data-clock={dataAttr(showClock)} inert={hideControls || panelOpen} onPointerDown={mobile ? wake : undefined}>
       <IconButton name="arrow-left" className="icon-btn--lg" label={fullscreen && embedded ? t.player.exitFullscreen : t.action.back} shortcut={mobileFullscreen ? undefined : 'Esc'} onClick={leave} />
       <div className="player__heading"><span className="player__title" role="heading" aria-level={1} title={item.title}>{item.title}</span>{episodeHeading(item, episode) && <span className="player__ep">{episodeHeading(item, episode)}</span>}</div>
       {cast?.kind === 'dlna' && currentMedia && <DlnaCasting key={`${episode}:${currentMedia.url}`} bridge={cast} media={currentMedia} video={video} player={root} enabled={ready && !error} title={[item.title, episodeHeading(item, episode)].filter(Boolean).join(' · ')} notify={notify}
@@ -1915,6 +1917,7 @@ function PlayerMedia({
         onActive={setCasting} onUrl={(source, url) => changeAirPlayAddress.current?.(source, url) ?? false}
         onToggle={play} onSeek={seekTo} />}
     </header>
+    {showClock && !panelOpen && (!hideControls || state.settings.fullscreenClock === 'always') && <FullscreenClock />}
     {!casting && !swipePreview && !gestures.zooming && <div className="player__center" inert={locked || panelOpen}>
       <button className="player__bigplay" aria-label={t.player.play} tabIndex={-1} onClick={play} disabled={!ready}><Icon name="play" /></button>
       {busy && !error && <span className="spinner" role="status" aria-label={extra.loading} />}

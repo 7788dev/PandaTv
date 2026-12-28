@@ -3582,6 +3582,17 @@
     padding-left: max(var(--sp-3), var(--sal));
   }
 
+  .app[data-mobile] .fullscreen-clock {
+    top: calc(var(--sat) + 28px);
+    right: max(var(--sp-4), var(--sar));
+    font-size: 16px;
+  }
+  .app[data-mobile][data-form-factor='phone'] .player[data-embedded] .fullscreen-clock {
+    top: calc(var(--sat) + 25px);
+  }
+  .app[data-mobile] .live-video .fullscreen-clock { top: calc(var(--sat) + 22px); }
+  .app[data-mobile] .player__top[data-clock]::after { flex-basis: 50px; }
+
   .app[data-mobile] .player__cast-label {
     display: none;
   }

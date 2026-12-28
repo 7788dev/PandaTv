@@ -65,6 +65,7 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     private lateinit var homeDomesticSwitch: SwitchView
     private lateinit var qualityValueTv: TextView
     private lateinit var speedValueTv: TextView
+    private lateinit var clockValueTv: TextView
     private lateinit var liveRenderModeValueTv: TextView
     private lateinit var tvBoxValueTv: TextView
     private lateinit var cloudValueTv: TextView
@@ -168,6 +169,11 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                 val idx = Constants.SPEEDS.indexOf(it.settings.speed)
                 StateAction.UpdateSettings(speed = Constants.SPEEDS[(idx + 1) % Constants.SPEEDS.size])
             }) { syncValues() }
+        })
+
+        clockValueTv = Theme.label(ctx, s.fullscreenClock.label, sp = 14f, color = Theme.PAPER_70, bold = true)
+        col.addView(rowShell("全屏时钟", trailing = clockValueTv) {
+            nav.saveUser({ StateAction.UpdateSettings(fullscreenClock = it.settings.fullscreenClock.next()) }) { syncValues() }
         })
 
         col.addView(sectionLabel(Copy.SettingsCopy.DATA))
@@ -281,6 +287,7 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         homeDomesticSwitch.setChecked(s.homeDomestic)
         qualityValueTv.text = s.quality.label
         speedValueTv.text = Rules.speedLabel(s.speed)
+        clockValueTv.text = s.fullscreenClock.label
         liveRenderModeValueTv.text = s.liveRenderMode.label
         tvBoxValueTv.text = "管理"
         val cloudCount = nav.app.tvBox.cloudStore.all().size

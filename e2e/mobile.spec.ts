@@ -107,8 +107,10 @@ for (const tablet of [false, true]) {
     await expect.poll(() => page.evaluate(() => document.querySelector('.live-guide')!.getBoundingClientRect().left > 0)).toBe(true)
     await expect(video).toBeInViewport()
     await expect(page.locator('.live-manage')).toHaveCount(0)
+    await expect(page.locator('.fullscreen-clock')).toHaveCount(0)
     await page.getByRole('button', { name: '全屏', exact: true }).tap()
     await expect(page.locator('.live[data-full]')).toBeVisible()
+    await expect(page.locator('.live-video .fullscreen-clock')).toHaveText(/^\d{2}:\d{2}$/)
     await page.getByRole('button', { name: '回放', exact: true }).tap()
     await expect(page.getByRole('slider', { name: '回放进度' })).toBeVisible()
     await page.getByRole('slider', { name: '回放进度' }).tap()
@@ -882,6 +884,36 @@ for (const legacy of [false, true]) test(`long mobile series keep the current ep
   await expect(page.locator('.player__bottom')).toBeVisible()
   await expect.poll(() => page.locator('.seek').evaluate(el => Number(el.getAttribute('aria-valuemax')))).toBeGreaterThan(0)
 })
+
+for (const mode of ['跟随控件', '常驻显示', '关闭']) {
+  test('fullscreen clock respects the saved setting and lock state · ' + mode, async ({ page, browserName }) => {
+    const host = await videoHost(readFileSync(join('e2e', 'fixtures', 'alignment.mp4')))
+    page.once('close', host.close)
+    const { sources, files } = await mobileFixture(page, browserName === 'chromium' ? 'android' : 'ios', host.origin)
+    sources.splice(1)
+    await page.route(host.origin + '/__panda/seg/**', route => route.continue())
+    await page.goto(host.origin + '/#/settings')
+    const picker = page.getByRole('button', { name: '全屏时钟' })
+    await expect(picker).toHaveText('跟随控件')
+    if (mode !== '跟随控件') {
+      await picker.tap()
+      await page.getByRole('menuitemradio', { name: mode, exact: true }).tap()
+      await expect.poll(() => JSON.parse(files.get(primary) || '{}').settings?.fullscreenClock)
+        .toBe(mode === '常驻显示' ? 'always' : 'off')
+    }
+    await openInlinePlayer(page, host.origin)
+    const clock = page.locator('.fullscreen-clock')
+    await expect(clock).toHaveCount(0)
+    await page.locator('.player__fullscreen').tap()
+    await page.setViewportSize({ width: 844, height: 390 })
+    await expect(page.locator('.player__lock')).toBeVisible()
+    if (mode === '关闭') await expect(clock).toHaveCount(0)
+    else await expect(clock).toHaveText(/^\d{2}:\d{2}$/)
+    await page.locator('.player__lock').tap()
+    await expect(page.locator('.player__lock-shield')).toBeVisible()
+    await expect(clock).toHaveCount(mode === '常驻显示' ? 1 : 0)
+  })
+}
 
 test('mobile video gestures only operate in fullscreen and restore the chosen rate on exit', async ({ page, browserName }) => {
   test.setTimeout(45_000)

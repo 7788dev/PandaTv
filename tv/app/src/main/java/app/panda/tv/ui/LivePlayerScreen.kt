@@ -394,6 +394,7 @@ class LivePlayerScreen(
         channelBtn.setOnClickListener { toggleDrawer() }
         topShade.addView(channelBtn)
         root.addView(topShade, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
+        attachPlayerClock(root, topShade, nav.app.userStore.get().settings.fullscreenClock)
 
         bottomShade.addView(programmeTv)
         bottomShade.addView(rail, LinearLayout.LayoutParams(-1, Theme.dp(ctx, 3)).apply {

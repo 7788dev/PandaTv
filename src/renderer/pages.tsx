@@ -1,7 +1,7 @@
 import { lazy, memo, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Switch } from '@base-ui/react/switch'
 import type { ChannelFilters, ChannelQuery, ChannelSort, HistoryEntry, HomeFeed, MediaItem, MediaType, Page, RankBoard, Settings } from '../contract/types'
-import { DEFAULT_DANMU, QUALITIES, SPEEDS } from '../contract/constants'
+import { DEFAULT_DANMU, FULLSCREEN_CLOCK_MODES, QUALITIES, SPEEDS } from '../contract/constants'
 import { avatarText, continuing, episodeCountText, episodeRanges, episodeToPlay, groupHistory, playLabel, rangeOf, rankSub, speedLabel, statusText } from '../contract/rules'
 import { fmt, t } from '../contract/copy'
 import logo from './brand/logo-mark.svg?url'
@@ -985,7 +985,7 @@ const PlaybackSettings = memo(function PlaybackSettings({ mobile }: { mobile: bo
   const { state, dispatch } = useUser()
   const notify = useNotify()
   const change = (patch: Partial<Settings>) => void dispatch({ type: 'settings', patch }).catch(error => notify(errorText(error)))
-  const { quality, speed } = state.settings
+  const { quality, speed, fullscreenClock = 'controls' } = state.settings
   const Choice = mobile && typeof PointerEvent !== 'undefined' ? MobilePlayerPicker : SelectMenu
   return <section className="setgroup">
     <h2 className="setgroup__label">{mobile && <Icon name="sliders" size="sm" />}{t.settings.playback}</h2>
@@ -1010,6 +1010,14 @@ const PlaybackSettings = memo(function PlaybackSettings({ mobile }: { mobile: bo
       <span className="setrow__label">{t.settings.speed}</span>
       <Choice anchored className="select" label={t.settings.speed} items={SPEEDS.map(value => ({ value, label: speedLabel(value) }))} value={speed} onChange={speed => change({ speed })}>
         <span>{speedLabel(speed)}</span><Icon name="chevron-down" size="sm" />
+      </Choice>
+    </div>
+    <div className="setrow">
+      <span className="setrow__label">{t.settings.fullscreenClock}</span>
+      <Choice anchored className="select" label={t.settings.fullscreenClock}
+        items={FULLSCREEN_CLOCK_MODES.map(value => ({ value, label: t.settings.clockModes[value] }))}
+        value={fullscreenClock} onChange={fullscreenClock => change({ fullscreenClock })}>
+        <span>{t.settings.clockModes[fullscreenClock]}</span><Icon name="chevron-down" size="sm" />
       </Choice>
     </div>
     <RouteSettings />

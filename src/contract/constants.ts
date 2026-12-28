@@ -35,9 +35,12 @@ export const DEFAULT_DANMU = {
   blockWords: [] as readonly string[],
 } as const
 
+export const FULLSCREEN_CLOCK_MODES = ['controls', 'always', 'off'] as const
+
 /** 第一次启动时的设置 */
 export const DEFAULT_SETTINGS: Settings = {
   autoNext: true,
+  fullscreenClock: 'controls',
   skipIntro: true,
   quality: '1080P',
   speed: 1,

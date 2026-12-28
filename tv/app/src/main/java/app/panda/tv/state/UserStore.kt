@@ -5,6 +5,7 @@ import app.panda.tv.model.CatalogueIdentity
 import app.panda.tv.playback.PlaybackMatchers
 import app.panda.tv.model.HistoryEntry
 import app.panda.tv.model.Json
+import app.panda.tv.model.FullscreenClock
 import app.panda.tv.model.LiveRenderMode
 import app.panda.tv.model.Quality
 import app.panda.tv.model.Settings
@@ -248,6 +249,7 @@ class UserStore(private val file: File, private val cachedListing: ((String) -> 
                         liveRenderMode = action.liveRenderMode ?: cur.liveRenderMode,
                         homeDomestic = action.homeDomestic ?: cur.homeDomestic,
                         lanHistory = action.lanHistory ?: cur.lanHistory,
+                        fullscreenClock = action.fullscreenClock ?: cur.fullscreenClock,
                     )
                 )
             }
@@ -321,7 +323,8 @@ class UserStore(private val file: File, private val cachedListing: ((String) -> 
             val fontSize = TvFontSize.fromWire(m["fontSize"] as? String) ?: d.fontSize
             val liveRenderMode = LiveRenderMode.fromWire(m["liveRenderMode"] as? String) ?: d.liveRenderMode
             val homeDomestic = (m["homeDomestic"] as? Boolean) ?: d.homeDomestic
-            return Settings(autoNext, skipIntro, quality, speed, volume, muted, fontSize, liveRenderMode, homeDomestic, m["lanHistory"] == true)
+            val clock = FullscreenClock.entries.firstOrNull { it.wire == m["fullscreenClock"] } ?: d.fullscreenClock
+            return Settings(autoNext, skipIntro, quality, speed, volume, muted, fontSize, liveRenderMode, homeDomestic, m["lanHistory"] == true, clock)
         }
 
         private fun CatalogueIdentity.toRow() = buildMap<String, Any> {
@@ -360,6 +363,7 @@ class UserStore(private val file: File, private val cachedListing: ((String) -> 
                     "liveRenderMode" to state.settings.liveRenderMode.wire,
                     "homeDomestic" to state.settings.homeDomestic,
                     "lanHistory" to state.settings.lanHistory,
+                    "fullscreenClock" to state.settings.fullscreenClock.wire,
                 ),
             )
             return Json.stringify(root)

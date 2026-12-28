@@ -366,6 +366,31 @@
       translate var(--dur-3) var(--ease-out);
   }
 
+  /* Keep a fixed position when the controls, including casting, fade out. */
+  .fullscreen-clock {
+    position: absolute;
+    top: calc(var(--bar-h) / 2);
+    right: 24px;
+    transform: translateY(-50%);
+    color: white;
+    font-size: 18px;
+    line-height: 1.25;
+    font-weight: var(--fw-semibold);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.02em;
+    text-shadow: 0 1px 4px #000c, 0 0 12px #0006;
+    pointer-events: none;
+    user-select: none;
+  }
+
+  .live-video .fullscreen-clock { top: 30px; }
+  .player__top[data-clock]::after, .live-top[data-clock]::after {
+    content: '';
+    flex: 0 0 68px;
+  }
+
+  .app:not([data-mobile])[data-fullscreen] .player__top[data-clock] { padding-right: 24px; }
+
   .player__heading {
     display: flex;
     gap: var(--sp-3);

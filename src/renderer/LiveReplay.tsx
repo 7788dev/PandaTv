@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type Hls from 'hls.js'
 import { replaySlot } from '../shared/live'
 import { IconButton } from './components'
+import { clockTime } from './FullscreenClock'
 import { playerPointerRatio } from './player-coordinates'
 import { useBackHandler } from './router'
 
@@ -24,10 +25,6 @@ export function replayWindow(video: HTMLVideoElement, engine?: Hls) {
 }
 
 const pad = (value: number) => String(value).padStart(2, '0')
-export function clockTime(seconds: number) {
-  const date = new Date(seconds * 1000)
-  return pad(date.getHours()) + ':' + pad(date.getMinutes())
-}
 const duration = (seconds: number) => pad(Math.floor(seconds / 60)) + ':' + pad(Math.floor(seconds % 60))
 
 function archive(days: number) {
