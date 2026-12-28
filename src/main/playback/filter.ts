@@ -138,16 +138,24 @@ export function hasSynchronizedTracks(text: string): boolean {
 }
 
 /** Every media/variant/key/map URI receives a new capability, never the upstream URL. */
-export function rewritePlaylist(text: string, base: URL, register: (url: URL) => string): string {
-  const rewrite = (uri: string) => {
+export function rewritePlaylist(text: string, base: URL, register: (url: URL, manifest: boolean) => string): string {
+  let variant = false
+  const rewrite = (uri: string, manifest: boolean) => {
     const url = new URL(uri, base)
     if (!['http:', 'https:'].includes(url.protocol)) throw new Error('播放清单包含不支持的资源协议')
-    return register(url)
+    return register(url, manifest)
   }
   return text.replace(/^﻿/, '').split(/\r?\n/).map(raw => {
     const line = raw.trim()
     if (!line) return ''
     if (line.startsWith('#') && !line.startsWith('#EXT')) return ''
-    return line.startsWith('#') ? line.replace(/URI="([^"]+)"/g, (_, uri: string) => `URI="${rewrite(uri)}"`) : rewrite(line)
+    if (line.startsWith('#')) {
+      if (line.startsWith('#EXT-X-STREAM-INF:')) variant = true
+      const manifest = /^#EXT-X-(?:MEDIA|I-FRAME-STREAM-INF|RENDITION-REPORT):/.test(line)
+      return line.replace(/URI="([^"]+)"/g, (_, uri: string) => `URI="${rewrite(uri, manifest)}"`)
+    }
+    const result = rewrite(line, variant)
+    variant = false
+    return result
   }).join('\n')
 }

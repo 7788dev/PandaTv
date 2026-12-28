@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createTempRun } from '../scripts/temp-manager.cjs'
 import { initialUserState } from '../src/shared/user-state'
-import { mobileFixture, primary } from './mobile-fixture'
+import { checkChannelSearch, dragReplayBack, liveFixture, mobileFixture, primary } from './mobile-fixture'
 import { recordPerformance } from './quality-performance'
 
 const profile = process.env.PANDA_QA_PROFILE!
@@ -69,6 +69,54 @@ async function touchControls(page: Page, scope: string) {
   return { target, tap, detach: () => input.detach() }
 }
 
+async function checkLive(page: Page) {
+  const base = new URL(page.url()).origin
+  await mobileFixture(page, 'android', base, true)
+  const manifests = await liveFixture(page, base)
+  await page.goto(base + '/index.html?qa=1#/live')
+  const { tap, detach } = await touchControls(page, '.live')
+  const fullscreen = () => page.evaluate(() => Boolean(document.querySelector('.live[data-full]')))
+  const hasVideo = () => page.evaluate(() => Boolean(document.querySelector('.live-video video')))
+  const reveal = async () => {
+    if (!await page.evaluate(() => document.querySelector('.live-video')?.hasAttribute('data-controls'))) await tap('video')
+  }
+  try {
+    await tap('.live-channel')
+    await expect.poll(() => page.evaluate(() => document.querySelector<HTMLVideoElement>('.live-video video')?.videoWidth ?? 0),
+      { timeout: 20_000 }).toBeGreaterThan(0)
+    await expect.poll(manifests, { timeout: 10_000 }).toBeGreaterThan(1)
+    await tap('button[aria-label="搜索频道"]')
+    const search = await checkChannelSearch(page)
+    await search.fill('CCTV-1 综合')
+    await expect(page.locator('.live-channel')).toHaveCount(1)
+    await tap('button[aria-label="退出搜索"]')
+    await expect(search).toHaveCount(0)
+    await reveal()
+    await tap('button[aria-label="全屏"]')
+    await expect.poll(fullscreen).toBe(true)
+    // The bridge acknowledges fullscreen before the WebView has rotated. Wait
+    // for landscape controls before sending a touch in the new coordinates.
+    await expect.poll(() => page.evaluate(() => {
+      const player = document.querySelector<HTMLElement>('.live-video')!
+      return player.offsetWidth > player.offsetHeight &&
+        (innerWidth > innerHeight || Boolean(document.querySelector('.live[data-rotate]')))
+    })).toBe(true)
+    await reveal()
+    await tap('.live-replay-open')
+    await expect.poll(() => page.evaluate(() => Boolean(document.querySelector('.live-scrub input')))).toBe(true)
+    await dragReplayBack(page)
+    shell('input', 'keyevent', 'KEYCODE_BACK')
+    await expect.poll(() => page.evaluate(() => Boolean(document.querySelector('.live-replay')))).toBe(false)
+    expect(await fullscreen()).toBe(true)
+    shell('input', 'keyevent', 'KEYCODE_BACK')
+    await expect.poll(fullscreen).toBe(false)
+    expect(await hasVideo()).toBe(true)
+    shell('input', 'keyevent', 'KEYCODE_BACK')
+    await expect.poll(hasVideo).toBe(false)
+    await expect.poll(() => page.evaluate(() => Boolean(document.querySelector('.live-channel')))).toBe(true)
+  } finally { await detach() }
+}
+
 async function checkTabletFilters(page: Page) {
   const base = new URL(page.url()).origin
   await mobileFixture(page, 'android', base, true)
@@ -87,6 +135,42 @@ async function checkTabletFilters(page: Page) {
   } finally {
     await detach()
   }
+}
+
+async function checkPhoneHistory(page: Page, info: TestInfo) {
+  const base = new URL(page.url()).origin
+  const { files } = await mobileFixture(page, 'android', base, true)
+  const now = Date.now()
+  const user = initialUserState()
+  user.history = Array.from({ length: 2000 }, (_, index) => ({
+    id: 'db-' + (2000 + index), at: now - index, episode: 1, position: 20, duration: 120,
+    catalogue: { title: '测试剧集' + index, year: 2023, catalogueFallback: true },
+  }))
+  files.set(primary, JSON.stringify(user))
+  files.set('meta-store', JSON.stringify(user.history.slice(0, 60).map(({ id }) => ({
+    updatedAt: now, kind: 'tv', item: { id, title: id, type: 'tv', genres: [] },
+  }))))
+  await page.goto(base + '/index.html?qa=1#/me/history')
+  const count = () => page.evaluate(() => document.querySelectorAll('main .card').length)
+  await expect.poll(count, { timeout: 15_000 }).toBe(30)
+  const samples = await page.evaluate(async () => {
+    const times: number[] = []
+    for (let i = 0; i < 5; i++) {
+      const start = performance.now()
+      const snapshot = await window.panda.user.get()
+      times.push(performance.now() - start)
+      if (snapshot.history.length !== 2000) throw new Error('History truncated')
+    }
+    return times
+  })
+  console.log('History read (ms)', samples)
+  await info.attach('history-read-ms', { body: JSON.stringify(samples), contentType: 'application/json' })
+  const size = shell('wm', 'size').match(/(\d+)x(\d+)/g)!.at(-1)!.split('x').map(Number)
+  const x = String(Math.round(size[0] / 2))
+  for (let i = 0; i < 6 && await count() < 60; i++) {
+    shell('input', 'swipe', x, String(Math.round(size[1] * 0.78)), x, String(Math.round(size[1] * 0.22)), '250')
+  }
+  await expect.poll(count).toBe(60)
 }
 
 async function checkFullscreen(page: Page, orientations: Orientations, videoFrames: VideoFrames) {
@@ -130,12 +214,12 @@ async function checkFullscreen(page: Page, orientations: Orientations, videoFram
       const items = [...nav.querySelectorAll('a')]
       return rect.left >= 0 && rect.right <= (visible?.width ?? innerWidth) + 1 &&
         rect.bottom + inset <= (visible?.height ?? innerHeight) + 1 &&
-        items.length === 4 && items.every(item => {
+        items.length === 5 && items.every(item => {
           const label = item.querySelector('.bottom-nav__label')?.getBoundingClientRect()
           return label && label.height > 0 && label.bottom <= rect.bottom &&
             item.contains(document.elementFromPoint(label.left + label.width / 2, label.bottom - 1))
         })
-    }), { message: 'All four dock labels must be tappable above the Android navigation bar' }).toBe(true)
+    }), { message: 'All five dock labels must be tappable above the Android navigation bar' }).toBe(true)
   }
   if (profile === 'mobile') {
     await page.goto(base + '/index.html?qa=1#/me/history')
@@ -175,6 +259,8 @@ async function checkFullscreen(page: Page, orientations: Orientations, videoFram
     return value
   }
   const initial = readOrientation('inline')
+  if (initial && profile === 'hd') expect(initial).toMatch(/FULL_USER|^13$/)
+  if (initial && profile === 'mobile') expect(initial).toMatch(/(?:^|_)PORTRAIT$|^1$/)
   const inPage = formFactor === 'phone' && await page.evaluate(() => window.panda.window.rotatePlayerInPage === true)
   const landscape = inPage ? initial ?? '' : /SENSOR_LANDSCAPE|^6$/
   const checkOrientation = async (step: string, expected: RegExp | string) => {
@@ -297,8 +383,14 @@ async function runDevice(info: TestInfo, check: (orientations: Orientations, vid
 if (tv) {
   test('TV remote focus wraps between Home and Settings', async ({}, info) => runDevice(info, checkTvFocus))
 } else {
+  test('Android IPTV opens HLS and handles replay, fullscreen and native Back', async ({}, info) =>
+    runDevice(info, () => checkWebView(info, checkLive)))
   test('Android playback handles fullscreen lock, rotation and native Back', async ({}, info) =>
     runDevice(info, (orientations, frames) => checkWebView(info, page => checkFullscreen(page, orientations, frames))))
+  if (profile === 'mobile') {
+    test('Android phone scrolls through a large history in pages', async ({}, info) =>
+      runDevice(info, () => checkWebView(info, page => checkPhoneHistory(page, info))))
+  }
   if (profile === 'hd') {
     test('Android tablet channels repeatedly collapse and restore the filter panel', async ({}, info) =>
       runDevice(info, () => checkWebView(info, checkTabletFilters)))
@@ -315,7 +407,7 @@ async function recordAndroidMetrics(info: TestInfo, launch: string, orientations
     startupMs: Number(launch.match(/TotalTime:\s*(\d+)/)?.[1]),
     frames: Number(graphics.match(/Total frames rendered:\s*(\d+)/)?.[1]),
     jankyFrames: Number(graphics.match(/Janky frames:\s*(\d+)/)?.[1]),
-    totalPssKB: Number(memory.match(/TOTAL PSS:\s*(\d+)/)?.[1]),
+    totalPssKB: Number(memory.match(/TOTAL PSS:\s*(\d+)/)?.[1] ?? memory.match(/^\s*TOTAL\s+(\d+)/m)?.[1]),
   }
   await info.attach('android-metrics', { body: JSON.stringify(stats), contentType: 'application/json' })
 }

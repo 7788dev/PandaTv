@@ -17,6 +17,7 @@ import { pageMemory, pageMemoryKey } from './page-memory'
 import { usePagedLibrary } from './library'
 import { isMobilePlatform, type FormFactor } from './device'
 import { RouteSettings } from './RouteSettings'
+import { LiveManager } from './LiveManager'
 import { AboutNotices } from './AboutNotices'
 
 const WatchPlayer = memo(lazy(() => import('./Player')))
@@ -173,7 +174,8 @@ function usePhoneBatch(count: number, batch: number, pageKey?: string) {
   const [limit, setLimit] = useState(() => {
     if (!batch) return Infinity
     const saved = pageKey ? pageMemory.get(pageKey) : undefined
-    return saved?.top || saved?.href ? Infinity : batch
+    if (saved?.top || saved?.href) return saved.library ? Math.max(batch, saved.library.items.length) : Infinity
+    return batch
   })
   const pending = batch > 0 && limit < count
   useEffect(() => {
@@ -520,7 +522,7 @@ function Synopsis({ text, mobileItem }: { text: string; mobileItem?: Detail }) {
 }
 
 function EpisodeSection({ item, current }: { item: MediaItem; current?: number }) {
-  const ranges = episodeRanges(item.episodes ?? 0, item.episodeNumbers)
+  const ranges = useMemo(() => episodeRanges(item.episodes ?? 0, item.episodeNumbers), [item.episodes, item.episodeNumbers])
   const initial = rangeOf(ranges, current)
   const [selected, setSelected] = useState<number>()
   useEffect(() => { setSelected(undefined) }, [item.id, current])
@@ -898,23 +900,23 @@ function HistorySync({ setting = false }: { setting?: boolean }) {
   </button>
 }
 
-export function LibraryPage({ historyTab }: { historyTab: boolean }) {
+export const LibraryPage = memo(function LibraryPage({ historyTab, phone }: { historyTab: boolean; phone: boolean }) {
   const route = useRoute()
   const { state, dispatch } = useUser()
   const confirm = useConfirm()
   const notify = useNotify()
-  const ids = historyTab ? state.history.map(entry => entry.id) : state.favorites
+  const ids = useMemo(() => historyTab ? state.history.map(entry => entry.id) : state.favorites, [historyTab, state.history, state.favorites])
   const clear = async () => {
     if (!await confirm({ title: t.me.clearHistoryTitle, confirm: t.action.clear, danger: true })) return
     try { await dispatch({ type: 'history:clear' }); notify(t.toast.cleared) } catch (error) { notify(errorText(error)) }
   }
   return <main className="page"><h1 className="sr-only">{historyTab ? t.me.history : t.me.favorites}</h1><header className="page__head"><Tabs variant="title" value={historyTab ? 'history' : 'favorites'} items={[{ value: 'favorites', label: t.me.favorites }, { value: 'history', label: t.me.history }]} onChange={value => go(value === 'history' ? '/me/history' : '/me', { replace: true })} />
     <div className="page__tools">{historyTab && <HistorySync />}{historyTab && state.history.length > 0 && <button className="text-btn" onClick={() => void clear()}>{t.action.clear}</button>}</div></header>
-    <LibraryResults key={route.key} cacheKey={pageMemoryKey(route.path, route.query)} ids={ids} historyTab={historyTab} history={state.history} />
+    <LibraryResults key={route.key} cacheKey={pageMemoryKey(route.path, route.query)} ids={ids} historyTab={historyTab} history={state.history} phone={phone} />
   </main>
-}
+})
 
-function LibraryResults({ ids, historyTab, history, cacheKey }: { ids: string[]; historyTab: boolean; history: HistoryEntry[]; cacheKey: string }) {
+function LibraryResults({ ids, historyTab, history, cacheKey, phone }: { ids: string[]; historyTab: boolean; history: HistoryEntry[]; cacheKey: string; phone: boolean }) {
   const mobile = isMobilePlatform(window.panda?.app.platform)
   const { dispatch } = useUser()
   const notify = useNotify()
@@ -922,28 +924,42 @@ function LibraryResults({ ids, historyTab, history, cacheKey }: { ids: string[];
     try { await dispatch({ type: 'favorite:remove', id }); notify(t.toast.unfavorited) }
     catch (error) { notify(errorText(error)) }
   }
-  const result = usePagedLibrary(ids, cacheKey, history.filter(entry => entry.catalogue).map(entry => entry.id))
+  const recovered = useMemo(() => history.filter(entry => entry.catalogue).map(entry => entry.id), [history])
+  const result = usePagedLibrary(ids, cacheKey, recovered)
+  const visible = usePhoneBatch(result.items.length, phone ? 9 : 0, cacheKey)
+  const complete = visible === result.items.length
+  const items = useMemo(() => result.items.slice(0, visible), [result.items, visible])
   const retryTarget = useRef<string | undefined>(undefined)
   const sentinel = useRef<HTMLDivElement>(null)
   const more = useRef(result.more)
   more.current = result.more
   useEffect(() => {
     const id = retryTarget.current
-    if (!id || !result.items.some(item => item.id === id)) return
+    if (!id || !items.some(item => item.id === id)) return
     const target = document.querySelector<HTMLElement>(`.card[data-id="${CSS.escape(id)}"] .card__link`)
     if (target) { target.focus({ preventScroll: true }); retryTarget.current = undefined }
-  }, [result.items])
+  }, [items])
   useEffect(() => {
-    if (!result.hasMore || result.loading || result.error || !sentinel.current) return
+    if (!complete || !result.hasMore || result.loading || result.error || !sentinel.current) return
     const observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting ?? entry.intersectionRatio > 0)) more.current() }, { rootMargin: '300px' })
     observer.observe(sentinel.current)
     return () => observer.disconnect()
-  }, [result.hasMore, result.loading, result.error])
-  const byId = new Map(result.items.map(item => [item.id, item]))
-  const positions = new Map(ids.map((id, index) => [id, index]))
+  }, [complete, result.hasMore, result.loading, result.error])
+  const positions = useMemo(() => new Map(ids.map((id, index) => [id, index])), [ids])
+  const byId = new Map(items.map(item => [item.id, item]))
+  // A state update can remove a row a render before its cached card disappears.
+  const shownHistory: HistoryEntry[] = []
+  if (historyTab) for (const item of items) {
+    const index = positions.get(item.id)
+    if (index !== undefined) shownHistory.push(history[index])
+  }
   const failureText = (code: string) => code === 'NOT_FOUND' ? extra.notFound : code === 'TIMEOUT' ? extra.timeout : code === 'NETWORK' ? t.state.offline : code === 'RATE_LIMITED' ? extra.rateLimited : extra.unavailable
   return <>
-    {!result.loaded && result.loading ? <SkeletonGrid wide={historyTab} /> : result.items.length ? historyTab ? groupHistory(history.filter(entry => byId.has(entry.id))).map(group => <section className="group" key={group.label}><h2 className="group__label">{group.label}</h2><div className="grid grid--wide">{group.items.map(entry => <ContinueCard history={entry} item={byId.get(entry.id)!} key={entry.id} />)}</div></section>) : <div className="grid grid--poster">{result.items.map(item => <MediaCard item={item} key={item.id} />)}</div> : !ids.length ? <EmptyState icon={historyTab ? 'history' : 'bookmark'} text={historyTab ? t.me.emptyHistory : t.me.emptyFavorites} /> : null}
+    {!result.loaded && result.loading ? <SkeletonGrid wide={historyTab} /> : items.length ? historyTab ? groupHistory(shownHistory).map(group =>
+      <section className="group" key={group.label}><h2 className="group__label">{group.label}</h2><div className="grid grid--wide">
+        {group.items.map(entry => <ContinueCard history={entry} item={byId.get(entry.id)!} key={entry.id} />)}
+      </div></section>) : <div className="grid grid--poster">{items.map(item => <MediaCard item={item} key={item.id} />)}</div>
+      : !ids.length ? <EmptyState icon={historyTab ? 'history' : 'bookmark'} text={historyTab ? t.me.emptyHistory : t.me.emptyFavorites} /> : null}
     {result.failures.length > 0 && <section className="setgroup library-failures"><h2 className="setgroup__label">{extra.partialMetadata}</h2>{result.failures.map(failure => {
       const position = positions.get(failure.id)
       if (position === undefined) return null
@@ -960,7 +976,7 @@ function LibraryResults({ ids, historyTab, history, cacheKey }: { ids: string[];
       </div>
     })}</section>}
     {Boolean(result.error) && <ErrorState error={result.error} retry={result.more} />}
-    {result.loaded && result.loading ? <Spinner /> : result.hasMore && !result.error ? <div className="library-more" ref={sentinel}><button className="btn" onClick={result.more}>{extra.loadMore}</button></div> : ids.length > 0 && result.loaded && !result.error && result.failures.length === 0 ? <p className="list-end">{t.channel.end}</p> : null}
+    {complete && (result.loaded && result.loading ? <Spinner /> : result.hasMore && !result.error ? <div className="library-more" ref={sentinel}><button className="btn" onClick={result.more}>{extra.loadMore}</button></div> : ids.length > 0 && result.loaded && !result.error && result.failures.length === 0 ? <p className="list-end">{t.channel.end}</p> : null)}
   </>
 }
 
@@ -997,6 +1013,7 @@ const PlaybackSettings = memo(function PlaybackSettings({ mobile }: { mobile: bo
       </Choice>
     </div>
     <RouteSettings />
+    <div className="setrow"><span className="setrow__label">电视直播</span><LiveManager /></div>
   </section>
 })
 

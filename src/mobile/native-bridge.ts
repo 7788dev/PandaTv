@@ -12,6 +12,7 @@ export interface NativeHostConfig {
   arch: string
   origin: string
   fixturePort?: number
+  tablet?: boolean
   rotatePlayerInPage?: boolean
   animatePlayerRotation?: boolean
 }
@@ -44,6 +45,7 @@ export async function loadNativeConfig(): Promise<NativeHostConfig> {
       arch: injected.arch || 'arm64',
       origin: injected.origin || window.location.origin,
       fixturePort: injected.fixturePort,
+      tablet: injected.tablet,
       rotatePlayerInPage: injected.rotatePlayerInPage,
       animatePlayerRotation: injected.animatePlayerRotation,
     }
@@ -61,6 +63,7 @@ export async function loadNativeConfig(): Promise<NativeHostConfig> {
           arch: parsed.arch || 'arm64',
           origin: parsed.origin || window.location.origin,
           fixturePort: parsed.fixturePort,
+          tablet: parsed.tablet,
           rotatePlayerInPage: parsed.rotatePlayerInPage,
           animatePlayerRotation: parsed.animatePlayerRotation,
         }
@@ -206,7 +209,7 @@ export function proxyImageUrl(rawUrl: string | null | undefined): string | null 
 }
 
 export function createMediaProxy(
-  referer: string, customHeaders: Record<string, string>, nativeBase?: string, format?: 'mp4' | 'hls',
+  referer: string, customHeaders: Record<string, string>, nativeBase?: string, format?: 'mp4' | 'hls' | 'live-hls',
 ) {
   const cfg = getNativeConfigSync()
   const r = referer ? `&r=${encodeURIComponent(toBase64Url(referer))}` : ''
@@ -217,12 +220,14 @@ export function createMediaProxy(
   const accept = headers.accept ? `&accept=${encodeURIComponent(toBase64Url(headers.accept))}` : ''
   const h = Object.keys(headers).length ? `&h=${encodeURIComponent(toBase64Url(JSON.stringify(headers)))}` : ''
   // WKWebView cannot infer the container from an extensionless proxy URL.
-  const mediaFormat = cfg.platform !== 'android' && format === 'mp4' ? '&format=mp4' : ''
+  const apple = cfg.platform !== 'android'
+  const playlist = apple && format === 'live-hls' ? '/live.m3u8' : ''
+  const mediaFormat = format === 'live-hls' ? '&live=1' : apple && format === 'mp4' ? '&format=mp4' : ''
   const suffix = r + scoped + userAgent + accept + h + mediaFormat
   return (rawUrl: string) => {
     const url = nativeBase ? nativeMediaUrl(rawUrl, nativeBase).href : rawUrl
     if (!cfg.token) return url
-    return `${cfg.origin}/__panda/seg/${cfg.token}?u=${encodeURIComponent(toBase64Url(url))}${suffix}`
+    return `${cfg.origin}/__panda/seg/${cfg.token}${playlist}?u=${encodeURIComponent(toBase64Url(url))}${suffix}`
   }
 }
 

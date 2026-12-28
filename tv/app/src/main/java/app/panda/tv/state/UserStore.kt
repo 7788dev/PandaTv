@@ -130,13 +130,16 @@ class UserStore(private val file: File, private val cachedListing: ((String) -> 
             val root = Json.parseObject(text)
             require(root["favorites"] is List<*> && root["history"] is List<*> && root["searches"] is List<*> && root["settings"] is Map<*, *>) { "STATE_CORRUPT" }
             val favs = Json.list(root["favorites"]).mapNotNull { it as? String }.filter { VALID_ID.matches(it) }.distinct().take(10000)
-            val hist = Json.list(root["history"]).mapNotNull { parseHistory(it) }
-                .sortedByDescending { it.at }.distinctBy { it.id }.take(10000)
+            val historyById = linkedMapOf<String, HistoryEntry>()
+            for (raw in Json.list(root["history"])) {
+                val entry = parseHistory(raw) ?: continue
+                historyById[entry.id] = mergeProgress(historyById[entry.id], entry)
+            }
+            val hist = historyById.values.sortedByDescending { it.at }.take(10000)
             val searches = Json.list(root["searches"]).filterIsInstance<String>().filter { it.length <= 200 }
                 .map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(Constants.RECENT_SEARCH_MAX)
             val settings = parseSettings(Json.row(root["settings"]))
             val saved = Json.row(root["favoriteListings"])
-            val historyById = hist.associateBy { it.id }
             return UserState(favs, hist, searches, settings).withFavoriteListings { id ->
                 parseListing(id, saved[id]) ?: historyById[id]?.catalogue
             }

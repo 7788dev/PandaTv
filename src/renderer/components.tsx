@@ -23,13 +23,18 @@ export function Icon({ name, size = '', className = '' }: { name: IconName; size
 export function MediaImage({ src, className = '', eager = false, ambient = false, fallback }: {
   src?: string | null; className?: string; eager?: boolean; ambient?: boolean; fallback?: ReactNode
 }) {
-  const [failed, setFailed] = useState(false)
-  const [loaded, setLoaded] = useState(false)
-  const ref = useRef<HTMLImageElement>(null)
-  useEffect(() => { setFailed(false); setLoaded(Boolean(ref.current?.complete && ref.current?.naturalWidth)) }, [src])
+  const [result, setResult] = useState<{ src: string; loaded: boolean }>()
+  const current = result?.src === src ? result : undefined
+  const failed = current?.loaded === false
+  useEffect(() => {
+    if (!failed) return
+    const retry = () => setResult(undefined)
+    window.addEventListener('online', retry)
+    return () => window.removeEventListener('online', retry)
+  }, [failed])
   if (!src || failed) return fallback ?? null
-  return <img ref={ref} className={`img ${className}`} src={src} alt="" data-loaded={dataAttr(loaded)} data-ambient={dataAttr(ambient)}
-    loading={eager ? 'eager' : 'lazy'} decoding="async" onLoad={() => setLoaded(true)} onError={() => setFailed(true)} />
+  return <img key={src} className={`img ${className}`} src={src} alt="" data-loaded={dataAttr(current?.loaded)} data-ambient={dataAttr(ambient)}
+    loading={eager ? 'eager' : 'lazy'} decoding="async" onLoad={() => setResult({ src, loaded: true })} onError={() => setResult({ src, loaded: false })} />
 }
 
 export function MetaRow({ item, region = false, max = 2, completion = false, className = '' }: { item: MediaItem; region?: boolean; max?: number; completion?: boolean; className?: string }) {
@@ -130,7 +135,7 @@ export function HistoryRemoveButton({ history, label, compact = false }: { histo
   return compact ? <Tip label={t.action.remove}>{button}</Tip> : button
 }
 
-export function ContinueCard({ item, history }: { item: MediaItem; history: HistoryEntry }) {
+export const ContinueCard = memo(function ContinueCard({ item, history }: { item: MediaItem; history: HistoryEntry }) {
   const progress = progressText(item, history)
   const mobile = isMobilePlatform(window.panda?.app.platform)
   return <div className="card card--wide" data-id={item.id}>
@@ -142,7 +147,7 @@ export function ContinueCard({ item, history }: { item: MediaItem; history: Hist
     </a>
     <div className="card__over"><span className="card__play card__play--center" aria-hidden="true"><Icon name="play" /></span><HistoryRemoveButton history={history} compact label={`${t.action.remove} ${item.title}`} /></div>
   </div>
-}
+})
 
 export function FavoriteButton({ item, compact = false }: { item: MediaItem; compact?: boolean }) {
   const { id } = item

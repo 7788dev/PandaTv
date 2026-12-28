@@ -85,6 +85,44 @@ afterEach(async () => {
   for (const dir of healthDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
+describe('desktop live manifest reloads', () => {
+  it('forwards only valid delivery directives without changing signed URLs or other capabilities', async () => {
+    const proxy = new MediaProxy()
+    await proxy.start(); proxies.push(proxy)
+    const source = rules(['a']).sources[0]!
+    const base = 'https://media.example.org/channel?name=tv%2B1&sig=a%2fb%3D+~&name=2'
+    const parent = proxy.registerMedia('https://media.example.org/master', source, { live: 'manifest' })
+    const original = base + '&_HLS_msn=1&_HLS_part=9&_HLS_skip=v2'
+    const upstream: string[] = []
+    transport.openPublic.mockImplementation(async raw => {
+      upstream.push(String(raw))
+      const playlist = upstream.length === 1 ? '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000\n' + original
+        : '#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nsegment.ts'
+      return response(String(raw), Buffer.from(playlist), 'text/plain')
+    })
+    const child = (await (await fetch(parent)).text()).split('\n').at(-1)!
+    const reload = await fetch(child + '?other=1&_HLS_msn=42&_HLS_part=0&_HLS_skip=v2')
+    expect(reload.status).toBe(200)
+    expect(upstream.at(-1)).toBe(base + '&_HLS_msn=42&_HLS_part=0&_HLS_skip=v2')
+    const segment = (await reload.text()).split('\n').at(-1)!
+    for (const [query, expected] of [
+      ['?_HLS_msn=43&_HLS_skip=YES', base + '&_HLS_msn=43&_HLS_skip=YES'],
+      ['?_HLS_skip=YES', base + '&_HLS_skip=YES'],
+      ['?_HLS_part=1', original],
+      ['?_HLS_msn=1%26other%3D2&_HLS_skip=no', original],
+      ['?_HLS_msn=18446744073709551616&_HLS_part=-1', original],
+      ['', original],
+    ]) {
+      expect((await fetch(child + query)).status).toBe(200)
+      expect(upstream.at(-1)).toBe(expected)
+    }
+    for (const url of [segment, proxy.registerMedia(base, source), proxy.registerMedia(base, source, { live: 'media' })]) {
+      expect((await fetch(url + '?_HLS_msn=1')).status).toBe(404)
+    }
+    expect(upstream).toHaveLength(8)
+  })
+})
+
 describe('source admission and selection ownership', () => {
   it('keeps the actual variety issue for danmu when the episode grid mixes counters and parts', async () => {
     const labels = ['第1期', '第2期上', '第2期下', '第3期']
@@ -655,6 +693,86 @@ describe('source admission and selection ownership', () => {
     expect(fetched.headers.get('Content-Range')).toBe(`bytes 512-2391/${full.length}`)
     expect(Buffer.from(await fetched.arrayBuffer())).toEqual(segment)
     expect(share).not.toHaveBeenCalled()
+  })
+
+  it.each(['truncated body', 'late EOF'])('does not select a superseded first segment with a %s', async mode => {
+    catalogue(movie, 'm3u8')
+    const archive = health()
+    const failed = vi.spyOn(archive, 'recordFailure')
+    const client = await service(['a', 'b'], { firstSegmentGraceMs: 3000, health: archive })
+    const share = vi.spyOn(proxies.at(-1)!, 'share')
+    const original = transport.getText.getMockImplementation()!
+    transport.getText.mockImplementation(async (raw: string | URL) => {
+      const url = new URL(raw)
+      if (url.hostname.includes('.catalog.')) return original(raw)
+      if (url.pathname === '/episode-1.m3u8') return {
+        url, text: '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1920x1080\nmain.m3u8\n',
+      }
+      if (url.hostname.startsWith('b.')) await vi.waitFor(() => expect(share).toHaveBeenCalledOnce())
+      return { url, text: '#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nhttps://media.example.org/shared.ts\n#EXT-X-ENDLIST\n' }
+    })
+    transport.openPublic.mockImplementation(async (url: URL) => {
+      const stream = new PassThrough()
+      const length = mode === 'late EOF' && !responses.length ? 256 : 4096
+      Object.assign(stream, { statusCode: 200, headers: { 'content-type': 'video/mp2t', 'content-length': String(length) } })
+      responses.push(stream)
+      stream.write(Buffer.alloc(256, 1))
+      return { url, response: stream }
+    })
+    const pending = client.resolve(movie, 1)
+    await vi.waitFor(() => expect(share).toHaveBeenCalledTimes(2))
+    expect(transport.openPublic.mock.calls[0]![1].signal.aborted).toBe(true)
+    expect(transport.openPublic.mock.calls[1]![1].signal.aborted).toBe(false)
+    // Simulate bytes or EOF already queued before the abort reached the transport.
+    if (mode === 'late EOF') responses[0]!.end()
+    else responses[0]!.end(Buffer.alloc(256, 1))
+    await new Promise<void>(resolve => setImmediate(resolve))
+    responses[1]!.end(Buffer.alloc(3840, 2))
+    await expect(pending).resolves.toMatchObject({ sourceKey: 'b', format: 'hls' })
+    expect(failed).not.toHaveBeenCalled()
+  })
+
+  it('can stop sampling an oversized first segment without waiting for the rest of the body', async () => {
+    catalogue(movie, 'm3u8')
+    const stream = new PassThrough()
+    responses.push(stream)
+    Object.assign(stream, { statusCode: 200, headers: { 'content-type': 'video/mp2t', 'content-length': String(12 * 1024 * 1024) } })
+    transport.openPublic.mockImplementation(async (url: URL) => ({ url, response: stream }))
+    const client = await service(['a'], { firstSegmentGraceMs: 3000 })
+    const share = vi.spyOn(proxies.at(-1)!, 'share')
+    const pending = client.resolve(movie, 1)
+    stream.write(Buffer.alloc(256, 1))
+    await vi.waitFor(() => expect(share).toHaveBeenCalledOnce())
+    stream.write(Buffer.alloc(8 * 1024 * 1024))
+    await vi.waitFor(() => expect(stream.destroyed).toBe(true))
+    await expect(pending).resolves.toMatchObject({ sourceKey: 'a', format: 'hls' })
+  })
+
+  it('ignores late writes and completion from a superseded or failed segment download', async () => {
+    const proxy = new MediaProxy()
+    await proxy.start(); proxies.push(proxy)
+    const address = new URL('https://media.example.org/video.ts')
+    const target = proxy.registerMedia(address.href, rules(['a']).sources[0]!)
+    const stale = proxy.share(address, 'video/mp2t')
+    stale.write(Buffer.from('stale'))
+    const current = proxy.share(address, 'video/mp2t')
+    current.write(Buffer.from('current'))
+    expect(current.end()).toBe(true)
+    expect(stale.end()).toBe(false)
+    expect(await (await fetch(target)).text()).toBe('current')
+    expect(stale.write(Buffer.from('more'))).toBe('closed')
+    const broken = proxy.share(address, 'video/mp2t')
+    broken.write(Buffer.from('partial'))
+    broken.fail()
+    broken.end()
+    expect(await (await fetch(target)).text()).toBe('current')
+    const truncated = proxy.share(address, 'video/mp2t', 20)
+    truncated.write(Buffer.from('short'))
+    expect(truncated.end()).toBe(false)
+    expect(await (await fetch(target)).text()).toBe('current')
+    const interrupted = proxy.share(address, 'video/mp2t')
+    await proxy.close()
+    expect(interrupted.write(Buffer.from('late'))).toBe('closed')
   })
 
   it('keeps proxy URLs tied to the filtering rules that registered them across same-version refreshes', async () => {

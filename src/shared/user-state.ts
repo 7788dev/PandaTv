@@ -145,10 +145,20 @@ export async function restoreFavoriteListings(
   const missing = state.favorites.filter(id => id.startsWith('vod-') && !state.favoriteListings[id])
   if (!missing.length) return
   const listings: Record<string, CatalogueIdentity> = {}
-  await Promise.all(missing.map(async id => {
-    const listing = catalogueIdentity(id, await cachedListing(id))
-    if (listing) listings[id] = listing
-  }))
+  // Older profiles can contain 10,000 IDs. Bound outstanding reads and give
+  // startup rendering a turn even if the cache resolves entirely in memory.
+  const batchSize = 32
+  let failures = 0
+  for (let start = 0; start < missing.length; start += batchSize) {
+    if (start && start % 256 === 0) await new Promise(resolve => setTimeout(resolve, 0))
+    await Promise.all(missing.slice(start, start + batchSize).map(async id => {
+      try {
+        const listing = catalogueIdentity(id, await cachedListing(id))
+        if (listing) listings[id] = listing
+      } catch { failures++ }
+    }))
+  }
+  if (failures) console.info('[metadata] Could not read cached favorites:', failures)
   if (Object.keys(listings).length) await user.dispatch({ type: 'favorite:restore', listings })
 }
 
@@ -157,20 +167,20 @@ export function parseUserState(text: string): UserState {
   if (!saved || !Array.isArray(saved.favorites) || !Array.isArray(saved.history) || !Array.isArray(saved.searches)) {
     throw new Error('STATE_CORRUPT')
   }
-  saved.favorites.forEach(validId)
+  // An invalid legacy row must not make other favorites and progress unreadable.
+  const favorites = saved.favorites.filter(id => typeof id === 'string' && idPattern.test(id))
   const latest = new Map<string, HistoryEntry>()
   for (const raw of saved.history) {
     try {
       const entry = validateHistory(raw, Number.MAX_SAFE_INTEGER)
-      const previous = latest.get(entry.id)
-      if (!previous || previous.at < entry.at) latest.set(entry.id, entry)
+      latest.set(entry.id, mergeProgress(latest.get(entry.id), entry, 'sync'))
     } catch { /* Keep the other playable records. */ }
   }
   const history = [...latest.values()].sort((a, b) => b.at - a.at).slice(0, 10000)
   const searches = saved.searches.filter(q => typeof q === 'string' && q.length <= 200).map(q => q.trim()).filter(Boolean)
   const settings = loadSettings(saved.settings)
   return withFavoriteListings({
-    favorites: [...new Set(saved.favorites)].slice(0, 10000),
+    favorites: [...new Set(favorites)].slice(0, 10000),
     favoriteListings: {},
     history,
     searches: [...new Set(searches)].slice(0, 8),

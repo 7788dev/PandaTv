@@ -8,6 +8,7 @@ import { EpisodeLoginRequiredError, type LocalSpiders } from '../src/shared/loca
 import type { CloudDriveProvider } from '../src/shared/cloud-drives'
 
 const mocks = vi.hoisted(() => ({
+  platform: 'android',
   proxyFetch: vi.fn(),
   proxyMediaUrl: vi.fn((url: string) => `http://127.0.0.1/media?u=${encodeURIComponent(url)}`),
   createMediaProxy: vi.fn((_referer: string, _headers: Record<string, string>) => mocks.proxyMediaUrl),
@@ -17,7 +18,7 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('../src/mobile/native-bridge', () => ({
-  getNativeConfigSync: () => ({ token: 'tok', platform: 'android', version: '1.0.0', arch: 'arm64', origin: 'http://127.0.0.1' }),
+  getNativeConfigSync: () => ({ token: 'tok', platform: mocks.platform, version: '1.0.0', arch: 'arm64', origin: 'http://127.0.0.1' }),
   proxyFetch: mocks.proxyFetch,
   createMediaProxy: mocks.createMediaProxy,
   registerPlaylist: mocks.registerPlaylist,
@@ -96,8 +97,8 @@ function officialDrpySource(key: string, priority: number): CustomSource {
   return { ...parsed.sites[0]!.source, priority }
 }
 
-function makeOfficialService(sources: CustomSource[], run: LocalSpiders['run']) {
-  const douban = { subject: vi.fn(async () => show), getMetadata: vi.fn(() => ({ aliases: [] })) }
+function makeOfficialService(sources: CustomSource[], run: LocalSpiders['run'], totalEpisodes?: number) {
+  const douban = { subject: vi.fn(async () => show), getMetadata: vi.fn(() => ({ aliases: [], totalEpisodes })) }
   const signal = new AbortController().signal
   const routes = {
     pool: vi.fn(async () => ({ builtInEnabled: true, sources, signal })),
@@ -157,6 +158,7 @@ async function makeJarService(sites: Array<{ key: string; name: string; api: str
 describe('MobilePlaybackService regressions', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.platform = 'android'
     stubFetch()
   })
   afterEach(async () => {
@@ -192,6 +194,33 @@ describe('MobilePlaybackService regressions', () => {
     expect(detailFailures).toBe(1)
     expect((await service.health(show.id)).globals.find(row => row.sourceKey === playback.sourceKey))
       .toMatchObject({ cooled: false, success: 1, failure: { catalogue: 0 } })
+  })
+
+  it.each(['renewed', 'offline', 'wrong-record'] as const)('refreshes just the stalled built-in record before reconnecting (%s)', async result => {
+    let expired = false
+    const details: string[] = []
+    mocks.proxyFetch.mockImplementation(async (url: string) => {
+      if (url === SOURCE_RULES_URL) return { status: 200, url, text: rulesManifest }
+      const request = new URL(url)
+      if (request.searchParams.has('ids')) {
+        details.push(request.hostname + '/' + request.searchParams.get('ids'))
+        if (result === 'offline') return { status: 503, url, text: 'unavailable' }
+        const fresh = vodResponse(url, ['第1集$https://media.example.org/new.mp4'])
+        if (result === 'wrong-record') fresh.text = fresh.text.replace('"vod_id":1', '"vod_id":2')
+        return fresh
+      }
+      return vodResponse(url, request.hostname === 'mixed.example.org' ? ['第1集$https://media.example.org/old.mp4'] : [])
+    })
+    stubFetch(async url => expired && url.includes('old.mp4') ? new Response(null, { status: 403 }) : new Response(mp4Bytes))
+    const service = makeService()
+    const initial = await service.playback(show.id, 1)
+    expect(initial.url).toContain('old.mp4')
+    expect(details).toEqual([])
+    expired = result === 'renewed'
+    const next = await service.prepareSwitch(show.id, 1, { quality: '1080P', retry: true, failure: 'stall', failedCandidates: [] })
+    expect(next.lineKey).toBe(initial.lineKey)
+    expect(next.url).toContain(expired ? 'new.mp4' : 'old.mp4')
+    expect(details).toEqual(['mixed.example.org/1'])
   })
 
   it('plays an alias match after the same source failed its first catalogue query', async () => {
@@ -1031,6 +1060,23 @@ describe('MobilePlaybackService regressions', () => {
     expect(playback.duration).toBe(12)
   })
 
+  it.each([
+    ['ios', '', 4], ['ipados', '#EXT-X-VERSION:3', 4], ['ios', '#EXT-X-VERSION:7', 7], ['android', '#EXT-X-VERSION:3', 3],
+  ] as const)('publishes a compatible byte-range playlist on %s with %s', async (platform, tag, expected) => {
+    mocks.platform = platform
+    const text = ['#EXTM3U', tag, '#EXTINF:6,', '#EXT-X-BYTERANGE:188@32', 'file.ts', '#EXT-X-ENDLIST'].filter(Boolean).join('\n')
+    mocks.proxyFetch.mockImplementation(async (url: string) => {
+      if (url === SOURCE_RULES_URL) return { status: 200, url, text: rulesManifest }
+      if (url.endsWith('.m3u8')) return { status: 200, url, text }
+      return vodResponse(url, ['第1集$https://media.example.org/list.m3u8'])
+    })
+    stubFetch(async () => new Response(new Uint8Array(256).fill(0x47)))
+    await makeService().playback(show.id, 1)
+    const published = mocks.registerPlaylist.mock.calls[0]![0]
+    expect(published.match(/#EXT-X-VERSION:\d+/g)).toEqual(['#EXT-X-VERSION:' + expected])
+    expect(published).toContain('#EXT-X-BYTERANGE:188@32')
+  })
+
   it.each(['full', 'short', 'wrong offset'] as const)('validates the HLS range in a %s response', async mode => {
     mocks.proxyFetch.mockImplementation(async (url: string) => {
       if (url === SOURCE_RULES_URL) return { status: 200, url, text: rulesManifest }
@@ -1256,6 +1302,67 @@ describe('MobilePlaybackService regressions', () => {
       await vi.advanceTimersByTimeAsync(4_000)
       vi.useRealTimers()
     }
+  })
+
+  it.each(['ios', 'ipados'])('selects the exact official series before slow namesakes on %s', async platform => {
+    vi.useFakeTimers()
+    try {
+      const official = officialDrpySource('ikanpp-official', 512)
+      const details: string[] = []
+      const play = mockOfficialSources()
+      const run: LocalSpiders['run'] = async (source, call, signal) => {
+        const url = new URL('https://ikan.example.org/')
+        if (call.action === 'search') return { url, text: JSON.stringify({ list: [
+          { vod_id: 'anime', vod_name: show.title, vod_year: '2024', type_name: '动漫' },
+          { vod_id: 'series', vod_name: show.title, vod_year: '2025', type_name: '剧集' },
+          { vod_id: 'remake', vod_name: show.title, vod_year: '2026', type_name: '剧集' },
+        ] }) }
+        if (call.action === 'detail') {
+          details.push(call.id)
+          if (call.id !== 'series') {
+            await new Promise(resolve => setTimeout(resolve, 4_000))
+            return { url, text: '{"list":[]}' }
+          }
+        }
+        return play(source, call, signal)
+      }
+      mocks.platform = platform
+      mocks.proxyFetch.mockImplementation(async (url: string) => url === SOURCE_RULES_URL
+        ? { status: 200, url, text: rulesManifest } : vodResponse(url, ['第1集$https://media.example.org/backup.mp4']))
+      stubFetch(async () => new Response(mp4Bytes))
+      const service = makeOfficialService([official], run, 2)
+      const pending = service.playback(show.id, 1)
+      await vi.advanceTimersByTimeAsync(9_000)
+      expect((await pending).sourceKey).toBe(official.key)
+      expect(details).toEqual(['series'])
+      expect((await service.playbackFrom(show.id, 1, official.key)).format).toBe('mp4')
+    } finally {
+      mocks.platform = 'android'
+      vi.useRealTimers()
+    }
+  })
+
+  it('checks alternate editions when the exact result has an episode gap on iPad', async () => {
+    mocks.platform = 'ipados'
+    try {
+      const official = officialDrpySource('ikanpp-official', 512)
+      const details: string[] = []
+      const run: LocalSpiders['run'] = async (source, call, signal) => {
+        if (call.action === 'search') return { url: new URL('https://ikan.example.org/'), text: JSON.stringify({ list: [
+          { vod_id: 'other', vod_name: show.title, vod_year: '2024', type_name: '剧集' },
+          { vod_id: 'series', vod_name: show.title, vod_year: '2025', type_name: '剧集' },
+        ] }) }
+        if (call.action === 'detail') details.push(call.id)
+        const episodes = call.action === 'detail' && call.id === 'series' ? [1, 3] : [1, 2, 3]
+        return mockOfficialSources({ episodes: () => episodes })(source, call, signal)
+      }
+      mocks.proxyFetch.mockImplementation(async (url: string) => url === SOURCE_RULES_URL
+        ? { status: 200, url, text: rulesManifest } : vodResponse(url, []))
+      stubFetch(async () => new Response(mp4Bytes))
+      const service = makeOfficialService([official], run, 3)
+      expect((await service.playback(show.id, 2)).sourceKey).toBe(official.key)
+      expect(details).toEqual(['series', 'other'])
+    } finally { mocks.platform = 'android' }
   })
 
   it.each([false, true])('waits for built-in DRPY instead of probing an ordinary catalogue that arrived first (offline manifest: %s)', async offline => {
@@ -1497,9 +1604,32 @@ describe('MobilePlaybackService regressions', () => {
     } finally { vi.useRealTimers() }
   })
 
-  it('starts a direct backup while the preferred probe is still pending and cancels the loser', async () => {
+  it.each(['ios', 'ipados'])('keeps a slow official HTTPS startup eligible on %s', async platform => {
     vi.useFakeTimers()
     try {
+      mocks.platform = platform
+      const official = officialDrpySource('ikanpp-official', 512)
+      const run = mockOfficialSources({ playerDelay: () => 3_300 })
+      mocks.proxyFetch.mockImplementation(async (url: string) => {
+        if (url === SOURCE_RULES_URL) return { status: 200, url, text: rulesManifest }
+        return vodResponse(url, url.includes('mixed.example') ? ['第1集$https://media.example.org/backup.mp4'] : [])
+      })
+      const media: string[] = []
+      stubFetch(async url => {
+        media.push(new URL(url).searchParams.get('u')!)
+        return new Response(mp4Bytes)
+      })
+      const pending = makeOfficialService([official], run).playback(show.id, 1)
+      await vi.advanceTimersByTimeAsync(3_500)
+      expect((await pending).sourceKey).toBe(official.key)
+      expect(media).toEqual(['https://media.example.org/ikanpp-official-ep-1.mp4'])
+    } finally { mocks.platform = 'android'; vi.useRealTimers() }
+  })
+
+  it.each(['android', 'ios', 'ipados'])('starts a direct backup and cancels a stuck preferred probe on %s', async platform => {
+    vi.useFakeTimers()
+    try {
+      mocks.platform = platform
       const official = officialDrpySource('ikanpp-official', 512)
       const run = mockOfficialSources({ media: () => 'https://media.example.org/official-hang.mp4' })
       mocks.proxyFetch.mockImplementation(async (url: string) => {
@@ -1522,7 +1652,7 @@ describe('MobilePlaybackService regressions', () => {
       const service = makeOfficialService([official], run)
       let settled = false
       const pending = service.playback(show.id, 1).then(playback => { settled = true; return playback })
-      await vi.advanceTimersByTimeAsync(2_800)
+      await vi.advanceTimersByTimeAsync(platform === 'android' ? 2_800 : 6_300)
       expect(settled).toBe(false)
       expect(media).toEqual(['https://media.example.org/official-hang.mp4'])
       await vi.advanceTimersByTimeAsync(400)
@@ -1531,7 +1661,7 @@ describe('MobilePlaybackService regressions', () => {
       expect(playback.sourceKey).toBe('mixed')
       expect(decodeURIComponent(playback.url)).toContain('mixed-1.mp4')
       expect(media).toEqual(['https://media.example.org/official-hang.mp4', 'https://media.example.org/mixed-1.mp4'])
-    } finally { vi.useRealTimers() }
+    } finally { mocks.platform = 'android'; vi.useRealTimers() }
   })
 
   it.each([0, 7_000])('retries an interrupted backup after the priority window (catalogue delay %i ms)', async delay => {

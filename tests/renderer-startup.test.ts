@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { StartupWatchdog } from '../src/renderer/startup-watchdog'
-import { needsStartupSeek, playbackHistory, playbackProgress } from '../src/renderer/player-model'
+import { PausedFrameLoader, StartupSeekCheck, StartupWatchdog } from '../src/renderer/startup-watchdog'
+import { needsStartupSeek, playbackHistory, playbackProgress, playbackWatch } from '../src/renderer/player-model'
 
 beforeEach(() => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] }))
-afterEach(() => vi.useRealTimers())
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
 
 it('accepts the first decodable desktop MP4 frame after zero without weakening resume or replacement seeks', () => {
   const initial = { initial: true, appleMobile: false, paused: false, reattaching: false }
@@ -21,6 +21,104 @@ it('keeps the exact frame when a line switch happens while paused', () => {
   expect(needsStartupSeek(0, 0.94, 'mp4', pausedSwitch)).toBe(true)
   expect(needsStartupSeek(0.9, 0.94, 'mp4', pausedSwitch)).toBe(false)
   expect(needsStartupSeek(0, 1.4, 'mp4', { ...pausedSwitch, paused: false })).toBe(true)
+})
+
+it('coalesces stale WebKit clock events and rechecks the current position before retrying', () => {
+  const seek = new StartupSeekCheck()
+  let current = 0
+  const retry = vi.fn()
+  const recheck = vi.fn(() => {
+    if (needsStartupSeek(current, 12, 'mp4', { initial: false, appleMobile: true, reattaching: false, paused: true })) retry()
+  })
+  for (let i = 0; i < 5; i++) {
+    seek.schedule(0, recheck)
+    vi.advanceTimersByTime(25)
+  }
+  expect(recheck).not.toHaveBeenCalled()
+  current = 12
+  vi.advanceTimersByTime(1000)
+  expect(recheck).toHaveBeenCalledTimes(1)
+  expect(retry).not.toHaveBeenCalled()
+  current = 0
+  seek.schedule(0, recheck)
+  vi.advanceTimersByTime(150)
+  expect(retry).toHaveBeenCalledTimes(1)
+  seek.schedule(1, recheck)
+  seek.cancel()
+  vi.advanceTimersByTime(1000)
+  expect(recheck).toHaveBeenCalledTimes(2)
+})
+
+function pausedFrame() {
+  vi.stubGlobal('HTMLMediaElement', { HAVE_CURRENT_DATA: 2 })
+  const video = {
+    paused: true, readyState: 1, muted: false,
+    play: vi.fn(async () => { expect(video.muted).toBe(true); video.paused = false }),
+    pause: vi.fn(() => { video.paused = true }),
+  }
+  const loader = new PausedFrameLoader(video as unknown as HTMLVideoElement, () => false)
+  const fail = vi.fn()
+  loader.schedule(() => true, 15_000, fail)
+  return { video, loader, fail }
+}
+
+it('decodes only a missing paused frame, pauses again and restores the real mute setting', async () => {
+  const { video, loader, fail } = pausedFrame()
+  vi.advanceTimersByTime(599)
+  expect(video.play).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(video.play).toHaveBeenCalledTimes(1)
+  expect(loader.active && video.muted).toBe(true)
+  video.readyState = 2
+  loader.cancel()
+  expect(video.paused).toBe(true)
+  expect(video.muted).toBe(false)
+  expect(loader.active).toBe(false)
+  vi.advanceTimersByTime(16_000)
+  expect(fail).not.toHaveBeenCalled()
+})
+
+it('leaves a preloaded, discarded or user-resumed source alone', async () => {
+  const ready = pausedFrame(), discarded = pausedFrame(), resumed = pausedFrame()
+  ready.video.readyState = 2
+  discarded.loader.cancel()
+  await vi.advanceTimersByTimeAsync(600)
+  expect(ready.video.play).not.toHaveBeenCalled()
+  expect(discarded.video.play).not.toHaveBeenCalled()
+  resumed.loader.cancel(true)
+  expect(resumed.video.paused).toBe(false)
+  expect(resumed.video.muted).toBe(false)
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+it('stops a stalled silent decode and does not retry a rejected autoplay request', async () => {
+  const stalled = pausedFrame(), rejected = pausedFrame()
+  rejected.video.play.mockRejectedValueOnce({ name: 'NotAllowedError' })
+  await vi.advanceTimersByTimeAsync(16_000)
+  expect(stalled.fail).toHaveBeenCalledTimes(1)
+  expect(rejected.fail).not.toHaveBeenCalled()
+  for (const { loader, video } of [stalled, rejected]) {
+    expect(loader.active).toBe(false)
+    expect(video.paused).toBe(true)
+    expect(video.muted).toBe(false)
+  }
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+it('lets the paused WebKit clock settle even when seeked momentarily reports the target', () => {
+  const seek = new StartupSeekCheck()
+  let position = 150
+  const check = vi.fn(() => position)
+  seek.schedule(0, check, true)
+  vi.advanceTimersByTime(40)
+  position = 0
+  seek.schedule(0, check, true)
+  vi.advanceTimersByTime(390)
+  expect(check).not.toHaveBeenCalled()
+  position = 150
+  vi.advanceTimersByTime(70)
+  expect(check).toHaveBeenCalledExactlyOnceWith()
+  expect(check).toHaveReturnedWith(150)
 })
 
 it('excludes a long pause from startup and resumes with the remaining active deadline', async () => {
@@ -60,6 +158,16 @@ it('cleans up both a completed startup and a destroyed player', async () => {
   expect(vi.getTimerCount()).toBe(0)
   await vi.advanceTimersByTimeAsync(30000)
   expect(fail).not.toHaveBeenCalled()
+})
+
+it('times out a hung seek after playback starts, excluding pauses, startup and finished media', () => {
+  const video = { seeking: true, paused: false, ended: false }
+  expect(playbackWatch(video, true, 19_999, 20_000)).toBe('seeking')
+  expect(playbackWatch(video, true, 20_000, 20_000)).toBe('timeout')
+  expect(playbackWatch(video, false, 60_000, 20_000)).toBe('seeking')
+  expect(playbackWatch({ ...video, paused: true }, true, 60_000, 20_000)).toBe('idle')
+  expect(playbackWatch({ ...video, ended: true }, true, 60_000, 20_000)).toBe('idle')
+  expect(playbackWatch({ ...video, seeking: false }, true, 60_000, 20_000)).toBe('sample')
 })
 
 it('keeps the current episode and resume position when playback exits before the end', () => {

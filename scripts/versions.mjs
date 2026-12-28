@@ -1,4 +1,5 @@
-import { readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -53,24 +54,40 @@ function replaceOne(text, pattern, value, label) {
   return text.replace(pattern, value)
 }
 
+// Desktop and mobile builds can synchronize the same files concurrently.
+// Publish complete files only, so a reader never sees a truncated manifest.
+function updateMirror(path, before, after) {
+  if (before === after) return
+  const temp = path + '.' + randomUUID() + '.tmp'
+  try {
+    writeFileSync(temp, after, { flag: 'wx' })
+    renameSync(temp, path)
+  } finally {
+    rmSync(temp, { force: true })
+  }
+}
+
 export function syncVersions(directory = root) {
   const versions = readVersions(directory)
   const packagePath = join(directory, 'package.json')
   const lockPath = join(directory, 'package-lock.json')
-  const packageJson = JSON.parse(readFileSync(packagePath, 'utf8'))
+  const packageText = readFileSync(packagePath, 'utf8')
+  const packageJson = JSON.parse(packageText)
   packageJson.version = versions.desktop.version
-  writeFileSync(packagePath, JSON.stringify(packageJson, null, 2) + '\n')
 
-  const lock = JSON.parse(readFileSync(lockPath, 'utf8'))
+  const lockText = readFileSync(lockPath, 'utf8')
+  const lock = JSON.parse(lockText)
   lock.version = versions.desktop.version
   if (lock.packages?.['']) lock.packages[''].version = versions.desktop.version
-  writeFileSync(lockPath, JSON.stringify(lock, null, 2) + '\n')
 
   const projectPath = join(directory, 'ios', 'project.yml')
-  let project = readFileSync(projectPath, 'utf8')
+  const projectText = readFileSync(projectPath, 'utf8')
+  let project = projectText
   project = replaceOne(project, /^([ \t]*MARKETING_VERSION:[ \t]*)"[^"]+"/m, `$1"${versions.ios.version}"`, 'iOS MARKETING_VERSION')
   project = replaceOne(project, /^([ \t]*CURRENT_PROJECT_VERSION:[ \t]*)"[^"]+"/m, `$1"${versions.ios.buildNumber}"`, 'iOS CURRENT_PROJECT_VERSION')
-  writeFileSync(projectPath, project)
+  updateMirror(packagePath, packageText, JSON.stringify(packageJson, null, 2) + '\n')
+  updateMirror(lockPath, lockText, JSON.stringify(lock, null, 2) + '\n')
+  updateMirror(projectPath, projectText, project)
   return versions
 }
 

@@ -217,7 +217,7 @@ export function MobilePlayerPicker<Value extends string | number>({
     }
   }, [open, anchored])
 
-  const host = trigger.current?.closest<HTMLElement>('.mobile-watch[data-rotate-player][data-fullscreen]')
+  const host = !open ? document.body : trigger.current?.closest<HTMLElement>('.mobile-watch[data-rotate-player][data-fullscreen]')
     ?? trigger.current?.closest<HTMLElement>('.app')
     ?? document.querySelector<HTMLElement>('.app')
     ?? document.body

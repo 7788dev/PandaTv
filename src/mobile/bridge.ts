@@ -11,16 +11,16 @@ import { createMobileWindow, installAndroidInsets } from './window'
 import type { MobilePlaybackService } from './playback'
 import { createMobileUpdater } from './updates'
 import { mobileUserStore } from './user-store'
-import { restoreFavoriteListings, savedListing } from '../shared/user-state'
+import { restoreFavoriteListings } from '../shared/user-state'
 import { mobileHistorySync } from './lan-history'
 import { playbackMetrics } from '../shared/playback-metrics'
 
 export async function installMobileBridge(): Promise<PandaBridge> {
   const cfg = await loadNativeConfig()
   if (cfg.platform === 'android') installAndroidInsets()
-  const user = mobileUserStore()
+  const { user, listing } = mobileUserStore()
   const findCredits: FindCredits = (query, signal) => withPlayback(playback => playback.findCredits(query, signal))
-  const douban = new MobileDoubanService(async id => savedListing(await user.get(), id), findCredits)
+  const douban = new MobileDoubanService(listing, findCredits)
   void restoreFavoriteListings(user, id => douban.cachedListing(id)).catch(() => console.info('[metadata] Could not restore favorites'))
   let routesFlight: Promise<CustomRoutes> | undefined
   let drpyFlight: Promise<DrpyRoutes> | undefined
@@ -72,6 +72,12 @@ export async function installMobileBridge(): Promise<PandaBridge> {
   }
 
   const bridge: PandaBridge = {
+    live: {
+      get: async () => (await import('./live')).mobileLive.get(),
+      input: async id => (await import('./live')).mobileLive.input(id),
+      change: async action => (await import('./live')).mobileLive.change(action),
+      tune: async (source, channel, line, start) => (await import('./live')).mobileLive.tune(source, channel, line, start),
+    },
     cast: mobileCast(cfg),
     routes: cfg.platform === 'android' ? {
       get: () => withRoutes(routes => routes.get()),
@@ -189,6 +195,7 @@ export async function installMobileBridge(): Promise<PandaBridge> {
     user,
     window: {
       ...createMobileWindow(cfg.platform, payload => nativeAction('fullscreen', payload)),
+      tablet: cfg.platform === 'android' && cfg.tablet === true,
       rotatePlayerInPage: cfg.platform === 'android' && cfg.rotatePlayerInPage === true,
       animatePlayerRotation: cfg.platform === 'android' && cfg.animatePlayerRotation === true,
     },

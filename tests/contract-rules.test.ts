@@ -1,6 +1,23 @@
 import { expect, it } from 'vitest'
 import { episodeRanges, episodeToPlay, historyRecord, nextEpisode, playableEpisodes, progressText } from '../src/contract/rules'
 
+it('matches linear lookup across gaps, page boundaries and the last episode of a long catalogue', () => {
+  const numbers = Array.from({ length: 10000 }, (_, i) => i + 1).filter(n => n % 3 !== 0 && (n <= 50 || n > 199))
+  const item = { episodes: 10000, episodeNumbers: numbers }
+  for (const n of [0, 1, 2, 3, 49, 50, 51, 102, 199, 200, 9999, 10000, 10001]) {
+    expect(episodeToPlay(item, n)).toBe(numbers.find(value => value >= n) ?? 10000)
+    expect(nextEpisode(item, n)).toBe(numbers.find(value => value > n))
+    expect(playableEpisodes(item, n, n + 49)).toEqual(numbers.filter(value => value >= n && value < n + 50))
+  }
+  for (const size of [10, 20, 50]) {
+    const ranges = episodeRanges(item.episodes, numbers, size)
+    expect(ranges.map(range => range.from)).toEqual([...new Set(numbers.map(n => Math.floor((n - 1) / size) * size + 1))])
+    expect(ranges.flatMap(range => playableEpisodes(item, range.from, range.to))).toEqual(numbers)
+  }
+  expect(episodeRanges(10000, [])).toEqual([])
+  expect(episodeRanges(10000, numbers, Number.NaN)).toEqual([])
+})
+
 it('records a finished episode as the next episode with unknown duration', () => {
   const next = historyRecord('db-1', 3, 2700, 2700, true)
   expect(next).toEqual({ id: 'db-1', episode: 4, position: 0, duration: 0 })

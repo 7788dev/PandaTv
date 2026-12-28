@@ -1,6 +1,5 @@
-/** Original, small drpy rule adapter. Executed only inside the isolated spider VM. */
-export const DRPY_MODULE = String.raw`
-export function createSpider(rule) {
+/** Shared by the guest VM and the statically compiled, package-owned iOS worker. */
+export const DRPY_FACTORY = String.raw`function createSpider(rule) {
   if (!rule || typeof rule !== 'object') throw Error('drpy 源缺少 rule 对象');
   let extension = {};
   const text = value => value == null ? '' : String(value).trim();
@@ -149,7 +148,10 @@ export function createSpider(rule) {
       return typeof result === 'string' ? { parse: 1, url: result } : result;
     },
   };
-}
+}`
+
+export const DRPY_MODULE = String.raw`
+export ${DRPY_FACTORY}
 
 // A single TVBox JSON can carry several independent classic rules in ext.script.
 // Function is the guest VM's constructor: scripts never execute in the host/UI.

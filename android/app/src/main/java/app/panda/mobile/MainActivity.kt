@@ -7,6 +7,7 @@ import android.content.res.Configuration
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.ApplicationInfo
+import android.graphics.Point
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -15,6 +16,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
+import android.util.DisplayMetrics
 import android.view.OrientationEventListener
 import android.view.View
 import android.view.WindowManager
@@ -40,6 +42,11 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
+internal fun isTabletSize(shortSidePx: Int, densityDpi: Int, stableDensityDpi: Int): Boolean {
+    val density = if (stableDensityDpi > 0) minOf(densityDpi, stableDensityDpi) else densityDpi
+    return density > 0 && shortSidePx * DisplayMetrics.DENSITY_DEFAULT >= 600 * density
+}
+
 class MainActivity : Activity() {
     private lateinit var rootLayout: FrameLayout
     private lateinit var webView: WebView
@@ -51,11 +58,12 @@ class MainActivity : Activity() {
     private var webFullscreen = false
     private var webFullscreenLocked = false
     private var orientationBeforeFullscreen: Int? = null
+    private val tablet by lazy { hasTabletDisplay() }
     // Display rotation stalls the video surface on older phones and on Huawei
     // WebView 114 even with ample memory. Keep the portrait window on these phones.
     private enum class PlayerRotation { SYSTEM, INSTANT, ANIMATED }
     private val playerRotation by lazy {
-        if (!isPhone()) return@lazy PlayerRotation.SYSTEM
+        if (tablet) return@lazy PlayerRotation.SYSTEM
         val memory = getSystemService(ActivityManager::class.java)
         if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q ||
             memory?.isLowRamDevice == true || (memory != null && memory.memoryClass <= 128)
@@ -90,7 +98,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         WebView.setWebContentsDebuggingEnabled(applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0)
         configureEdgeToEdge()
-        if (isPhone()) {
+        if (!tablet) {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         }
 
@@ -114,6 +122,7 @@ class MainActivity : Activity() {
             updater = updater,
             onInstallApk = { apk -> requestInstallApkSync(apk) },
             context = applicationContext,
+            tablet = tablet,
             rotatePlayerInPage = rotatePlayerInPage,
             animatePlayerRotation = playerRotation == PlayerRotation.ANIMATED,
         )
@@ -324,7 +333,20 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun isPhone(): Boolean = resources.configuration.smallestScreenWidthDp < 600
+    @Suppress("DEPRECATION")
+    private fun hasTabletDisplay(): Boolean {
+        if (resources.configuration.smallestScreenWidthDp >= 600) return true
+        // A narrow launch window or increased display size can report sw < 600 on a tablet.
+        val shortSide = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = windowManager.maximumWindowMetrics.bounds
+            minOf(bounds.width(), bounds.height())
+        } else {
+            val size = Point()
+            windowManager.defaultDisplay.getRealSize(size)
+            minOf(size.x, size.y)
+        }
+        return isTabletSize(shortSide, resources.displayMetrics.densityDpi, DisplayMetrics.DENSITY_DEVICE_STABLE)
+    }
 
     @Suppress("DEPRECATION")
     private fun discoverReceivers(dlna: Dlna): List<DlnaDevice> {
@@ -349,7 +371,7 @@ class MainActivity : Activity() {
 
     private fun configureEdgeToEdge() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        if (isPhone()) {
+        if (!tablet) {
             window.attributes = window.attributes.apply {
                 rotationAnimation = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     WindowManager.LayoutParams.ROTATION_ANIMATION_SEAMLESS

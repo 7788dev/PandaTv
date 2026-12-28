@@ -4,7 +4,7 @@ import { dirname } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { UserState } from '../contract/types'
 import type { StateAction, StateRecovery } from '../shared/api'
-import { initialUserState, mergeProgress, parseUserState as parseState, reduceUser, validateHistory, validId } from '../shared/user-state'
+import { initialUserState, mergeProgress, parseUserState as parseState, reduceUser, savedListing, validateHistory, validId } from '../shared/user-state'
 
 export { initialUserState, reduceUser, validateHistory, validId }
 
@@ -69,6 +69,10 @@ export class UserStore {
     return JSON.stringify({ format: 'panda-state-recovery-v1', at: new Date().toISOString(), original: readFileSync(path).toString('base64'), backup: existsSync(`${path}.bak`) ? readFileSync(`${path}.bak`).toString('base64') : undefined }, null, 2)
   }
   get(): UserState { return structuredClone(this.state) }
+  listing(id: string) {
+    const value = savedListing(this.state, id)
+    return value && { ...value }
+  }
 
   async dispatch(action: StateAction): Promise<UserState> {
     if (action?.type === 'history:record') action = { ...action, entry: validateHistory(action.entry) }

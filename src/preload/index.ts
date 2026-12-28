@@ -12,6 +12,12 @@ function subscribe<T>(channel: string, callback: (value: T) => void): () => void
 }
 let searchRequest = 0
 const bridge: PandaBridge = {
+  live: {
+    get: () => call('live.get'),
+    input: id => call('live.input', id),
+    change: action => call('live.change', action),
+    tune: (source, channel, line, start) => call('live.tune', source, channel, line, start),
+  },
   syncHistory: () => call('history.sync'),
   routes: {
     get: () => call('routes.get'),

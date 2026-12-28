@@ -119,8 +119,11 @@ final class PandaWebStartupTests: XCTestCase {
     }
   }
 
-  private static let ios15Capabilities = """
+  static let ios15Capabilities = """
     (() => {
+      Reflect.deleteProperty(HTMLVideoElement.prototype, 'requestVideoFrameCallback');
+      Reflect.deleteProperty(window, 'VideoFrame');
+      Reflect.deleteProperty(window, 'OffscreenCanvas');
       Reflect.deleteProperty(Object, 'hasOwn');
       Reflect.deleteProperty(window, 'structuredClone');
       Reflect.deleteProperty(Array.prototype, 'at');
@@ -132,6 +135,8 @@ final class PandaWebStartupTests: XCTestCase {
       const original = RegExp;
       const check = args => { if (/\\(\\?<([=!])/.test(String(args[0]))) throw new SyntaxError('RegExp lookbehind unavailable'); };
       window.RegExp = new Proxy(original, {
+        // WebKit checks the receiver of RegExp.$1 and other static getters.
+        get(target, key) { return Reflect.get(target, key, target); },
         construct(target, args, newTarget) { check(args); return Reflect.construct(target, args, newTarget); },
         apply(target, thisArg, args) { check(args); return Reflect.apply(target, thisArg, args); }
       });

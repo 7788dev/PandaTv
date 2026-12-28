@@ -137,6 +137,22 @@
     width: 400px;
   }
 
+  .app:not([data-mobile]) .search .field__input:placeholder-shown {
+    text-overflow: ellipsis;
+  }
+
+  /* The desktop navigation also needs to fit the 720px Windows minimum. */
+  @media (max-width: 1120px) {
+    .app:not([data-mobile]) .nav { margin-left: 6px; }
+    .app:not([data-mobile]) .nav__item { padding-inline: clamp(5px, 1vw, 12px); font-size: 14px; }
+    .app:not([data-mobile]) .topbar__spacer { min-width: 10px; }
+    .app:not([data-mobile]) .search { flex-shrink: 1; min-width: 0; }
+  }
+
+  @media (max-width: 900px) {
+    .app:not([data-mobile]) .search .field__hint { display: none; }
+  }
+
   /* 搜索面板：不用 Base UI。它一直挂在页面上，显示 / 隐藏只切换 data-open */
   .search__panel {
     position: absolute;

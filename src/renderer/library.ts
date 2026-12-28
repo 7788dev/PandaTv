@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { MediaItem } from '../contract/types'
 import type { LibraryFailure, LibraryPage } from '../shared/api'
 import { pageMemory } from './page-memory'
@@ -7,7 +7,7 @@ let nextRequest = 0
 
 /** Read cached rows first, then enrich small groups; only requested pages issue network reads. */
 export function usePagedLibrary(ids: string[], cacheKey: string, recovered: string[] = []) {
-  const identity = ids.join(',') + '|' + recovered.join(',')
+  const identity = useMemo(() => ids.join(',') + '|' + recovered.join(','), [ids, recovered])
   const [snapshot, setSnapshot] = useState(() => pageMemory.get(cacheKey)?.library)
   const [loading, setLoading] = useState(Boolean(ids.length && !snapshot))
   const [error, setError] = useState<unknown>(null)
@@ -26,17 +26,35 @@ export function usePagedLibrary(ids: string[], cacheKey: string, recovered: stri
       if (records.has(id) || failed.has(id)) beforeLoaded = remaining.length
       else remaining.push(id)
     }
-    const resume = remaining.length < ids.length
+    let resume = remaining.length < ids.length
     const boundary = snapshot?.nextId ? remaining.indexOf(snapshot.nextId) : remaining.length
     // Rewatching the anchor can move it ahead of cards that are already visible.
-    const inserted = resume ? remaining.splice(0, Math.max(beforeLoaded, boundary)) : []
+    const insertCount = Math.max(beforeLoaded, boundary)
+    // A LAN merge can prepend thousands of titles to a previously complete list.
+    // Keep small edits in place, but restart paging for a bulk replacement.
+    if (resume && insertCount > 30) {
+      resume = false
+      records.clear()
+      failed.clear()
+      remaining.length = 0
+      remaining.push(...ids)
+    }
+    const inserted = resume ? remaining.splice(0, insertCount) : []
     let nextId: string | undefined = remaining[0]
     let requestedCount = 0
     let cursor: string | undefined
     const publish = () => {
       if (!active) return
-      const items = ids.flatMap(id => records.get(id) ?? [])
-      const failures = ids.flatMap(id => failed.get(id) ?? [])
+      const items: MediaItem[] = []
+      const failures: LibraryFailure[] = []
+      for (const id of ids) {
+        // The first unrequested row and everything after it have no cards yet.
+        if (id === nextId) break
+        const item = records.get(id)
+        if (item) items.push(item)
+        const failure = failed.get(id)
+        if (failure) failures.push(failure)
+      }
       const next = { items, failures, nextId }
       pageMemory.saveLibrary(cacheKey, next)
       setSnapshot(next)

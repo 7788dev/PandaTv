@@ -133,6 +133,72 @@ final class PandaProxyAuthenticationTests: XCTestCase {
     }
   }
 
+  func testMP4MetadataThroughLegacyPublicProxy() async throws {
+    // Exercise the iOS 15–16 transport even when CI runs on a newer system.
+    let (fixtureURL, _, proxy) = try httpsFixture()
+    try proxy.start()
+    defer { proxy.stop() }
+    let session = proxy.makeSession(resourceTimeout: 20, preferLegacyProxyDictionary: true)
+    defer { session.invalidateAndCancel() }
+    var head = URLRequest(url: fixtureURL.appendingPathComponent("clip"))
+    head.httpMethod = "HEAD"
+    let request = MediaTransfer.upstreamRequest(head, mediaType: "video/mp4")
+    let (bytes, response) = try await proxy.response(request, session: session, followRedirects: true)
+    defer { bytes.task.cancel() }
+    XCTAssertEqual(response.statusCode, 206)
+    let range = try XCTUnwrap(response.value(forHTTPHeaderField: "Content-Range"))
+    XCTAssertTrue(range.hasPrefix("bytes 0-0/"))
+    let transfer = MediaTransfer(request: head, response: response, mediaType: "video/mp4")
+    XCTAssertEqual(transfer.status, 200)
+    XCTAssertEqual(transfer.headers["Content-Length"], String(range.dropFirst("bytes 0-0/".count)))
+    XCTAssertNil(transfer.headers["Content-Range"])
+  }
+
+  func testPublicMP4MetadataAndSeekingWhenCDNIgnoresRange() async throws {
+    let (fixtureURL, _, proxy) = try httpsFixture()
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("panda-range-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let server = LocalProxyServer(webRoot: directory, storageRoot: directory.appendingPathComponent("storage"),
+      platformName: "ipados", appVersion: "test", publicRoutes: proxy)
+    try server.start()
+    defer { server.stop() }
+    let target = Data(fixtureURL.appendingPathComponent("whole-clip").absoluteString.utf8).base64EncodedString()
+    let path = "/__panda/seg/\(server.sessionSecret)?u=\(target)&public=1&format=mp4"
+    var request = URLRequest(url: try XCTUnwrap(URL(string: server.origin + path)))
+    let (clip, full) = try await URLSession.shared.data(for: request)
+    XCTAssertEqual((full as? HTTPURLResponse)?.statusCode, 200)
+    XCTAssertEqual(clip.dropFirst(4).prefix(4), Data("ftyp".utf8))
+    guard clip.count > 16 else { return XCTFail("Missing fixture MP4") }
+    request.httpMethod = "HEAD"
+    let (body, metadata) = try await URLSession.shared.data(for: request)
+    let head = try XCTUnwrap(metadata as? HTTPURLResponse)
+    XCTAssertTrue(body.isEmpty)
+    XCTAssertEqual(head.statusCode, 200)
+    XCTAssertEqual(head.mimeType, "video/mp4")
+    XCTAssertEqual(head.value(forHTTPHeaderField: "Content-Length"), String(clip.count))
+    XCTAssertEqual(head.value(forHTTPHeaderField: "Accept-Ranges"), "bytes")
+    XCTAssertNil(head.value(forHTTPHeaderField: "Content-Range"))
+
+    request.httpMethod = "GET"
+    let cases = [("0-1", 0..<2), ("0-", 0..<clip.count), ("7-", 7..<clip.count),
+                 ("-12", (clip.count - 12)..<clip.count), ("4-\(clip.count + 1)", 4..<clip.count)]
+    for (value, bounds) in cases {
+      request.setValue("bytes=\(value)", forHTTPHeaderField: "Range")
+      let (slice, response) = try await URLSession.shared.data(for: request)
+      let partial = try XCTUnwrap(response as? HTTPURLResponse)
+      XCTAssertEqual(partial.statusCode, 206, value)
+      XCTAssertEqual(partial.value(forHTTPHeaderField: "Content-Range"),
+        "bytes \(bounds.lowerBound)-\(bounds.upperBound - 1)/\(clip.count)", value)
+      XCTAssertEqual(partial.value(forHTTPHeaderField: "Content-Length"), String(bounds.count), value)
+      XCTAssertEqual(slice, clip[bounds], value)
+    }
+    request.setValue("bytes=\(clip.count)-", forHTTPHeaderField: "Range")
+    let (empty, error) = try await URLSession.shared.data(for: request)
+    XCTAssertTrue(empty.isEmpty)
+    XCTAssertEqual((error as? HTTPURLResponse)?.statusCode, 416)
+    XCTAssertEqual((error as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Range"), "bytes */\(clip.count)")
+  }
+
 #if os(iOS)
   @MainActor
   func testTeardownProxyDelegateCancelsLateProxyChallenges() {
@@ -158,7 +224,186 @@ final class PandaProxyAuthenticationTests: XCTestCase {
   }
 
   @MainActor
+  func testOfficialRouteStartsAndSwitchesInProductionPlayer() async throws {
+    try await verifyOfficialRoute(hls: false)
+  }
+
+  @MainActor
+  func testOfficialHLSStartsAndSwitchesInProductionPlayer() async throws {
+    try await verifyOfficialRoute(hls: true)
+  }
+
+  @MainActor
+  private func verifyOfficialRoute(hls: Bool) async throws {
+    let (fixture, _, proxy) = try httpsFixture()
+    let storage = FileManager.default.temporaryDirectory.appendingPathComponent("panda-player-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: storage) }
+    let root = try XCTUnwrap(Bundle.main.url(forResource: "WebBundle", withExtension: nil))
+    let platform = UIDevice.current.userInterfaceIdiom == .pad ? "ipados" : "ios"
+    let server = LocalProxyServer(webRoot: root, storageRoot: storage, platformName: platform,
+      appVersion: "test", publicRoutes: proxy)
+    try server.start(preferLegacyProxyDictionary: platform == "ipados")
+    defer { server.stop() }
+    let config = WKWebViewConfiguration()
+    config.allowsInlineMediaPlayback = true
+    config.mediaTypesRequiringUserActionForPlayback = []
+    // Keep the bundled rule, route selection, media requests and video element intact.
+    // Supply the catalogue at the bridge boundary and send playback requests over local HTTPS.
+    let network = """
+      (() => {
+        const upstream = '\(fixture.absoluteString)';
+        const nativeFetch = window.fetch.bind(window);
+        const respond = data => new Response(typeof data === 'string' ? data : JSON.stringify(data));
+        const sources = {version: 100, verifiedAt: '2026-01-01', maxDropRatio: 0.15, foreignBlockMaxSeconds: 60,
+          sources: [{key:'a', name:'备用', api:upstream+'vod', enabled:true, priority:1, adPaths:[], fingerprints:[]}]};
+        const requests = window.testRequests = [];
+        window.addEventListener('error', e => requests.push(['error', e.message?.slice(0,80)]));
+        for (const type of ['waiting','loadedmetadata','loadeddata','canplay','seeking','seeked','error','play','playing','pause']) {
+          document.addEventListener(type, e => {
+            const v = e.target;
+            if (v instanceof HTMLVideoElement && v.classList.contains('player__video')) {
+              requests.push([type, v.readyState, v.currentTime, v.error?.code, v.seeking, v.paused, v.muted]);
+            }
+          }, true);
+        }
+        window.fetch = async (input, init) => {
+          const path = new URL(input, location.href).pathname;
+          if (path.endsWith('/play-sources.json')) return respond(sources);
+          if (path !== '/__panda/fetch') return nativeFetch(input, init);
+          const payload = JSON.parse(init.body);
+          const url = new URL(payload.url);
+          if (url.pathname.endsWith('/play-sources.json')) return respond(sources);
+          if (url.pathname.endsWith('/1001')) return respond({id:'1001', type:'tv', title:'回归剧集', year:'2023', episodes_count:3});
+          if (url.pathname === '/vod') return respond({list:[{vod_id:'1', vod_name:'回归剧集', vod_year:'2023',
+            type_name:'电视剧', vod_play_from:'fixture', vod_play_url:'第1集$'+upstream+'alternate.mp4#第2集$'+upstream+'alternate.mp4'}]});
+          if (url.pathname === '/official.m3u8' && url.origin === new URL(upstream).origin) {
+            const reply = await nativeFetch(input, init);
+            requests.push([url.pathname,reply.status,reply.headers.get('x-upstream-status')]);
+            return reply;
+          }
+          if (url.hostname !== 'www.ikanpp.com') return new Response('', {status:404});
+          requests.push(url.pathname);
+          if (url.pathname === '/search') return respond('<a href="/title/ik1001"><img alt="回归剧集"></a>');
+          if (url.pathname === '/title/ik1001') return respond('<h1>回归剧集</h1><title>回归剧集 (2023)</title>');
+          if (url.pathname === '/api/lines') return respond({lines:[{sourceId:'official:s', sourceName:'4K极速',
+            episodes:[1,2,3].map(ep => ({name:'第'+ep+'集', url:'/api/play?line=official%3As&exact=1&ep='+ep}))}]});
+          if (url.pathname === '/api/play' && \(hls)) url.searchParams.set('variant','hls');
+          payload.url = upstream + url.pathname.slice(1) + url.search;
+          const at = performance.now();
+          try {
+            const reply = await nativeFetch(input, {...init, body:JSON.stringify(payload)});
+            requests.push([url.pathname, reply.headers.get('x-upstream-status'), Math.round(performance.now()-at)]);
+            return reply;
+          } catch (e) {
+            requests.push([url.pathname, e.name, Math.round(performance.now()-at)]);
+            throw e;
+          }
+        };
+      })();
+      """
+    let capabilities = platform == "ipados" ? PandaWebStartupTests.ios15Capabilities + "\nReflect.deleteProperty(window, 'WebAssembly');" : ""
+    for script in [capabilities, network] {
+      config.userContentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    }
+    let view = WKWebView(frame: UIScreen.main.bounds, configuration: config)
+    let controller = UIViewController()
+    controller.view = view
+    let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+    let previous = scene?.windows.first(where: { $0.isKeyWindow })
+    let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: UIScreen.main.bounds)
+    window.rootViewController = controller
+    window.makeKeyAndVisible()
+    defer { view.stopLoading(); window.isHidden = true; window.rootViewController = nil; previous?.makeKeyAndVisible() }
+    let page = try XCTUnwrap(URL(string: server.origin + "/index.html#/detail/db-1001"))
+    view.load(URLRequest(url: page))
+    for (index, target) in ["official", "alternate.mp4", "official"].enumerated() {
+      let label = index == 1 ? "备用" : "爱看"
+      let deadline = Date().addingTimeInterval(index == 0 ? 75 : 40)
+      var ready = false
+      while Date() < deadline {
+        let result = try? await view.evaluateJavaScript("""
+          (() => {
+            const v = document.querySelector('.player__video');
+            if (!v) return false;
+            if (\(index) > 0 && window.switched !== \(index)) {
+              v.pause();
+              if (\(index) === 1) { window.initialPosition = v.currentTime; window.initialMute = v.muted; }
+              const item = Array.from(document.querySelectorAll('[role=menuitemradio]'))
+                .find(button => button.textContent.trim().startsWith('\(label)'));
+              if (item) { window.switched = \(index); item.click(); }
+              else document.querySelector('button[aria-label="线路"][aria-expanded="false"]')?.click();
+              return false;
+            }
+            if (v.error || v.readyState < 2 || !v.videoWidth || !v.currentSrc) return false;
+            const encoded = new URL(v.currentSrc).searchParams.get('u');
+            if (v.seeking || !Number.isFinite(v.duration)) return false;
+            if (\(hls) && \(index) !== 1) {
+              if (!new URL(v.currentSrc).pathname.includes('/__panda/playlist/')) return false;
+            } else if (!encoded || !atob(encoded.replace(/-/g,'+').replace(/_/g,'/')).endsWith('/\(target)')) return false;
+            if (\(index) === 0) return v.currentTime > 1.5;
+            return v.paused && v.muted === window.initialMute && Math.abs(v.currentTime - window.initialPosition) < 0.15 &&
+              performance.getEntriesByName('panda.playback').filter(m => m.detail?.stage === 'switch' && m.detail.outcome === 'ready').length >= \(index);
+          })()
+          """)
+        if result as? Bool == true { ready = true; break }
+        try await Task.sleep(nanoseconds: 200_000_000)
+      }
+      guard ready else {
+        let diagnostic = try? await view.evaluateJavaScript("""
+          (() => {
+            const v = document.querySelector('.player__video');
+            const metrics = performance.getEntriesByName('panda.playback').slice(-12)
+              .map(m => [m.detail?.stage, m.detail?.outcome, m.detail?.reason, m.duration]);
+            return JSON.stringify({metrics,step:\(index), requests:window.testRequests, wasm:typeof WebAssembly,
+              switched:window.switched, initial:window.initialPosition, time:v?.currentTime, seeking:v?.seeking, paused:v?.paused, width:v?.videoWidth,
+              state:v?.readyState, error:v?.error?.code, text:document.body.innerText.slice(0,250)});
+          })()
+          """)
+        XCTFail("Official route did not decode or switch: \(diagnostic as? String ?? "no page")")
+        return
+      }
+      if index == 0 && platform == "ipados" {
+        let wasm = try await view.evaluateJavaScript("typeof WebAssembly") as? String
+        XCTAssertEqual(wasm, "undefined")
+      }
+      let position = try await view.evaluateJavaScript("document.querySelector('.player__video').currentTime") as? Double
+      print("Official route verified step \(index) on \(platform) hls=\(hls) line=\(label) time=\(position ?? -1)")
+    }
+    try await Task.sleep(nanoseconds: 500_000_000)
+    let stillPaused = try await view.evaluateJavaScript("""
+      (() => {
+        const v = document.querySelector('.player__video');
+        if (!v.paused || Math.abs(v.currentTime - window.initialPosition) >= 0.15 || v.muted !== window.initialMute) return false;
+        document.querySelector('.player__play').click();
+        return true;
+      })()
+      """)
+    XCTAssertEqual(stillPaused as? Bool, true)
+    for _ in 0..<60 {
+      let resumed = try await view.evaluateJavaScript("""
+        (() => {
+          const v = document.querySelector('.player__video');
+          return !v.paused && v.currentTime > window.initialPosition + 0.4 && v.videoWidth > 0;
+        })()
+        """)
+      if resumed as? Bool == true { return }
+      try await Task.sleep(nanoseconds: 200_000_000)
+    }
+    XCTFail("Official route did not resume after a paused switch")
+  }
+
+  @MainActor
   func testWebKitPlaysExtensionlessMP4ThroughThePublicMediaRoute() async throws {
+    try await playPublicMP4("clip")
+  }
+
+  @MainActor
+  func testWebKitPlaysGETOnlyMP4WithoutUpstreamRangeSupport() async throws {
+    try await playPublicMP4("whole-clip")
+  }
+
+  @MainActor
+  private func playPublicMP4(_ resource: String) async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("panda-mp4-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -167,7 +412,7 @@ final class PandaProxyAuthenticationTests: XCTestCase {
       platformName: "ios", appVersion: "test", publicRoutes: proxy)
     try server.start()
     defer { server.stop() }
-    let target = Data(fixtureURL.appendingPathComponent("clip").absoluteString.utf8).base64EncodedString()
+    let target = Data(fixtureURL.appendingPathComponent(resource).absoluteString.utf8).base64EncodedString()
     let path = "/__panda/seg/\(server.sessionSecret)?u=\(target)&public=1&format=mp4"
     var probe = URLRequest(url: try XCTUnwrap(URL(string: server.origin + path)))
     probe.setValue("bytes=0-16383", forHTTPHeaderField: "Range")

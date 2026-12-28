@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:https'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -47,10 +47,45 @@ authorityKeyIdentifier = keyid,issuer
     '-keyout', keyPath, '-out', csrPath])
   openssl(['x509', '-req', '-in', csrPath, '-CA', caPath, '-CAkey', caKey, '-CAcreateserial',
     '-sha256', '-days', '2', '-extfile', configPath, '-extensions', 'server', '-out', certPath])
-  const clip = readFileSync(new URL('../e2e/fixtures/cast.mp4', import.meta.url))
+  const movie = readFileSync(new URL('../e2e/fixtures/alignment.mp4', import.meta.url))
+  const smallClip = readFileSync(new URL('../e2e/fixtures/cast.mp4', import.meta.url))
   const server = createServer({ key: readFileSync(keyPath), cert: readFileSync(certPath) }, (request, response) => {
+    if (request.url === '/__fortress/play-session' && request.method === 'POST') {
+      request.resume()
+      response.writeHead(200, { 'Content-Type': 'application/json', 'Set-Cookie': 'play_session=fixture; Path=/; HttpOnly' })
+      return response.end(JSON.stringify({ ok: true }))
+    }
+    if (request.url?.startsWith('/api/play?')) {
+      if (request.headers.cookie !== 'play_session=fixture') return response.writeHead(403).end()
+      response.writeHead(200, { 'Content-Type': 'application/json' })
+      const hls = new URL(request.url, 'https://' + host).searchParams.get('variant') === 'hls'
+      return response.end(JSON.stringify({ url: 'https://' + host + (hls ? '/official.m3u8' : '/official'), kind: hls ? 'hls' : 'mp4', line: 'official:s' }))
+    }
+    const segment = /^\/part-0[0-4]\.ts$/.test(request.url)
+    if ((request.url === '/official.m3u8' || segment) &&
+        !existsSync(join(directory, request.url.slice(1)))) return response.writeHead(404).end()
+    // The HLS route points past a 120-byte prefix on each image-labelled segment.
+    if (request.url === '/official.m3u8') {
+      const manifest = readFileSync(join(directory, 'official.m3u8'), 'utf8').replace(/^part-\d+\.ts$/gm, file => {
+        const length = statSync(join(directory, file)).size
+        return '#EXT-X-BYTERANGE:' + length + '@120\n' + file
+      })
+      response.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl', 'Content-Length': Buffer.byteLength(manifest) })
+      return response.end(manifest)
+    }
+    const clip = segment ? Buffer.concat([Buffer.alloc(120), readFileSync(join(directory, request.url.slice(1)))])
+      : ['/official', '/alternate.mp4'].includes(request.url) ? movie : smallClip
+    // A GET-only video link on a CDN which ignores Range, including WebKit's two-byte probe.
+    if (request.url === '/whole-clip' || request.url === '/official') {
+      if (request.method !== 'GET') return response.writeHead(405, { Allow: 'GET' }).end()
+      response.writeHead(200, {
+        'Content-Type': request.url === '/official' ? 'image/jpeg' : 'application/octet-stream',
+        'Content-Length': clip.length, Connection: 'close',
+      }).end(clip)
+      return
+    }
     // Match a DRPY CDN that provides an extensionless MP4 as generic bytes.
-    if (request.url === '/clip' && (request.method === 'GET' || request.method === 'HEAD')) {
+    if ((segment || request.url === '/clip' || request.url === '/alternate.mp4') && (request.method === 'GET' || request.method === 'HEAD')) {
       const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers.range ?? '')
       const start = range ? Number(range[1]) : 0
       const end = range?.[2] ? Math.min(Number(range[2]), clip.length - 1) : clip.length - 1
@@ -59,7 +94,7 @@ authorityKeyIdentifier = keyid,issuer
         return
       }
       response.writeHead(range ? 206 : 200, {
-        'Content-Type': 'application/octet-stream', 'Accept-Ranges': 'bytes',
+        'Content-Type': segment ? 'image/png' : 'application/octet-stream', 'Accept-Ranges': 'bytes',
         'Content-Length': end - start + 1, Connection: 'close',
         ...(range ? { 'Content-Range': 'bytes ' + start + '-' + end + '/' + clip.length } : {}),
       }).end(clip.subarray(start, end + 1))

@@ -457,6 +457,19 @@
     color: var(--c-danger);
   }
 
+  .live-entry { padding: 14px 0 8px; border-bottom: 1px solid var(--c-line); }
+  .live-entry > div { display: flex; gap: 6px 14px; align-items: center; justify-content: space-between; }
+  .live-entry strong { overflow-wrap: anywhere; font-weight: var(--fw-semibold); }
+  .live-entry span { flex: none; color: var(--c-text-3); font-size: 13px; }
+  .live-entry > div + div { justify-content: flex-start; flex-wrap: wrap; font-size: 14px; min-height: 38px; }
+  .live-entry button { min-height: 40px; min-width: 32px; }
+  .live-entry button:hover, .live-entry .live-current { color: var(--c-accent); }
+  .live-entry button:disabled { opacity: .5; }
+  .live-form { display: grid; gap: 16px; padding-block: 16px; overflow-wrap: anywhere; }
+  .live-form p, .live-feedback { color: var(--c-text-3); font-size: 13px; }
+  .live-feedback { padding: 8px var(--sp-5) 14px; color: var(--c-accent); }
+  .live-feedback[role="alert"] { color: var(--c-danger); }
+
   .route-settings__form label {
     display: grid;
     gap: var(--sp-2);
