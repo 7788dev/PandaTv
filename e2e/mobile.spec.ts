@@ -11,10 +11,213 @@ import drpyRules from '../resources/drpy/official-routes.json'
 import { CLOUD_DRIVE_PROVIDERS } from '../src/shared/cloud-drives'
 import { createTempRun } from '../scripts/temp-manager.cjs'
 import { readPerformanceReport, recordPerformance } from './quality-performance'
-import { castVideo, mobileBundle, mobileFixture, origin, primary } from './mobile-fixture'
+import { castVideo, checkChannelSearch, dragReplayBack, liveFixture, mobileBundle, mobileFixture, origin, primary } from './mobile-fixture'
 
 const work = 'db-1001'
 const backup = 'user-state-backup'
+
+for (const tablet of [false, true]) {
+  test('IPTV ' + (tablet ? 'tablet' : 'phone') + ' manages sources, plays, rotates and restores the selected channel', async ({ page, browserName }) => {
+    const portrait = tablet ? { width: 820, height: 1180 } : { width: 320, height: 640 }
+    await page.setViewportSize(portrait)
+    const host = await videoHost()
+    page.once('close', host.close)
+    const { files } = await mobileFixture(page, browserName === 'webkit' ? (tablet ? 'ipados' : 'ios') : 'android', host.origin)
+    await page.route(host.origin + '/__panda/seg/test-token?*', route => route.continue())
+    await page.goto(host.origin + '/#/live')
+    await expect(page.getByRole('button', { name: 'CCTV-1 综合' })).toBeVisible()
+    await expect(page.locator('.live-manage, .live-video, .live-choice')).toHaveCount(0)
+    const cover = await page.locator('.live-channel').first().boundingBox()
+    expect(cover!.width / cover!.height).toBeCloseTo(16 / 9, 1)
+    const secondRow = await page.locator('.live-channel').nth(tablet ? 3 : 2).boundingBox()
+    expect(secondRow!.y).toBeGreaterThan(cover!.y + cover!.height)
+    const wordmark = page.locator('.live-cctv').first()
+    await expect(wordmark).toBeInViewport()
+    const mark = (await wordmark.boundingBox())!
+    expect(mark.x).toBeGreaterThan(cover!.x + .06 * cover!.width)
+    expect(mark.x + mark.width).toBeLessThan(cover!.x + .94 * cover!.width)
+    expect(mark.y).toBeGreaterThan(cover!.y)
+    expect(mark.y + mark.height).toBeLessThan(cover!.y + cover!.height)
+    const capture = async (name: string) => {
+      if (browserName === 'chromium' && process.env.PANDA_LIVE_PREVIEW) {
+        await page.screenshot({ path: '.tmp/live-' + name + (tablet ? '-tablet' : '-phone') + '.png' })
+      }
+    }
+    await capture('wall')
+    if (!tablet) {
+      await page.setViewportSize({ width: 390, height: 844 })
+      await capture('normal')
+      await page.getByRole('button', { name: '卫视频道', exact: true }).tap()
+      await expect(page.locator('.live-channel').first()).toHaveAccessibleName('北京卫视')
+      await capture('stations')
+      await page.getByRole('button', { name: '全部', exact: true }).tap()
+      await page.setViewportSize(portrait)
+    }
+    if (tablet) {
+      for (const width of [620, 820, 1180]) {
+        await page.setViewportSize({ width, height: width > 820 ? 820 : 1180 })
+        const columns = await page.locator('.live-list').evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length)
+        expect(columns).toBe(width === 620 ? 2 : width === 820 ? 3 : 5)
+        await expect(page.locator('.live-channel').nth(columns - 1)).toBeInViewport({ ratio: .98 })
+      }
+      await capture('wide-wall')
+      await page.setViewportSize(portrait)
+    }
+    await page.locator('a[href="#/settings"]').tap()
+    await page.getByRole('button', { name: '管理直播源' }).tap()
+    const dialog = page.locator('.live-dialog')
+    await dialog.getByRole('button', { name: '添加', exact: true }).tap()
+    await dialog.locator('input').fill('家里的电视')
+    await dialog.locator('textarea').fill('无效列表')
+    await dialog.getByRole('button', { name: '保存' }).tap()
+    await expect(dialog.getByRole('alert')).toContainText('没有识别到频道')
+    const input = '#EXTM3U\n#EXTINF:-1 group-title="体育",足球\nhttps://fixture.example.org/sport.mp4\n' +
+      '#EXTINF:-1 group-title="影视" catchup-source="https://fixture.example.org/archive.mp4?start={utc}" catchup-days="2",电影\nhttps://fixture.example.org/movie.mp4'
+    await dialog.locator('textarea').fill(input)
+    await dialog.getByRole('button', { name: '保存' }).tap()
+    await expect(dialog).toContainText('2 个频道')
+    await dialog.getByRole('button', { name: '关闭' }).tap()
+    await page.locator('a[href="#/live"]').tap()
+    await expect(page.locator('.live-video')).toHaveCount(0)
+    await page.getByRole('button', { name: '足球' }).tap()
+    await expect(page.locator('.live-now h1')).toHaveText('足球')
+    const video = page.locator('.live-video video')
+    await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.readyState > 0)).toBe(true)
+    await page.getByRole('button', { name: '搜索频道' }).tap()
+    const channelSearch = await checkChannelSearch(page)
+    await channelSearch.fill('电影')
+    await expect(page.locator('.live-channel')).toHaveCount(1)
+    await page.locator('.live-channel').tap()
+    await expect(page.locator('.live-now h1')).toHaveText('电影')
+    await expect.poll(() => files.has('live-channel-v1')).toBe(true)
+    if (!tablet) {
+      await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.seekable.length)).toBeGreaterThan(0)
+      await page.getByRole('button', { name: '回放', exact: true }).tap()
+      const panel = page.getByRole('dialog', { name: '回放' })
+      await expect(panel.getByRole('slider')).toBeInViewport()
+      // Picking a time should not require scrolling a panel inside a 180px-tall player.
+      await expect(panel.locator('.live-slots button').first()).toBeInViewport({ ratio: .95 })
+      await expect(panel.getByRole('button', { name: '关闭回放' })).toBeInViewport({ ratio: .95 })
+      await capture('inline-replay')
+      if (browserName === 'chromium') await dragReplayBack(page)
+      await panel.getByRole('button', { name: '关闭回放' }).tap()
+    }
+    await page.setViewportSize({ width: portrait.height, height: portrait.width })
+    await expect(page.locator('.live-channel').last()).toBeInViewport()
+    await expect.poll(() => page.evaluate(() => document.querySelector('.live-guide')!.getBoundingClientRect().left > 0)).toBe(true)
+    await expect(video).toBeInViewport()
+    await expect(page.locator('.live-manage')).toHaveCount(0)
+    await page.getByRole('button', { name: '全屏', exact: true }).tap()
+    await expect(page.locator('.live[data-full]')).toBeVisible()
+    await page.getByRole('button', { name: '回放', exact: true }).tap()
+    await expect(page.getByRole('slider', { name: '回放进度' })).toBeVisible()
+    await page.getByRole('slider', { name: '回放进度' }).tap()
+    await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(8)
+    await capture('replay')
+    if (browserName === 'chromium') await dragReplayBack(page)
+    await page.locator('.live-slots button').first().tap()
+    await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.readyState > 0)).toBe(true)
+    await expect.poll(async () => {
+      const url = new URL(await video.evaluate((v: HTMLVideoElement) => v.currentSrc))
+      return Buffer.from(url.searchParams.get('u')!, 'base64url').toString()
+    }).toMatch(/\/archive\.mp4\?start=\d+$/)
+    await page.getByRole('button', { name: '回到直播' }).tap()
+    await expect(page.locator('.live-edge')).toHaveCount(0)
+    await page.getByRole('button', { name: '退出全屏', exact: true }).tap()
+    await page.reload()
+    await expect(page.locator('.live-now h1')).toHaveText('电影')
+    await page.setViewportSize(portrait)
+    await page.getByRole('button', { name: '返回频道墙' }).tap()
+    await expect(page.locator('.live-video')).toHaveCount(0)
+    await page.locator('a[href="#/settings"]').tap()
+    await page.getByRole('button', { name: '管理直播源' }).tap()
+    await dialog.getByRole('button', { name: '编辑' }).tap()
+    await expect(dialog.locator('textarea')).toHaveValue(input)
+    await dialog.locator('input').fill('新版频道')
+    await dialog.getByRole('button', { name: '保存' }).tap()
+    await expect(dialog).toContainText('新版频道')
+    await dialog.getByRole('button', { name: '停用' }).tap()
+    await dialog.getByRole('button', { name: '启用' }).tap()
+    await dialog.getByRole('button', { name: '切换' }).tap()
+    await dialog.getByRole('button', { name: '删除', exact: true }).tap()
+    await dialog.getByRole('button', { name: '确认删除' }).tap()
+    await expect(dialog).toContainText('已删除直播源')
+    await dialog.getByRole('button', { name: '关闭' }).tap()
+    const manifests = browserName === 'chromium' ? await liveFixture(page, host.origin) : undefined
+    await page.locator('a[href="#/live"]').tap()
+    await page.getByRole('button', { name: 'CCTV-1 综合' }).tap()
+    await expect(page.locator('.live-now h1')).toContainText('CCTV-1')
+    const satellite = page.getByRole('button', { name: '北京卫视', exact: true })
+    expect((await satellite.textContent())?.match(/北京/g)).toHaveLength(1)
+    if (manifests) {
+      await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.videoWidth), { timeout: 12000 }).toBeGreaterThan(0)
+      await expect.poll(manifests).toBeGreaterThan(1)
+    }
+    await capture('detail')
+    await page.setViewportSize({ width: portrait.height, height: portrait.width })
+    await expect(page.locator('.live-channel').first()).toBeInViewport()
+    await capture('wide-detail')
+    if (tablet) {
+      for (const size of [{ width: 780, height: 610 }, { width: 700, height: 980 }]) {
+        await page.setViewportSize(size)
+        await expect(page.locator('.live-channel').first()).toBeInViewport({ ratio: .95 })
+        const player = (await video.boundingBox())!
+        const guide = (await page.locator('.live-guide').boundingBox())!
+        if (size.width > size.height) expect(player.x + player.width).toBeLessThan(guide.x)
+        else expect(player.y + player.height).toBeLessThan(guide.y)
+      }
+    }
+  })
+}
+
+test('IPTV Android phone drags a live replay along the rotated fullscreen track', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', 'Android in-page rotation')
+  await page.setViewportSize({ width: 390, height: 844 })
+  const host = await videoHost()
+  page.once('close', host.close)
+  await mobileFixture(page, 'android', host.origin)
+  await page.route(host.origin + '/__panda/config.json', route => route.fulfill({ json: {
+    token: 'test-token', platform: 'android', origin: host.origin, version: '1.2.5', rotatePlayerInPage: true,
+  } }))
+  const manifests = await liveFixture(page, host.origin)
+  await page.goto(host.origin + '/#/live')
+  await page.getByRole('button', { name: 'CCTV-1 综合' }).tap()
+  await expect.poll(manifests, { timeout: 12000 }).toBeGreaterThan(1)
+  await page.getByRole('button', { name: '全屏', exact: true }).tap()
+  await page.locator('.live[data-full][data-rotate] .live-replay-open').tap()
+  const slider = page.getByRole('slider', { name: '回放进度' })
+  await expect(slider).toBeInViewport()
+  const box = (await slider.boundingBox())!
+  expect(box.height).toBeGreaterThan(box.width)
+  await dragReplayBack(page)
+})
+
+test('IPTV restores a distant channel without mounting every cover and keeps long names inside', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 })
+  await mobileFixture(page, 'android')
+  await page.goto(origin + '/#/live')
+  await expect(page.locator('.live-channel').first()).toBeVisible()
+  await page.evaluate(async () => {
+    const input = Array.from({ length: 1200 }, (_, i) =>
+      '高清频道' + i + '特别节目'.repeat(6) + ',https://media.example.org/' + i + '.mp4').join('\n')
+    const list = await window.panda.live.change({ type: 'save', name: '频道', input })
+    await window.panda.live.tune(list.active, list.channels[1150].id, 0)
+  })
+  await page.reload()
+  const station = page.getByRole('button', { name: /^高清频道1150/ })
+  await expect(station).toBeInViewport({ ratio: .95 })
+  expect(await page.locator('.live-channel').count()).toBeLessThanOrEqual(160)
+  expect(await station.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight + 1)).toBe(true)
+  await page.getByRole('button', { name: '搜索频道' }).tap()
+  const channelSearch = await checkChannelSearch(page)
+  await channelSearch.fill('高清频道1078')
+  await expect(page.locator('.live-channel')).toHaveCount(1)
+  await page.getByRole('button', { name: '退出搜索' }).tap()
+  await expect(station).toBeInViewport({ ratio: .95 })
+  await page.getByLabel('选择直播源').selectOption('national')
+  await expect(page.locator('.live-channel').first()).toHaveAccessibleName('CCTV-1 综合')
+  await expect(page.locator('.live-video')).toHaveCount(0)
+})
 
 for (const platform of ['android', 'ipados'] as const) {
   test(platform + ' history sync prompts once, merges progress and stops on opt-out', async ({ page }) => {
@@ -122,7 +325,8 @@ async function touchSwipe(page: Page, from: { x: number; y: number }, to: { x: n
   }
 }
 
-async function videoHost(media = castVideo, beforeResponse?: (url: URL) => Promise<boolean>) {
+async function videoHost(media = castVideo, beforeResponse?: (url: URL) => Promise<boolean>,
+  disconnect?: { afterBytes: number; when: Promise<void>; matches: (url: URL) => boolean }) {
   const server = createServer(async (request, response) => {
     // Match the native shells' per-request connection lifecycle.
     const headers = { Connection: 'close', 'Access-Control-Allow-Origin': '*' }
@@ -140,7 +344,12 @@ async function videoHost(media = castVideo, beforeResponse?: (url: URL) => Promi
     response.writeHead(range ? 206 : 200, {
       ...headers, 'Content-Type': 'video/mp4', 'Content-Length': end - start + 1, 'Accept-Ranges': 'bytes',
       ...(range ? { 'Content-Range': `bytes ${start}-${end}/${media.length}` } : {}),
-    }).end(media.subarray(start, end + 1))
+    })
+    if (disconnect && end >= disconnect.afterBytes && disconnect.matches(new URL(request.url!, 'http://127.0.0.1'))) {
+      if (start < disconnect.afterBytes) response.write(media.subarray(start, disconnect.afterBytes))
+      await disconnect.when
+      response.destroy()
+    } else response.end(media.subarray(start, end + 1))
   })
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
   const address = server.address()
@@ -2538,6 +2747,15 @@ test('iPad switches to an extensionless DRPY MP4 and preserves the paused positi
   await checkBuiltinDrpySwitch(page, 'ipados')
 })
 
+test('iPadOS 15.3 opens and reselects the official MP4 with legacy browser APIs', async ({ page, browserName }) => {
+  test.skip(browserName !== 'webkit', 'iPadOS WebKit')
+  await page.setViewportSize({ width: 810, height: 1080 })
+  await useIPadOS15Capabilities(page)
+  await page.addInitScript(() => { Reflect.deleteProperty(window, 'WebAssembly') })
+  await checkBuiltinDrpySwitch(page, 'ipados')
+  expect(await page.evaluate(() => typeof WebAssembly)).toBe('undefined')
+})
+
 async function checkBuiltinDrpySwitch(page: Page, platform: 'android' | 'ios' | 'ipados') {
   const host = await videoHost()
   page.once('close', host.close)
@@ -2959,6 +3177,50 @@ test('mobile detail keeps verified episode counts while late file directories ar
   } finally { late.open() }
 })
 
+test('mobile renews an expired MP4 after a mid-stream disconnect and resumes the same episode', async ({ page, browserName }) => {
+  test.setTimeout(60_000)
+  const disconnect = gate()
+  let expired = false
+  const upstream = (url: URL) => Buffer.from(url.searchParams.get('u') ?? '', 'base64url').toString()
+  const old = (url: URL) => upstream(url).endsWith('/a.mp4')
+  const host = await videoHost(readFileSync(join('e2e', 'fixtures', 'alignment.mp4')), async url => !expired || !old(url),
+    { afterBytes: 180_000, when: disconnect.wait, matches: old })
+  page.once('close', () => { disconnect.open(); host.close() })
+  const { sources } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android', host.origin)
+  sources.splice(1)
+  await page.route(host.origin + '/__panda/seg/test-token?*', route => route.continue())
+  let refreshes = 0
+  await page.route(host.origin + '/__panda/fetch', route => {
+    const url = new URL(route.request().postDataJSON().url)
+    if (!expired || url.hostname !== 'a.fixture.example.org' || url.searchParams.get('ids') !== '1') return route.fallback()
+    refreshes++
+    return route.fulfill({ json: { list: [{
+      vod_id: '1', vod_name: '回归影片', vod_year: '2023', type_name: '电影', vod_play_from: 'fixture',
+      vod_play_url: '正片$https://media.fixture.example.org/new.mp4',
+    }] } })
+  })
+  await openInlinePlayer(page, host.origin)
+  const video = page.locator('.player__video')
+  const position = () => video.evaluate((v: HTMLVideoElement) => v.currentTime)
+  await expect.poll(position, { timeout: 12_000 }).toBeGreaterThan(3)
+  const before = await position()
+  expired = true
+  disconnect.open()
+  await expect.poll(() => refreshes, { timeout: 34_000 }).toBe(1)
+  await expect.poll(async () => upstream(new URL(await video.evaluate((v: HTMLVideoElement) => v.src)))).toMatch(/\/new\.mp4$/)
+  const resumedAt = await video.evaluate((v: HTMLVideoElement) => new Promise<number>(resolve => {
+    const check = () => {
+      if (!v.seeking && !v.paused && v.readyState >= 2 && v.currentTime > 0.1) resolve(v.currentTime)
+      else requestAnimationFrame(check)
+    }
+    check()
+  }))
+  expect(resumedAt).toBeGreaterThanOrEqual(before - 0.2)
+  await expect.poll(position).toBeGreaterThan(resumedAt + 0.5)
+  await expect(video).toHaveJSProperty('paused', false)
+  await expect(page.locator('.player__error')).toBeHidden()
+})
+
 test('mobile explicit retry reloads a catalogue after its upstream recovers', async ({ page, browserName }) => {
   const host = await videoHost()
   page.once('close', host.close)
@@ -3306,14 +3568,17 @@ test('mobile custom routes coexist with built-in sources and keep independent se
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(1024)
 })
 
-test('iPadOS 15.3 starts the production app without newer browser APIs', async ({ page }, info) => {
-  await page.setViewportSize({ width: 1024, height: 768 })
-  await mobileFixture(page, 'ipados')
-  await page.addInitScript(() => {
+function useIPadOS15Capabilities(page: Page) {
+  return page.addInitScript(() => {
+    Reflect.deleteProperty(HTMLVideoElement.prototype, 'requestVideoFrameCallback')
+    Reflect.deleteProperty(window, 'VideoFrame')
+    Reflect.deleteProperty(window, 'OffscreenCanvas')
     Reflect.deleteProperty(Object, 'hasOwn')
     Reflect.deleteProperty(window, 'structuredClone')
     Reflect.deleteProperty(Array.prototype, 'at')
+    Reflect.deleteProperty(String.prototype, 'at')
     Reflect.deleteProperty(Array.prototype, 'findLast')
+    Reflect.deleteProperty(Array.prototype, 'findLastIndex')
     Reflect.deleteProperty(Crypto.prototype, 'randomUUID')
     Reflect.deleteProperty(AbortSignal.prototype, 'throwIfAborted')
     const nativeRegExp = RegExp
@@ -3321,10 +3586,18 @@ test('iPadOS 15.3 starts the production app without newer browser APIs', async (
       if (/\(\?<([=!])/.test(String(args[0]))) throw new SyntaxError('RegExp lookbehind is unavailable in iPadOS 15.3')
     }
     window.RegExp = new Proxy(nativeRegExp, {
+      // WebKit checks the receiver of RegExp.$1 and other static getters.
+      get(target, key) { return Reflect.get(target, key, target) },
       construct(target, args, newTarget) { check(args); return Reflect.construct(target, args, newTarget) },
       apply(target, thisArg, args) { check(args); return Reflect.apply(target, thisArg, args) },
     })
   })
+}
+
+test('iPadOS 15.3 starts the production app without newer browser APIs', async ({ page }, info) => {
+  await page.setViewportSize({ width: 1024, height: 768 })
+  await mobileFixture(page, 'ipados')
+  await useIPadOS15Capabilities(page)
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
   await page.goto(origin)
@@ -3443,6 +3716,36 @@ test('a first mobile save can be recovered after damage to the primary file', as
   await page.getByRole('alertdialog').getByRole('button', { name: extra.restoreBackup }).click()
   await expect(page.locator('.page__title')).toHaveText('设置')
   expect(JSON.parse(files.get(primary)!).favorites).toEqual([work])
+})
+
+test('mobile snapshot isolation covers subscribers, saved titles and nested settings', async ({ page, browserName }) => {
+  const { files } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
+  const user = initialUserState()
+  const catalogue = { title: '离线收藏', year: 2023, catalogueFallback: true as const }
+  user.favorites = [work]
+  user.favoriteListings[work] = catalogue
+  user.history = [{ id: work, episode: 1, position: 25, duration: 120, at: Date.now(), catalogue }]
+  user.settings.danmuBlockWords = ['剧透']
+  files.set(primary, JSON.stringify(user))
+  await openSettings(page)
+  const result = await page.evaluate(async id => {
+    const store = window.panda.user
+    const unsubscribe = store.subscribe(value => {
+      value.favoriteListings[id].title = '修改'
+      value.history[0].catalogue!.title = '修改'
+      value.settings.danmuBlockWords!.push('修改')
+      value.searches.length = 0
+    })
+    try {
+      const saved = await store.dispatch({ type: 'search:add', query: '查询' })
+      saved.favorites.length = 0
+      const copy = await store.get()
+      copy.history[0].position = 42
+      copy.settings.danmuBlockWords!.length = 0
+      return store.get()
+    } finally { unsubscribe() }
+  }, work)
+  expect(result).toEqual({ ...user, searches: ['查询'] })
 })
 
 test('a failed storage write preserves prior state and concurrent successful writes survive reload', async ({ page, browserName }) => {
@@ -4097,6 +4400,48 @@ test('mobile library reads all pages in order, validates stored cards and keeps 
   await expect(page.evaluate(ids => window.panda.data.libraryPage(ids, '1'), ids)).rejects.toThrow(/cursor/)
 })
 
+test('a bulk history merge only loads visible pages and keeps the prior records reachable', async ({ page, browserName }) => {
+  const { files } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
+  await page.route(origin + '/__panda/history-sync', route => route.fulfill({ json: {} }))
+  const now = Date.now()
+  const entries = Array.from({ length: 95 }, (_, i) => ({
+    id: 'db-' + (2000 + i), episode: 1, position: 12, duration: 60, at: now - i,
+  }))
+  const user = initialUserState()
+  user.settings.lanHistory = true
+  user.history = entries.slice(-5)
+  files.set(primary, JSON.stringify(user))
+  files.set('meta-store', JSON.stringify(entries.map(({ id }) => ({
+    updatedAt: now, kind: 'tv', item: { id, title: id, type: 'tv', genres: [] },
+  }))))
+  await page.goto(origin + '/#/me/history')
+  const cards = page.locator('main .card')
+  await expect(cards).toHaveCount(5)
+  await page.evaluate(entries => window.panda.user.dispatch({ type: 'history:merge', entries }), entries)
+  await expect(cards.first()).toHaveAttribute('data-id', 'db-2000')
+  await expect(page.locator('.library-more')).toHaveCount(1)
+  await expect(cards).toHaveCount(30)
+  for (const count of [60, 90, 95]) {
+    await page.locator('.scroll__viewport').evaluate(el => { el.scrollTop = el.scrollHeight })
+    await expect(cards).toHaveCount(count)
+  }
+  expect(await cards.evaluateAll(nodes => nodes.map(node => node.getAttribute('data-id')))).toEqual(entries.map(row => row.id))
+})
+
+test('poster fallback recovers in place when the connection returns', async ({ page, browserName }) => {
+  await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
+  let offline = true
+  await page.route(origin + '/__panda/img/**', route => offline ? route.abort() : route.fulfill({
+    contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="30" height="45"></svg>',
+  }))
+  await page.goto(origin + '/#/search?q=' + encodeURIComponent('回归影片'))
+  const poster = page.locator('.feature__poster')
+  await expect(poster.locator('.card__fallback')).toBeVisible()
+  offline = false
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await expect(poster.locator('img[data-loaded]')).toBeVisible()
+})
+
 test('rewatching the first unloaded history entry shows it immediately on return', async ({ page, browserName }) => {
   const { files } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
   const history = Array.from({ length: 65 }, (_, i) => ({
@@ -4246,6 +4591,22 @@ test('phone channel paints the first rows early and restores page two without fe
   await expect.poll(() => viewport.evaluate(el => el.scrollTop)).toBeCloseTo(top, 0)
   await expect(cards.nth(48)).toBeInViewport()
   expect(offsets).toEqual([0, 30])
+})
+
+test('a false-empty channel page is retried without skipping the advertised results', async ({ page, browserName }) => {
+  await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
+  const offsets: number[] = []
+  await page.route(origin + '/__panda/fetch', route => {
+    const url = new URL(route.request().postDataJSON().url)
+    if (!url.pathname.endsWith('/movie/recommend')) return route.fallback()
+    const start = Number(url.searchParams.get('start'))
+    offsets.push(start)
+    const items = offsets.length === 1 ? [] : [{ id: '5000', title: '重试影片', type: 'movie', year: 2023 }]
+    return route.fulfill({ json: { items, total: 1, count: 30 } })
+  })
+  await page.goto(origin + '/#/channel/movie?genre=' + encodeURIComponent('剧情'))
+  await expect(page.locator('.grid .card[data-id="db-5000"]')).toBeVisible()
+  expect(offsets).toEqual([0, 0])
 })
 
 test('changing channel sort loads the new query without URLSearchParams.size', async ({ page, browserName }) => {

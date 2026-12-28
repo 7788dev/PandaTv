@@ -10,6 +10,7 @@ import { DoubanDataSource } from './data/douban'
 import { createTransport } from './data/transport'
 import { DanmuService } from './danmu/service'
 import { MediaProxy } from './playback/proxy'
+import { desktopLive } from './playback/live'
 import { PlaybackService } from './playback/service'
 import { desktopCustomRoutes } from './playback/custom-routes'
 import { desktopDrpyRoutes } from './playback/drpy-routes'
@@ -21,7 +22,7 @@ import { OffsetCache } from './playback/offset-cache'
 import { UserStore } from './state'
 import { LanHistory } from './lan-history'
 import { historyExchange } from '../shared/lan-history'
-import { restoreFavoriteListings, savedListing } from '../shared/user-state'
+import { restoreFavoriteListings } from '../shared/user-state'
 import { invokeData, rpc, type Services } from './ipc'
 import { checkUpdate, cleanupUpdateCache, downloadUpdate, launchUpdateInstaller, RELEASE_PAGE, type UpdateAsset } from './updates'
 import type { DesktopPlatform } from '../shared/api'
@@ -189,7 +190,7 @@ async function createWindow() {
     : undefined
   const noticeTimes = new Map<string, number>()
   data = new DoubanDataSource({
-    historyListing: id => savedListing(getUser().get(), id),
+    historyListing: id => getUser().listing(id),
     findCredits: (query, signal) => services.playback.findCredits(query, signal),
     imageUrl: url => proxy!.registerImage(url),
     cacheDir: join(app.getPath('userData'), 'cache'),
@@ -237,6 +238,7 @@ async function createWindow() {
   }
   danmu = new DanmuService()
   const services: Services = {
+    live: desktopLive(app.getPath('userData'), proxy),
     data,
     routes: routeSettings,
     drpy,

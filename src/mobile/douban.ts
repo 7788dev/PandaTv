@@ -393,16 +393,25 @@ export class MobileDoubanService {
     const isDefaultInitial = !cursor && !query.genre && !query.region && !query.year
     const readLane = async (index: number): Promise<Normalized[]> => {
       const lane = lanes[index]!
+      const start = state.offsets[index]!
       const tags = [...new Set([...lane.tags, query.genre, query.region, query.year].filter((x): x is string => Boolean(x)))]
       const response = await this.fetchJson(
         endpoint(`${lane.kind}/recommend`, {
-          start: state.offsets[index]!,
+          start,
           count: PAGE_SIZE,
           sort: { hot: 'U', new: 'R', score: 'S' }[query.sort],
           tags: tags.join(','),
         }),
         LIST_TTL,
-        value => { requiredArray(value, 'items'); return row(value) },
+        value => {
+          const response = row(value)
+          // Do not cache a temporary gap as the end of this lane. Retry the
+          // same offset using the normal bounded metadata retry policy.
+          if (!requiredArray(value, 'items').length && (positive(response.total) ?? 0) > start) {
+            throw new DataError('INVALID_RESPONSE', 'Missing channel page', true)
+          }
+          return response
+        },
       )
       return channelRows(type, query, state, index, response)
     }

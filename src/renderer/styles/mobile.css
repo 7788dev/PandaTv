@@ -362,6 +362,11 @@
     font-size: var(--fs-16);
   }
 
+  /* Keep this override in the same bundle as the global focus ring so their layer order is preserved. */
+  .app[data-mobile] .live-search input:focus {
+    outline: none;
+  }
+
   .app[data-mobile] .topbar .field__input::placeholder {
     font-size: var(--fs-15);
     color: var(--c-text-3);
@@ -745,7 +750,7 @@
     color: var(--c-text-2);
   }
 
-  /* Keep the entire quarter of the dock tappable, including its edges. */
+  /* Keep each section of the dock tappable, including its edges. */
   .app[data-mobile] .bottom-nav {
     position: fixed;
     right: calc(var(--sar) + var(--sp-3));
@@ -753,7 +758,7 @@
     left: calc(var(--sal) + var(--sp-3));
     z-index: var(--z-topbar);
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(5, minmax(0, 1fr));
     max-width: 460px;
     height: var(--dock-height);
     margin-inline: auto;

@@ -20,6 +20,21 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Remux the existing silent fixture without changing its frames or timestamps.
+if [[ "$mode" == simulator ]]; then
+  mkdir -p "$fixture"
+  if command -v ffmpeg >/dev/null; then
+    ffmpeg=ffmpeg
+  else
+    tools="$fixture/fixture-tools"
+    python3 -m venv "$tools"
+    "$tools/bin/pip" --disable-pip-version-check -q install imageio-ffmpeg==0.6.0
+    ffmpeg=$("$tools/bin/python" -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')
+  fi
+  "$ffmpeg" -hide_banner -loglevel error -y -i e2e/fixtures/alignment.mp4 -an -c:v copy \
+    -hls_time 6 -hls_playlist_type vod -hls_segment_filename "$fixture/part-%02d.ts" "$fixture/official.m3u8"
+fi
+
 # Keep the private keys outside the result artifacts and the test application.
 rm -f "$fixture/https-fixture.json"
 node scripts/ios-https-fixture.mjs "$fixture" > "$results/fixture-server.log" 2>&1 &

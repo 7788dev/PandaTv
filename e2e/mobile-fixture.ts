@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test'
+import { expect, type Page } from '@playwright/test'
 import type { NativeHostConfig } from '../src/mobile/native-bridge'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -9,6 +9,70 @@ import { installPerformanceProbe } from './quality-performance'
 export const origin = 'http://127.0.0.1:29693'
 export const primary = 'user-state'
 export const mobileBundle = process.env.PANDA_E2E_MOBILE_BUNDLE || 'dist-mobile'
+
+export async function checkChannelSearch(page: Page) {
+  const input = page.getByRole('searchbox', { name: '搜索频道' })
+  await expect(input).toBeFocused()
+  // Engines can report a nonzero default outline width even when its style is none.
+  await expect(input).toHaveCSS('outline-style', 'none')
+  await expect(input).toHaveCSS('border-width', '0px')
+  await expect(input).toHaveCSS('box-shadow', 'none')
+  await expect(input).not.toHaveCSS('caret-color', 'rgba(0, 0, 0, 0)')
+  const field = page.locator('.live-search')
+  await expect(field).toHaveCSS('outline-style', 'none')
+  await expect(field).toHaveCSS('box-shadow', 'none')
+  return input
+}
+
+export async function dragReplayBack(page: Page) {
+  const bar = page.locator('.live-scrub input')
+  const bounds = (await bar.boundingBox())!
+  const rotated = bounds.height > bounds.width
+  const point = (ratio: number, drift = 0) => ({
+    x: bounds.x + bounds.width * (rotated ? .5 : ratio) + (rotated ? drift : 0),
+    y: bounds.y + bounds.height * (rotated ? ratio : .5) + (rotated ? 0 : drift),
+  })
+  const input = await page.context().newCDPSession(page)
+  const read = () => bar.evaluate((slider: HTMLInputElement) => ({
+    position: (slider.valueAsNumber - Number(slider.min)) / (Number(slider.max) - Number(slider.min)),
+    time: slider.valueAsNumber, media: document.querySelector<HTMLVideoElement>('.live-video video')!.currentTime,
+  }))
+  try {
+    const before = await read()
+    await input.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point(.78)] })
+    await page.waitForTimeout(550)
+    for (const ratio of [.69, .54, .38, .25]) {
+      await input.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [point(ratio, 6)] })
+    }
+    // Chromium can coalesce the last move until the next paint. Keep the finger down for it.
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+    const held = await read()
+    await input.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    expect(held.position).toBeCloseTo(.25, 1)
+    expect(Math.abs(held.media - before.media)).toBeLessThan(2)
+    await expect.poll(async () => Math.abs((await read()).media - held.time)).toBeLessThan(1)
+  } finally { await input.detach() }
+}
+
+// Exercise the built-in channel path with generated HLS and a moving media sequence.
+export async function liveFixture(page: Page, base: string) {
+  let requests = 0
+  await page.route(base + '/__panda/seg/**', route => {
+    const url = new URL(route.request().url())
+    if (url.searchParams.get('live') === '1') {
+      const start = Math.min(35, requests++)
+      const segments = Array.from({ length: 8 }, (_, index) =>
+        '#EXTINF:2,\n' + base + '/__panda/seg/test-token?sample=' + (start + index))
+      return route.fulfill({ contentType: 'application/vnd.apple.mpegurl',
+        body: ['#EXTM3U', '#EXT-X-TARGETDURATION:2', '#EXT-X-MEDIA-SEQUENCE:' + start, ...segments, ''].join('\n') })
+    }
+    const sample = url.searchParams.get('sample')
+    if (sample && /^\d{1,2}$/.test(sample)) return route.fulfill({ contentType: 'video/mp2t',
+      path: join('.tmp/quality-fixtures/media/480', 'segment-' + sample.padStart(3, '0') + '.ts') })
+    return route.fallback()
+  })
+  return () => requests
+}
 
 export async function mobileFixture(page: Page, platform: 'android' | 'ios' | 'ipados', fixtureOrigin = origin, native = false) {
   const origin = fixtureOrigin

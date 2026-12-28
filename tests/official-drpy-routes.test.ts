@@ -4,7 +4,8 @@ import { readFileSync } from 'node:fs'
 import { newQuickJSAsyncWASMModuleFromVariant, newQuickJSWASMModuleFromVariant } from 'quickjs-emscripten-core'
 import RELEASE_ASYNC from '@jitl/quickjs-wasmfile-release-asyncify'
 import RELEASE_SYNC from '@jitl/quickjs-wasmfile-release-sync'
-import { CustomRoutes, parseRoute, type RouteRead } from '../src/shared/custom-routes'
+import { CustomRoutes, parseDrpyRoute, parseRoute, type RouteRead } from '../src/shared/custom-routes'
+import { matchesBundledIkan } from '../src/mobile/ios-ikan'
 import { DrpyRoutes } from '../src/shared/drpy-routes'
 import { customLines, readCustomCatalogue, readCustomDetail, resolveCustomEpisode } from '../src/shared/custom-catalogue'
 import { JsSpiders, type SyncRouteRead } from '../src/shared/js-spiders'
@@ -13,6 +14,21 @@ import { matchRecord } from '../src/shared/playback-rules'
 const config = readFileSync(new URL('../resources/drpy/official-routes.json', import.meta.url), 'utf8')
 const engines: JsSpiders[] = []
 afterEach(() => engines.splice(0).forEach(engine => engine.dispose()))
+
+test('only the unchanged packaged official route uses the Apple worker', () => {
+  const official = parseDrpyRoute(config, 'official').sites[0]!.source
+  const uploaded = parseDrpyRoute(config, 'user').sites[0]!.source
+  const call = { action: 'search', keyword: '三体', page: '1' } as const
+  expect(matchesBundledIkan('ipados', official, call)).toBe(true)
+  expect(matchesBundledIkan('ios', official, { action: 'detail', id: '1' })).toBe(true)
+  expect(matchesBundledIkan('ios', official, { action: 'player', id: '1', flag: '4K' })).toBe(true)
+  expect(matchesBundledIkan('android', official, call)).toBe(false)
+  expect(matchesBundledIkan('ios', uploaded, call)).toBe(false)
+  expect(matchesBundledIkan('ios', official, { action: 'home' })).toBe(false)
+  const changed = JSON.parse(config)
+  changed.sites[0].ext.script += '\n// updated'
+  expect(matchesBundledIkan('ipados', parseDrpyRoute(JSON.stringify(changed), 'official').sites[0]!.source, call)).toBe(false)
+})
 
 async function engineFor(read: SyncRouteRead, sync: boolean) {
   const engine = new JsSpiders(async (url, options) => read(url, options), async () => sync

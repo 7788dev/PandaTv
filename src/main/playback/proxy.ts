@@ -13,7 +13,7 @@ import { headersForTarget } from '../../shared/custom-route-address'
 
 const mediaKey = (url: string, scope?: string) => scope ? `${scope}\n${url}` : url
 
-interface Capability { url: string; kind: 'image' | 'media'; source?: PlaySource; headerOrigin?: string; rules?: SourceRules; preserveTimeline: boolean; usedAt: number }
+interface Capability { url: string; kind: 'image' | 'media'; source?: PlaySource; headerOrigin?: string; rules?: SourceRules; preserveTimeline: boolean; usedAt: number; live?: 'media' | 'manifest' }
 export interface ProxyOptions {
   rules?: SourceRules
   onDiagnostic?: (source: string, result: Omit<FilterResult, 'text'>) => void
@@ -40,6 +40,31 @@ export function normalizeRange(value: string | undefined): string | undefined {
   return value
 }
 
+/** LL-HLS reload directives apply to this request only. Keep signed CDN parameters byte-for-byte. */
+function liveReloadUrl(raw: string, query: string): string {
+  const params = new URLSearchParams(query)
+  const sequence = (key: string) => {
+    const value = params.get(key)
+    if (!value || !/^\d{1,20}$/.test(value)) return
+    const number = BigInt(value)
+    if (number <= 0xffffffffffffffffn) return number.toString()
+  }
+  const directives: string[] = []
+  const msn = sequence('_HLS_msn')
+  if (msn !== undefined) {
+    directives.push('_HLS_msn=' + msn)
+    const part = sequence('_HLS_part')
+    if (part !== undefined) directives.push('_HLS_part=' + part)
+  }
+  const skip = params.get('_HLS_skip')
+  if (skip === 'YES' || skip === 'v2') directives.push('_HLS_skip=' + skip)
+  if (!directives.length) return raw
+  const url = new URL(raw)
+  const original = url.search ? url.search.slice(1).split('&').filter(pair => !/^_HLS_(msn|part|skip)=/.test(pair)) : []
+  url.search = [...original, ...directives].join('&')
+  return url.href
+}
+
 /** Stream a bounded slice when the origin ignored Range. Stop reading as soon as the slice ends. */
 export async function* byteRangeChunks(source: AsyncIterable<Buffer>, skip: number, remaining: number) {
   for await (const chunk of source) {
@@ -62,8 +87,29 @@ const WARM_ITEM_BYTES = 8 * 1024 * 1024
 const SEGMENT_BYTES = 64 * 1024 * 1024
 
 /** A segment that is still arriving: what has come so far, and who is reading along. */
-interface Flow { type: string; length?: number; parts: Buffer[]; size: number; listeners: Set<(event: Buffer | 'end' | 'fail') => void> }
-export interface SharedSegment { /** False once nobody needs the rest: stop reading. */ write(chunk: Buffer): boolean; end(): void; fail(): void }
+interface Flow {
+  type: string
+  length?: number
+  parts: Buffer[]
+  size: number
+  listeners: Set<(event: Buffer | 'end' | 'fail') => void>
+  closed: boolean
+  cancel?: () => void
+}
+
+function finishFlow(flow: Flow, event: 'end' | 'fail' | 'cancel') {
+  flow.closed = true
+  flow.parts = []
+  if (event === 'cancel') flow.cancel?.()
+  for (const tell of [...flow.listeners]) tell(event === 'end' ? 'end' : 'fail')
+  flow.listeners.clear()
+}
+export interface SharedSegment {
+  /** Only the cache limit permits a probe to finish before EOF. */
+  write(chunk: Buffer): 'continue' | 'limit' | 'closed'
+  end(): boolean
+  fail(): void
+}
 /**
  * `cipher`: the segment is encrypted whole with AES-128; where its key is, and its IV.
  * `sealed`: it is encrypted in a way that is not read here (sample encryption, DRM).
@@ -109,16 +155,18 @@ export class MediaProxy {
       if (!['GET', 'HEAD'].includes(request.method ?? '')) { response.writeHead(405).end(); return }
       const expectedHost = new URL(this.origin).host
       if (request.headers.host !== expectedHost) { response.writeHead(403).end(); return }
-      const match = /^\/asset\/([a-f0-9]{48})$/.exec(request.url ?? '')
+      const match = /^\/asset\/([a-f0-9]{48})(?:\?([^#]*))?$/.exec(request.url ?? '')
       const cap = match ? this.capabilities.get(match[1]!) : undefined
-      if (!cap) { response.writeHead(404).end(); return }
+      const query = match?.[2]
+      if (!cap || (query !== undefined && cap.live !== 'manifest')) { response.writeHead(404).end(); return }
       cap.usedAt = Date.now()
+      const target = query ? { ...cap, url: liveReloadUrl(cap.url, query) } : cap
       // Artwork is immutable per URL and its handle is stable for the session, so the
       // renderer may reuse it; playlists and segments must always reflect the live upstream.
       response.setHeader('Cache-Control', cap.kind === 'image' ? 'private, max-age=86400, immutable' : 'no-store')
       const controller = new AbortController()
       response.once('close', () => { if (!response.writableFinished) controller.abort() })
-      this.limiter.run(() => this.serve(cap, request.method === 'HEAD', request.headers.range, response, controller.signal)).catch(() => {
+      this.limiter.run(() => this.serve(target, request.method === 'HEAD', request.headers.range, response, controller.signal)).catch(() => {
         if (!response.headersSent) response.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' })
         if (!response.destroyed) response.end('资源暂不可用')
       })
@@ -138,7 +186,7 @@ export class MediaProxy {
     if (this.server) await new Promise<void>(resolve => this.server!.close(() => resolve()))
     await this.images?.close()
     this.server = undefined; this.origin = ''; this.capabilities.clear(); this.byTarget.clear(); this.warmed.clear(); this.warmedBytes = 0
-    for (const flow of this.flows.values()) flow.listeners.forEach(tell => tell('fail'))
+    for (const flow of this.flows.values()) finishFlow(flow, 'cancel')
     this.flows.clear()
   }
 
@@ -163,32 +211,36 @@ export class MediaProxy {
    * that download where it is instead of starting it over, which on a slow source is most of
    * the wait for the first picture. Once complete it is kept like anything else that was read.
    */
-  share(requested: URL, type: string, length?: number, scope?: string): SharedSegment {
+  share(requested: URL, type: string, length?: number, scope?: string, cancel?: () => void): SharedSegment {
     const key = mediaKey(validateMediaUrl(requested).href, scope)
-    const flow: Flow = { type, length, parts: [], size: 0, listeners: new Set() }
-    this.flows.get(key)?.listeners.forEach(tell => tell('fail'))
+    const flow: Flow = { type, length, parts: [], size: 0, listeners: new Set(), closed: false, cancel }
+    const previous = this.flows.get(key)
+    if (previous) finishFlow(previous, 'cancel')
     this.flows.set(key, flow)
     const close = (event: 'end' | 'fail') => {
       if (this.flows.get(key) === flow) this.flows.delete(key)
-      for (const tell of [...flow.listeners]) tell(event)
-      flow.listeners.clear()
+      finishFlow(flow, event)
     }
     return {
       write: chunk => {
+        if (flow.closed) return 'closed'
         flow.size += chunk.length
         if (flow.size > WARM_ITEM_BYTES) {
           // Too large to keep. Whoever is reading along gets the rest; nobody else joins.
           if (this.flows.get(key) === flow) this.flows.delete(key)
           flow.parts = []
-          if (!flow.listeners.size) return false
-          if (flow.size > SEGMENT_BYTES) { close('fail'); return false }
+          if (!flow.listeners.size) { close('fail'); return 'limit' }
+          if (flow.size > SEGMENT_BYTES) { close('fail'); return 'closed' }
         } else flow.parts.push(chunk)
         for (const tell of flow.listeners) tell(chunk)
-        return true
+        return 'continue'
       },
       end: () => {
-        if (flow.size <= WARM_ITEM_BYTES) this.warm(requested.href, requested, Buffer.concat(flow.parts), type, scope)
+        if (flow.closed) return false
+        if (length !== undefined && flow.size !== length) { close('fail'); return false }
+        if (this.flows.get(key) === flow && flow.size <= WARM_ITEM_BYTES) this.warm(requested.href, requested, Buffer.concat(flow.parts), type, scope)
         close('end')
+        return true
       },
       fail: () => close('fail'),
     }
@@ -255,10 +307,10 @@ export class MediaProxy {
    * `fresh` mints a new address even for a URL that was registered before. The native media
    * stack can keep a failed read of an address it has seen, so a retried file needs a new one.
    */
-  registerMedia(raw: string, source: PlaySource, { preserveTimeline = false, fresh = false, rules = this.rules, headerOrigin }:
-    { preserveTimeline?: boolean; fresh?: boolean; rules?: SourceRules; headerOrigin?: string } = {}): string {
+  registerMedia(raw: string, source: PlaySource, { preserveTimeline = false, fresh = false, rules = this.rules, headerOrigin, live }:
+    { preserveTimeline?: boolean; fresh?: boolean; rules?: SourceRules; headerOrigin?: string; live?: Capability['live'] } = {}): string {
     const url = validateMediaUrl(raw)
-    return this.register({ url: url.href, source, rules, kind: 'media', preserveTimeline, headerOrigin: isCustomSource(source) ? headerOrigin ?? url.origin : undefined, usedAt: Date.now() }, fresh)
+    return this.register({ url: url.href, source, rules, kind: 'media', live, preserveTimeline, headerOrigin: isCustomSource(source) ? headerOrigin ?? url.origin : undefined, usedAt: Date.now() }, fresh)
   }
 
   private register(cap: Capability, fresh = false): string {
@@ -268,7 +320,7 @@ export class MediaProxy {
       ruleId = this.nextRuleId++
       this.ruleIds.set(cap.rules, ruleId)
     }
-    const identity = `${cap.kind}|${cap.source ? customMediaScope(cap.source, cap.headerOrigin) ?? cap.source.key : ''}|${ruleId ?? ''}|${cap.preserveTimeline}|${cap.url}`
+    const identity = `${cap.kind}|${cap.live ?? ''}|${cap.source ? customMediaScope(cap.source, cap.headerOrigin) ?? cap.source.key : ''}|${ruleId ?? ''}|${cap.preserveTimeline}|${cap.url}`
     let token = fresh ? undefined : this.byTarget.get(identity)
     if (token && this.capabilities.has(token)) { this.capabilities.get(token)!.usedAt = Date.now(); return `${this.origin}/asset/${token}` }
     // Bound opaque capabilities. A long movie needs thousands of segment entries.
@@ -288,24 +340,28 @@ export class MediaProxy {
     const playlistBody = (text: string, url: URL) => {
       if (!text.trimStart().startsWith('#EXTM3U')) throw new Error('播放清单格式无效')
       const preserve = cap.preserveTimeline || hasSynchronizedTracks(text)
-      const result = filterPlaylist(text, url, cap.source!, cap.rules ?? this.rules, preserve)
-      const { text: filtered, ...diagnostic } = result
-      this.diagnostics.set(cap.source!.key, diagnostic); this.options.onDiagnostic?.(cap.source!.key, diagnostic)
-      const body = Buffer.from(rewritePlaylist(filtered, url, upstream => this.registerMedia(upstream.href, cap.source!, {
+      if (!cap.live) {
+        const { text: filtered, ...diagnostic } = filterPlaylist(text, url, cap.source!, cap.rules ?? this.rules, preserve)
+        text = filtered
+        this.diagnostics.set(cap.source!.key, diagnostic); this.options.onDiagnostic?.(cap.source!.key, diagnostic)
+      }
+      const body = Buffer.from(rewritePlaylist(text, url, (upstream, manifest) => this.registerMedia(upstream.href, cap.source!, {
+        live: cap.live && (manifest ? 'manifest' : 'media'),
         preserveTimeline: preserve, rules: cap.rules, headerOrigin: cap.headerOrigin,
       })))
-      client.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl', 'Content-Length': body.length }); client.end(body)
+      client.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl', 'Content-Length': body.length,
+        ...(cap.live && { 'Cache-Control': 'no-store' }) }); client.end(body)
     }
     const isPlaylist = (url: URL, type: string) => /\.m3u8(?:$|\?)/i.test(url.pathname) || /mpegurl/i.test(type)
     // What choosing the source already read answers the player's first requests.
     const custom = cap.source && isCustomSource(cap.source) ? cap.source : undefined
     const key = mediaKey(cap.url, custom && customMediaScope(custom, cap.headerOrigin))
-    const kept = head || range ? undefined : this.kept(key)
+    const kept = cap.live || head || range ? undefined : this.kept(key)
     if (kept) {
       if (isPlaylist(kept.url, kept.type)) return playlistBody(kept.body.toString('utf8'), kept.url)
       client.writeHead(200, { 'Content-Type': kept.type || 'application/octet-stream', 'Content-Length': kept.body.length }); client.end(kept.body); return
     }
-    const flow = head || range ? undefined : this.flows.get(key)
+    const flow = cap.live || head || range ? undefined : this.flows.get(key)
     if (flow) return this.join(flow, client, signal)
     const headers: Record<string, string> = custom ? { ...headersForTarget(cap.headerOrigin ?? cap.url, cap.url, custom.custom.headers) } : {}
     if (range) headers.Range = normalizeRange(range)!
@@ -316,7 +372,7 @@ export class MediaProxy {
       response.destroy(); client.writeHead(status, { 'Cache-Control': 'no-store' }).end(); return
     }
     const type = String(response.headers['content-type'] ?? '')
-    if (isPlaylist(url, type) && !head) return playlistBody((await readLimited(response, 4 * 1024 * 1024)).toString('utf8'), url)
+    if ((cap.live === 'manifest' || isPlaylist(url, type)) && !head) return playlistBody((await readLimited(response, 4 * 1024 * 1024)).toString('utf8'), url)
     if (/(?:text\/html|application\/json)/i.test(type)) { response.destroy(); throw new Error('上游未返回媒体') }
     const outHeaders: Record<string, string> = { 'Content-Type': type || 'application/octet-stream' }
     for (const name of ['content-length', 'content-range', 'accept-ranges']) if (typeof response.headers[name] === 'string') outHeaders[name] = response.headers[name]!

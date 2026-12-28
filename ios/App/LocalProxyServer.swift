@@ -166,11 +166,11 @@ final class LocalProxyServer {
   }
 
   @discardableResult
-  func start() throws -> UInt16 {
+  func start(preferLegacyProxyDictionary: Bool = false) throws -> UInt16 {
     if port != 0, listener != nil { return port }
     try publicRoutes.start()
-    publicTextSession = publicRoutes.makeSession(resourceTimeout: 15)
-    publicMediaSession = publicRoutes.makeSession(resourceTimeout: 3600)
+    publicTextSession = publicRoutes.makeSession(resourceTimeout: 15, preferLegacyProxyDictionary: preferLegacyProxyDictionary)
+    publicMediaSession = publicRoutes.makeSession(resourceTimeout: 3600, preferLegacyProxyDictionary: preferLegacyProxyDictionary)
     let params = NWParameters.tcp
     params.allowLocalEndpointReuse = true
     params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
@@ -404,7 +404,8 @@ final class LocalProxyServer {
     }
     if req.path.hasPrefix("/__panda/seg/"), req.method == "GET" || req.method == "HEAD" {
       let tokenPart = String(req.path.dropFirst("/__panda/seg/".count))
-      guard tokenPart == sessionSecret else {
+      let playlist = req.queryItems["public"] == "1" && req.queryItems["live"] == "1"
+      guard tokenPart == sessionSecret || (playlist && tokenPart == sessionSecret + "/live.m3u8") else {
         sendResponse(connection, status: 401, headers: ["Content-Type": "text/plain"], body: Data("Unauthorized".utf8), headOnly: req.method == "HEAD")
         return
       }
@@ -574,7 +575,8 @@ final class LocalProxyServer {
     task.resume()
   }
 
-  private func handlePublicFetch(_ request: URLRequest, followRedirects: Bool, on connection: NWConnection) {
+  private func handlePublicFetch(_ request: URLRequest, followRedirects: Bool, on connection: NWConnection,
+                                 liveQuery: String? = nil, headOnly: Bool = false) {
     Task {
       do {
         let (bytes, response) = try await publicResponse(request, session: publicTextSession, followRedirects: followRedirects)
@@ -586,6 +588,14 @@ final class LocalProxyServer {
           guard body.count < limit else { throw URLError(.dataLengthExceedsMaximum) }
           body.append(byte)
         }
+        if let liveQuery {
+          guard (200...299).contains(response.statusCode), let base = response.url,
+                let text = String(data: body, encoding: .utf8) else { throw URLError(.badServerResponse) }
+          let playlist = try Self.rewriteLive(text, base: base, prefix: "\(origin)/__panda/seg/\(sessionSecret)", query: liveQuery)
+          sendResponse(connection, status: 200, headers: ["Content-Type": "application/vnd.apple.mpegurl",
+            "Cache-Control": "no-store"], body: playlist, headOnly: headOnly)
+          return
+        }
         sendResponse(connection, status: 200, headers: [
           "Content-Type": "application/octet-stream",
           "X-Upstream-Status": String(response.statusCode),
@@ -594,6 +604,10 @@ final class LocalProxyServer {
           "Cache-Control": "no-store",
         ], body: body)
       } catch {
+        if liveQuery != nil {
+          sendResponse(connection, status: 502, headers: ["Cache-Control": "no-store"], body: Data(), headOnly: headOnly)
+          return
+        }
         sendResponse(connection, status: 200, headers: ["X-Upstream-Status": "0", "Cache-Control": "no-store"],
           body: Data("Upstream request failed".utf8))
       }
@@ -986,6 +1000,20 @@ final class LocalProxyServer {
          (1...1024).contains(accept.utf8.count), accept.utf8.allSatisfy({ (32...126).contains($0) }) {
         upstream.setValue(accept, forHTTPHeaderField: "Accept")
       }
+      if req.queryItems["live"] == "1" {
+        upstream.httpMethod = "GET"
+        upstream.url = Self.liveReloadURL(url, query: req.queryItems)
+        upstream.setValue(nil, forHTTPHeaderField: "Range")
+        var query = "public=1"
+        for key in ["a", "r"] {
+          if let value = req.queryItems[key], value.utf8.count <= 1500,
+             value.range(of: "^[a-zA-Z0-9_-]+$", options: .regularExpression) != nil {
+            query += "&\(key)=\(value)"
+          }
+        }
+        handlePublicFetch(upstream, followRedirects: true, on: connection, liveQuery: query, headOnly: req.method == "HEAD")
+        return
+      }
       streamSegment(upstream, publicOnly: true, mediaType: mediaType, on: connection)
       return
     }
@@ -1028,10 +1056,11 @@ final class LocalProxyServer {
       do {
         let bytes: URLSession.AsyncBytes
         let response: HTTPURLResponse
+        let upstream = MediaTransfer.upstreamRequest(request, mediaType: mediaType)
         if publicOnly {
-          (bytes, response) = try await publicResponse(request, session: publicMediaSession, followRedirects: true)
+          (bytes, response) = try await publicResponse(upstream, session: publicMediaSession, followRedirects: true)
         } else {
-          let (stream, rawResponse) = try await airPlayMediaSession.bytes(for: request)
+          let (stream, rawResponse) = try await airPlayMediaSession.bytes(for: upstream)
           guard let http = rawResponse as? HTTPURLResponse else {
             stream.task.cancel()
             throw URLError(.badServerResponse)
@@ -1043,40 +1072,16 @@ final class LocalProxyServer {
         guard !publicOnly || (!type.lowercased().contains("mpegurl") && !(300...399).contains(response.statusCode)) else {
           throw URLError(.badServerResponse)
         }
-        var headers = corsHeaders()
-        // A signed MP4 URL can lack both an extension and a useful MIME type.
-        // Only fill in a missing/generic type on a successful media response.
-        let mime = type.split(separator: ";", maxSplits: 1).first?.trimmingCharacters(in: .whitespaces).lowercased()
-        let generic = mime == "application/octet-stream" || mime == "binary/octet-stream"
-        let success = response.statusCode == 200 || response.statusCode == 206
-        headers["Content-Type"] = success && generic ? (mediaType ?? type) : type
-        headers["Content-Range"] = response.value(forHTTPHeaderField: "Content-Range")
-        headers["Accept-Ranges"] = response.value(forHTTPHeaderField: "Accept-Ranges")
-        headers["Cache-Control"] = "no-store"
-        let length = request.httpMethod == "HEAD"
-          ? response.value(forHTTPHeaderField: "Content-Length").flatMap(Int64.init) ?? -1
-          : response.expectedContentLength
-        let identity = response.value(forHTTPHeaderField: "Content-Encoding") == nil
-        let range = response.statusCode == 200 && identity
-          ? Self.boundedRange(request.value(forHTTPHeaderField: "Range"), total: length) : nil
-        var skip = range?.lowerBound ?? 0
-        var remaining = range.map { $0.upperBound - $0.lowerBound + 1 } ?? -1
-        if let range {
-          let total = length >= 0 ? String(length) : "*"
-          headers["Content-Range"] = "bytes \(range.lowerBound)-\(range.upperBound)/\(total)"
-          headers["Content-Length"] = String(remaining)
-        } else if length >= 0 && identity {
-          headers["Content-Length"] = String(length)
-        }
-        if range != nil || (response.statusCode == 206 && headers["Content-Range"] != nil) {
-          headers["Accept-Ranges"] = "bytes"
-        }
+        let transfer = MediaTransfer(request: request, response: response, mediaType: mediaType)
+        let headers = corsHeaders().merging(transfer.headers) { _, value in value }
         started = true
-        try await sendChunk(Self.responseHeader(status: range == nil ? response.statusCode : 206, headers: headers), on: connection)
-        if request.httpMethod == "HEAD" {
+        try await sendChunk(Self.responseHeader(status: transfer.status, headers: headers), on: connection)
+        if request.httpMethod == "HEAD" || transfer.remaining == 0 {
           finishStream(on: connection)
           return
         }
+        var skip = transfer.skip
+        var remaining = transfer.remaining
         var chunk = Data()
         chunk.reserveCapacity(65536)
         for try await byte in bytes {
@@ -1299,6 +1304,69 @@ final class LocalProxyServer {
     return bytes.map { String(format: "%02x", $0) }.joined()
   }
 
+  // Low-latency HLS players add delivery directives to the local playlist URL.
+  // Keep the CDN's encoded query intact and never forward our proxy parameters.
+  static func liveReloadURL(_ url: URL, query: [String: String]) -> URL {
+    var directives: [String] = []
+    if let msn = query["_HLS_msn"], let sequence = UInt64(msn) {
+      directives.append("_HLS_msn=\(sequence)")
+      if let part = query["_HLS_part"], let index = UInt64(part) {
+        directives.append("_HLS_part=\(index)")
+      }
+    }
+    if let skip = query["_HLS_skip"], skip == "YES" || skip == "v2" {
+      directives.append("_HLS_skip=\(skip)")
+    }
+    guard !directives.isEmpty, var components = URLComponents(string: url.absoluteString) else { return url }
+    let original = components.percentEncodedQuery?.components(separatedBy: "&").filter {
+      !$0.hasPrefix("_HLS_msn=") && !$0.hasPrefix("_HLS_part=") && !$0.hasPrefix("_HLS_skip=")
+    } ?? []
+    components.percentEncodedQuery = (original + directives).joined(separator: "&")
+    return components.url ?? url
+  }
+
+  // Resolve each fresh response against its final redirect target.
+  static func rewriteLive(_ text: String, base: URL, prefix: String, query: String) throws -> Data {
+    let body = text.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}")))
+    guard body.hasPrefix("#EXTM3U") else { throw URLError(.badServerResponse) }
+    let playlist = prefix + "/live.m3u8?" + query + "&live=1&u="
+    let resource = prefix + "?" + query + "&u="
+    var remaining = 8 * 1024 * 1024
+    func wrap(_ ref: String, manifest: Bool) throws -> String {
+      guard let url = URL(string: ref, relativeTo: base)?.absoluteURL,
+            PublicRouteProxy.isAllowedURL(url) else { throw URLError(.badURL) }
+      let encoded = Data(url.absoluteString.utf8).base64EncodedString()
+        .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+      let target = manifest ? playlist : resource
+      remaining -= target.utf8.count + encoded.utf8.count
+      guard remaining >= 0 else { throw URLError(.dataLengthExceedsMaximum) }
+      return target + encoded
+    }
+    var variant = false
+    let uri = try NSRegularExpression(pattern: #"URI="([^"]+)""#)
+    // Swift treats CRLF as one character. Split on the entire newline so that
+    // variants and segments on CRLF playlists still go through the proxy.
+    let lines = try body.split(omittingEmptySubsequences: false, whereSeparator: { $0.isNewline }).map { raw -> String in
+      let line = String(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+      if line.isEmpty { return "" }
+      if !line.hasPrefix("#") {
+        defer { variant = false }
+        return try wrap(line, manifest: variant)
+      }
+      if !line.hasPrefix("#EXT") { return "" }
+      if line.hasPrefix("#EXT-X-STREAM-INF:") { variant = true }
+      let manifest = line.hasPrefix("#EXT-X-MEDIA:") || line.hasPrefix("#EXT-X-I-FRAME-STREAM-INF:") ||
+        line.hasPrefix("#EXT-X-RENDITION-REPORT:")
+      let value = NSMutableString(string: line)
+      for match in uri.matches(in: line, range: NSRange(line.startIndex..., in: line)).reversed() {
+        guard let range = Range(match.range(at: 1), in: line) else { throw URLError(.badURL) }
+        value.replaceCharacters(in: match.range(at: 1), with: try wrap(String(line[range]), manifest: manifest))
+      }
+      return value as String
+    }
+    return Data(lines.joined(separator: "\n").utf8)
+  }
+
   static func decodeBase64Url(_ input: String) -> String? {
     var base64 = input.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
     let rem = base64.count % 4
@@ -1307,14 +1375,6 @@ final class LocalProxyServer {
     }
     guard let data = Data(base64Encoded: base64) else { return nil }
     return String(data: data, encoding: .utf8)
-  }
-
-  static func boundedRange(_ header: String?, total: Int64) -> ClosedRange<Int64>? {
-    guard let header, header.hasPrefix("bytes=") else { return nil }
-    let parts = header.dropFirst(6).split(separator: "-", omittingEmptySubsequences: false)
-    guard parts.count == 2, let start = Int64(parts[0]), let end = Int64(parts[1]),
-          start >= 0, end >= start, end - start < Int64.max, total < 0 || end < total else { return nil }
-    return start...end
   }
 
   static func isValidStorageKey(_ key: String) -> Bool {
@@ -1401,6 +1461,7 @@ final class LocalProxyServer {
     case 404: return "Not Found"
     case 405: return "Method Not Allowed"
     case 413: return "Payload Too Large"
+    case 416: return "Range Not Satisfiable"
     case 500: return "Internal Server Error"
     case 502: return "Bad Gateway"
     default: return "OK"

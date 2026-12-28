@@ -1,13 +1,26 @@
 import type { UserState } from '../contract/types'
 import { extra } from '../copy.extra'
 import type { PandaBridge } from '../shared/api'
-import { initialUserState, parseUserState, reduceUser } from '../shared/user-state'
+import { initialUserState, parseUserState, reduceUser, savedListing } from '../shared/user-state'
 import { storageRead, storageWrite } from './native-bridge'
 
 const primaryKey = 'user-state'
 const backupKey = 'user-state-backup'
 
-export function mobileUserStore(): PandaBridge['user'] {
+// State is validated at the storage boundary and by the reducer. Copy the
+// mutable fields without revalidating and sorting the entire library per reader.
+function snapshot(state: UserState): UserState {
+  const favoriteListings: UserState['favoriteListings'] = {}
+  for (const id of Object.keys(state.favoriteListings)) favoriteListings[id] = { ...state.favoriteListings[id] }
+  const settings = { ...state.settings }
+  if (settings.danmuBlockWords) settings.danmuBlockWords = settings.danmuBlockWords.slice()
+  return {
+    favorites: state.favorites.slice(), favoriteListings, settings, searches: state.searches.slice(),
+    history: state.history.map(entry => entry.catalogue ? { ...entry, catalogue: { ...entry.catalogue } } : { ...entry }),
+  }
+}
+
+export function mobileUserStore() {
   let saved: string | null
   let state: UserState | undefined
   let corrupt: string | undefined
@@ -50,20 +63,17 @@ export function mobileUserStore(): PandaBridge['user'] {
     corrupt = undefined
     state = next
     for (const listener of listeners) {
-      try { listener(parseUserState(encoded)) }
+      try { listener(snapshot(next)) }
       catch (error) { console.error('User state subscriber failed', error) }
     }
-    return parseUserState(encoded)
+    return snapshot(next)
   }
 
-  return {
-    get: () => run(async () => {
-      await load()
-      return saved === null ? initialUserState() : parseUserState(saved)
-    }),
+  const user: PandaBridge['user'] = {
+    get: () => run(async () => snapshot(await load())),
     dispatch: action => run(async () => {
       const next = reduceUser(await load(), action)
-      if (state === next) return parseUserState(JSON.stringify(next))
+      if (state === next) return snapshot(next)
       return persist(next, encoded => storageWrite(backupKey, saved ?? encoded))
     }),
     subscribe: listener => {
@@ -80,4 +90,9 @@ export function mobileUserStore(): PandaBridge['user'] {
     }),
     exportRecovery: async () => ({ status: 'cancelled' }),
   }
+  const listing = (id: string) => run(async () => {
+    const value = savedListing(await load(), id)
+    return value && { ...value }
+  })
+  return { user, listing }
 }

@@ -124,6 +124,8 @@ const CATALOGUE_CONCURRENCY = 6
 // Give the preferred catalogue a head start. Slow searches still feed the live line list.
 const BUILTIN_DRPY_CATALOGUE_WAIT_MS = 7_000
 const BACKUP_PROBE_DELAY_MS = 3_000
+// Allow the official route one native request window on a cold Apple HTTPS connection.
+const APPLE_BACKUP_PROBE_DELAY_MS = 6_500
 const BUILTIN_DRPY_PROBE_MS = 12_000
 const BUILTIN_DRPY_CANDIDATE_PROBE_MS = 10_000
 const STARTUP_PROBE_MS = 9_000
@@ -140,6 +142,29 @@ const PLAYBACK_HEADERS = {
   Accept: '*/*',
   'User-Agent':
     'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1',
+}
+
+// Official JS sites serialize detail and player calls in one VM. Avoid
+// spending Apple's entire startup window on other editions of the same title.
+function officialEditions(rows: RawVod[], item: MediaItem, hints: WorkHints) {
+  const exact = (row: RawVod) => {
+    if (Number(row.vod_year) !== item.year || classifySourceType(row.type_name ?? '') !== item.type) return false
+    const hit = matchRecord(item, row, hints)
+    return Boolean(hit && !hit.weak && !hit.range)
+  }
+  const conflicts = (row: RawVod) => {
+    const year = Number(row.vod_year)
+    const type = classifySourceType(row.type_name ?? '')
+    return (year > 0 && year !== item.year) || (type && type !== item.type)
+  }
+  const complete = (line: Line) => {
+    if (hints.single) return line.episodes.length === 1
+    const total = hints.totalEpisodes ?? item.totalEpisodes
+    const info = numbering(line)
+    return info.numeric && info.count === total && info.byNumber.size === total
+  }
+  const preferred = new Set(rows.filter(exact))
+  return { rows: [...preferred, ...rows.filter(row => !preferred.has(row))], exact, conflicts, complete }
 }
 
 function needsNativePlugin(source: PlaySource) {
@@ -387,7 +412,8 @@ export class MobilePlaybackService {
     return base + (this.playbackState?.health.rankFor(source.key, workId).rank ?? 0.5) * 40
   }
 
-  private async querySource(source: PlaySource, rules: SourceRules, item: MediaItem, hints: WorkHints, term: string, signal: AbortSignal) {
+  private async querySource(source: PlaySource, rules: SourceRules, item: MediaItem, hints: WorkHints,
+    query: string | { vodId: string }, signal: AbortSignal) {
     const finish = beginPlaybackMetric('catalogue', { workId: item.id, sourceKey: source.key })
     const excluded = new Set(source.excludedRecordIds ?? [])
     const matched: Candidate[] = []
@@ -405,14 +431,22 @@ export class MobilePlaybackService {
       return JSON.parse(res.text) as { list?: RawVod[] }
     }
     try {
-      const parsed = isCustomSource(source)
-        ? await readCustomCatalogue(source, readRoute, { wd: term, pg: '1' }, signal, this.spiders)
-        : await readBuiltin('wd', term)
+      const parsed = typeof query !== 'string' ? await readBuiltin('ids', query.vodId)
+        : isCustomSource(source)
+          ? await readCustomCatalogue(source, readRoute, { wd: query, pg: '1' }, signal, this.spiders)
+          : await readBuiltin('wd', query)
       if (!Array.isArray(parsed.list)) throw new Error(extra.sourceUnavailable)
+      const platform = isBuiltinDrpy(source) && getNativeConfigSync().platform
+      const editions = (platform === 'ios' || platform === 'ipados') && item.year && parsed.list.length > 1
+        ? officialEditions(parsed.list, item, hints) : undefined
+      let completeEdition = false
       let detailRequests = 0
-      for (let raw of parsed.list) {
+      for (let raw of editions?.rows ?? parsed.list) {
+        // Keep mirrors and records with incomplete metadata available as fallbacks.
+        if (completeEdition && editions?.conflicts(raw)) continue
         const vodId = String(raw.vod_id ?? '')
         if (!vodId || seenVod.has(vodId) || excluded.has(vodId)) continue
+        if (typeof query !== 'string' && (vodId !== query.vodId || !raw.vod_play_url)) continue
         let hit = matchRecord(item, raw, hints)
         const missingDetail = hit && !raw.vod_play_url
         if ((missingDetail || isCustomSource(source) && needsCustomDetail(item, raw, hints.aliases)) && detailRequests++ < 4) {
@@ -434,6 +468,7 @@ export class MobilePlaybackService {
           : parseLines(String(raw.vod_play_from ?? ''), String(raw.vod_play_url ?? ''))
         const lines = matchedLines(hit, rawLines, hints.totalEpisodes)
         if (!lines.length) continue
+        if (editions?.exact(raw) && lines.some(editions.complete)) completeEdition = true
         seenVod.add(vodId)
         matched.push({
           source,
@@ -454,6 +489,27 @@ export class MobilePlaybackService {
     finish(signal.aborted ? 'cancelled' : failed ? 'failed' : matched.length ? 'ready' : 'rejected',
       { reason: failed ? 'catalogue-unavailable' : matched.length ? undefined : 'no-match' })
     return { items: matched, failed: failed || signal.aborted, transient, issue }
+  }
+
+  // A direct link may expire before the catalogue does. Refresh only the selected
+  // record, with a short deadline so an offline provider cannot block fallback.
+  private async renewRecord(id: string, catalogue: Catalogue, line: string, signal: AbortSignal) {
+    const key = playbackSourceKey(line)
+    const records = catalogue.items.filter(item => item.source.key === key && !isCustomSource(item.source) &&
+      item.lines.some(entry => playbackLineKey(item.source.key, entry.name) === line))
+    if (records.length !== 1) return
+    const record = records[0]!
+    const attempt = deadline(signal, 2000)
+    try {
+      const item = await consume(this.douban.subject(id, attempt.signal), attempt.signal)
+      const hints = { single: catalogue.single, aliases: this.douban.getMetadata(id)?.aliases, totalEpisodes: catalogue.totalEpisodes }
+      const refreshed = await consume(this.querySource(record.source, record.rules, item, hints,
+        { vodId: record.vodId }, attempt.signal), attempt.signal)
+      const replacement = refreshed.items[0]
+      if (replacement) return { ...catalogue, items: catalogue.items.map(entry => entry === record ? replacement : entry) }
+    } catch {
+      checkAbort(signal)
+    } finally { attempt.dispose() }
   }
 
   private async searchSources(sources: PlaySource[], rules: SourceRules, item: MediaItem, hints: WorkHints, pool: RoutePool, onAnswer: (items: Candidate[]) => void) {
@@ -895,7 +951,14 @@ export class MobilePlaybackService {
     }
 
     const filtered = filterPlaylist(manifest.text, manifest.url, opt.source, opt.rules, masters.length > 0)
+    const platform = getNativeConfigSync().platform
     const mediaPlaylist = (text: string) => {
+      // AVFoundation rejects a byte-range playlist advertised as HLS v3.
+      if ((platform === 'ios' || platform === 'ipados') && /^#EXT-X-BYTERANGE:/m.test(text)) {
+        const version = /^#EXT-X-VERSION:(\d+)[ \t]*$/m
+        if (!version.test(text)) text = text.replace(/^#EXTM3U/m, '#EXTM3U\n#EXT-X-VERSION:4')
+        else text = text.replace(version, (line, value) => Number(value) < 4 ? '#EXT-X-VERSION:4' : line)
+      }
       if (/^\s*#EXT-X-STREAM-INF:/m.test(text)) throw new Error(extra.sourceUnavailable)
       return text.replace(/^[\t ]*#EXT-X-(?:MEDIA|I-FRAME-STREAM-INF|IMAGE-STREAM-INF|RENDITION-REPORT|CONTENT-STEERING|SESSION-DATA):[^\r\n]*/gm, '')
     }
@@ -1133,11 +1196,12 @@ export class MobilePlaybackService {
     }
     // Keep the preferred probe alive, but let one direct line use a free slot if it stalls.
     // Both probes share the same publication path, so only the winner registers a playlist.
+    const platform = getNativeConfigSync().platform
     const backupTimer = config.takeBackup && setTimeout(() => {
       if (budget.signal.aborted || ready.length) return
       backupAllowed = true
       fillSlots()
-    }, BACKUP_PROBE_DELAY_MS)
+    }, platform === 'ios' || platform === 'ipados' ? APPLE_BACKUP_PROBE_DELAY_MS : BACKUP_PROBE_DELAY_MS)
     const runProbes = async () => {
       const enqueueMatches = (id: string) => {
         if (id !== workId || budget.signal.aborted) return
@@ -1480,6 +1544,21 @@ export class MobilePlaybackService {
 
     try {
       let list = forEpisode(result)
+      if (options.retry && options.failure === 'stall' && !failed.size) {
+        const line = this.selected.get(selectionKey(id, episode, options.episodeKey))?.line
+        if (line && list.some(option => matchesPlaybackLine(option, line))) {
+          const refreshed = await this.renewRecord(id, result, line, budget.signal)
+          checkRoutePool(pool)
+          if (refreshed) {
+            const renewed = forEpisode(refreshed).filter(option => matchesPlaybackLine(option, line) &&
+              !list.some(old => old.candidateId === option.candidateId))
+            if (renewed.length) {
+              const reconnected = await tryOptions(renewed, true)
+              if (reconnected) return reconnected
+            }
+          }
+        }
+      }
       if (keep) {
         const preferred = list.filter(option => matchesPlaybackLine(option, keep))
         const sameLine = await tryOptions(preferred, true, preferred.length < list.length ? BUILTIN_DRPY_PROBE_MS : undefined)

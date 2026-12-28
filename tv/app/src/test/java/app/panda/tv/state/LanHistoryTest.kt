@@ -26,6 +26,22 @@ import org.junit.rules.TemporaryFolder
 class LanHistoryTest {
     @get:Rule val temp = TemporaryFolder()
 
+    @Test fun duplicateHistoryRestoresTitlesAndKeepsWinningProgressInEitherOrder() {
+        val file = temp.root.resolve("duplicates.json")
+        val title = CatalogueIdentity("回归剧集", 2023, catalogueFallback = true)
+        val old = HistoryEntry("db-41", 1, 20.0, 100.0, 100, catalogue = title)
+        val newer = HistoryEntry(old.id, 2, 10.0, 100.0, 200)
+        for (previous in listOf(old, old.copy(at = newer.at))) {
+            for (history in listOf(listOf(previous, newer), listOf(newer, previous))) {
+                val saved = UserStore.initialUserState().copy(favorites = listOf(old.id), history = history)
+                file.writeText(UserStore.serialize(saved))
+                val state = UserStore(file).get()
+                assertEquals(listOf(newer.copy(catalogue = title)), state.history)
+                assertEquals(title, state.favoriteListings[old.id])
+            }
+        }
+    }
+
     @Test fun clockRollbackDefersOnlyFutureRowsAndPreservesThemOnDisk() {
         val file = temp.root.resolve("clock.json")
         val valid = HistoryEntry("db-1", 1, 2.0, 30.0, System.currentTimeMillis())

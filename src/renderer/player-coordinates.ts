@@ -2,6 +2,7 @@ export function isPlayerRotated(element: Element): boolean {
   return window.matchMedia('(orientation: portrait)').matches &&
     Boolean(
       element.closest('.mobile-watch[data-rotate-player][data-fullscreen]') ||
+      element.closest('.live[data-rotate][data-full]') ||
       element.closest('.app[data-mobile][data-platform="android"][data-form-factor="phone"][data-fullscreen]'),
     )
 }

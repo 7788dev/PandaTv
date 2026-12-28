@@ -30,6 +30,14 @@ export function playbackBuffer(buffered: TimeRanges, position: number, duration:
   return { ahead: 0, bufferedToEnd: false }
 }
 
+/** Only a suspended player may keep resetting the progress deadline.
+ * A seek can stay pending indefinitely if its range request never completes. */
+export function playbackWatch(video: Pick<HTMLMediaElement, 'paused' | 'ended' | 'seeking'>, started: boolean, stillMs: number, limitMs: number) {
+  if (video.paused || video.ended) return 'idle'
+  if (!video.seeking) return 'sample'
+  return started && stillMs >= limitMs ? 'timeout' : 'seeking'
+}
+
 /** Position when the media actually moved; undefined while it stands still or is seeking. */
 export function playbackProgress(previous: number, current: number, seeking: boolean): number | undefined {
   if (seeking || !Number.isFinite(current) || current < 0) return undefined

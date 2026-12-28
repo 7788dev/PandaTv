@@ -612,7 +612,7 @@ export class PlaybackService {
         for (const [attempt, entry] of live) {
           if (attempt === keep) continue
           // A full turn without a whole segment: slow from here, whatever it is elsewhere.
-          if (attempt.source.key !== keep?.source.key && !pool?.signal.aborted && !loginRequired.has(attempt.source.key) && Date.now() - entry.started >= turn) {
+          if (!entry.controller.signal.aborted && attempt.source.key !== keep?.source.key && !pool?.signal.aborted && !loginRequired.has(attempt.source.key) && Date.now() - entry.started >= turn) {
             this.setBack(item.id, attempt.source.key)
             this.options.health?.recordFailure(
               attempt.source.key,
@@ -668,8 +668,9 @@ export class PlaybackService {
         const entry = live.get(attempt)
         live.delete(attempt)
         if (over) return
+        // Another probe may have taken over the same segment. That says nothing about source health.
         if (error instanceof EpisodeLoginRequiredError) loginRequired.add(attempt.source.key)
-        else {
+        else if (!entry?.controller.signal.aborted) {
           this.setBack(item.id, attempt.source.key)
           this.options.health?.recordFailure(
             attempt.source.key,
@@ -679,7 +680,7 @@ export class PlaybackService {
             Date.now(),
           )
         }
-        failed.set(attempt, error)
+        failed.set(attempt, entry?.controller.signal.aborted ? entry.controller.signal.reason : error)
         start()
         if (live.size) return
         if (held.length) settleNow(); else { stop(); reject(new Error('片源暂时无法连接，请重试')) }
@@ -693,7 +694,7 @@ export class PlaybackService {
         if (wait > 0) { waiting = true; later(patient, wait); return }
         // One that delivered is waiting for a better picture; that wait ends by itself.
         if (held.length) return
-        const answered = [...live].filter(([, entry]) => entry.reached)
+        const answered = [...live].filter(([, entry]) => entry.reached && !entry.controller.signal.aborted)
         // Nobody has answered yet; each gives up on its own (REACH_MS).
         if (!answered.length) { waiting = true; later(patient, 100); return }
         const score = (entry: { reached?: Reached }): DeliveryScore => ({ picture: worth(entry.reached!.shown), margin: entry.reached!.margin() })
@@ -719,17 +720,18 @@ export class PlaybackService {
           startedAt.set(attempt, asked)
           // After its turn it keeps downloading, and no longer holds back the next source.
           later(start, turn + 5)
-          this.probe(attempt.target, attempt.source, quality, entry.controller.signal, attempt.rules).then(reached => {
-            finishProbe(over ? 'cancelled' : 'ready', { format: reached.playback.format })
+          const cancelled = () => over || entry.controller.signal.aborted
+          this.probe(attempt.target, attempt.source, quality, entry.controller, attempt.rules).then(reached => {
+            finishProbe(cancelled() ? 'cancelled' : 'ready', { format: reached.playback.format })
             if (over) return
             const finishSegment = beginPlaybackMetric('first-segment', { workId: item.id, episode, sourceKey: attempt.source.key, format: reached.playback.format })
             entry.reached = reached
             if (reached.playback.duration !== undefined) this.options.health?.observeDuration(item.id, episode, attempt.source.key, reached.playback.duration)
             reached.whole.then(() => { finishSegment(over ? 'cancelled' : 'ready'); delivered(attempt, reached) },
-              error => { finishSegment(over ? 'cancelled' : 'failed'); lose(attempt, error) })
+              error => { finishSegment(cancelled() ? 'cancelled' : 'failed'); lose(attempt, error) })
           }, error => {
-            finishProbe(over ? 'cancelled' : 'failed')
-            if (!over) this.options.onSourceFailure?.(attempt.source.key, 'probe: ' + reason(error), Date.now() - asked)
+            finishProbe(cancelled() ? 'cancelled' : 'failed')
+            if (!cancelled()) this.options.onSourceFailure?.(attempt.source.key, 'probe: ' + reason(error), Date.now() - asked)
             lose(attempt, error)
           })
         }
@@ -831,7 +833,8 @@ export class PlaybackService {
    * playlists, the key and that segment — is handed to the proxy, so the player's first
    * requests are answered from memory instead of being sent to the source a second time.
    */
-  private async probe(episode: Episode, configuredSource: PlaySource, quality: Quality | undefined, cancel: AbortSignal, rules: SourceRules): Promise<Reached> {
+  private async probe(episode: Episode, configuredSource: PlaySource, quality: Quality | undefined, controller: AbortController, rules: SourceRules): Promise<Reached> {
+    const cancel = controller.signal
     const own = new AbortController()
     const reach = AbortSignal.any([cancel, own.signal, AbortSignal.timeout(REACH_MS)])
     const body = AbortSignal.any([cancel, own.signal, AbortSignal.timeout(FIRST_SEGMENT_MS)])
@@ -930,11 +933,18 @@ export class PlaybackService {
         if (opening.done || !opening.value.length) { response.destroy(); throw new Error('媒体分片为空') }
         const declared = range?.length ?? length
         // A partial resource must never occupy the whole-resource cache key.
-        const shared = range ? undefined : this.options.proxy.share(segment, String(response.headers['content-type'] ?? ''), declared > 0 ? declared : undefined, scope)
-        shared?.write(opening.value)
+        const shared = range ? undefined : this.options.proxy.share(segment, String(response.headers['content-type'] ?? ''),
+          declared > 0 ? declared : undefined, scope, () => controller.abort())
+        let limited = false
+        const shareChunk = (chunk: Buffer) => {
+          const status = shared?.write(chunk)
+          if (status === 'closed') throw new Error('媒体分片下载已中止')
+          limited = status === 'limit'
+        }
         let size = opening.value.length, ended = false, complete = false, measuredUntil: number | undefined
         let shown: Quality | undefined
         try {
+          shareChunk(opening.value)
           // What the segment holds, rather than what its playlist says about it.
           const key = await secret
           const head = [opening.value]
@@ -943,25 +953,28 @@ export class PlaybackService {
           let picture = start && pictureOf(start)
           // Only a transport stream is read further, and not far: a slow source is not kept
           // waiting for something its segment may not hold.
-          while (!picture && start && (start.length < 188 || start[0] === 0x47) && size < PICTURE_BYTES) {
+          while (!limited && !picture && start && (start.length < 188 || start[0] === 0x47) && size < PICTURE_BYTES) {
             const next = await within(chunks.next())
             if (next.done) { ended = true; break }
-            size += next.value.length; head.push(next.value); shared?.write(next.value)
+            size += next.value.length; head.push(next.value); shareChunk(next.value)
             start = clear(); picture = pictureOf(start)
           }
           shown = picture && qualityFor(picture.width, picture.height)
         } catch (error) { response.destroy(); shared?.fail(); throw error }
         const whole = (async () => {
           try {
-            for (let next = ended ? { done: true as const, value: undefined } : await chunks.next(); !next.done; next = await chunks.next()) {
+            while (!ended && !limited) {
+              const next = await chunks.next()
+              if (next.done) break
               size += next.value.length
-              // Too large to keep and nobody reading along: it has shown its speed.
-              if (shared?.write(next.value) === false) { measuredUntil = Date.now(); response.destroy(); return }
+              shareChunk(next.value)
             }
-            if (declared > 0 && declared !== size) throw new Error('媒体分片不完整')
-            complete = true; measuredUntil = Date.now()
-            shared?.end()
-          } catch (error) { shared?.fail(); throw error }
+            measuredUntil = Date.now()
+            // An oversized segment with no readers has already shown its speed.
+            if (limited) { response.destroy(); return }
+            if ((declared > 0 && declared !== size) || shared?.end() === false) throw new Error('媒体分片不完整')
+            complete = true
+          } catch (error) { response.destroy(); shared?.fail(); throw error }
         })()
         whole.catch(() => {})
         // Multi-track manifests retain their master so HLS.js sees synchronized audio/subtitles.

@@ -1,0 +1,58 @@
+{
+  "device": "GLK-AL00",
+  "system": "Android 10",
+  "webViewMajor": 114,
+  "display": "1080x2310",
+  "density": 540,
+  "scenario": "Android IPTV, local HLS fixture, replay, fullscreen and native Back",
+  "runs": [
+    {
+      "run": 1,
+      "status": "passed",
+      "tapToPlayingMs": 1008.7,
+      "inputToFrameP95Ms": 32.6,
+      "framesAfterInput": 275,
+      "p95Ms": 33.3,
+      "maxMs": 400,
+      "intervalsOver50ms": 4,
+      "longTasks": 3,
+      "longTaskTotalMs": 185,
+      "launchMs": 1424,
+      "pssKB": 208259,
+      "androidFrames": 246,
+      "androidJankyFrames": 154
+    },
+    {
+      "run": 2,
+      "status": "passed",
+      "tapToPlayingMs": 762.8,
+      "inputToFrameP95Ms": 36.6,
+      "framesAfterInput": 307,
+      "p95Ms": 19.7,
+      "maxMs": 116.6,
+      "intervalsOver50ms": 3,
+      "longTasks": 3,
+      "longTaskTotalMs": 234,
+      "launchMs": 1310,
+      "pssKB": 203067,
+      "androidFrames": 278,
+      "androidJankyFrames": 198
+    },
+    {
+      "run": 3,
+      "status": "passed",
+      "tapToPlayingMs": 674.5,
+      "inputToFrameP95Ms": 26.7,
+      "framesAfterInput": 280,
+      "p95Ms": 33.3,
+      "maxMs": 133.3,
+      "intervalsOver50ms": 2,
+      "longTasks": 3,
+      "longTaskTotalMs": 261,
+      "launchMs": 1249,
+      "pssKB": 202161,
+      "androidFrames": 254,
+      "androidJankyFrames": 146
+    }
+  ]
+}

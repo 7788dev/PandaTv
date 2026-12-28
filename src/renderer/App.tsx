@@ -14,6 +14,7 @@ import { ChannelPage, DetailPage, HomePage, LibraryPage, mediaTypes, PersonPage,
 import { isMobilePlatform, useDeviceLayout, type FormFactor } from './device'
 import { subscribeWindowState, useFullscreenLayout } from './fullscreen-layout'
 const Player = lazy(() => import('./Player'))
+const LivePage = lazy(() => import('./LivePage'))
 
 function WindowControls({ state }: { state: WindowState }) {
   const notify = useNotify()
@@ -190,7 +191,7 @@ function Topbar({ path, query, routeKey, scrolled, hidden, formFactor, onSearchO
   const isPhone = formFactor === 'phone'
   const searchProps = { currentQuery: query, routeKey, searchHome: path === '/search' && !query, phoneSearchLanding: isPhone }
   const showCategories = formFactor !== 'desktop' && isBrowseTab(path)
-  const isRootTab = isBrowseTab(path) || (formFactor !== 'desktop' && isPersonalTab(path))
+  const isRootTab = isBrowseTab(path) || path === '/live' || (formFactor !== 'desktop' && isPersonalTab(path))
   const nav = useRef<HTMLElement>(null)
   const indicator = useRef<HTMLSpanElement>(null)
   useLayoutEffect(() => {
@@ -243,7 +244,7 @@ function Topbar({ path, query, routeKey, scrolled, hidden, formFactor, onSearchO
   }
   return <header className="topbar" inert={hidden} data-scrolled={dataAttr(scrolled)} data-topbar-hidden={dataAttr(hidden)}>
     {isRootTab ? <a className="topbar__logo" href="#/" aria-label={t.nav.home}><img src={logo} alt="" /></a> : <IconButton name="arrow-left" label={t.action.back} className="topbar__back" onClick={() => back()} />}
-    <nav className="nav" ref={nav}>{[{ path: '/', label: t.nav.home }, ...mediaTypes.map(type => ({ path: `/channel/${type}`, label: t.nav[type] }))].map(entry => <a className="nav__item" key={entry.path} href={`#${entry.path}`} aria-current={entry.path === path ? 'page' : undefined}>{entry.label}</a>)}<span className="nav__indicator" ref={indicator} /></nav>
+    <nav className="nav" ref={nav}>{[{ path: '/', label: t.nav.home }, ...mediaTypes.map(type => ({ path: `/channel/${type}`, label: t.nav[type] })), { path: '/live', label: '直播' }].map(entry => <a className="nav__item" key={entry.path} href={`#${entry.path}`} aria-current={entry.path === path ? 'page' : undefined}>{entry.label}</a>)}<span className="nav__indicator" ref={indicator} /></nav>
     <div className="topbar__spacer" /><SearchBox {...searchProps} />
     <div className="topbar__actions"><Tip label={t.nav.me}><a className="icon-btn" href="#/me" aria-label={t.nav.me} aria-current={path.startsWith('/me') ? 'page' : undefined}><Icon name="user" /></a></Tip><Tip label={t.nav.settings}><a className="icon-btn" href="#/settings" aria-label={t.nav.settings} aria-current={path === '/settings' ? 'page' : undefined}><Icon name="settings" /></a></Tip></div>
   </header>
@@ -253,6 +254,7 @@ function TabletRail({ path }: { path: string }) {
   const tabs = [
     { href: '#/', label: t.nav.home, icon: 'home' as const, active: path === '/' },
     { href: '#/channel/tv', label: extra.navChannels, icon: 'tv' as const, active: path.startsWith('/channel/') },
+    { href: '#/live', label: '直播', icon: 'cast' as const, active: path === '/live' },
     { href: '#/me', label: t.nav.me, icon: 'user' as const, active: path.startsWith('/me') },
     { href: '#/settings', label: t.nav.settings, icon: 'settings' as const, active: path === '/settings' },
   ]
@@ -263,9 +265,10 @@ function TabletRail({ path }: { path: string }) {
 }
 
 function BottomNav({ path, hidden }: { path: string; hidden: boolean }) {
-  const tabs: Array<{ href: string; label: string; icon: 'home' | 'tv' | 'user' | 'settings'; active: boolean }> = [
+  const tabs: Array<{ href: string; label: string; icon: 'home' | 'tv' | 'cast' | 'user' | 'settings'; active: boolean }> = [
     { href: '#/', label: t.nav.home, icon: 'home', active: path === '/' },
     { href: '#/channel/tv', label: extra.navChannels, icon: 'tv', active: path.startsWith('/channel/') },
+    { href: '#/live', label: '直播', icon: 'cast', active: path === '/live' },
     { href: '#/me', label: t.nav.me, icon: 'user', active: path.startsWith('/me') },
     { href: '#/settings', label: t.nav.settings, icon: 'settings', active: path === '/settings' },
   ]
@@ -400,12 +403,14 @@ function AppContent() {
   const [phoneSearchOpen, setPhoneSearchOpen] = useState(false)
   const phoneSearchActive = isPhone && (phoneSearchOpen || route.path === '/search')
   const showTabs = mobile && isBrowseTab(route.path)
-  const hidePhoneTopbar = isPhone && isPersonalTab(route.path)
+  const live = route.path === '/live'
+  const liveChannel = mobile && live ? route.query.get('channel') : null
+  const hidePhoneTopbar = isPhone && (isPersonalTab(route.path) || live)
   // Keep the fixed dock mounted while the search sheet is open. Removing it
   // changes --bottom-nav-h and forces every card in the page to reflow during
   // the search transition. It remains inert and visually hidden underneath
   // the fixed search sheet.
-  const showBottomNav = isPhone && (showTabs || hidePhoneTopbar)
+  const showBottomNav = isPhone && !liveChannel && (showTabs || hidePhoneTopbar)
   useEffect(() => {
     setTopbarHidden(false)
     lastScrollTop.current = null
@@ -498,21 +503,24 @@ function AppContent() {
     <header className="player__top"><IconButton name="arrow-left" className="icon-btn--lg" label={t.action.back} onClick={() => back('/detail/' + playing[1])} /></header>
     <div className="player__center"><span className="spinner" role="status" aria-label={extra.loading} /></div>
   </main>}><Player key={route.key} id={playing[1]} episode={Number(playing[2]) || 0} requestedKey={route.query.get('issue') ?? undefined} /></Suspense>
+  else if (live) page = <Suspense fallback={<main className="page"><Spinner /></main>}>
+    <LivePage mobile={mobile} detail={liveChannel} fullscreen={windowState.fullscreen} rotate={Boolean(rotatePlayerInPage)} />
+  </Suspense>
   else if (route.path === '/') page = <HomePage formFactor={formFactor} />
   else if (route.path.startsWith('/channel/') && mediaTypes.includes(route.path.slice(9) as MediaType)) page = <ChannelPage key={route.path} type={route.path.slice(9) as MediaType} params={route.query.toString()} formFactor={formFactor} />
   else if (detailing) page = <DetailPage id={detailing[1]} key={route.path} />
   else if (/^\/person\/\d+$/.test(route.path)) page = <PersonPage id={route.path.slice(8)} key={route.path} />
   else if (route.path === '/search') page = searchQuery ? <SearchPage key={searchQuery} query={searchQuery} formFactor={formFactor} /> : <SearchHome />
-  else if (['/me', '/me/favorites', '/me/history'].includes(route.path)) page = <LibraryPage historyTab={route.path === '/me/history'} />
+  else if (['/me', '/me/favorites', '/me/history'].includes(route.path)) page = <LibraryPage historyTab={route.path === '/me/history'} phone={isPhone} />
   else if (route.path === '/settings') page = <SettingsPage tablet={formFactor === 'tablet'} />
   else page = <main className="page"><EmptyState text={extra.pageNotFound}><a className="btn" href="#/">{t.nav.home}</a></EmptyState></main>
-  const fullStage = (Boolean(playing) || mobileWatch) && user.ready && !user.error
+  const fullStage = (Boolean(playing) || mobileWatch || live) && user.ready && !user.error
   return <div className="app" data-platform={platform} data-mobile={dataAttr(mobile)} data-form-factor={formFactor}
     data-fullscreen={dataAttr(appFullscreen)} data-topbar={hidePhoneTopbar ? 'none' : showTabs ? 'tabs' : undefined}>
-    {formFactor === 'tablet' && !mobileWatch && <TabletRail path={route.path} />}
-    {!playing && !mobileWatch && !hidePhoneTopbar && <Topbar path={route.path} query={searchQuery} routeKey={route.key} scrolled={scrolled} hidden={showTabs && !phoneSearchActive && topbarHidden} formFactor={formFactor} onSearchOpenChange={setPhoneSearchOpen} />}
+    {formFactor === 'tablet' && !mobileWatch && !liveChannel && <TabletRail path={route.path} />}
+    {!playing && !mobileWatch && !hidePhoneTopbar && !(live && (mobile || windowState.fullscreen)) && <Topbar path={route.path} query={searchQuery} routeKey={route.key} scrolled={scrolled} hidden={showTabs && !phoneSearchActive && topbarHidden} formFactor={formFactor} onSearchOpenChange={setPhoneSearchOpen} />}
     {fullStage ? page : <PageScroll pageKey={scrollKey} onScroll={handlePageScroll}>{page}</PageScroll>}
-    {showBottomNav && <BottomNav path={route.path} hidden={phoneSearchOpen} />}
+    {showBottomNav && <BottomNav path={route.path} hidden={phoneSearchOpen || (live && windowState.fullscreen)} />}
     {!mobile && platform !== 'darwin' && <WindowControls state={windowState} />}
   </div>
 }

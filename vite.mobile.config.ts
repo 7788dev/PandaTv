@@ -1,4 +1,4 @@
-import { copyFileSync, cpSync, mkdirSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import cascadeLayers from '@csstools/postcss-cascade-layers'
 import expandIs from '@csstools/postcss-is-pseudo-class'
@@ -6,6 +6,7 @@ import logical from 'postcss-logical'
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import legacy from '@vitejs/plugin-legacy'
+import { DRPY_FACTORY } from './src/shared/drpy-runtime'
 import licenseInventory from './resources/dependency-licenses.json'
 
 const rootDir = resolve(__dirname)
@@ -24,6 +25,26 @@ function mobileDialogFocus(): Plugin {
       const marker = 'function addPreviouslyFocusedElement(element) {'
       if (!code.includes(marker)) this.error('Check Base UI focus history compatibility after upgrading')
       return { code: code.replace(marker, marker + "\n  if (typeof WeakRef === 'undefined') return;"), map: null }
+    },
+  }
+}
+
+// Only the repository rule is compiled. No uploaded or downloaded code enters the worker.
+function bundledIkan(): Plugin {
+  const id = 'virtual:panda-ikan'
+  return {
+    name: 'panda-bundled-ikan',
+    resolveId(name) { if (name === id) return '\0' + id },
+    load(name) {
+      if (name !== '\0' + id) return
+      const path = resolve(rootDir, 'resources/drpy/ikanpp.js')
+      this.addWatchFile(path)
+      const rule = readFileSync(path, 'utf8')
+      return `export default function createIkan({ req, joinUrl, pdfa, pdfh, pd }) {
+        ${DRPY_FACTORY}
+        ${rule}
+        return createSpider(rule)
+      }`
     },
   }
 }
@@ -64,7 +85,8 @@ function copyMobileResources(): Plugin {
 export default defineConfig({
   root: mobileRoot,
   base: './',
-  plugins: [react(), mobileDialogFocus(), legacy({
+  worker: { plugins: () => [bundledIkan()] },
+  plugins: [react(), mobileDialogFocus(), bundledIkan(), legacy({
     targets: ['Chrome >= 52'],
     modernPolyfills: true,
   }), copyMobileResources()],

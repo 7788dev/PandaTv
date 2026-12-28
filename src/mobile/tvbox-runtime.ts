@@ -1,4 +1,5 @@
 import type { LocalSpiders } from '../shared/local-spiders'
+import { matchesBundledIkan, runBundledIkan } from './ios-ikan'
 import { CombinedSpiders, RemoteSpiders, type SpiderEndpoint } from '../shared/remote-spiders'
 import { deadline } from '../shared/request-deadline'
 import { readRoute, readSpiderRoute } from './custom-routes'
@@ -41,6 +42,10 @@ export function mobileSpiders() {
   const lazyJs: LocalSpiders = {
     run: async (source, call, signal) => {
       if (disposed || signal?.aborted) throw new Error('TVBox 请求已取消')
+      if (matchesBundledIkan(getNativeConfigSync().platform, source, call) && typeof Worker !== 'undefined') {
+        const result = await runBundledIkan(source, call, readSpiderRoute, signal)
+        if (result) return result
+      }
       loading ??= import('./js-spider').then(({ createMobileJsSpiders }) => js = createMobileJsSpiders(readSpiderRoute)).catch(error => {
         loading = undefined
         throw error

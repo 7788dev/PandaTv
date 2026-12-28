@@ -31,10 +31,17 @@ function EpisodeStrip({ item, current, onSelect }: EpisodeProps) {
   const ref = useRef<HTMLDivElement>(null)
   const numbers = item.episodeNumbers
   const count = numbers?.length ?? item.episodes ?? 0
-  const index = current ? Math.max(0, numbers ? numbers.indexOf(current) : current - 1) : 0
+  const index = useMemo(() => current ? Math.max(0, numbers ? numbers.indexOf(current) : current - 1) : 0, [numbers, current])
   const gap = 8
   const step = (item.episodeTitles?.length ? 156 : 52) + gap
   const chunkSize = 10
+  // The snap areas stay fixed while the virtual links move through the strip.
+  const stops = useMemo(() => count > EPISODE_RANGE_SIZE && Array.from({ length: Math.ceil(count / chunkSize) }, (_, i) => {
+    const left = i * step * chunkSize
+    return <span key={i} className="episode-strip__stop" aria-hidden="true" style={{
+      left, width: `min(calc(100% + ${step * chunkSize}px), calc(${count * step - gap - left}px + 2 * var(--gutter)))`,
+    }} />
+  }), [count, step])
   const [offset, setOffset] = useState(index - 2 * chunkSize)
   const start = Math.max(0, Math.min(count - EPISODE_RANGE_SIZE, offset))
   const end = Math.min(count, start + EPISODE_RANGE_SIZE)
@@ -60,12 +67,7 @@ function EpisodeStrip({ item, current, onSelect }: EpisodeProps) {
     <div className="episode-strip__track" style={{ width: count * step - gap, paddingLeft: start * step, gridAutoColumns: step - gap, gap }}>
       {/* Fixed, overlapping snap areas allow precise positioning inside each group.
           Snapping to the virtual links themselves would reset a fling when they unmount. */}
-      {count > EPISODE_RANGE_SIZE && Array.from({ length: Math.ceil(count / chunkSize) }, (_, i) => {
-        const left = i * step * chunkSize
-        return <span key={i} className="episode-strip__stop" aria-hidden="true" style={{
-          left, width: `min(calc(100% + ${step * chunkSize}px), calc(${count * step - gap - left}px + 2 * var(--gutter)))`,
-        }} />
-      })}
+      {stops}
       <EpisodeCells item={item} current={current} from={numbers?.[start] ?? start + 1} to={numbers?.[end - 1] ?? end} onSelect={onSelect} />
     </div>
   </div>

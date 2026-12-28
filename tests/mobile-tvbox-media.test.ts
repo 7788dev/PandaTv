@@ -3,10 +3,26 @@ import { createMediaProxy } from '../src/mobile/native-bridge'
 
 afterEach(() => vi.unstubAllGlobals())
 
-function nativeHost() {
-  vi.stubGlobal('window', { __PANDA_NATIVE__: { token: 'test-token', platform: 'android', origin: 'http://127.0.0.1:9876' },
+function nativeHost(platform = 'android') {
+  vi.stubGlobal('window', { __PANDA_NATIVE__: { token: 'test-token', platform, origin: 'http://127.0.0.1:9876' },
     location: { origin: 'http://127.0.0.1:9876', search: '' } })
 }
+
+test.each(['ios', 'ipados', 'android'])('keeps the %s playlist endpoint specific to live HLS', platform => {
+  nativeHost(platform)
+  const source = 'https://media.example.org/stream?channel=a%2Bb'
+  const urlFor = (format: 'hls' | 'live-hls' | 'mp4') => new URL(createMediaProxy('', {}, undefined, format)(source))
+  const live = urlFor('live-hls')
+  const vod = urlFor('hls')
+  const mp4 = urlFor('mp4')
+  expect(live.pathname).toBe(vod.pathname + (platform === 'android' ? '' : '/live.m3u8'))
+  expect(live.searchParams.get('public')).toBe('1')
+  expect(live.searchParams.get('live')).toBe('1')
+  expect(Buffer.from(live.searchParams.get('u')!, 'base64url').toString('utf8')).toBe(source)
+  expect(vod.searchParams.has('live')).toBe(false)
+  expect(mp4.pathname).toBe(vod.pathname)
+  expect(mp4.searchParams.get('format')).toBe(platform === 'android' ? null : 'mp4')
+})
 
 test('carries source credentials and custom headers to the native media transport', () => {
   nativeHost()

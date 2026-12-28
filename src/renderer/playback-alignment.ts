@@ -151,9 +151,6 @@ export function manualSwitchOffset(
 }
 
 function waitForDecodedFrame(video: HTMLVideoElement, signal: AbortSignal): Promise<void> {
-  if (!video.requestVideoFrameCallback) {
-    return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
-  }
   return new Promise((resolve, reject) => {
     checkAbort(signal)
     const stop = () => { video.cancelVideoFrameCallback(handle); signal.removeEventListener('abort', stop); reject(abortReason(signal)) }
@@ -214,15 +211,29 @@ export async function scorePlaybackOffsets(
     if (video.readyState < HTMLMediaElement.HAVE_METADATA) await waitForMedia(video, 'loadedmetadata', signal)
     video.style.width = video.videoWidth + 'px'
     video.style.height = video.videoHeight + 'px'
+    // A native WebKit probe is a second, muted video. Seeking it at metadata
+    // can stall both seeked and requestVideoFrameCallback, especially on iPhone.
+    if (preferNativeHls && video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
+      const firstFrame = waitForMedia(video, 'loadeddata', signal)
+      const decode = setTimeout(() => { void video.play().catch(() => {}) }, 600)
+      try { await firstFrame } finally { clearTimeout(decode); video.pause() }
+    }
+    const seekFrame = async (target: number) => {
+      // On iOS a paused, transparent probe need not receive a presentation
+      // callback. Read the decoded image after seeked and a compositing turn.
+      const decoded = !preferNativeHls && typeof video.requestVideoFrameCallback === 'function'
+        ? waitForDecodedFrame(video, signal) : undefined
+      const seeked = waitForMedia(video, 'seeked', signal)
+      video.currentTime = target
+      if (decoded) await Promise.all([seeked, decoded])
+      else {
+        await seeked
+        await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+      }
+    }
     const initialTarget = offsets.map(offset => position + offset).find(target => target >= 0 && target < video.duration)
     if (initialTarget !== undefined && Math.abs(video.currentTime - initialTarget) > 0.001) {
-      // Decode the target while paused. Starting playback here advances the clock,
-      // and WebKit may never report another frame for the short seek back to it.
-      const decoded = typeof video.requestVideoFrameCallback === 'function' ? waitForDecodedFrame(video, signal) : undefined
-      const seeked = waitForMedia(video, 'seeked', signal)
-      video.currentTime = initialTarget
-      if (decoded) await Promise.all([seeked, decoded])
-      else { await seeked; await waitForDecodedFrame(video, signal) }
+      await seekFrame(initialTarget)
     } else if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
       await waitForMedia(video, 'loadeddata', signal)
     }
@@ -237,15 +248,7 @@ export async function scorePlaybackOffsets(
       const duration = Number.isFinite(video.duration) ? video.duration : playback.duration ?? Infinity
       const target = position + offsetSeconds
       if (target < 0 || target >= duration) return undefined
-      if (Math.abs(video.currentTime - target) > 0.001) {
-        // A paused seek can present its only frame before seeked fires. Register
-        // the frame callback first, and keep the clock paused at the sample target.
-        const decoded = typeof video.requestVideoFrameCallback === 'function' ? waitForDecodedFrame(video, signal) : undefined
-        const seeked = waitForMedia(video, 'seeked', signal)
-        video.currentTime = target
-        if (decoded) await Promise.all([seeked, decoded])
-        else { await seeked; await waitForDecodedFrame(video, signal) }
-      }
+      if (Math.abs(video.currentTime - target) > 0.001) await seekFrame(target)
       checkAbort(signal)
       return readFrame(video, reason => { unavailableReason = reason })
     }

@@ -21,6 +21,34 @@ import java.nio.charset.StandardCharsets
 import java.util.Base64
 
 class LocalProxyServerTest {
+    @Test fun liveReloadPreservesSignedQueryAndForwardsOnlyDeliveryDirectives() {
+        val base = "https://cdn.example.org/live?channel=tv%2B1&sig=a%2fb%3D+~&channel=2"
+        val url = base.toHttpUrl()
+        val local = mapOf("live" to "1", "public" to "1", "u" to "encoded", "a" to "agent")
+        assertEquals(url, LocalProxyServer.liveReloadUrl(url, local))
+        val first = LocalProxyServer.liveReloadUrl(url, local + mapOf("_HLS_msn" to "42", "_HLS_part" to "0", "_HLS_skip" to "v2"))
+        assertEquals("$base&_HLS_msn=42&_HLS_part=0&_HLS_skip=v2", first.toString())
+        val next = LocalProxyServer.liveReloadUrl(first, mapOf("_HLS_msn" to "43", "_HLS_skip" to "YES"))
+        assertEquals("$base&_HLS_msn=43&_HLS_skip=YES", next.toString())
+        assertEquals("$base&_HLS_skip=YES", LocalProxyServer.liveReloadUrl(first, mapOf("_HLS_skip" to "YES")).toString())
+        assertEquals(url, LocalProxyServer.liveReloadUrl(url, mapOf("_HLS_part" to "1")))
+        assertEquals(url, LocalProxyServer.liveReloadUrl(url, mapOf("_HLS_msn" to "1&other=2", "_HLS_skip" to "no")))
+        assertEquals(url, LocalProxyServer.liveReloadUrl(url, mapOf("_HLS_msn" to "18446744073709551616", "_HLS_part" to "-1")))
+    }
+
+    @Test fun liveVariantsReloadAndSegmentsStayOnThePublicProxy() {
+        val playlist = "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,URI=\"audio\"\n#EXT-X-STREAM-INF:BANDWIDTH=50000\n../variant\n" +
+            "#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\nsegment.ts?seq=3"
+        val prefix = "http://127.0.0.1:1234/__panda/seg/test?public=1"
+        val lines = LocalProxyServer.rewriteLive(playlist, "https://cdn.example.org/hls/list".toHttpUrl(), prefix).lines()
+        assertTrue(lines[1].contains("$prefix&live=1"))
+        assertTrue(lines[3].startsWith("$prefix&live=1"))
+        assertEquals("https://cdn.example.org/variant", LocalProxyServer.decodeBase64Url(lines[3].substringAfter("&u=")))
+        assertTrue(lines[4].contains("$prefix&u="))
+        assertTrue(lines[6].startsWith("$prefix&u="))
+        assertEquals("https://cdn.example.org/hls/segment.ts?seq=3", LocalProxyServer.decodeBase64Url(lines[6].substringAfter("&u=")))
+    }
+
     private lateinit var tempDir: File
     private lateinit var server: LocalProxyServer
     private val testKey = "panda-android-test-key-012345"

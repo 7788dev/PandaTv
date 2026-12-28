@@ -7,7 +7,7 @@ import drpyRules from '../resources/drpy/official-routes.json'
 
 type Source = 'a' | 'b' | 'c'
 type Behaviour = 'normal' | 'json' | 'empty' | 'offline'
-export type NetworkCall = { host: string; path: string; q?: string; start?: string; range?: string; status: number }
+export type NetworkCall = { host: string; path: string; q?: string; start?: string; range?: string; status: number; hlsSkip?: string }
 const installer = Buffer.from('Panda update download fixture\n')
 const installerVersion = '9.9.0'
 const installerNames = [
@@ -46,7 +46,7 @@ export async function qualityNetwork() {
     metadataOffline: false, metadataDelayMs: 0, searchUnavailable: false, sources: { a: 'json', b: 'normal', c: 'normal' } as Record<Source, Behaviour>,
     holdPlayback: false, shortPlaylist: '', segmentDelayMs: 0, extendedCatalogue: '', emptyCatalogue: false, chapters: false,
     episodeNumbers: undefined as number[] | undefined, totalEpisodes: 3, undecodableSources: 0, damagedSegments: [] as string[],
-    drpyHost: 'https://a.catalog.qa.example.org', failNextPlayback: false, taggedTvDetail: false,
+    drpyHost: 'https://a.catalog.qa.example.org', failNextPlayback: false, taggedTvDetail: false, iptvErrorPage: false,
   }
   const held = new Set<() => void>()
   let segmentsAfterFirst: Promise<void> | undefined
@@ -229,6 +229,22 @@ export async function qualityNetwork() {
       if (behaviour === 'json') { json(res, { error: 'Successful HTTP response without media' }); return }
       if (behaviour === 'empty') { res.writeHead(200, { 'content-type': 'video/mp4', 'content-length': 0 }); res.end(); return }
       const quality = source === 'c' ? '1080' : source === 'b' ? '720' : '480'
+      if (url.pathname === '/iptv') {
+        res.writeHead(200, { 'content-type': 'text/plain' })
+        if (state.iptvErrorPage) { res.end('<html><body>Service unavailable,try-later</body></html>'); return }
+        res.end('资讯,#genre#\n测试新闻,https://a.media.qa.example.org/broken.mp4#https://b.media.qa.example.org/rolling$备用\n体育,#genre#\n测试体育,https://b.media.qa.example.org/episode-1.m3u8')
+        return
+      }
+      if (url.pathname === '/rolling') {
+        record.hlsSkip = url.searchParams.get('_HLS_skip') ?? undefined
+        const start = calls.filter(call => call.path === '/rolling').length - 1
+        // Leave room to seek backwards at 30% even when the window slides just before pause.
+        const segments = Array.from({ length: 10 }, (_, i) => '#EXTINF:2,\n720/segment-' + String(start + i).padStart(3, '0') + '.ts')
+        res.writeHead(200, { 'content-type': 'text/plain' })
+        res.end(['#EXTM3U', '#EXT-X-TARGETDURATION:2', '#EXT-X-SERVER-CONTROL:CAN-SKIP-UNTIL=12',
+          '#EXT-X-MEDIA-SEQUENCE:' + start, ...segments].join('\n') + '\n')
+        return
+      }
       if (/episode-\d+\.m3u8$/.test(url.pathname)) {
         const body = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=854x480\n480/index.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1600000,RESOLUTION=1280x720\n720/index.m3u8\n' + (source === 'c' ? '#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1920x1080\n1080/index.m3u8\n' : '')
         res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' }); res.end(body); return

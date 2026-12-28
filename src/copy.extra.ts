@@ -1,4 +1,12 @@
 export const extra = {
+  liveFormat: '没有识别到频道，请检查 M3U、TXT 或 TVBox 直播配置',
+  liveNetwork: '获取直播源失败，请检查地址和网络后重试',
+  liveDuplicate: '该直播源已添加，可在列表中编辑或刷新',
+  liveLimit: '最多可添加 32 个直播源',
+  liveSize: '直播源过大，请精简频道或移除不再使用的源',
+  liveMissing: '直播源已变更，请重新选择',
+  livePartial: '部分频道列表未能更新，已保留原直播源',
+  liveStorage: '读写直播源失败，请检查设备存储空间',
   historySync: '同步',
   historySharing: '局域网同步',
   historyEnable: '开启局域网同步？',

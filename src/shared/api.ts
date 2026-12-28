@@ -71,6 +71,7 @@ export type MobileCast = {
 }
 
 export interface PandaBridge {
+  live: import('./live').LiveApi
   syncHistory?(): Promise<{ synced: number; failed: number }>
   cast?: MobileCast
   routes: CustomRoutesApi
@@ -125,6 +126,7 @@ export interface PandaBridge {
     minimize(): Promise<void>
     maximize(): Promise<void>
     close(): Promise<void>
+    tablet?: boolean
     rotatePlayerInPage?: boolean
     animatePlayerRotation?: boolean
     fullscreen(value: boolean): Promise<void>

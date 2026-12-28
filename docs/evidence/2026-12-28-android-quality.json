@@ -1,0 +1,289 @@
+{
+  "baseCommit": "90e02e4",
+  "device": "GLK-AL00",
+  "system": "Android 10",
+  "webViewMajor": 114,
+  "display": "1080x2310",
+  "density": 540,
+  "historyRows": 2000,
+  "baseline": [
+    {
+      "scenario": "playback",
+      "run": 1,
+      "status": "passed",
+      "launchMs": 1659,
+      "pssKB": null,
+      "androidFrames": 642,
+      "androidJankyFrames": 254,
+      "framesAfterInput": 432,
+      "p95Ms": 16.67,
+      "maxMs": 100,
+      "intervalsOver50ms": 3,
+      "longTasks": 2,
+      "longTaskTotalMs": 102,
+      "video": {
+        "inline": {
+          "total": 6,
+          "dropped": 0,
+          "seconds": 0.212
+        },
+        "enterFullscreen": {
+          "total": 14,
+          "dropped": 4,
+          "seconds": 0.614
+        },
+        "lock": {
+          "total": 10,
+          "dropped": 0,
+          "seconds": 0.407
+        },
+        "lockedPlayback": {
+          "total": 75,
+          "dropped": 0,
+          "seconds": 3.128
+        },
+        "unlock": {
+          "total": 44,
+          "dropped": 0,
+          "seconds": 1.86
+        },
+        "exitFullscreen": {
+          "total": 21,
+          "dropped": 1,
+          "seconds": 0.861
+        }
+      }
+    },
+    {
+      "scenario": "history",
+      "run": 1,
+      "status": "passed",
+      "launchMs": 1320,
+      "pssKB": 190562,
+      "androidFrames": 233,
+      "androidJankyFrames": 70,
+      "framesAfterInput": 152,
+      "p95Ms": 16.67,
+      "maxMs": 249.95,
+      "intervalsOver50ms": 2,
+      "longTasks": 2,
+      "longTaskTotalMs": 159,
+      "historyReadMs": [
+        62.2,
+        45.7,
+        44.5,
+        39,
+        48.2
+      ]
+    }
+  ],
+  "verified": [
+    {
+      "scenario": "playback",
+      "run": 1,
+      "status": "passed",
+      "launchMs": 1428,
+      "pssKB": 220378,
+      "androidFrames": 625,
+      "androidJankyFrames": 346,
+      "framesAfterInput": 400,
+      "p95Ms": 16.67,
+      "maxMs": 100,
+      "intervalsOver50ms": 3,
+      "longTasks": 1,
+      "longTaskTotalMs": 50,
+      "video": {
+        "inline": {
+          "total": 4,
+          "dropped": 0,
+          "seconds": 0.166
+        },
+        "enterFullscreen": {
+          "total": 14,
+          "dropped": 4,
+          "seconds": 0.627
+        },
+        "lock": {
+          "total": 11,
+          "dropped": 0,
+          "seconds": 0.47
+        },
+        "lockedPlayback": {
+          "total": 76,
+          "dropped": 0,
+          "seconds": 3.143
+        },
+        "unlock": {
+          "total": 31,
+          "dropped": 1,
+          "seconds": 1.301
+        },
+        "exitFullscreen": {
+          "total": 20,
+          "dropped": 0,
+          "seconds": 0.835
+        }
+      }
+    },
+    {
+      "scenario": "history",
+      "run": 1,
+      "status": "passed",
+      "launchMs": 1328,
+      "pssKB": 227346,
+      "androidFrames": 256,
+      "androidJankyFrames": 23,
+      "framesAfterInput": 113,
+      "p95Ms": 33.33,
+      "maxMs": 83.32,
+      "intervalsOver50ms": 4,
+      "longTasks": 0,
+      "longTaskTotalMs": 0,
+      "historyReadMs": [
+        8.3,
+        8.2,
+        8.2,
+        7.2,
+        5.5
+      ]
+    },
+    {
+      "scenario": "playback",
+      "run": 2,
+      "status": "passed",
+      "launchMs": 1264,
+      "pssKB": 209867,
+      "androidFrames": 603,
+      "androidJankyFrames": 289,
+      "framesAfterInput": 377,
+      "p95Ms": 16.67,
+      "maxMs": 66.66,
+      "intervalsOver50ms": 4,
+      "longTasks": 2,
+      "longTaskTotalMs": 112,
+      "video": {
+        "inline": {
+          "total": 5,
+          "dropped": 0,
+          "seconds": 0.175
+        },
+        "enterFullscreen": {
+          "total": 10,
+          "dropped": 0,
+          "seconds": 0.446
+        },
+        "lock": {
+          "total": 11,
+          "dropped": 0,
+          "seconds": 0.463
+        },
+        "lockedPlayback": {
+          "total": 74,
+          "dropped": 0,
+          "seconds": 3.086
+        },
+        "unlock": {
+          "total": 27,
+          "dropped": 0,
+          "seconds": 1.096
+        },
+        "exitFullscreen": {
+          "total": 20,
+          "dropped": 1,
+          "seconds": 0.843
+        }
+      }
+    },
+    {
+      "scenario": "history",
+      "run": 2,
+      "status": "passed",
+      "launchMs": 1260,
+      "pssKB": 221073,
+      "androidFrames": 264,
+      "androidJankyFrames": 91,
+      "framesAfterInput": 113,
+      "p95Ms": 33.33,
+      "maxMs": 99.98,
+      "intervalsOver50ms": 3,
+      "longTasks": 0,
+      "longTaskTotalMs": 0,
+      "historyReadMs": [
+        12.9,
+        8.4,
+        7.9,
+        7,
+        5.3
+      ]
+    },
+    {
+      "scenario": "playback",
+      "run": 3,
+      "status": "passed",
+      "launchMs": 1311,
+      "pssKB": 215423,
+      "androidFrames": 646,
+      "androidJankyFrames": 253,
+      "framesAfterInput": 387,
+      "p95Ms": 16.67,
+      "maxMs": 66.66,
+      "intervalsOver50ms": 2,
+      "longTasks": 1,
+      "longTaskTotalMs": 54,
+      "video": {
+        "inline": {
+          "total": 5,
+          "dropped": 0,
+          "seconds": 0.192
+        },
+        "enterFullscreen": {
+          "total": 10,
+          "dropped": 0,
+          "seconds": 0.446
+        },
+        "lock": {
+          "total": 12,
+          "dropped": 0,
+          "seconds": 0.478
+        },
+        "lockedPlayback": {
+          "total": 74,
+          "dropped": 0,
+          "seconds": 3.078
+        },
+        "unlock": {
+          "total": 30,
+          "dropped": 1,
+          "seconds": 1.233
+        },
+        "exitFullscreen": {
+          "total": 18,
+          "dropped": 0,
+          "seconds": 0.797
+        }
+      }
+    },
+    {
+      "scenario": "history",
+      "run": 3,
+      "status": "passed",
+      "launchMs": 1238,
+      "pssKB": 201117,
+      "androidFrames": 295,
+      "androidJankyFrames": 64,
+      "framesAfterInput": 224,
+      "p95Ms": 16.67,
+      "maxMs": 133.31,
+      "intervalsOver50ms": 4,
+      "longTasks": 0,
+      "longTaskTotalMs": 0,
+      "historyReadMs": [
+        16.1,
+        13.4,
+        11.9,
+        5.2,
+        5.1
+      ]
+    }
+  ]
+}

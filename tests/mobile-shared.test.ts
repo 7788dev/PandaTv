@@ -59,6 +59,13 @@ describe('mobile & tablet form-factor detection', () => {
     expect(resolveFormFactor('android', 600, 960)).toBe('tablet')
     expect(resolveFormFactor('android', 599, 960)).toBe('phone')
   })
+
+  it('keeps a zoomed Android tablet wide in landscape and adapts to a narrow window', () => {
+    expect(resolveFormFactor('android', 1024, 576, true)).toBe('tablet')
+    expect(resolveFormFactor('android', 1024, 350, true)).toBe('tablet')
+    expect(resolveFormFactor('android', 576, 1024, true)).toBe('phone')
+    expect(resolveFormFactor('android', 915, 412, false)).toBe('phone')
+  })
 })
 
 describe('shared user state reducer', () => {
@@ -95,6 +102,28 @@ describe('shared user state reducer', () => {
     }))
     expect(state.history.map(item => [item.id, item.position])).toEqual([['db-41', 45], ['db-42', 20]])
     expect(state.searches).toEqual(['浮生', '三体'])
+  })
+
+  it('keeps playable records when legacy duplicates split the title and progress', () => {
+    const old = { id: 'db-41', episode: 1, position: 20, duration: 100, at: 100,
+      catalogue: { title: '回归剧集', year: 2023, catalogueFallback: true } }
+    const newer = { id: old.id, episode: 2, position: 10, duration: 100, at: 200 }
+    for (const history of [[old, newer], [newer, old]]) {
+      const state = parseUserState(JSON.stringify({ ...initialUserState(), history, favorites: [old.id] }))
+      expect(state.history).toEqual([{ ...newer, catalogue: old.catalogue }])
+      expect(state.favoriteListings[old.id]).toEqual(old.catalogue)
+    }
+  })
+
+  it('isolates a damaged favorite while preserving valid titles and progress', () => {
+    const entry = { id: 'db-41', episode: 1, position: 20, duration: 100, at: 100 }
+    const state = parseUserState(JSON.stringify({
+      ...initialUserState(), favorites: ['db-42', null, 'invalid', entry.id], history: [entry],
+    }))
+    expect(state.favorites).toEqual(['db-42', entry.id])
+    expect(state.history).toEqual([entry])
+    expect(() => reduceUser(state, { type: 'favorite', id: 'invalid' })).toThrow('INVALID_INPUT')
+    expect(() => parseUserState('{"favorites":null}')).toThrow('STATE_CORRUPT')
   })
 
   it('round-trips favorites, history, searches, and settings cleanly', () => {

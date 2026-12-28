@@ -14,13 +14,26 @@ export const isSeries = (it: MediaItem): boolean => Boolean(it.episodes)
 
 type EpisodeList = Pick<MediaItem, 'episodes' | 'episodeNumbers' | 'episodeKeys'>
 
+// MediaItem.episodeNumbers is sorted. Both the virtual strip and the playback
+// clock look up short ranges in potentially very long, incomplete catalogues.
+function episodeIndex(numbers: readonly number[], target: number, after = false) {
+  let low = 0, high = numbers.length
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2)
+    if (numbers[mid] < target || (after && numbers[mid] === target)) low = mid + 1
+    else high = mid
+  }
+  return low
+}
+
 export function playableEpisodes(item: EpisodeList, from = 1, to = item.episodes ?? 1): number[] {
-  return item.episodeNumbers?.filter(number => number >= from && number <= to)
-    ?? Array.from({ length: Math.max(0, to - from + 1) }, (_, index) => from + index)
+  const numbers = item.episodeNumbers
+  if (numbers) return numbers.slice(episodeIndex(numbers, from), episodeIndex(numbers, to, true))
+  return Array.from({ length: Math.max(0, to - from + 1) }, (_, index) => from + index)
 }
 
 export function nextEpisode(item: EpisodeList, current: number): number | undefined {
-  if (item.episodeNumbers) return item.episodeNumbers.find(number => number > current)
+  if (item.episodeNumbers) return item.episodeNumbers[episodeIndex(item.episodeNumbers, current, true)]
   return current < (item.episodes ?? 1) ? current + 1 : undefined
 }
 
@@ -28,7 +41,7 @@ export function episodeToPlay(item: EpisodeList, preferred: number, episodeKey?:
   const index = episodeKey ? item.episodeKeys?.indexOf(episodeKey) ?? -1 : -1
   if (index >= 0) return index + 1
   const numbers = item.episodeNumbers
-  if (numbers) return numbers.find(number => number >= preferred) ?? numbers[numbers.length - 1] ?? 1
+  if (numbers) return numbers[episodeIndex(numbers, preferred)] ?? numbers[numbers.length - 1] ?? 1
   return Math.min(preferred, item.episodes ?? 1)
 }
 
@@ -169,11 +182,17 @@ export interface EpisodeRange {
 }
 
 /** 选集分段：50 集一段。只有一段时不显示分段标签 */
-export const episodeRanges = (count: number, numbers?: number[]): EpisodeRange[] => {
+export const episodeRanges = (count: number, numbers?: number[], size = EPISODE_RANGE_SIZE): EpisodeRange[] => {
+  if (!Number.isSafeInteger(count) || count < 1 || !Number.isSafeInteger(size) || size < 1) return []
   const ranges: EpisodeRange[] = []
-  for (let from = 1; from <= count; from += EPISODE_RANGE_SIZE) {
-    const to = Math.min(count, from + EPISODE_RANGE_SIZE - 1)
-    if (numbers && !numbers.some(number => number >= from && number <= to)) continue
+  let index = 0
+  for (let from = 1; from <= count; from += size) {
+    const to = Math.min(count, from + size - 1)
+    if (numbers) {
+      while (index < numbers.length && numbers[index] < from) index++
+      if (index === numbers.length) break
+      if (numbers[index] > to) continue
+    }
     ranges.push({ from, to, label: fmt(t.status.range, { a: from, b: to }) })
   }
   return ranges

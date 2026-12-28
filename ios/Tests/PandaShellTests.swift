@@ -11,6 +11,53 @@ final class PandaShellTests: XCTestCase {
   private var server: LocalProxyServer!
   private var session: URLSession!
 
+  func testLiveVariantsReloadAndSegmentsStayOnThePublicProxy() throws {
+    let base = try XCTUnwrap(URL(string: "https://cdn.example.org/hls/list"))
+    let prefix = "http://127.0.0.1:1234/__panda/seg/test"
+    let query = "public=1&a=YWdlbnQ&r=cmVm"
+    let playlist = prefix + "/live.m3u8?" + query + "&live=1&u="
+    let resource = prefix + "?" + query + "&u="
+    func rewrite(_ input: [String], _ newline: String) throws -> [String] {
+      let text = input.joined(separator: newline) + newline
+      let data = try LocalProxyServer.rewriteLive(text, base: base, prefix: prefix, query: query)
+      let lines = String(decoding: data, as: UTF8.self).components(separatedBy: "\n")
+      XCTAssertEqual(lines.count, input.count)
+      return lines
+    }
+    for newline in ["\n", "\r\n"] {
+      let master = try rewrite(["#EXTM3U", "#EXT-X-MEDIA:TYPE=AUDIO,URI=\"audio\"",
+        "#EXT-X-STREAM-INF:BANDWIDTH=50000", "../variant?quality=hd"], newline)
+      let media = try rewrite(["#EXTM3U", "#EXT-X-TARGETDURATION:4", "#EXT-X-MAP:URI=\"init.mp4\"",
+        "#EXTINF:4,", "segment.ts"], newline)
+      guard master.count == 4, media.count == 5 else { return }
+      XCTAssertTrue(master[1].contains(playlist))
+      XCTAssertTrue(master[3].hasPrefix(playlist))
+      XCTAssertEqual(LocalProxyServer.decodeBase64Url(try XCTUnwrap(master[3].components(separatedBy: "&u=").last)),
+        "https://cdn.example.org/variant?quality=hd")
+      XCTAssertTrue(media[2].contains(resource))
+      XCTAssertTrue(media[4].hasPrefix(resource))
+      XCTAssertEqual(LocalProxyServer.decodeBase64Url(try XCTUnwrap(media[4].components(separatedBy: "&u=").last)),
+        "https://cdn.example.org/hls/segment.ts")
+    }
+  }
+
+  func testLiveReloadPreservesSignedQueryAndForwardsOnlyDeliveryDirectives() throws {
+    let base = "https://cdn.example.org/live?channel=tv%2B1&sig=a%2Fb%3D"
+    let url = try XCTUnwrap(URL(string: base))
+    let local = ["live": "1", "public": "1", "u": "encoded", "a": "agent"]
+    XCTAssertEqual(LocalProxyServer.liveReloadURL(url, query: local), url)
+    var request = local
+    request["_HLS_msn"] = "42"
+    request["_HLS_part"] = "0"
+    request["_HLS_skip"] = "v2"
+    let first = LocalProxyServer.liveReloadURL(url, query: request)
+    XCTAssertEqual(first.absoluteString, base + "&_HLS_msn=42&_HLS_part=0&_HLS_skip=v2")
+    let next = LocalProxyServer.liveReloadURL(first, query: ["_HLS_msn": "43", "_HLS_skip": "YES"])
+    XCTAssertEqual(next.absoluteString, base + "&_HLS_msn=43&_HLS_skip=YES")
+    XCTAssertEqual(LocalProxyServer.liveReloadURL(url, query: ["_HLS_part": "1"]), url)
+    XCTAssertEqual(LocalProxyServer.liveReloadURL(url, query: ["_HLS_msn": "1&other=2", "_HLS_skip": "no"]), url)
+  }
+
   override func setUpWithError() throws {
     tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("panda-shell-tests-\(UUID().uuidString)")
     let webDir = tempDir.appendingPathComponent("web")
@@ -210,6 +257,23 @@ final class PandaShellTests: XCTestCase {
     req.httpMethod = "GET"
     let (_, resp) = try syncRequest(req)
     XCTAssertEqual(resp.statusCode, 401)
+  }
+
+  func testLivePlaylistPathRequiresCurrentSessionAndPublicLiveFlags() throws {
+    let base = server.origin + "/__panda/seg/"
+    let path = testKey + "/live.m3u8"
+    for suffix in ["invalid/live.m3u8?public=1&live=1", path + "?live=1", path + "?public=1",
+                   path + "/extra?public=1&live=1"] {
+      let url = try XCTUnwrap(URL(string: base + suffix))
+      XCTAssertEqual(try syncRequest(URLRequest(url: url)).1.statusCode, 401)
+    }
+    // A valid path reaches the segment handler. No upstream is provided.
+    let url = try XCTUnwrap(URL(string: base + path + "?public=1&live=1"))
+    var request = URLRequest(url: url)
+    request.httpMethod = "HEAD"
+    let (body, response) = try syncRequest(request)
+    XCTAssertEqual(response.statusCode, 400)
+    XCTAssertTrue(body.isEmpty)
   }
 
   func testStorageRoundTripAndInvalidKeyRejection() throws {
