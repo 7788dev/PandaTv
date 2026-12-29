@@ -45,7 +45,8 @@ export async function qualityNetwork() {
   const state = {
     metadataOffline: false, metadataDelayMs: 0, searchUnavailable: false, sources: { a: 'json', b: 'normal', c: 'normal' } as Record<Source, Behaviour>,
     holdPlayback: false, shortPlaylist: '', segmentDelayMs: 0, extendedCatalogue: '', emptyCatalogue: false, chapters: false, masterWithAudio: false,
-    episodeNumbers: undefined as number[] | undefined, totalEpisodes: 3, undecodableSources: 0, damagedSegments: [] as string[],
+    episodeNumbers: undefined as number[] | undefined, totalEpisodes: 3, undecodableSources: 0,
+    damagedSegment: undefined as { file: string; persistent: boolean; source?: Source; hits: number } | undefined,
     drpyHost: 'https://a.catalog.qa.example.org', failNextPlayback: false, taggedTvDetail: false, iptvErrorPage: false,
   }
   const held = new Set<() => void>()
@@ -278,12 +279,17 @@ export async function qualityNetwork() {
       if (!file.startsWith(media + '\\') && !file.startsWith(media + '/')) throw new Error('Invalid media fixture path')
       let body: Buffer
       try { body = readFileSync(file) } catch { record.status = 404; json(res, { error: 'Missing transport fixture' }, 404); return }
-      if (state.damagedSegments.length && relative.endsWith('/' + state.damagedSegments[0])) {
+      const damage = state.damagedSegment
+      // A decoder reset can fetch a fragment more than once. Keep a persistent
+      // fault on the original line without corrupting the replacement stream.
+      if (damage && relative.endsWith('/' + damage.file) &&
+          (!damage.hits || (damage.persistent && damage.source === source))) {
         // Keep the TS container readable but make the first keyframe undecodable.
         const keyframe = body.indexOf(Buffer.from([0, 0, 1, 0x65]))
         if (keyframe < 0) throw new Error('Missing fixture keyframe')
         body.fill(0xff, keyframe + 4, keyframe + 12)
-        state.damagedSegments.shift()
+        damage.source = source
+        damage.hits++
       }
       if (relative.endsWith('.m3u8')) {
         if (state.chapters) body = Buffer.from(body.toString().replace('#EXTINF:', [

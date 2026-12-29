@@ -1239,6 +1239,13 @@ function PlayerMedia({
         sourceHealthy.current = false
         v.pause()
         retry(true, started.current ? 'stall' : 'probe', source)
+        // After a failed decoder reset, hls.js can reattach on sourceclose.
+        // Its seeks would invalidate the fallback's frame alignment on every
+        // attempt. Release it once the frame and resume point have been saved.
+        if (recovered && hls.current) {
+          detachMedia.current?.()
+          detachMedia.current = undefined
+        }
       }
       const recoverHls = () => {
         if (!active || failed || dlnaActive.current || dlnaConnecting.current) return

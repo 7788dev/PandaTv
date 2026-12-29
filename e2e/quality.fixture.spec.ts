@@ -798,13 +798,13 @@ async function seekBeforeDamagedSegment() {
 
 test('a decoder error after an HLS seek resumes at the interrupted position', async () => {
   const { page, network } = desktop
-  network.state.damagedSegments = ['segment-032.ts']
+  network.state.damagedSegment = { file: 'segment-032.ts', persistent: false, hits: 0 }
   await openFixturePlayer(page)
   const current = () => page.evaluate(() => window.panda.data.sources('db-2001', 1).then(s => s.current))
   const original = await current()
   await seekBeforeDamagedSegment()
   await playing(page, 66, 25000)
-  expect(network.state.damagedSegments).toEqual([])
+  expect(network.state.damagedSegment).toMatchObject({ source: original, hits: 1 })
   expect(await current()).toBe(original)
   await expect(page.locator('.player__error')).toBeHidden()
   await page.keyboard.press('k')
@@ -814,14 +814,15 @@ test('a decoder error after an HLS seek resumes at the interrupted position', as
 
 test('repeated HLS decode errors switch to a working source without restarting the episode', async () => {
   const { page, network } = desktop
-  network.state.damagedSegments = ['segment-032.ts', 'segment-032.ts']
+  network.state.damagedSegment = { file: 'segment-032.ts', persistent: true, hits: 0 }
   await openFixturePlayer(page)
   const current = () => page.evaluate(() => window.panda.data.sources('db-2001', 1).then(s => s.current))
   const original = await current()
   await seekBeforeDamagedSegment()
   await expect.poll(current, { timeout: 30000 }).toBe(original === 'b' ? 'c' : 'b')
   await playing(page, 66, 15000)
-  expect(network.state.damagedSegments).toEqual([])
+  expect(network.state.damagedSegment.source).toBe(original)
+  expect(network.state.damagedSegment.hits).toBeGreaterThanOrEqual(2)
 })
 
 test('HLS recovery resumes at the requested position and can reuse a repaired line after stable playback', async () => {
