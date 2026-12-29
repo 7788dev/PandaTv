@@ -26,7 +26,7 @@ import { checkRoutePool, customMediaScope, enabledSources, isCustomSource, type 
 import { isBuiltinDrpy, isDrpy } from '../../shared/drpy-manifest'
 import type { PlaybackRouteSource } from '../../shared/playback-routes'
 import { readRoute } from './custom-routes'
-import { drpyCatalogueError, EpisodeLoginRequiredError, JS_PLUGIN_CATALOGUE_TIMEOUT_MS, type LocalSpiders } from '../../shared/local-spiders'
+import { drpyCatalogueError, EpisodeLoginRequiredError, JS_PLUGIN_CATALOGUE_TIMEOUT_MS, preferredDrpyError, type LocalSpiders } from '../../shared/local-spiders'
 import { beginPlaybackMetric } from '../../shared/playback-metrics'
 import { episodeCatalogueNumbers, episodeCatalogueReference } from '../../shared/episode-catalogue'
 import { matchesPlaybackLine, playbackLineKey, playbackSourceChoices, playbackSourceKey } from '../../shared/playback-sources'
@@ -1071,6 +1071,7 @@ export class PlaybackService {
   private async searchCandidates(item: MediaItem, hints: WorkHints, pool: RoutePool | undefined, onUpdate: (items: Candidate[]) => void): Promise<Catalogue> {
     let successes = 0
     let catalogueError: Error | undefined
+    const scriptIssues: string[] = []
     type SearchSource = { source: PlaySource; rules: SourceRules }
     const ask = ({ source, rules }: SearchSource, queuedSignal?: AbortSignal) => (isCustomSource(source) ? this.customLimiter : this.limiter).run(async () => {
       checkRoutePool(pool)
@@ -1133,7 +1134,11 @@ export class PlaybackService {
         return found
       } catch (error) {
         checkRoutePool(pool)
-        if (isDrpy(source) && drpyCatalogueError(error)) throw error
+        const issue = isDrpy(source) && drpyCatalogueError(error)
+        if (issue) {
+          scriptIssues.push(issue)
+          throw error
+        }
         const before = this.failures.get(source.key)
         const count = (before?.count ?? 0) + 1
         // A source this network cannot reach has been gone all along: it is not waited for.
@@ -1248,12 +1253,10 @@ export class PlaybackService {
         silent = silent.filter(answer => { const at = stumbled.indexOf(answer); return at < 0 || again[at]!.status === 'rejected' })
       }
       if (!found.length) {
-        if (catalogueError) throw catalogueError
         // Availability, playback and the picker share this short-lived verdict.
-        const issues = answers.map(({ result }) => result.status === 'rejected' ? drpyCatalogueError(result.reason) : undefined)
-        if (issues.length && issues.every(issue => issue && issue === issues[0])) {
-          return { items: [], catalogueError: new Error(issues[0]) }
-        }
+        const scriptError = preferredDrpyError(scriptIssues)
+        if (scriptError) return { items: [], catalogueError: scriptError }
+        if (catalogueError) throw catalogueError
         if (!answers.length) throw new Error(pool?.builtInEnabled === false ? extra.customRouteNoneEnabled : extra.sourceUnavailable)
         // A recently silent catalogue may carry the work. Wait for it again on the next lookup.
         const unanswered = silent.some(({ source }) => { const failure = this.failures.get(source.key); return !failure || Date.now() - failure.since < SOURCE_GONE_AFTER })

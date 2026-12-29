@@ -70,7 +70,8 @@ internal object CctvChannels {
     private val satellites = listOf(
         "beijing" to "北京", "hunan" to "湖南", "zhejiang" to "浙江", "shenzhen" to "深圳",
         "anhui" to "安徽", "shandong" to "山东", "tianjin" to "天津", "hubei" to "湖北",
-        "jiangxi" to "江西", "heilongjiang" to "黑龙江", "jilin" to "吉林", "shanxi" to "山西",
+        // The provider uses SHANXI for 陕西卫视. The same code identifies saved selections.
+        "jiangxi" to "江西", "heilongjiang" to "黑龙江", "jilin" to "吉林", "shanxi" to "陕西",
         "hainan" to "海南",
     ).map { (id, name) ->
         LiveChannel(id, "${name}卫视", "卫视频道", lines = listOf(satelliteLine(id.uppercase())))

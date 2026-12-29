@@ -20,6 +20,21 @@ export function parseSubject(value: unknown, kind: DoubanKind, rawId: string): S
   return { record, portraits }
 }
 
+/** Keep the principal billing, using subject actors for missing links and photos.
+ * A matching name alone cannot identify a crew member or distinguish namesakes. */
+export function detailPeople(principal: ReturnType<typeof principalCredits> | undefined, cast: Credit[] | undefined,
+  portraits: Credit[], imageUrl: (url: string) => string | null | undefined): Credit[] | undefined {
+  const participants = principal?.people.length ? principal.people : portraits.length ? cast : undefined
+  return participants?.map(({ photo, ...person }) => {
+    const actor = !principal?.people.length || principal.cast.some(entry => entry.name === person.name && entry.role === person.role)
+    const matches = portraits.filter(entry => person.id ? entry.id === person.id : actor && entry.name === person.name)
+    const portrait = matches.length === 1 ? matches[0] : undefined
+    const raw = photo ?? portrait?.photo
+    const url = raw && imageUrl(raw)
+    return { ...person, ...(portrait?.id ? { id: portrait.id } : {}), ...(url ? { photo: url } : {}) }
+  })
+}
+
 // A single page may ask for the subject through detail, playback and the episode catalogue.
 // Throttle a refused lookup for this card only. Replacing or evicting the card clears it.
 const refusedUntil = new WeakMap<CatalogRecord, number>()

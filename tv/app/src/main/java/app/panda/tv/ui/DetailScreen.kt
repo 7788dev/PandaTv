@@ -108,7 +108,7 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
         container.addView(Theme.loadingBox(ctx))
         loadJob = scope.launch {
             try {
-                val item = nav.app.douban.subject(id)
+                val item = awaitScreenRequest(scope, timeoutMs = 22_000L) { nav.app.douban.subject(id) }
                 if (destroyed) return@launch
                 detailItem = item
                 render(item)
@@ -175,10 +175,13 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
         }
         showAvailabilityLoading()
         availabilityJob = scope.launch {
+            var previewShown = false
             try {
                 val hints = nav.app.douban.workHints(item.id)
                 for (complete in listOf(false, true)) {
-                    val avail = nav.app.playback.availability(item, hints, complete, userRetry = userRetry && !complete)
+                    val avail = awaitScreenRequest(scope, timeoutMs = 30_000L) {
+                        nav.app.playback.availability(item, hints, complete, userRetry = userRetry && !complete)
+                    }
                     coroutineContext.ensureActive()
                     if (destroyed || detailItem?.id != item.id) return@launch
                     if (complete && availability == avail) continue
@@ -187,12 +190,13 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
                     detailItem = merged
                     refreshStateViews(merged)
                     renderEpisodes(merged)
+                    previewShown = true
                     if (container.isShown && container.findFocus() == null) playBtn?.requestFocus()
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
-                if (!destroyed && detailItem?.id == item.id) renderEpisodesError(error)
+                if (!destroyed && detailItem?.id == item.id && !previewShown) renderEpisodesError(error)
             }
         }
     }

@@ -16,6 +16,7 @@ import app.panda.tv.model.RankBoard
 import app.panda.tv.model.Shelf
 import app.panda.tv.playback.PlaybackMatchers
 import app.panda.tv.playback.WorkHints
+import app.panda.tv.storage.writeAtomic
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -62,6 +63,9 @@ data class SearchResults(
     }
 }
 
+private class MissingSearchPage(val response: Map<String, Any?>) :
+    DataError(DataErrorCode.INVALID_RESPONSE, "Missing search page", retryable = true)
+
 private data class SearchRows(
     val values: List<Normalized>,
     val warning: Throwable? = null,
@@ -99,8 +103,9 @@ class DoubanDataSource(
     private var homeState: CachedHome? = null
     @Volatile
     private var homeLoaded = false
-    @Volatile
-    private var homeInFlight = false
+    private val homeWriteLock = Any()
+    private var homeGeneration = 0L
+    private var refreshingHome: Long? = null
     @Volatile
     private var channelsLoaded = false
     private val channelCache = LinkedHashMap<String, CachedChannel>()
@@ -115,7 +120,7 @@ class DoubanDataSource(
         var start: Int = 0,
     )
 
-    fun getWarnings(): List<DataWarning> = synchronized(lock) { warnings.toList() }
+    fun getWarnings(): List<DataWarning> = synchronized(warnings) { warnings.toList() }
 
     fun workHints(id: String): WorkHints {
         val rec = store.get(Normalize.mediaKey(id))
@@ -131,7 +136,8 @@ class DoubanDataSource(
     }
 
     private fun warn(w: DataWarning) {
-        synchronized(lock) {
+        // Metadata loading can report a warning while holding the metadata lock.
+        synchronized(warnings) {
             if (warnings.size >= 50) warnings.removeAt(0)
             warnings.add(w)
         }
@@ -293,52 +299,62 @@ class DoubanDataSource(
 
     suspend fun home(domesticOnly: Boolean = false, onUpdate: ((HomeFeed) -> Unit)? = null): HomeFeed {
         ensureHomeLoaded()
-        val known = homeState
-        if (known != null && known.domesticOnly == domesticOnly) {
+        val (known, generation) = synchronized(lock) {
+            val cached = homeState?.takeIf { it.domesticOnly == domesticOnly }
+            // Reuse a refresh for this cache. Any other request supersedes older writers.
+            if (cached == null || refreshingHome != homeGeneration) homeGeneration++
+            cached to homeGeneration
+        }
+        if (known != null) {
             if (System.currentTimeMillis() - known.at >= LIST_TTL) {
-                refreshHomeInBackground(known.lists, domesticOnly, onUpdate)
+                refreshHomeInBackground(known, generation, onUpdate)
             }
             return buildFeed(known.lists)
         }
-        return loadFreshHome(domesticOnly, onUpdate)
+        return loadFreshHome(domesticOnly, generation, onUpdate)
+    }
+
+    private fun publishHome(updated: CachedHome, generation: Long): Boolean = synchronized(lock) {
+        if (generation != homeGeneration) return false
+        homeState = updated
+        true
     }
 
     private fun refreshHomeInBackground(
-        saved: Map<String, List<MediaItem>>,
-        domesticOnly: Boolean,
+        cached: CachedHome,
+        generation: Long,
         onUpdate: ((HomeFeed) -> Unit)?,
     ) {
         synchronized(lock) {
-            if (homeInFlight) return
-            homeInFlight = true
+            if (generation != homeGeneration || refreshingHome == generation) return
+            refreshingHome = generation
         }
         scope.launch {
             try {
-                val results = fetchAllHomeLists(saved = true, domesticOnly = domesticOnly)
+                val results = fetchAllHomeLists(saved = true, domesticOnly = cached.domesticOnly)
                 if (results.errors.isNotEmpty()) {
                     warn(DataWarning("CACHED", "home", "Showing saved shelves whose refresh failed", System.currentTimeMillis()))
                 }
-                val refreshed = saved + results.lists.filterKeys { it !in results.errors }
-                val at = if (results.errors.isEmpty()) System.currentTimeMillis() else homeState?.at ?: 0L
-                val updated = CachedHome(at, refreshed, domesticOnly)
-                homeState = updated
-                if (results.errors.isEmpty() || refreshed != saved) saveHome(updated)
-                if (refreshed != saved) onUpdate?.invoke(buildFeed(refreshed))
+                val refreshed = cached.lists + results.lists.filterKeys { it !in results.errors }
+                val at = if (results.errors.isEmpty()) System.currentTimeMillis() else cached.at
+                val updated = cached.copy(at = at, lists = refreshed)
+                if (!publishHome(updated, generation)) return@launch
+                if (results.errors.isEmpty() || refreshed != cached.lists) saveHome(updated)
+                if (refreshed != cached.lists && homeState === updated) onUpdate?.invoke(buildFeed(refreshed))
             } finally {
-                synchronized(lock) { homeInFlight = false }
+                synchronized(lock) { if (refreshingHome == generation) refreshingHome = null }
             }
         }
     }
 
-    private suspend fun loadFreshHome(domesticOnly: Boolean, onUpdate: ((HomeFeed) -> Unit)?): HomeFeed {
+    private suspend fun loadFreshHome(domesticOnly: Boolean, generation: Long, onUpdate: ((HomeFeed) -> Unit)?): HomeFeed {
         val result = fetchAllHomeLists(saved = false, domesticOnly = domesticOnly, onUpdate = onUpdate)
         if (result.lists.values.all { it.isEmpty() } && result.errors.isNotEmpty()) {
             throw result.errors.values.first()
         }
         if (result.errors.isEmpty()) {
             val complete = CachedHome(System.currentTimeMillis(), result.lists, domesticOnly)
-            homeState = complete
-            saveHome(complete)
+            if (publishHome(complete, generation)) saveHome(complete)
         } else {
             result.errors.forEach { (name, error) -> diagnostic("home:$name", error) }
         }
@@ -465,13 +481,8 @@ class DoubanDataSource(
                         "lists" to listsObj,
                     )
                 )
-                dir.mkdirs()
-                val path = File(dir, HOME_FILE)
-                val tmp = File(dir, "$HOME_FILE.${UUID.randomUUID()}.tmp")
-                tmp.writeText(body, Charsets.UTF_8)
-                if (!tmp.renameTo(path)) {
-                    path.writeText(body, Charsets.UTF_8)
-                    tmp.delete()
+                synchronized(homeWriteLock) {
+                    if (homeState === cached) writeAtomic(File(dir, HOME_FILE), body.toByteArray(Charsets.UTF_8))
                 }
             } catch (_: Exception) {
                 warn(DataWarning("STORAGE", "home:save", "Home feed could not be saved", System.currentTimeMillis()))
@@ -1093,9 +1104,12 @@ class DoubanDataSource(
 
     private suspend fun searchPage(q: String, start: Int, count: Int): Map<String, Any?> {
         return http.json(endpoint("search/movie", mapOf("q" to q, "start" to start.toString(), "count" to count.toString())), SEARCH_TTL, { value ->
-            Normalize.requiredArray(value, "items")
+            val items = Normalize.requiredArray(value, "items")
             val r = Json.row(value)
             if (Json.text(r["banned"]) != null) throw DataError(DataErrorCode.UPSTREAM, "Search query was rejected")
+            val total = Json.positiveInt(r["total"]) ?: 0
+            // Reject before caching. The count still lets us load the remaining pages.
+            if (items.isEmpty() && total > start) throw MissingSearchPage(r)
             r
         })
     }
@@ -1103,8 +1117,14 @@ class DoubanDataSource(
     private suspend fun searchRows(q: String, count: Int, paginate: Boolean, maxPages: Int = 4): SearchRows {
         val fallbackFailure = searchFallbackFailure
         if (!paginate && fallbackFailure != null && fallbackFailure.until > System.currentTimeMillis()) return searchFallback(q, count, fallbackFailure.error)
+        var warning: DataError? = null
         val first = try { searchPage(q, 0, count) }
         catch (cancelled: CancellationException) { throw cancelled }
+        catch (missing: MissingSearchPage) {
+            warning = missing
+            diagnostic("search:page", missing)
+            missing.response
+        }
         catch (e: DataError) {
             if (e.code == DataErrorCode.INVALID_INPUT || e.message == "Search query was rejected") throw e
             synchronized(lock) { searchFallbackFailure = SearchFallbackFailure(System.currentTimeMillis() + 60_000L, e) }
@@ -1127,7 +1147,7 @@ class DoubanDataSource(
         val pages = listOf(first) + rest.mapNotNull { it.getOrNull() }
         val cards = pages.flatMap { Normalize.requiredArray(it, "items") }
         val values = cards.mapNotNull { Normalize.normalize(it) }
-        return SearchRows(values, rest.firstNotNullOfOrNull { it.exceptionOrNull() }, cards = cards)
+        return SearchRows(values, warning ?: rest.firstNotNullOfOrNull { it.exceptionOrNull() }, cards = cards)
     }
 
     private suspend fun searchFallback(q: String, count: Int, primaryError: DataError, submitted: Boolean = false): SearchRows {
@@ -1296,8 +1316,10 @@ class DoubanDataSource(
         val key = TitleSearchIndex.titleKey(keyword)
         val literal = TitleSearchIndex.titleKey(q)
         val submitted = !suggestions && rows.topic == null && key.length >= 2
-        if (rows.values.isEmpty() && rows.warning != null && rows.people.isNullOrEmpty() &&
-            !(submitted && findCredits != null && rows.warning.missingMetadata())) throw rows.warning
+        // A missing page keeps the result incomplete but still permits saved and verified titles.
+        val failure = rows.warning?.takeUnless { it is MissingSearchPage }
+        if (rows.values.isEmpty() && failure != null && rows.people.isNullOrEmpty() &&
+            !(submitted && findCredits != null && failure.missingMetadata())) throw failure
         val seenIds = rows.cards.mapTo(HashSet()) { card -> "db-" + Json.row(Json.row(card)["target"] ?: card)["id"] }
         rows.values.mapTo(seenIds) { it.item.id }
         val plain = if (submitted) TitleSearchIndex.titleKey(PlaybackMatchers.normalizedTitle(keyword)).ifEmpty { key } else key
@@ -1351,7 +1373,7 @@ class DoubanDataSource(
             preview(results(null, recheck))
         }
         val credits = if (submitted) http.filmography(q, SEARCH_TTL, titlesForSearch,
-            findCredits, rows.people, rows.cards, seenIds, rows.warning, allowLocal, recheck,
+            findCredits, rows.people, rows.cards, seenIds, failure, allowLocal, recheck,
             searchMore = { name -> searchRows(name, 50, paginate = true, maxPages = 12).cards }) else null
         val rejected = credits?.rejectedIds.orEmpty()
         for (entry in saved) if (entry.item.id in rejected) store.discard(entry)

@@ -42,7 +42,7 @@ import { resolveAlignmentConfig, resolveBudgetConfig, resolveBufferConfig, resol
 import { createMediaProxy, getNativeConfigSync, proxyFetch, registerPlaylist } from './native-bridge'
 import { nativeMediaUrl } from '../shared/tvbox-service'
 import { readRoute } from './custom-routes'
-import { drpyCatalogueError, EpisodeLoginRequiredError, JS_PLUGIN_CATALOGUE_TIMEOUT_MS, type LocalSpiders } from '../shared/local-spiders'
+import { drpyCatalogueError, EpisodeLoginRequiredError, JS_PLUGIN_CATALOGUE_TIMEOUT_MS, preferredDrpyError, type LocalSpiders } from '../shared/local-spiders'
 import { mobileSourceRules } from './source-rules'
 import { checkAbort, consume, deadline } from './cancellation'
 import { jsonBytes, MemoryCache } from './memory-cache'
@@ -456,7 +456,7 @@ export class MobilePlaybackService {
           const exact = await detail.catch(error => {
             failed = true
             transient ||= transientFailure(error)
-            issue ??= drpyCatalogueError(error)
+            if (isDrpy(source)) issue ??= drpyCatalogueError(error)
             return undefined
           })
           if (!exact) continue
@@ -484,7 +484,7 @@ export class MobilePlaybackService {
     } catch (error) {
       failed = true
       transient ||= transientFailure(error)
-      issue ??= drpyCatalogueError(error)
+      if (isDrpy(source)) issue ??= drpyCatalogueError(error)
     }
     finish(signal.aborted ? 'cancelled' : failed ? 'failed' : matched.length ? 'ready' : 'rejected',
       { reason: failed ? 'catalogue-unavailable' : matched.length ? undefined : 'no-match' })
@@ -716,10 +716,7 @@ export class MobilePlaybackService {
       const complete = Promise.all([builtIn, custom, official]).then(groups => {
         checkRoutePool(pool)
         const items = groups.flatMap(group => group.items)
-        const issues = groups.flatMap(group => group.issues)
-        if (!pool.builtInEnabled && issues.length === pool.sources.length && issues.every(issue => issue === issues[0])) {
-          catalogueError = new Error(issues[0])
-        }
+        if (!items.length) catalogueError = preferredDrpyError(groups.flatMap(group => group.issues)) ?? catalogueError
         return { items: first?.length === items.length ? first : rank(items), single, type: item.type,
           failed: groups.some(group => group.failed) || Boolean(catalogueError), catalogueError, totalEpisodes: meta?.totalEpisodes }
       }).finally(() => { clearTimeout(timer); clearTimeout(updateTimer) })
@@ -1609,11 +1606,15 @@ export class MobilePlaybackService {
     }
   }
 
-  async align(input: AlignInput): Promise<AlignmentResult> {
+  async align(input: AlignInput, attempt?: 'probe' | 'manual'): Promise<AlignmentResult> {
     const state = await this.loadState(), rules = await this.playbackRules()
     const result = align({ ...input, history: state.health.durationHistory(input.workId, input.episode,
       input.from.sourceKey, input.to.sourceKey) }, { config: rules.alignment, offsets: state.offsets })
-    if (result.layer === 'rejected') state.health.recordFailure(input.to.sourceKey, 'alignment', input.workId, input.episode)
+    // A probe may still be retried with the decoded duration. A manual switch
+    // can keep the clock on a consistent cut even when the pixels differ.
+    const provisional = result.reason === 'no-match' && (attempt === 'probe' ||
+      (attempt === 'manual' && result.durationJudge.verdict === 'consistent'))
+    if (result.layer === 'rejected' && !provisional) state.health.recordFailure(input.to.sourceKey, 'alignment', input.workId, input.episode)
     if (result.verified) {
       if (input.from.duration !== undefined) state.health.observeDuration(input.workId, input.episode, input.from.sourceKey, input.from.duration)
       if (input.to.duration !== undefined) state.health.observeDuration(input.workId, input.episode, input.to.sourceKey, input.to.duration)

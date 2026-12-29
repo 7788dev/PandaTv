@@ -124,7 +124,8 @@ function SearchBox({ currentQuery, routeKey, searchHome, phoneSearchLanding, onO
   const words = query ? titles : hot
   const submitIndex = words.length || suggestions.length
   const showSubmit = Boolean(query) && !titles.includes(query) && !suggestions.some(item => item.title === query)
-  const optionCount = !showPanel || waiting || results.error ? 0 : submitIndex + Number(showSubmit)
+  // Full search uses a separate request and stays tappable if suggestions fail.
+  const optionCount = !showPanel || waiting ? 0 : submitIndex + Number(showSubmit)
   const choose = (index: number) => {
     if (showSubmit && index === submitIndex) return submit(query)
     const word = words[index]

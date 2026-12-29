@@ -31,7 +31,7 @@ enum class DataErrorCode {
     STORAGE,
 }
 
-class DataError(
+open class DataError(
     val code: DataErrorCode,
     message: String,
     val retryable: Boolean = false,
@@ -66,13 +66,14 @@ class DoubanHttp(
     private val maxEntries: Int = 96,
     private val maxBytes: Int = 4 * 1024 * 1024,
 ) {
-    private data class Cached(val value: Any?, val expires: Long, val bytes: Int)
+    private class Payload(val value: Any?, val bytes: Int)
+    private class Cached(val payload: Payload, val expires: Long)
 
     private val semaphore = Semaphore(maxConcurrent)
     private val lock = Any()
     private val cache = LinkedHashMap<String, Cached>(32, 0.75f, true)
     private var totalBytes = 0
-    private val flights = HashMap<String, CompletableDeferred<Any?>>()
+    private val flights = HashMap<String, CompletableDeferred<Payload>>()
     private val paceMutex = Mutex()
     private var nextStart = 0L
     private val burstCount = maxOf(1, burst)
@@ -94,63 +95,68 @@ class DoubanHttp(
             throw DataError(DataErrorCode.INVALID_INPUT, "Unapproved metadata origin")
         }
 
-        val now = System.currentTimeMillis()
-        synchronized(lock) {
-            val cached = cache[url]
-            if (cached != null && cached.expires > now) {
-                return validate(cached.value)
+        // A short actor preview can still be useful even when a complete
+        // filmography must retry. A late reader must not evict a newer reply.
+        fun read(payload: Payload): T = try {
+            validate(payload.value)
+        } catch (e: Exception) {
+            synchronized(lock) {
+                if (cache[url]?.payload === payload) removeLocked(url)
             }
-            if (cached != null) removeLocked(url)
+            throw e
         }
 
-        var existing: CompletableDeferred<Any?>?
-        var created: CompletableDeferred<Any?>? = null
-        synchronized(lock) {
-            existing = flights[url]
-            if (existing == null) {
-                created = CompletableDeferred()
-                flights[url] = created!!
+        var leader = false
+        val cached: Cached?
+        val flight = synchronized(lock) {
+            cached = cache[url]
+            if (cached != null && cached.expires > System.currentTimeMillis()) return@synchronized null
+            if (cached != null) removeLocked(url)
+            flights.getOrPut(url) {
+                leader = true
+                CompletableDeferred()
             }
         }
-        if (existing != null) {
-            try {
-                return validate(existing!!.await())
+        if (flight == null) return read(checkNotNull(cached).payload)
+        if (!leader) {
+            val payload = try {
+                flight.await()
             } catch (cancelled: CancellationException) {
                 // A suggestion may own this flight. Cancelling it must not cancel a
                 // newer submitted search that only joined the same URL.
                 currentCoroutineContext().ensureActive()
                 synchronized(lock) {
-                    if (flights[url] === existing) flights.remove(url)
+                    if (flights[url] === flight) flights.remove(url)
                 }
                 return json(url, ttlMs, validate, patient, emptyTtlMs)
             }
+            return read(payload)
         }
 
-        val deferred = created!!
+        val response = runCatching { request(url, patient) }
         return try {
-            val (value, bytes) = request(url, patient)
-            val validated = validate(value)
+            val payload = response.getOrThrow()
+            val validated = validate(payload.value)
             val effectiveTtl = if (validated is List<*> && validated.isEmpty()) emptyTtlMs else ttlMs
-            if (bytes <= maxBytes && effectiveTtl > 0L) {
+            if (payload.bytes <= maxBytes && effectiveTtl > 0L) {
                 synchronized(lock) {
                     removeLocked(url)
-                    cache[url] = Cached(value, System.currentTimeMillis() + effectiveTtl, bytes)
-                    totalBytes += bytes
+                    cache[url] = Cached(payload, System.currentTimeMillis() + effectiveTtl)
+                    totalBytes += payload.bytes
                     while (cache.size > maxEntries || totalBytes > maxBytes) {
                         val oldest = cache.keys.firstOrNull() ?: break
                         removeLocked(oldest)
                     }
                 }
             }
-            deferred.complete(value)
             validated
-        } catch (t: Throwable) {
-            deferred.completeExceptionally(t)
-            throw t
         } finally {
             synchronized(lock) {
-                if (flights[url] === deferred) flights.remove(url)
+                if (flights[url] === flight) flights.remove(url)
             }
+            // A follower can retry immediately. Share only the transport result,
+            // after retiring the flight, never the leader's validation failure.
+            response.fold(flight::complete, flight::completeExceptionally)
         }
     }
 
@@ -163,7 +169,7 @@ class DoubanHttp(
 
     private fun removeLocked(key: String) {
         val removed = cache.remove(key) ?: return
-        totalBytes -= removed.bytes
+        totalBytes -= removed.payload.bytes
     }
 
     private suspend fun acquirePace() {
@@ -176,7 +182,7 @@ class DoubanHttp(
         if (waitMs > 0L) delay(waitMs)
     }
 
-    private suspend fun request(initialUrl: String, patient: Boolean): Pair<Any?, Int> {
+    private suspend fun request(initialUrl: String, patient: Boolean): Payload {
         var last = DataError(DataErrorCode.NETWORK, "Metadata request failed", retryable = true)
         val effectiveTimeout = if (patient) patientTimeoutMs else timeoutMs
 
@@ -205,7 +211,7 @@ class DoubanHttp(
                 if (parsed !is Map<*, *> && parsed !is List<*>) {
                     throw DataError(DataErrorCode.INVALID_RESPONSE, "Metadata returned invalid JSON")
                 }
-                return parsed to (reply.body.length * 2).coerceAtLeast(64)
+                return Payload(parsed, (reply.body.length * 2).coerceAtLeast(64))
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (e: DataError) {

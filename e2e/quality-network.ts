@@ -44,7 +44,7 @@ export async function qualityNetwork() {
   const calls: NetworkCall[] = []
   const state = {
     metadataOffline: false, metadataDelayMs: 0, searchUnavailable: false, sources: { a: 'json', b: 'normal', c: 'normal' } as Record<Source, Behaviour>,
-    holdPlayback: false, shortPlaylist: '', segmentDelayMs: 0, extendedCatalogue: '', emptyCatalogue: false, chapters: false,
+    holdPlayback: false, shortPlaylist: '', segmentDelayMs: 0, extendedCatalogue: '', emptyCatalogue: false, chapters: false, masterWithAudio: false,
     episodeNumbers: undefined as number[] | undefined, totalEpisodes: 3, undecodableSources: 0, damagedSegments: [] as string[],
     drpyHost: 'https://a.catalog.qa.example.org', failNextPlayback: false, taggedTvDetail: false, iptvErrorPage: false,
   }
@@ -65,6 +65,12 @@ export async function qualityNetwork() {
     }
     if (host === 'cdn.jsdelivr.net' && url.pathname === '/gh/7788dev/PandaTv@master/resources/drpy/official-routes.json') {
       json(res, { ...drpyRules, version: drpyRules.version + 1 })
+      return
+    }
+    if (host === 'www.ikanpp.com' && url.pathname === '/search') {
+      record.status = 403
+      res.writeHead(403, { 'content-type': 'text/html' })
+      res.end('<html>Forbidden</html>')
       return
     }
     if (host === 'api.github.com' && url.pathname === '/repos/7788dev/PandaTv/releases') {
@@ -247,7 +253,11 @@ export async function qualityNetwork() {
       }
       if (/episode-\d+\.m3u8$/.test(url.pathname)) {
         const body = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=854x480\n480/index.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1600000,RESOLUTION=1280x720\n720/index.m3u8\n' + (source === 'c' ? '#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1920x1080\n1080/index.m3u8\n' : '')
-        res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' }); res.end(body); return
+        // Declaring the multiplexed audio group keeps the master in the real proxy.
+        const playlist = state.masterWithAudio ? body
+          .replace('#EXTM3U', '#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="mix",NAME="Main",DEFAULT=YES,AUTOSELECT=YES')
+          .replaceAll('#EXT-X-STREAM-INF:', '#EXT-X-STREAM-INF:AUDIO="mix",') : body
+        res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' }); res.end(playlist); return
       }
       const relative = url.pathname.endsWith('.mp4') ? `${quality}/playback.mp4` : url.pathname.replace(/^\//, '')
       // These sources pass the 16 KiB file-head probe, but the decoder receives nothing it

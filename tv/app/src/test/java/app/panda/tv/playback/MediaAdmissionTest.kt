@@ -7,6 +7,7 @@ import app.panda.tv.ui.playbackFailureKind
 import kotlinx.coroutines.*
 import org.junit.Assert.*
 import org.junit.Test
+import java.io.ByteArrayInputStream
 import java.net.URL
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
@@ -69,6 +70,35 @@ class MediaAdmissionTest {
         val service = client(listOf("a", "b"), fetch, hlsSource = "a")
         assertEquals("b", withTimeout(3000) { service.resolve(admissionMovie, 1) }.sourceKey)
         assertEquals(listOf("https://a.media.example.org/episode-1.m3u8", "https://a.media.example.org/audio.m3u8"), requests)
+    }
+
+    @Test fun `closing the last reader of an oversized segment stops the probe and releases its response`() = runBlocking {
+        val warm = WarmMediaCache()
+        val segment = "https://a.media.example.org/video.ts"
+        val disconnected = AtomicInteger()
+        val size = SharedSegmentFlow.WARM_ITEM_BYTES.toInt() * 2
+        val input = object : ByteArrayInputStream(ByteArray(size)) {
+            var reader: SharedSegmentFlow.Reader? = null
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                if (pos > 0 && reader == null) reader = requireNotNull(warm.getShared(segment)).openReader()
+                if (pos > SharedSegmentFlow.WARM_ITEM_BYTES) reader?.close()
+                return super.read(buffer, offset, length)
+            }
+        }
+        val fetch = object : MediaFetcher {
+            override suspend fun text(url: String, headers: Map<String, String>): Pair<String, String> =
+                "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nvideo.ts\n#EXT-X-ENDLIST\n" to url
+            override suspend fun open(url: String, headers: Map<String, String>) =
+                admissionResponse(url, type = "video/mp2t", length = size.toLong(), disconnected = disconnected).first.copy(stream = input)
+        }
+        val service = PlaybackService({ admissionRules(listOf("a")) }, warm, admissionCatalogue(hlsSource = "a"), mediaFetcher = fetch)
+        withTimeout(5_000) {
+            service.resolve(admissionMovie, 1)
+            while (disconnected.get() == 0) delay(10)
+        }
+        assertTrue(input.available() > 0)
+        assertNull(warm.getShared(segment))
+        assertNull(warm.getWarmed(segment))
     }
 
     @Test fun `HLS range probes request only the declared bytes and keep the whole-resource cache empty`() = runBlocking {

@@ -24,6 +24,7 @@ import app.panda.tv.model.MediaType
 import app.panda.tv.model.RankBoard
 import app.panda.tv.model.Rules
 import app.panda.tv.model.Shelf
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -87,6 +88,7 @@ class HomeScreen(ctx: Context, nav: Navigator, saved: android.os.Bundle? = null)
         putString("heroId", heroId)
     }
     private var loadJob: Job? = null
+    private var loadGeneration = 0L
     private var continueJob: Job? = null
     private var heroAutoJob: Job? = null
     private var visible = false
@@ -151,6 +153,7 @@ class HomeScreen(ctx: Context, nav: Navigator, saved: android.os.Bundle? = null)
     }
 
     private fun load() {
+        val generation = ++loadGeneration
         loadJob?.cancel()
         showLoading()
         val domestic = nav.app.userStore.get().settings.homeDomestic
@@ -159,18 +162,20 @@ class HomeScreen(ctx: Context, nav: Navigator, saved: android.os.Bundle? = null)
             try {
                 val initial = nav.app.douban.home(domesticOnly = domestic) { updated ->
                     scope.launch {
-                        if (!destroyed) {
+                        if (!destroyed && generation == loadGeneration) {
                             feed = updated
                             showFeed()
                         }
                     }
                 }
-                if (destroyed) return@launch
+                if (destroyed || generation != loadGeneration) return@launch
                 feed = initial
                 refreshContinue()
                 showFeed()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (t: Throwable) {
-                if (!destroyed && feed == null) {
+                if (!destroyed && generation == loadGeneration && feed == null) {
                     container.removeAllViews()
                     val errBox = Theme.emptyOrErrorBox(ctx, Copy.errorText(t), Copy.Action.RETRY, focusRetry = true) { load() }
                     container.addView(errBox)

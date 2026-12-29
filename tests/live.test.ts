@@ -19,6 +19,19 @@ function fixture(read = offline) {
 }
 
 describe('live subscriptions', () => {
+  it('restores the original SHANXI bookmark as 陕西卫视 and keeps imported station names independent', async () => {
+    const { data, open } = fixture()
+    const previous = 'a3ffd89c32fcafaede82a924'
+    data.set('live-channel-v1', JSON.stringify({ national: previous }))
+    const store = open()
+    const view = await store.get()
+    expect(view.selected).toBe(previous)
+    expect(view.channels.find(c => c.id === previous)?.name).toBe('陕西卫视')
+    expect((await store.tune(view.active, previous, 0)).url).toContain('/G_SHANXI-HQ/G_SHANXI-HQ.m3u8')
+    const imported = await store.change({ type: 'save', name: '自定义', input: '山西卫视,' + stream })
+    expect(imported.channels[0].name).toBe('山西卫视')
+  })
+
   it('merges unique TXT lines within a group and preserves group identity', async () => {
     const { channels } = await loadStations([
       '新闻,#genre#', '地方,' + stream + '$高清#' + stream + '/other', '地方,' + stream,

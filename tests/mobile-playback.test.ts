@@ -167,6 +167,26 @@ describe('MobilePlaybackService regressions', () => {
     vi.restoreAllMocks()
   })
 
+  it.each(['search', 'detail'])('keeps the official HTTP 403 during %s when other sources are empty and retries after recovery', async stage => {
+    const source = officialDrpySource('ikanpp-official', 512)
+    const read = mockOfficialSources()
+    const run: LocalSpiders['run'] = (site, call, signal) => {
+      if (call.action === stage) return Promise.reject(new Error('站点请求失败（HTTP 403）'))
+      return read(site, call, signal)
+    }
+    const entries: string[] = []
+    mocks.proxyFetch.mockImplementation(async (url: string) => url === SOURCE_RULES_URL
+      ? { status: 200, url, text: rulesManifest } : vodResponse(url, entries))
+    const service = makeOfficialService([source], run)
+    await expect(service.availability(show.id)).rejects.toThrow(extra.drpyAccessDenied)
+    await expect(service.sources(show.id, 2)).rejects.toThrow(extra.drpyAccessDenied)
+    await expect(service.playback(show.id, 2)).rejects.toThrow(extra.drpyAccessDenied)
+    entries.push('第1集$https://media.example.org/1.mp4', '第2集$https://media.example.org/2.mp4')
+    await expect(service.availability(show.id, 2, undefined, true)).resolves.toEqual({ episodes: 2 })
+    stubFetch(async () => new Response(mp4Bytes))
+    expect((await service.playback(show.id, 2)).url).toContain('2.mp4')
+  })
+
   it.each([false, true])('plays a partial catalogue when a failed detail appears before the valid record: %s', async failedFirst => {
     const routes = new CustomRoutes({ read: () => null, write: () => {} }, async () => { throw Error('Unexpected import request') })
     const { routes: [route] } = await routes.add('partial', JSON.stringify({ sites: [

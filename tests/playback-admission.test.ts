@@ -172,6 +172,21 @@ describe('source admission and selection ownership', () => {
       .resolves.toMatchObject({ sourceKey: 'a' })
   })
 
+  it('keeps the official HTTP 403 when default catalogues are empty and retries after recovery', async () => {
+    const routes = new DrpyRoutes({ read: () => null, write: () => {} }, async () => { throw Error('Unexpected import') })
+    const run = vi.fn(async () => { throw Error('站点请求失败（HTTP 403）') })
+    transport.getText.mockResolvedValue({ text: JSON.stringify({ list: [], pagecount: 1 }) })
+    const client = await service(['a'], { routes, spiders: { run }, requeryDelayMs: 1 })
+    await expect(client.availability(serial)).rejects.toThrow(extra.drpyAccessDenied)
+    await expect(client.sources(serial, 2)).rejects.toThrow(extra.drpyAccessDenied)
+    expect(run).toHaveBeenCalledTimes(1)
+    catalogue(serial)
+    transport.openPublic.mockImplementation(async url => response(url))
+    await expect(client.resolve(serial, 2, undefined, true, {}, undefined, undefined, true, { userRetry: true }))
+      .resolves.toMatchObject({ sourceKey: 'a' })
+    expect(String(transport.openPublic.mock.calls[0][0])).toContain('episode-2.mp4')
+  })
+
   it('returns one actionable error when the sole uploaded script receives HTTP 403', async () => {
     const routes = new DrpyRoutes({ read: () => null, write: () => {} }, async () => { throw Error('Unexpected import') })
     await routes.setEnabled(false)

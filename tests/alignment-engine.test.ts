@@ -80,6 +80,30 @@ describe('layered alignment engine', () => {
     expect(result.verified).toBe(true)
   })
 
+  it('remeasures an unidentified MP4 before accepting an offset cached for an earlier cut', () => {
+    const dependencies = deps()
+    const clip = (seconds: number | null) => input(30, seconds, { to: seconds === null ? endpoint('b', null)
+      : { sourceKey: 'b', duration: seconds, durationSource: 'media-element' } })
+    const first = align({ ...clip(30), samples: [{ offsetSeconds: 0, similarity: 1, valid: true }] }, dependencies)
+    expect(first.verified).toBe(true)
+    expect(align(clip(null), dependencies)).toMatchObject({ layer: 'frame-check', candidateOffsets: [0], verified: false })
+    expect(align(clip(120), dependencies)).toMatchObject({ layer: 'rejected', reason: 'duration-suspect' })
+    expect(align(clip(30), dependencies)).toMatchObject({ layer: 'offset-cache', verified: true })
+    expect(align({ ...clip(30), samples: [] }, dependencies)).toMatchObject({ layer: 'rejected', reason: 'no-match' })
+  })
+
+  it('returns duration offsets with a failed MP4 probe even when the old cut matched at zero', () => {
+    const dependencies = deps()
+    const clip = input(1200, 1204, { to: { sourceKey: 'b', duration: 1204, durationSource: 'media-element' } })
+    const match = { offsetSeconds: 0, similarity: 1, valid: true }
+    expect(align({ ...clip, samples: [match] }, dependencies).offsetSeconds).toBe(0)
+    const probe = align({ ...clip, samples: [{ ...match, similarity: 0 }] }, dependencies)
+    expect(probe).toMatchObject({ reason: 'no-match', verified: false, candidateOffsets: [0, 4, -4] })
+    const samples = probe.candidateOffsets!.map(offsetSeconds => ({ offsetSeconds, similarity: offsetSeconds === 4 ? 1 : 0, valid: true }))
+    expect(align({ ...clip, samples }, dependencies)).toMatchObject({ layer: 'frame-check', offsetSeconds: 4, verified: true })
+    expect(align(clip, dependencies)).toMatchObject({ layer: 'offset-cache', offsetSeconds: 4 })
+  })
+
   it('does not mark a manual offset as frame verified', () => {
     const dependencies = deps()
     dependencies.offsets.record({

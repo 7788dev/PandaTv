@@ -11,6 +11,12 @@ export function drpyCatalogueError(error: unknown): string | undefined {
   if (error.message.includes('drpy 二级没有返回影片信息')) return extra.drpyMissingDetail
 }
 
+// Prefer an explicit refusal over a missing detail regardless of response order.
+export function preferredDrpyError(issues: readonly string[]): Error | undefined {
+  if (issues.includes(extra.drpyAccessDenied)) return new Error(extra.drpyAccessDenied)
+  if (issues.includes(extra.drpyMissingDetail)) return new Error(extra.drpyMissingDetail)
+}
+
 export class EpisodeLoginRequiredError extends Error {
   constructor() { super(extra.episodeLoginRequired) }
 }

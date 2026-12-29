@@ -1,7 +1,6 @@
 package app.panda.tv.playback
 
 import app.panda.tv.net.PublicNetwork
-import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.util.concurrent.locks.ReentrantLock
@@ -31,6 +30,7 @@ class SharedSegmentFlow(
     private val lock = ReentrantLock()
     private val cond = lock.newCondition()
     private val chunks = ArrayList<ByteArray>()
+    private var completed: ByteArray? = null
     private var totalWritten = 0L
     private var state = 0 // 0=active, 1=ended, 2=failed
     private var closedForMemory = false
@@ -64,25 +64,31 @@ class SharedSegmentFlow(
     }
 
     fun end() {
-        var whole: ByteArray? = null
-        lock.withLock {
+        val whole = lock.withLock {
             if (state != 0) return
             state = 1
             if (!closedForMemory && totalWritten <= WARM_ITEM_BYTES) {
-                val out = ByteArrayOutputStream(totalWritten.toInt())
-                for (c in chunks) out.write(c)
-                whole = out.toByteArray()
+                val body = ByteArray(totalWritten.toInt())
+                var offset = 0
+                for (chunk in chunks) {
+                    System.arraycopy(chunk, 0, body, offset, chunk.size)
+                    offset += chunk.size
+                }
+                completed = body
             }
-            if (activeReaders == 0) {
-                chunks.clear()
-                // A player can obtain the shared flow just before completion,
-                // then attach after it has moved into the warm cache. Keep the
-                // same completed array for that reader instead of returning EOF.
-                whole?.takeIf { it.isNotEmpty() }?.let { chunks.add(it) }
-            }
+            if (activeReaders == 0) releaseChunksLocked()
             cond.signalAll()
+            completed
         }
         whole?.let { onFinished(it) }
+    }
+
+    private fun releaseChunksLocked() {
+        // A reader can obtain the flow before completion and attach after other readers
+        // have closed. Keep only the warm cache's own array once no chunk offsets are in use.
+        chunks.clear()
+        completed?.takeIf { it.isNotEmpty() }?.let { chunks.add(it) }
+        if (closedForMemory) state = 2
     }
 
     fun fail() {
@@ -142,8 +148,7 @@ class SharedSegmentFlow(
                     closed = true
                     if (activeReaders > 0) activeReaders--
                     if (activeReaders == 0 && (closedForMemory || state != 0)) {
-                        if (state == 0) state = 2
-                        chunks.clear()
+                        releaseChunksLocked()
                     }
                     cond.signalAll()
                 }

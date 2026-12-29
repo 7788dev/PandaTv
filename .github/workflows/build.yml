@@ -260,6 +260,10 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund --prefer-offline
       - name: Build Linux AppImage and deb packages
         run: npm run dist:linux -- --publish never
+      - name: Verify installed launcher icon sizes in the deb
+        run: |
+          dpkg-deb --extract release/*.deb "$RUNNER_TEMP/panda-deb"
+          node scripts/linux-icons.mjs verify "$RUNNER_TEMP/panda-deb"
       - name: Inspect packaged application
         run: node scripts/asar-check.cjs release/linux-unpacked/resources/app.asar
       - name: Cache offline playback media

@@ -3,20 +3,46 @@ import { t } from '../../contract/copy'
 import { extra } from '../../copy.extra'
 import type { PersonInfo, SearchResults } from '../../shared/api'
 import { DataError } from './errors'
-import { normalize, positive, requiredArray, type Normalized, type Row } from './normalize'
+import { normalize, positive, requiredArray, row, text, type Normalized, type Row } from './normalize'
 
 // Keep the original billing only for this query. The card's short cast is not a full detail cast.
 export type SearchRows = { values: Normalized[]; cards?: unknown[]; warning?: unknown; people?: PersonInfo[] }
 
+export class MissingSearchPage extends DataError {
+  constructor(readonly total: number) {
+    super('INVALID_RESPONSE', 'Missing search page', true)
+  }
+}
+
+/** Validate before caching. An advertised page can be empty while results are being populated. */
+export function searchPageResponse(value: unknown, start: number): Row {
+  const page = row(value)
+  const items = requiredArray(page, 'items')
+  if (text(page.banned)) throw new DataError('UPSTREAM', 'Search query was rejected')
+  const total = positive(page.total) ?? 0
+  if (!items.length && total > start) throw new MissingSearchPage(total)
+  return page
+}
+
 /** Only the primary page can trigger a fallback. Keep usable pages in relevance order. */
-export async function searchPages(first: Row, count: number, readMore?: (start: number) => Promise<Row>, maxPages = 4): Promise<SearchRows> {
-  const pages = [first]
-  const total = positive(first.total) ?? 0
+export async function searchPages(count: number, read: (start: number) => Promise<Row>, maxPages: number): Promise<SearchRows> {
+  const pages: Row[] = []
   let warning: unknown
-  if (readMore && total > count) {
+  let total: number
+  try {
+    const first = await read(0)
+    pages.push(first)
+    total = positive(first.total) ?? 0
+  } catch (error) {
+    // A missing first page still tells us which later pages can be displayed.
+    if (!(error instanceof MissingSearchPage)) throw error
+    warning = error
+    total = error.total
+  }
+  if (maxPages > 1 && total > count) {
     const offsets = Array.from({ length: Math.max(0, maxPages - 1) }, (_, index) => (index + 1) * count)
       .filter(start => start < total)
-    const replies = await Promise.allSettled(offsets.map(start => readMore(start)))
+    const replies = await Promise.allSettled(offsets.map(start => read(start)))
     for (const reply of replies) {
       if (reply.status === 'fulfilled') pages.push(reply.value)
       else warning ??= reply.reason

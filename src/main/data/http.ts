@@ -64,35 +64,53 @@ export class DoubanHttp {
     if (parsed.protocol !== 'https:' || !ALLOWED_HOSTS.has(parsed.hostname) || parsed.username || parsed.password) {
       throw new DataError('INVALID_INPUT', 'Unapproved metadata origin');
     }
+    // The actor preview and the paged filmography share a URL. A partial response
+    // can be useful to the preview but must not mask the next full-page read.
+    const validatedCopy = (value: unknown) => {
+      try { return validate(structuredClone(value)); }
+      catch (error) {
+        if (this.cache.get(url)?.value === value) this.remove(url);
+        throw error;
+      }
+    };
     const cached = this.cache.get(url);
     if (cached && cached.expires > Date.now()) {
       this.cache.delete(url);
       this.cache.set(url, cached);
-      return validate(structuredClone(cached.value));
+      return validatedCopy(cached.value);
     }
     if (cached) this.remove(url);
     let flight = this.flights.get(url);
     if (!flight || flight.controller.signal.aborted) {
-    const created: Flight = { value: Promise.resolve(undefined), controller: new AbortController(), readers: 0, done: false };
-    const work = this.request(parsed, patient, created.controller.signal).then(value => {
-      created.controller.signal.throwIfAborted();
-      const validated = validate(value);
-      const bytes = Buffer.byteLength(JSON.stringify(value));
-      const effectiveTtl = Array.isArray(validated) && !validated.length ? emptyTtlMs : ttlMs;
-      if (bytes <= this.maxBytes && effectiveTtl > 0) {
-        this.cache.set(url, { value, expires: Date.now() + effectiveTtl, bytes });
-        this.bytes += bytes;
-        while (this.cache.size > this.maxEntries || this.bytes > this.maxBytes) this.remove(this.cache.keys().next().value!);
-      }
-      return value;
-    }).finally(() => { created.done = true; if (this.flights.get(url) === created) this.flights.delete(url); });
-    created.value = work;
-    this.flights.set(url, created);
-    flight = created;
+      const controller = new AbortController();
+      const created: Flight = {
+        controller, readers: 0, done: false,
+        value: this.request(parsed, patient, controller.signal).finally(() => { created.done = true; }),
+      };
+      this.flights.set(url, created);
+      flight = created;
     }
     flight.readers++;
-    try { return validate(structuredClone(await this.consume(flight.value, signal))); }
-    finally { if (--flight.readers === 0 && !flight.done) flight.controller.abort(); }
+    try {
+      const value = await this.consume(flight.value, signal);
+      signal?.throwIfAborted();
+      const validated = validatedCopy(value);
+      const effectiveTtl = Array.isArray(validated) && !validated.length ? emptyTtlMs : ttlMs;
+      // Only the first reader to finish may populate the cache. A later reader
+      // can evict this same response, but can never republish a rejected one.
+      if (this.flights.get(url) === flight && effectiveTtl > 0) {
+        const bytes = Buffer.byteLength(JSON.stringify(value));
+        if (bytes <= this.maxBytes) {
+          this.cache.set(url, { value, expires: Date.now() + effectiveTtl, bytes });
+          this.bytes += bytes;
+          while (this.cache.size > this.maxEntries || this.bytes > this.maxBytes) this.remove(this.cache.keys().next().value!);
+        }
+      }
+      return validated;
+    } finally {
+      if (--flight.readers === 0 && !flight.done) flight.controller.abort();
+      if ((flight.done || !flight.readers) && this.flights.get(url) === flight) this.flights.delete(url);
+    }
   }
 
   private consume(value: Promise<unknown>, signal?: AbortSignal): Promise<unknown> {
