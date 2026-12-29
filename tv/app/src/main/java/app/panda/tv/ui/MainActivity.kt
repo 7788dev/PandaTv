@@ -643,7 +643,10 @@ class MainActivity : Activity(), Navigator {
                 val preferred = episode ?: history?.episode?.coerceIn(1, 10000) ?: 1
                 val key = if (episode == null) history?.episodeKey else episodeKey
                 val resume = episode == null || restored != null
-                val item = app.playback.prepareItem(metadata, preferred, app.douban.workHints(id), resume = resume, episodeKey = key)
+                val hints = app.douban.workHints(id)
+                val item = awaitScreenRequest(scope, timeoutMs = 30_000L) {
+                    app.playback.prepareItem(metadata, preferred, hints, resume = resume, episodeKey = key)
+                }
                 val target = if (resume || key != null) Rules.episodeToPlay(item, preferred, key) else preferred
                 coroutineContext.ensureActive()
                 if (generation != playerCheckGeneration || stack.lastOrNull() !== origin) return@launch

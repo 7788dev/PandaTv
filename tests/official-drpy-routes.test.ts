@@ -38,6 +38,20 @@ async function engineFor(read: SyncRouteRead, sync: boolean) {
   return engine
 }
 
+test('TV sync engine preserves the HTTP status of a rejected official catalogue and can search again', async () => {
+  const source = parseDrpyRoute(config, 'official').sites[0]!.source
+  const network = officialNetwork()
+  let blocked = true
+  const engine = await engineFor((url, options) => {
+    if (blocked) return { url, status: 403, text: '<html>Forbidden</html>' }
+    return network.read(url, options)
+  }, true)
+  const search = () => engine.run(source, { action: 'search', keyword: '狂飙', page: '1', quick: true })
+  await expect(search()).rejects.toThrow('站点请求失败（HTTP 403）')
+  blocked = false
+  expect(JSON.parse((await search()).text).list).toHaveLength(1)
+})
+
 function officialNetwork(options: {
   noOfficial?: boolean; wrongProvider?: boolean
   sessionUnavailableOnReuse?: boolean; unavailableOnce?: boolean

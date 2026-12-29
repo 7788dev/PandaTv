@@ -70,10 +70,12 @@ class MetadataStore(
                 val prev = existing?.item
                 val cur = value.item
                 val type = if (existing?.kind == value.kind && cur.type.wire == value.kind) prev!!.type else cur.type
+                val total = value.totalEpisodes ?: cur.totalEpisodes ?: existing?.takeIf { it.kind == value.kind }?.totalEpisodes
                 val mergedItem = cur.copy(
                     // A plain movie/tv card carries format, not evidence that a
                     // previously verified thematic category disappeared.
                     type = type,
+                    totalEpisodes = total.takeIf { value.kind == "tv" },
                     genres = if (cur.genres.isNotEmpty()) cur.genres else prev?.genres ?: emptyList(),
                     hideFromRecommendations = type != MediaType.ANIME && (cur.hideFromRecommendations || prev?.hideFromRecommendations == true),
                     catalogueFallback = cur.catalogueFallback || prev?.catalogueFallback == true,
@@ -92,7 +94,7 @@ class MetadataStore(
                 entries[mergedItem.id] = CatalogRecord(
                     item = mergedItem,
                     kind = value.kind,
-                    totalEpisodes = value.totalEpisodes ?: existing?.totalEpisodes,
+                    totalEpisodes = total,
                     tags = value.tags ?: existing?.tags,
                     aliases = value.aliases ?: existing?.aliases,
                     updatedAt = now,

@@ -15,6 +15,23 @@ import java.nio.file.Files
 
 class MetadataStoreTest {
     @Test
+    fun `brief listings retain the series total until fresh details replace it`() {
+        val store = MetadataStore()
+        fun save(kind: String, episodes: Int?) {
+            val value = mapOf("id" to "1", "type" to kind, "title" to "剧集", "episodes_count" to episodes)
+            store.set(listOf(Normalize.normalize(value)!!))
+        }
+        save("tv", 20)
+        save("tv", null)
+        assertEquals(20, store.get("db-1")!!.item.totalEpisodes)
+        save("tv", 24)
+        assertEquals(24, store.get("db-1")!!.item.totalEpisodes)
+        save("movie", null)
+        assertEquals(null, store.get("db-1")!!.item.totalEpisodes)
+        assertEquals(null, store.get("db-1")!!.totalEpisodes)
+    }
+
+    @Test
     fun oversizedNewestRecordKeepsRecentWholeUtf8Records() = runBlocking {
         val directory = Files.createTempDirectory("panda-tv-metadata-").toFile()
         try {

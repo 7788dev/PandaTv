@@ -180,18 +180,20 @@ function usePhoneBatch(count: number, batch: number, pageKey?: string) {
   const pending = batch > 0 && limit < count
   useEffect(() => {
     if (!pending) return
-    let cancelled = false
+    let pendingBatch = true
     const reveal = () => {
-      if (cancelled) return
+      if (!pendingBatch) return
+      pendingBatch = false
       startTransition(() => setLimit(previous => Math.min(count, previous + batch)))
     }
-    // Keep the first batch on screen for one paint. WebKit may run
-    // requestIdleCallback before the first animation frame, which collapses
-    // the staged render into one commit.
+    // Prefer one batch per paint. Some WebViews suspend frames for seconds
+    // while timers and input still run, leaving even the pager unmounted.
     const frame = window.requestAnimationFrame(reveal)
+    const fallback = window.setTimeout(reveal, 250)
     return () => {
-      cancelled = true
+      pendingBatch = false
       window.cancelAnimationFrame(frame)
+      window.clearTimeout(fallback)
     }
   }, [pending, limit, count, batch])
   return pending ? limit : count
@@ -209,6 +211,10 @@ export const HomePage = memo(function HomePage({ formFactor }: { formFactor: For
     const wide = window.matchMedia('(min-width: 901px) and (orientation: landscape)')
     const update = () => setShowSidebar(wide.matches)
     update()
+    if (typeof wide.addEventListener !== 'function') {
+      window.addEventListener('resize', update)
+      return () => window.removeEventListener('resize', update)
+    }
     wide.addEventListener('change', update)
     return () => wide.removeEventListener('change', update)
   }, [formFactor])

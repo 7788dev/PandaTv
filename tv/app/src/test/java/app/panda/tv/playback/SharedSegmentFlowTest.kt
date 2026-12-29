@@ -74,4 +74,25 @@ class SharedSegmentFlowTest {
         assertArrayEquals(byteArrayOf(1, 2, 3, 4), data)
         reader.close()
     }
+    @Test fun `a delayed reader keeps the whole segment after the original reader closes`() {
+        val warm = WarmMediaCache()
+        val url = "https://a.media.example.org/first.ts"
+        val flow = warm.share(url, url, "video/mp2t", 4L)
+        val first = flow.openReader()
+        val delayed = requireNotNull(warm.getShared(url))
+        flow.write(byteArrayOf(1, 2))
+        val data = ByteArray(4)
+        assertEquals(2, first.read(data, 0, 2))
+        flow.write(byteArrayOf(3, 4))
+        warm.finishFlow(url, flow, success = true)
+        assertEquals(2, first.read(data, 2, 2))
+        first.close()
+
+        val next = delayed.openReader()
+        val replay = ByteArray(4)
+        assertEquals(4, next.read(replay, 0, 4))
+        assertArrayEquals(byteArrayOf(1, 2, 3, 4), replay)
+        assertEquals(-1, next.read(replay, 0, 4))
+        next.close()
+    }
 }

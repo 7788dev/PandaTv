@@ -51,6 +51,12 @@ def main():
         ], check=True)
         if quality == "480":
             subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(video), "-frames:v", "1", str(output / "poster.png")], check=True)
+            # The same frames with a four-second lead-in exercise MP4 switch alignment.
+            subprocess.run([
+                ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(ROOT / "e2e/fixtures/alignment.mp4"),
+                "-vf", "tpad=start_duration=4", "-an", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18",
+                "-g", "48", "-movflags", "+faststart", str(folder / "alignment-prefixed.mp4"),
+            ], check=True)
         head = (folder / "segment-000.ts").read_bytes()[:65536]
         heads.append({"source": f"generated-{quality}", "title": "Generated moving codec fixture", "encrypted": False,
                       "picture": f"{width}x{height}", "head": base64.b64encode(head).decode()})

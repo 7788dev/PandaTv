@@ -43,6 +43,9 @@ class LiveTvTest {
         assertEquals(17, CctvChannels.guideIds.size)
         assertTrue(playlist.channels.take(17).all { LiveGuide.station(it) == it.tvgId && it.tvgId.isNotBlank() })
         assertTrue(playlist.channels.drop(17).none { LiveGuide.available(it) })
+        val shaanxi = byName.getValue("陕西卫视")
+        assertEquals("shanxi", shaanxi.id)
+        assertTrue(shaanxi.lines.single().url.endsWith("/G_SHANXI-HQ/G_SHANXI-HQ.m3u8"))
         for (name in listOf("CCTV-4K", "CCTV-8K")) {
             assertEquals("1080p", byName.getValue(name).lines.first().label)
         }

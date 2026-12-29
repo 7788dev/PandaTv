@@ -201,8 +201,10 @@ export function reduceUser(state: UserState, action: StateAction): UserState {
     case 'favorite':
     case 'favorite:remove': {
       validId(action.id)
+      const exists = state.favorites.includes(action.id)
+      if (action.type === 'favorite:remove' && !exists && !state.favoriteListings[action.id]) return state
       const favoriteListings = { ...state.favoriteListings }
-      if (action.type === 'favorite:remove' || state.favorites.includes(action.id)) {
+      if (action.type === 'favorite:remove' || exists) {
         delete favoriteListings[action.id]
         return { ...state, favorites: state.favorites.filter(id => id !== action.id), favoriteListings }
       }
@@ -232,11 +234,13 @@ export function reduceUser(state: UserState, action: StateAction): UserState {
       }
       return next
     }
-    case 'history:remove':
+    case 'history:remove': {
       validId(action.id)
-      return { ...state, history: state.history.filter(h => h.id !== action.id) }
+      const history = state.history.filter(h => h.id !== action.id)
+      return history.length === state.history.length ? state : { ...state, history }
+    }
     case 'history:clear':
-      return { ...state, history: [] }
+      return state.history.length ? { ...state, history: [] } : state
     case 'history:merge': {
       if (!state.settings.lanHistory || !Array.isArray(action.entries) || action.entries.length > 10000) throw new Error('INVALID_INPUT')
       const byId = new Map(state.history.map(entry => [entry.id, entry]))
@@ -259,12 +263,23 @@ export function reduceUser(state: UserState, action: StateAction): UserState {
     case 'search:add': {
       if (typeof action.query !== 'string' || action.query.length > 200) throw new Error('INVALID_INPUT')
       const query = action.query.trim()
-      return query ? { ...state, searches: [query, ...state.searches.filter(q => q !== query)].slice(0, 8) } : state
+      if (!query || state.searches[0] === query) return state
+      return { ...state, searches: [query, ...state.searches.filter(q => q !== query)].slice(0, 8) }
     }
     case 'search:clear':
-      return { ...state, searches: [] }
-    case 'settings':
-      return { ...state, settings: { ...state.settings, ...settingsPatch(action.patch) } }
+      return state.searches.length ? { ...state, searches: [] } : state
+    case 'settings': {
+      const patch = settingsPatch(action.patch)
+      // Returning the same state skips disk writes and preserves the previous backup.
+      const changed = (Object.keys(patch) as (keyof Settings)[]).some(key => {
+        const previous = state.settings[key], next = patch[key]
+        if (Array.isArray(previous) && Array.isArray(next)) {
+          return previous.length !== next.length || previous.some((word, i) => word !== next[i])
+        }
+        return previous !== next
+      })
+      return changed ? { ...state, settings: { ...state.settings, ...patch } } : state
+    }
     default:
       throw new Error('INVALID_INPUT')
   }

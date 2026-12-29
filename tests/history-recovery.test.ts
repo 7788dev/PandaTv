@@ -7,6 +7,31 @@ import { DoubanDataSource } from '../src/main/data/douban'
 import { sha256Hex } from '../src/shared/hash'
 import { initialUserState, restoreFavoriteListings } from '../src/shared/user-state'
 
+it('keeps the last distinct backup when repeating a search, settings or removal', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'panda-backup-'))
+  const path = join(dir, 'user.json')
+  try {
+    const store = new UserStore(path)
+    const patch = { muted: true, danmuBlockWords: ['提示'] }
+    const before = await store.dispatch({ type: 'settings', patch })
+    const current = await store.dispatch({ type: 'search:add', query: '电影' })
+    const backup = () => JSON.parse(readFileSync(path + '.bak', 'utf8'))
+    expect(backup()).toEqual(before)
+    await store.dispatch({ type: 'search:add', query: ' 电影 ' })
+    await store.dispatch({ type: 'settings', patch: { ...patch, danmuBlockWords: [' 提示 '] } })
+    await store.dispatch({ type: 'favorite:remove', id: 'db-42' })
+    await store.dispatch({ type: 'history:remove', id: 'db-42' })
+    await store.dispatch({ type: 'history:clear' })
+    expect(backup()).toEqual(before)
+    expect(new UserStore(path).get()).toEqual(current)
+    await store.dispatch({ type: 'search:clear' })
+    await store.dispatch({ type: 'search:clear' })
+    expect(backup()).toEqual(current)
+    await store.dispatch({ type: 'settings', patch: { danmuBlockWords: ['新词'] } })
+    expect(new UserStore(path).get().settings.danmuBlockWords).toEqual(['新词'])
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
 it('bounds legacy favorite lookups and still restores readable titles when a cache entry fails', async () => {
   const state = initialUserState()
   const titles = Array.from({ length: 160 }, (_, i) => '旧收藏' + i)

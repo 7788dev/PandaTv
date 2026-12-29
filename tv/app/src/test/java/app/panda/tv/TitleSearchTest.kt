@@ -23,6 +23,59 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class TitleSearchTest {
+    @Test fun `temporary empty search pages keep other titles and only the gap is retried`() = runBlocking {
+        for (gap in listOf(0, 50)) {
+            val starts = java.util.Collections.synchronizedList(mutableListOf<Int>())
+            var restored = false
+            val data = DoubanDataSource(fetcher = MetadataFetcher { url, _ ->
+                val uri = URI(url)
+                if (!uri.path.endsWith("/search/movie")) return@MetadataFetcher HttpReply(200, "[]")
+                val start = uri.query.split("&").first { it.startsWith("start=") }.substringAfter("=").toInt()
+                starts.add(start)
+                val card = if (start == gap && !restored) "" else
+                    """{"id":"${start + 1}","title":"雨天$start","type":"movie"}"""
+                HttpReply(200, """{"items":[$card],"total":101}""")
+            })
+            val partial = data.searchResults("雨天")
+            assertEquals(listOf(0, 50, 100).filterNot { it == gap }.map { "db-${it + 1}" }, partial.items.map { it.id })
+            assertTrue(partial.incomplete)
+            restored = true
+            val complete = data.searchResults("雨天")
+            assertFalse(complete.incomplete)
+            assertEquals(listOf("db-1", "db-51", "db-101"), complete.items.map { it.id })
+            assertEquals(listOf(0, 50, 100, gap).sorted(), starts.sorted())
+        }
+    }
+
+    @Test fun `search distinguishes a temporarily missing result from an empty catalogue`() = runBlocking {
+        var total = 1
+        val data = DoubanDataSource(fetcher = MetadataFetcher { url, _ ->
+            if (URI(url).path.endsWith("/search/movie")) HttpReply(200, """{"items":[],"total":$total}""")
+            else HttpReply(200, "[]")
+        })
+        val error = runCatching { data.searchResults("雨天") }.exceptionOrNull()
+        assertTrue(error is DataError && error.retryable)
+        total = 0
+        val empty = data.searchResults("雨天")
+        assertTrue(empty.items.isEmpty())
+        assertFalse(empty.incomplete)
+    }
+
+    @Test fun missingFirstPageStillChecksExactSeriesAndAllowsSavedMatches() = runBlocking {
+        val data = DoubanDataSource(fetcher = MetadataFetcher { url, _ ->
+            when {
+                URI(url).path.endsWith("/search/movie") -> HttpReply(200, """{"items":[],"total":1}""")
+                URI(url).path.endsWith("/tv/42") -> HttpReply(200, """{"id":"42","type":"tv","title":"在途","year":"2025"}""")
+                else -> HttpReply(200, "[]")
+            }
+        })
+        val series = CatalogueSeries("在途", 2025, listOf("剧情"), listOf("甲甲"))
+        val result = data.searchResults("在途") { listOf(CatalogueCredit("db-42", "甲甲", series)) }
+        assertEquals("db-42", result.items.single().id)
+        assertTrue(result.incomplete)
+        assertEquals("db-42", data.searchResults("在途").items.single().id)
+    }
+
     @Test fun exactMovieVisibleBeforeCheckingNamesakeSeries() = runBlocking {
         val data = DoubanDataSource(fetcher = MetadataFetcher { url, _ ->
             when {

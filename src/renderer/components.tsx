@@ -26,7 +26,8 @@ export function MediaImage({ src, className = '', eager = false, ambient = false
   const [result, setResult] = useState<{ src: string; loaded: boolean }>()
   const current = result?.src === src ? result : undefined
   const failed = current?.loaded === false
-  useEffect(() => {
+  // Listen as soon as the fallback is mounted. A reconnect can precede paint.
+  useLayoutEffect(() => {
     if (!failed) return
     const retry = () => setResult(undefined)
     window.addEventListener('online', retry)

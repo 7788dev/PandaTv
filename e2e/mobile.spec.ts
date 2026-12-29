@@ -26,6 +26,7 @@ for (const tablet of [false, true]) {
     await page.route(host.origin + '/__panda/seg/test-token?*', route => route.continue())
     await page.goto(host.origin + '/#/live')
     await expect(page.getByRole('button', { name: 'CCTV-1 综合' })).toBeVisible()
+    await expect(page.getByRole('button', { name: '陕西卫视', exact: true })).toBeVisible()
     await expect(page.locator('.live-manage, .live-video, .live-choice')).toHaveCount(0)
     const cover = await page.locator('.live-channel').first().boundingBox()
     expect(cover!.width / cover!.height).toBeCloseTo(16 / 9, 1)
@@ -327,7 +328,7 @@ async function touchSwipe(page: Page, from: { x: number; y: number }, to: { x: n
   }
 }
 
-async function videoHost(media = castVideo, beforeResponse?: (url: URL) => Promise<boolean>,
+async function videoHost(content: Buffer | ((url: URL) => Buffer) = castVideo, beforeResponse?: (url: URL) => Promise<boolean>,
   disconnect?: { afterBytes: number; when: Promise<void>; matches: (url: URL) => boolean }) {
   const server = createServer(async (request, response) => {
     // Match the native shells' per-request connection lifecycle.
@@ -336,10 +337,12 @@ async function videoHost(media = castVideo, beforeResponse?: (url: URL) => Promi
       response.writeHead(204, { ...headers, 'Access-Control-Allow-Headers': 'Range' }).end()
       return
     }
-    if (beforeResponse && !await beforeResponse(new URL(request.url!, 'http://127.0.0.1'))) {
+    const url = new URL(request.url!, 'http://127.0.0.1')
+    if (beforeResponse && !await beforeResponse(url)) {
       response.writeHead(503, headers).end()
       return
     }
+    const media = typeof content === 'function' ? content(url) : content
     const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers.range ?? '')
     const start = range ? Number(range[1]) : 0
     const end = range?.[2] ? Math.min(Number(range[2]), media.length - 1) : media.length - 1
@@ -347,7 +350,7 @@ async function videoHost(media = castVideo, beforeResponse?: (url: URL) => Promi
       ...headers, 'Content-Type': 'video/mp4', 'Content-Length': end - start + 1, 'Accept-Ranges': 'bytes',
       ...(range ? { 'Content-Range': `bytes ${start}-${end}/${media.length}` } : {}),
     })
-    if (disconnect && end >= disconnect.afterBytes && disconnect.matches(new URL(request.url!, 'http://127.0.0.1'))) {
+    if (disconnect && end >= disconnect.afterBytes && disconnect.matches(url)) {
       if (start < disconnect.afterBytes) response.write(media.subarray(start, disconnect.afterBytes))
       await disconnect.when
       response.destroy()
@@ -362,6 +365,22 @@ async function videoHost(media = castVideo, beforeResponse?: (url: URL) => Promi
 async function openInlinePlayer(page: Page, base = origin) {
   await page.goto(`${base}/#/detail/${work}`)
   await expect(page.locator('.player__video')).toBeAttached({ timeout: 15_000 })
+}
+
+async function revealInlineControls(page: Page) {
+  // On a slow first paint the controls can hide before the first tap lands.
+  // Wake them from a known state, as a viewer returning to the video would.
+  const controls = page.locator('.player__bottom')
+  await expect(controls).toHaveAttribute('inert', '')
+  await page.locator('.player__video').tap({ position: { x: 66, y: 90 } })
+  await expect(controls).toHaveCSS('opacity', '1')
+  return controls
+}
+
+async function pauseInlineAfterStartup(page: Page) {
+  const controls = await revealInlineControls(page)
+  await controls.locator('.player__play').tap()
+  await expect(page.locator('.player__video')).toHaveJSProperty('paused', true)
 }
 
 async function expectTimelineAt(page: Page, fraction: number) {
@@ -589,6 +608,27 @@ test('mobile health and verified offsets survive reload and an explicit retry ca
   expect(restored.manual).toBe('c')
 })
 
+test('mobile counts only final alignment failures and still cools incompatible manual choices', async ({ page, browserName }) => {
+  await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
+  await openSettings(page)
+  const health = await page.evaluate(async workId => {
+    const input = {
+      workId, episode: 1, position: 12, capability: 'frames' as const, elapsedMs: 30,
+      from: { sourceKey: 'a', duration: 1200, durationSource: 'media-element' as const },
+      samples: [{ offsetSeconds: 0, valid: true, similarity: 0 }],
+    }
+    await window.panda.data.align({ ...input, to: { sourceKey: 'b', durationSource: 'missing' } }, 'probe')
+    const interim = await window.panda.sources.health(workId)
+    await window.panda.data.align({ ...input, to: { sourceKey: 'b', duration: 1200, durationSource: 'media-element' } })
+    await window.panda.data.align({ ...input, to: { sourceKey: 'c', duration: 2400, durationSource: 'media-element' } }, 'manual')
+    return { interim, final: await window.panda.sources.health(workId) }
+  }, work)
+  expect(health.interim.globals.some(row => row.failure.alignment)).toBe(false)
+  for (const key of ['b', 'c']) {
+    expect(health.final.globals.find(row => row.sourceKey === key)).toMatchObject({ cooled: true, failure: { alignment: 1 } })
+  }
+})
+
 test('mobile frame alignment allows bounded metadata preparation beyond the sampling budget', async ({ page, browserName }) => {
   let delayed = false, switching = false
   const host = await videoHost(readFileSync(join('e2e', 'fixtures', 'alignment.mp4')), async url => {
@@ -615,10 +655,7 @@ test('mobile frame alignment allows bounded metadata preparation beyond the samp
   await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.readyState), { timeout: 15000 }).toBeGreaterThanOrEqual(2)
   if (await video.evaluate((v: HTMLVideoElement) => v.paused)) await page.locator('.player__bigplay').tap()
   await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime > 0.5 && !v.paused)).toBe(true)
-  // On slower WebKit starts the idle timer can hide Pause while the tap is
-  // waiting for a stable target. Reveal it once, before starting the switch.
-  await expect(page.locator('.player__bottom')).toHaveAttribute('inert', '')
-  await video.tap()
+  await revealInlineControls(page)
   switching = true
   await page.locator('.player__play').tap()
   await expect(video).toHaveJSProperty('paused', true)
@@ -643,6 +680,63 @@ test('mobile frame alignment allows bounded metadata preparation beyond the samp
   expect(events.some(event => event.stage === 'alignment-prepare' && event.outcome === 'ready' && event.elapsedMs > 1200)).toBe(true)
   expect(events.some(event => event.stage === 'alignment' && event.outcome === 'ready' && event.elapsedMs <= 1200)).toBe(true)
   expect(events.filter(event => event.outcome === 'rejected')).toEqual([])
+})
+
+async function pausedMp4Switch(page: Page, browserName: string, replacement: string, position: number) {
+  const original = readFileSync(join('e2e', 'fixtures', 'alignment.mp4'))
+  const target = readFileSync(join('.tmp', 'quality-fixtures', 'media', '480', replacement))
+  const isReplacement = (url: URL) => Buffer.from(url.searchParams.get('u')!, 'base64url').toString().endsWith('/c.mp4')
+  let switching = false
+  const host = await videoHost(url => isReplacement(url) ? target : original, async url => switching || !isReplacement(url))
+  page.once('close', host.close)
+  const { sources } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android', host.origin)
+  sources.splice(1, 1)
+  await page.route(host.origin + '/__panda/seg/test-token?*', route => route.continue())
+  await openInlinePlayer(page, host.origin)
+  const video = page.locator('.player__video')
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime), { timeout: 12000 }).toBeGreaterThan(0.5)
+  await pauseInlineAfterStartup(page)
+  await video.evaluate((v: HTMLVideoElement, time) => { v.currentTime = time }, position)
+  await expect(video).toHaveJSProperty('seeking', false)
+  const switchLine = async () => {
+    switching = true
+    await page.getByRole('button', { name: extra.line, exact: true }).tap()
+    await page.getByRole('menuitemradio', { name: 'c', exact: true }).tap()
+  }
+  return { video, switchLine }
+}
+
+test('mobile resamples a replacement MP4 when a cached zero offset fails the frame check', async ({ page, browserName }) => {
+  const { video, switchLine } = await pausedMp4Switch(page, browserName, 'alignment-prefixed.mp4', 2)
+  // The previous 34-second cut had extra material at the end. Its replacement starts with it.
+  const previous = await page.evaluate(workId => window.panda.data.align({
+    workId, episode: 1, position: 2, capability: 'frames', elapsedMs: 20,
+    from: { sourceKey: 'a', duration: 30, durationSource: 'media-element' },
+    to: { sourceKey: 'c', duration: 34, durationSource: 'media-element' },
+    samples: [{ offsetSeconds: 0, valid: true, similarity: 1 }],
+  }), work)
+  expect(previous.verified).toBe(true)
+  await switchLine()
+  await expect.poll(() => page.evaluate(async () => (await window.panda.sources.metrics()).events
+    .find(event => event.stage === 'alignment' && event.sourceKey === 'c' && event.offsetSeconds !== undefined)?.offsetSeconds)).toBe(4)
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeCloseTo(6, 1)
+  await expect(video).toHaveJSProperty('paused', true)
+})
+
+test('a matching introduction cannot switch a short episode to a full length MP4', async ({ page, browserName }) => {
+  // Both clips start with the same test pattern. Their durations are only
+  // known after decoding, since the MP4 probes inspect just the file header.
+  const { video, switchLine } = await pausedMp4Switch(page, browserName, 'playback.mp4', 11.75)
+  const before = await video.evaluate((v: HTMLVideoElement) => v.currentSrc)
+  await switchLine()
+  await expect.poll(() => page.evaluate(async () => (await window.panda.sources.metrics()).events
+    .find(event => event.stage === 'alignment' && event.sourceKey === 'c' && event.reason === 'duration-suspect')?.outcome)).toBe('rejected')
+  await expect(video).toHaveJSProperty('currentSrc', before)
+  await expect(video).toHaveJSProperty('paused', true)
+  expect(await video.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeCloseTo(11.75, 1)
+  expect(await page.evaluate(async id => (await window.panda.data.sources(id, 1)).current, work)).toBe('a')
+  const health = await page.evaluate(id => window.panda.sources.health(id), work)
+  expect(health.globals.find(row => row.sourceKey === 'c')?.failure.alignment).toBe(1)
 })
 
 test.afterEach(async ({ page, browserName }, info) => {
@@ -2282,7 +2376,7 @@ test('iPhone keeps local playback when AirPlay is dismissed or the relay fails',
   const cast = page.getByRole('button', { name: extra.cast, exact: true })
   const dialog = page.locator('.cast-dialog')
   await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime), { timeout: 12_000 }).toBeGreaterThan(0)
-  await page.locator('.player__play').tap()
+  await pauseInlineAfterStartup(page)
   await video.evaluate((v: HTMLVideoElement) => { v.currentTime = 12 })
   await expect(video).toHaveJSProperty('seeking', false)
   const local = await video.getAttribute('src')
@@ -2338,11 +2432,12 @@ test('iPad keeps AirPlay across rotation and returns to the local route on disco
   const label = cast.getByText(extra.cast, { exact: true })
   await expect(app).toHaveAttribute('data-form-factor', 'tablet')
   await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.readyState), { timeout: 15000 }).toBeGreaterThanOrEqual(2)
+  await revealInlineControls(page)
   await expect(cast).toBeEnabled()
   await expect(label).toBeVisible()
   const local = await video.getAttribute('src')
   const playingAt = await video.evaluate((v: HTMLVideoElement) => v.currentTime)
-  await cast.click()
+  await cast.tap()
   const picker = page.getByRole('button', { name: extra.castAirPlay })
   await expect(picker).toBeEnabled()
   expect(await video.getAttribute('src')).toBe(local)
@@ -2456,16 +2551,52 @@ test('focused settings controls and nested Back work on WebViews without WeakRef
   await expectSettingsReady(page)
 })
 
-test('a new install reads the bundled source manifest during a CDN outage', async ({ page, browserName }) => {
-  const { failures, files } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
+test('a new install reads both bundled source manifests during a CDN outage', async ({ page, browserName }) => {
+  const { failures, files, requests } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
   failures.sourceManifest = true
   const bundled = JSON.parse(readFileSync(join('dist-mobile', 'resources', 'play-sources.json'), 'utf8')) as {
     sources: { enabled: boolean; name: string }[]
   }
   await openSettings(page)
-  const names = await page.evaluate(() => window.panda.routes.builtInSources())
+  const [names, drpy] = await page.evaluate(() => Promise.all([window.panda.routes.builtInSources(), window.panda.drpy.get()]))
+  expect(requests.filter(host => host === 'cdn.jsdelivr.net')).toHaveLength(2)
   expect(names).toEqual(bundled.sources.filter(source => source.enabled).map(source => source.name))
+  expect(drpy.groups).toContainEqual(expect.objectContaining({ kind: 'builtin', name: '爱看', enabled: true }))
   expect(files.has('default-sources-v1')).toBe(false)
+  expect(files.has('default-drpy-v1')).toBe(false)
+})
+
+test('both cached route lists survive a restart when the CDN returns an HTML error', async ({ page, browserName }) => {
+  const { files } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
+  const invalid: string[] = []
+  let outage = false
+  await page.route(origin + '/__panda/fetch', route => {
+    const url = new URL(route.request().postDataJSON().url)
+    if (url.hostname !== 'cdn.jsdelivr.net') return route.fallback()
+    if (outage) {
+      invalid.push(url.pathname.split('/').pop()!)
+      return route.fulfill({ status: 200, contentType: 'text/html', body: '<html>temporarily unavailable</html>' })
+    }
+    if (!url.pathname.endsWith('/official-routes.json')) return route.fallback()
+    return route.fulfill({ json: { ...drpyRules, version: drpyRules.version + 1,
+      sites: drpyRules.sites.map(site => ({ ...site, groupName: '已更新的爱看' })) } })
+  })
+  const read = () => page.evaluate(async () => {
+    const [sources, drpy] = await Promise.all([window.panda.routes.builtInSources(), window.panda.drpy.get()])
+    return { sources, groups: drpy.groups.map(group => group.name) }
+  })
+  const cache = () => ['default-sources-v1', 'default-drpy-v1'].map(key => files.get(key))
+  await openSettings(page)
+  const online = await read()
+  expect(online).toEqual({ sources: ['a', 'b', 'c'], groups: ['已更新的爱看'] })
+  const saved = cache()
+  expect(saved.every(Boolean)).toBe(true)
+  outage = true
+  await page.reload()
+  await expectSettingsReady(page)
+  expect(await read()).toEqual(online)
+  expect(invalid.sort()).toEqual(['official-routes.json', 'play-sources.json'])
+  expect(cache()).toEqual(saved)
 })
 
 test('mobile can play a custom source on first launch with the default manifest unavailable', async ({ page, browserName }) => {
@@ -2851,13 +2982,15 @@ async function checkBuiltinDrpySwitch(page: Page, platform: 'android' | 'ios' | 
   expect([...new Set(startup)]).toEqual(['https://media.fixture.example.org/official-1'])
   expect([...formats]).toEqual([platform === 'android' ? null : 'mp4'])
   await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0.5)
-  await page.locator('.player__play').tap()
-  await expect(video).toHaveJSProperty('paused', true)
+  await pauseInlineAfterStartup(page)
   const position = await video.evaluate((v: HTMLVideoElement) => v.currentTime)
   const lines = await page.evaluate(id => window.panda.data.sources(id, 1), work)
   const official = lines.list.find(line => line.name.includes('爱看'))!
   expect(lines.current).toBe(official.key)
+  const probes = () => page.evaluate(async () => (await window.panda.sources.metrics()).events
+    .filter(event => event.stage === 'alignment-prepare').length)
   for (const target of [lines.list.find(line => line.key === 'a')!, official]) {
+    const before = await probes()
     await page.getByRole('button', { name: extra.line, exact: true }).tap()
     await page.getByRole('menuitemradio', { name: target.name, exact: true }).tap()
     await expect.poll(() => page.evaluate(async key => (await window.panda.sources.metrics()).events.some(event =>
@@ -2865,6 +2998,10 @@ async function checkBuiltinDrpySwitch(page: Page, platform: 'android' | 'ios' | 
     expect(await page.evaluate(async id => (await window.panda.data.sources(id, 1)).current, work)).toBe(target.key)
     await expect(video).toHaveJSProperty('paused', true)
     expect(await video.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeCloseTo(position, 1)
+    // Both URLs serve the same MP4. Learning its duration adds no new offsets.
+    expect(await probes() - before).toBeLessThanOrEqual(1)
+    const health = await page.evaluate(id => window.panda.sources.health(id), work)
+    expect(health.globals.filter(entry => entry.failure.alignment)).toEqual([])
   }
   await page.getByRole('button', { name: extra.line, exact: true }).tap()
   await page.getByRole('menuitemradio', { name: 'a', exact: true }).tap()
@@ -3251,6 +3388,37 @@ test('mobile renews an expired MP4 after a mid-stream disconnect and resumes the
   await expect.poll(position).toBeGreaterThan(resumedAt + 0.5)
   await expect(video).toHaveJSProperty('paused', false)
   await expect(page.locator('.player__error')).toBeHidden()
+})
+
+test('mobile reports an official HTTP 403 and plays a recovered fallback on retry', async ({ page, browserName }) => {
+  const host = await videoHost()
+  page.once('close', host.close)
+  const { sources } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android', host.origin)
+  sources.splice(1)
+  let recovered = false
+  let denied = 0
+  await page.route(host.origin + '/__panda/seg/test-token?*', route => route.continue())
+  await page.route(host.origin + '/__panda/fetch', route => {
+    const url = new URL(route.request().postDataJSON().url)
+    if (url.hostname === 'www.ikanpp.com' && url.pathname === '/search') {
+      denied++
+      return route.fulfill({ headers: { 'X-Upstream-Status': '403' }, body: '<html>Forbidden</html>' })
+    }
+    if (!recovered && url.hostname === 'a.fixture.example.org') return route.fulfill({ json: { list: [] } })
+    return route.fallback()
+  })
+  await openInlinePlayer(page, host.origin)
+  const error = page.locator('.player__error')
+  await expect(error.getByText(extra.drpyAccessDenied, { exact: true })).toBeVisible()
+  expect(denied).toBe(1)
+  recovered = true
+  await error.getByRole('button', { name: '重试', exact: true }).tap()
+  const video = page.locator('.player__video')
+  await expect.poll(() => video.evaluate((node: HTMLVideoElement) => node.readyState)).toBeGreaterThanOrEqual(2)
+  if (await video.evaluate((node: HTMLVideoElement) => node.paused)) await page.locator('.player__bigplay').tap()
+  await expect.poll(() => video.evaluate((node: HTMLVideoElement) => node.currentTime)).toBeGreaterThan(0)
+  await expect(error).toBeHidden()
+  expect(await page.evaluate(async id => (await window.panda.data.sources(id, 1)).current, work)).toBe('a')
 })
 
 test('mobile explicit retry reloads a catalogue after its upstream recovers', async ({ page, browserName }) => {
@@ -4474,6 +4642,51 @@ test('poster fallback recovers in place when the connection returns', async ({ p
   await expect(poster.locator('img[data-loaded]')).toBeVisible()
 })
 
+test('poster fallback catches a reconnect during the same render', async ({ page, browserName }) => {
+  await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
+  const failed = new Set<string>()
+  await page.route(origin + '/__panda/img/**', route => {
+    const url = route.request().url()
+    if (!failed.has(url)) { failed.add(url); return route.abort() }
+    return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="30" height="45"></svg>' })
+  })
+  // Reconnect as soon as the fallback reaches the DOM, before the next paint.
+  await page.addInitScript(() => {
+    const observer = new MutationObserver(() => {
+      const fallback = document.querySelector('.feature__poster .card__fallback')
+      if (!fallback) return
+      observer.disconnect()
+      document.documentElement.dataset.posterFallback = fallback.textContent ?? ''
+      window.dispatchEvent(new Event('online'))
+    })
+    observer.observe(document, { childList: true, subtree: true })
+  })
+  await page.goto(origin + '/#/search?q=' + encodeURIComponent('回归影片'))
+  const poster = page.locator('.feature__poster')
+  await expect(page.locator('html')).toHaveAttribute('data-poster-fallback', '回归影片')
+  await expect(poster.locator('img[data-loaded]')).toBeVisible()
+})
+
+test('phone history finishes rendering a page when animation frames are throttled', async ({ page, browserName }) => {
+  const { files } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
+  const now = Date.now()
+  const history = Array.from({ length: 31 }, (_, i) => ({
+    id: `db-${2000 + i}`, episode: 1, position: 12, duration: 60, at: now - i,
+  }))
+  files.set(primary, JSON.stringify({ ...initialUserState(), history }))
+  files.set('meta-store', JSON.stringify(history.map(({ id }) => ({
+    updatedAt: now, kind: 'tv', item: { id, title: id, type: 'tv', genres: [] },
+  }))))
+  await page.addInitScript(() => {
+    // Some WebViews still deliver timers while suspending animation frames for seconds.
+    window.requestAnimationFrame = callback => window.setTimeout(() => callback(performance.now()), 8000)
+    window.cancelAnimationFrame = id => window.clearTimeout(id)
+  })
+  await page.goto(origin + '/#/me/history')
+  await expect(page.locator('main .card')).toHaveCount(30)
+  await expect(page.locator('.library-more')).toHaveCount(1)
+})
+
 test('rewatching the first unloaded history entry shows it immediately on return', async ({ page, browserName }) => {
   const { files } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
   const history = Array.from({ length: 65 }, (_, i) => ({
@@ -4595,7 +4808,10 @@ test('phone channel paints the first rows early and restores page two without fe
   })
   await page.goto(origin + '/#/me')
   await expect(page.locator('.bottom-nav')).toBeVisible()
-  const firstRows = await page.evaluateHandle(() => {
+  const firstRows = await page.evaluateHandle(async () => {
+    // Measure staged paints once WebKit is delivering frames. The throttled
+    // history test covers starting the page with no animation frames at all.
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
     const counts: number[] = []
     const sample = () => {
       const count = document.querySelectorAll('.grid .card[data-id]').length
@@ -5227,4 +5443,63 @@ test('phone landscape detail keeps the summary beside the player', async ({ page
   expect(metrics.bodyLeft).toBeGreaterThan(metrics.stageRight - 1)
   expect(metrics.bodyHeight).toBeGreaterThan(150)
   expect(metrics.docWidth).toBe(667)
+})
+
+test('tablet home survives rotation without modern media query listeners', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', 'Legacy Android WebView')
+  await page.setViewportSize({ width: 1024, height: 768 })
+  const { files } = await mobileFixture(page, 'android')
+  const at = Date.now()
+  const poster = 'https://img1.doubanio.com/view/photo/s_ratio_poster/public/p1001.jpg'
+  files.set('meta-store', JSON.stringify([{ updatedAt: at, kind: 'movie', item: { id: work, title: '影片', type: 'movie', poster, genres: [] } }]))
+  files.set('home-v1', JSON.stringify({ version: 1, at, lists: {
+    tv: [], movies: [work], variety: [], anime: [], doc: [], tvRank: [], movieRank: [work], animeRank: [],
+  } }))
+  await page.addInitScript(() => {
+    Object.defineProperties(MediaQueryList.prototype, {
+      addEventListener: { value: undefined },
+      removeEventListener: { value: undefined },
+    })
+  })
+  await page.goto(origin + '/#/')
+  const sidebar = page.locator('.m-hero-side')
+  await expect(sidebar).toBeVisible()
+  await page.setViewportSize({ width: 768, height: 1024 })
+  await expect(sidebar).toHaveCount(0)
+  await page.setViewportSize({ width: 1024, height: 768 })
+  await expect(sidebar).toBeVisible()
+})
+
+test('phone can submit a full search by touch when suggestions fail', async ({ page, browserName }) => {
+  await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
+  await page.route(origin + '/__panda/fetch', route => {
+    const url = new URL(route.request().postDataJSON().url)
+    if (url.pathname.endsWith('/search/movie') && url.searchParams.get('count') === '8') {
+      return route.fulfill({ json: { banned: 'unavailable', items: [] } })
+    }
+    return route.fallback()
+  })
+  await page.goto(origin + '/#/search')
+  const input = page.getByRole('combobox', { name: '搜索' })
+  await input.tap()
+  await input.fill('回归影片')
+  const panel = page.locator('.search__panel')
+  await expect(panel.getByRole('button', { name: '重试' })).toBeVisible()
+  const submit = panel.getByRole('option', { name: '搜索“回归影片”' })
+  await expect(submit).toBeInViewport()
+  await submit.tap()
+  await expect(page.locator('.feature__title')).toHaveText('回归影片')
+})
+
+test('repeated search preserves the previous mobile backup without writing storage again', async ({ page, browserName }) => {
+  const { files, writes } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
+  await openSettings(page)
+  await page.evaluate(id => window.panda.user.dispatch({ type: 'favorite', id }), work)
+  await page.evaluate(() => window.panda.user.dispatch({ type: 'search:add', query: '回归影片' }))
+  const stateWrites = () => writes.filter(key => key === primary || key === backup).length
+  const saved = stateWrites()
+  await page.evaluate(() => window.panda.user.dispatch({ type: 'search:add', query: ' 回归影片 ' }))
+  expect(stateWrites()).toBe(saved)
+  expect(JSON.parse(files.get(backup)!)).toMatchObject({ favorites: [work], searches: [] })
+  expect(JSON.parse(files.get(primary)!)).toMatchObject({ favorites: [work], searches: ['回归影片'] })
 })

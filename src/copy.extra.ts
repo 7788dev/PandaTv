@@ -271,6 +271,7 @@ export const extra = {
   switchingLine: '正在切换线路',
   lineSwitched: '已切换线路',
   lineSwitchFailed: '线路切换失败',
+  qualitySwitchFailed: '清晰度切换失败',
   speedReduced: '已降至 {speed}×',
   speedRestored: '已恢复 {speed}×',
   personWorks: '全部作品',

@@ -1,15 +1,15 @@
 import type { CatalogueIdentity, ChannelFilters, ChannelQuery, DataSource, HomeFeed, MediaItem, MediaType, Page } from '../../contract/types';
-import type { Credit, Detail, LibraryPage, PersonInfo, SearchResults } from '../../shared/api';
+import type { Detail, LibraryPage, PersonInfo, SearchResults } from '../../shared/api';
 import { dataCopy } from '../../copy.extra';
 import { t } from '../../contract/copy';
 import { SEARCH_QUERY_MAX } from '../../contract/constants';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DataError, DoubanHttp, type DataWarning } from './http';
-import { isCatalogueId, landscapePhoto, list, mediaKey, normalize, personId, positive, principalCredits, requiredArray, row, subjectId, text, type DoubanKind, type Normalized } from './normalize';
-import { MetadataStore } from './store';
-import { librarySlice, optionalRecommendations, parseSubject, readLibrary, readListedSubject, recommendedItems } from './catalog';
-import { searchPages, searchResponse, uniqueTitles, type SearchRows } from './search';
+import { isCatalogueId, landscapePhoto, list, mediaKey, normalize, personId, positive, principalCredits, requiredArray, row, subjectId, type DoubanKind, type Normalized } from './normalize';
+import { INDEX_FILES, MetadataStore } from './store';
+import { detailPeople, librarySlice, optionalRecommendations, parseSubject, readLibrary, readListedSubject, recommendedItems } from './catalog';
+import { searchPageResponse, searchPages, searchResponse, uniqueTitles, type SearchRows } from './search';
 import { filmographySearch, missingMetadata, personProfile, personWorkPage, recoverSeries, suggestedPeople, type FindCredits, type ReadFilmography } from './filmography';
 import { GENRES, LANES, REGIONS, yearChoices } from './taxonomy';
 import { CHANNEL_FALLBACK_COLLECTIONS, PAGE_SIZE, channelCursor, channelRows, fallbackItems, nextChannelCursor } from './channel';
@@ -21,8 +21,6 @@ const BASE = 'https://m.douban.com/rexxar/api/v2';
 const LIST_TTL = 10 * 60_000;
 const DETAIL_TTL = 24 * 60 * 60_000;
 const SEARCH_TTL = 2 * 60_000;
-const HOME_FILE = 'home-v1.json';
-const CHANNELS_FILE = 'channels-v1.json';
 const HOME_RETRY_MS = [2000, 6000];
 const TYPES: MediaType[] = ['tv', 'movie', 'variety', 'anime', 'doc'];
 /** A page is filled until it holds this many titles, within a bounded number of upstream pages. */
@@ -89,10 +87,8 @@ export class DoubanDataSource implements Omit<DataSource, 'playback'> {
   private flights = new Map<string, Promise<Detail>>();
   private homeLists?: { at: number; lists: HomeLists };
   private homeFlight?: { top: Promise<void>; all: Promise<void>; shown: () => HomeFeed };
-  private homeSave: Promise<void> = Promise.resolve();
   private readonly homeReady: Promise<void>;
   private channelLists = new Map<string, { at: number; items: MediaItem[] }>();
-  private channelSave: Promise<void> = Promise.resolve();
   private readonly channelsReady: Promise<void>;
   private readonly searchTitles: SearchTitleVocabulary;
   private readonly fallbackHttp: DoubanHttp;
@@ -116,7 +112,7 @@ export class DoubanDataSource implements Omit<DataSource, 'playback'> {
     const record = this.store.get(mediaKey(id));
     return record ? { kind: record.kind, totalEpisodes: record.totalEpisodes, aliases: record.aliases } : undefined;
   }
-  async flush() { await Promise.all([this.store.flush(), this.homeSave, this.channelSave]); }
+  flush() { return this.store.flush(); }
   private warn(value: DataWarning) {
     this.warnings = [...this.warnings.slice(-49), value];
     if (this.options.onWarning) this.options.onWarning(value);
@@ -342,21 +338,16 @@ export class DoubanDataSource implements Omit<DataSource, 'playback'> {
   }
   /** The saved page names its titles only; their records live in the metadata store. */
   private saveHome() {
-    const directory = this.options.cacheDir, known = this.homeLists;
-    if (!directory || !known) return;
+    const known = this.homeLists;
+    if (!this.options.cacheDir || !known) return;
     const body = JSON.stringify({ version: 1, at: known.at, lists: Object.fromEntries(HOME_LISTS.map(name => [name, known.lists[name].map(item => item.id)])) });
-    this.homeSave = this.homeSave.then(async () => {
-      await mkdir(directory, { recursive: true });
-      const path = join(directory, HOME_FILE);
-      await writeFile(`${path}.${process.pid}.tmp`, body, 'utf8');
-      await rename(`${path}.${process.pid}.tmp`, path);
-    }).catch(() => this.warn({ code: 'STORAGE', operation: 'home:save', message: 'Home feed could not be saved', at: Date.now() }));
+    this.store.saveIndex('home', body);
   }
   /** A saved page that cannot be read, or most of whose titles are gone, is simply not used. */
   private async restoreHome() {
     if (!this.options.cacheDir) return;
     try {
-      const saved = row(JSON.parse(await readFile(join(this.options.cacheDir, HOME_FILE), 'utf8')));
+      const saved = row(JSON.parse(await readFile(join(this.options.cacheDir, INDEX_FILES.home), 'utf8')));
       const at = positive(saved.at);
       if (saved.version !== 1 || !at) return;
       await this.store.ready;
@@ -383,22 +374,16 @@ export class DoubanDataSource implements Omit<DataSource, 'playback'> {
     return recommendedItems(await this.readChart(collection, count), this.store);
   }
   private saveChannels() {
-    const directory = this.options.cacheDir;
-    if (!directory || !this.channelLists.size) return;
+    if (!this.options.cacheDir || !this.channelLists.size) return;
     const entries: Record<string, { at: number; ids: string[] }> = {};
     for (const [key, entry] of this.channelLists) entries[key] = { at: entry.at, ids: entry.items.slice(0, PAGE_SIZE).map(item => item.id) };
     const body = JSON.stringify({ version: 1, channels: entries });
-    this.channelSave = this.channelSave.then(async () => {
-      await mkdir(directory, { recursive: true });
-      const path = join(directory, CHANNELS_FILE);
-      await writeFile(`${path}.${process.pid}.tmp`, body, 'utf8');
-      await rename(`${path}.${process.pid}.tmp`, path);
-    }).catch(() => this.warn({ code: 'STORAGE', operation: 'channel:save', message: 'Channel cache could not be saved', at: Date.now() }));
+    this.store.saveIndex('channel', body);
   }
   private async restoreChannels() {
     if (!this.options.cacheDir) return;
     try {
-      const saved = row(JSON.parse(await readFile(join(this.options.cacheDir, CHANNELS_FILE), 'utf8')));
+      const saved = row(JSON.parse(await readFile(join(this.options.cacheDir, INDEX_FILES.channel), 'utf8')));
       if (saved.version !== 1) return;
       await this.store.ready;
       const raw = row(saved.channels);
@@ -418,6 +403,7 @@ export class DoubanDataSource implements Omit<DataSource, 'playback'> {
         const rows = await this.readChart(collection, PAGE_SIZE);
         if (rows.length) {
           const items = fallbackItems(rows, sort);
+          await this.channelsReady;
           this.channelLists.set(`${type}:${sort}`, { at: Date.now(), items });
           this.saveChannels();
           this.warn({ code: 'PARTIAL', operation: `channel:${type}:fallback`, message: `Serving ${collection} while recommend endpoint is slow`, at: Date.now() });
@@ -486,6 +472,7 @@ export class DoubanDataSource implements Omit<DataSource, 'playback'> {
     if (lanes.length > 1 && query.sort === 'new') merged.sort((a, b) => (b.item.year ?? 0) - (a.item.year ?? 0));
     const items = await this.keep(merged);
     if (isDefaultInitial && items.length) {
+      await this.channelsReady;
       this.channelLists.set(`${type}:${query.sort}`, { at: Date.now(), items });
       this.saveChannels();
     }
@@ -541,7 +528,7 @@ export class DoubanDataSource implements Omit<DataSource, 'playback'> {
     return (await this.remember([detail]))[0];
   }
   private async loadDetail(rawId: string): Promise<Detail> {
-    const { record: detail, fromListing } = await this.readSubject(rawId);
+    const { record: detail, portraits = [], fromListing } = await this.readSubject(rawId);
     if (fromListing) return this.present(detail.item);
     const path = `${detail.kind}/${rawId}`;
     const [credits, photos] = await Promise.allSettled([
@@ -553,11 +540,10 @@ export class DoubanDataSource implements Omit<DataSource, 'playback'> {
     // The leading actors are Douban's choice; without it, the head of the title's own billing.
     const cast = principal?.cast.length ? principal.cast : detail.item.cast?.slice(0, LEAD_ACTORS);
     if (cast?.length) detail.item.cast = cast;
-    if (photos.status === 'fulfilled') detail.item.backdrop = landscapePhoto(photos.value);
+    if (photos.status === 'fulfilled') detail.item.backdrop = landscapePhoto(photos.value) ?? detail.item.backdrop;
     else this.diagnostic(`photos:${rawId}`, photos.reason);
     const item = (await this.remember([detail]))[0];
-    // The people are not kept with the title: they come from the answer above on every call.
-    const people = principal?.people.map((person): Credit => ({ ...person, ...(person.photo ? { photo: this.options.imageUrl(person.photo) } : {}) }));
+    const people = detailPeople(principal, cast, portraits, url => this.options.imageUrl(url));
     return people?.length ? { ...item, people } : item;
   }
 
@@ -628,11 +614,8 @@ export class DoubanDataSource implements Omit<DataSource, 'playback'> {
   }
 
   private async searchPage(q: string, start: number, count: number, signal?: AbortSignal) {
-    return this.http.json(endpoint('search/movie', { q, start, count }), SEARCH_TTL, value => {
-      requiredArray(value, 'items');
-      if (text(row(value).banned)) throw new DataError('UPSTREAM', 'Search query was rejected');
-      return row(value);
-    }, false, SEARCH_TTL, signal);
+    return this.http.json(endpoint('search/movie', { q, start, count }), SEARCH_TTL,
+      value => searchPageResponse(value, start), false, SEARCH_TTL, signal);
   }
   private searchQuery(q: string) {
     if (typeof q !== 'string' || q.length > SEARCH_QUERY_MAX) throw new DataError('INVALID_INPUT', 'Invalid search query');
@@ -642,9 +625,9 @@ export class DoubanDataSource implements Omit<DataSource, 'playback'> {
     const fallbackFailure = this.searchFallbackFailure;
     // Suppress background suggestions during an outage, but let submitted searches retry the primary endpoint.
     if (!paginate && fallbackFailure && fallbackFailure.until > Date.now()) return this.searchFallback(q, count, fallbackFailure.error, false, signal);
-    let first: Record<string, unknown>;
+    let rows: SearchRows;
     try {
-      first = await this.searchPage(q, 0, count, signal);
+      rows = await searchPages(count, start => this.searchPage(q, start, count, signal), paginate ? maxPages : 1);
       this.searchFallbackFailure = undefined;
     }
     catch (error) {
@@ -654,7 +637,6 @@ export class DoubanDataSource implements Omit<DataSource, 'playback'> {
       this.diagnostic('search:primary', error);
       return this.searchFallback(q, count, error, paginate, signal);
     }
-    const rows = await searchPages(first, count, paginate ? start => this.searchPage(q, start, count, signal) : undefined, maxPages);
     if (rows.warning) this.diagnostic('search:page', rows.warning);
     return rows;
   }

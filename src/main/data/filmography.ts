@@ -7,7 +7,7 @@ import { parseSubject } from './catalog'
 import { PAGE_SIZE } from './channel'
 import { DataError } from './errors'
 import { isCatalogueId, list, normalize, portraitUrl, positive, requiredArray, row, text, type Normalized, type Row } from './normalize'
-import { uniqueTitles, type SearchRows } from './search'
+import { MissingSearchPage, uniqueTitles, type SearchRows } from './search'
 
 export type FindCredits = (query: string, signal: AbortSignal) => Promise<CatalogueCredit[]>
 export type ReadFilmography = <T>(url: string, signal: AbortSignal | undefined, validate: (raw: unknown) => T) => Promise<T>
@@ -204,7 +204,7 @@ export async function recoverSeries(id: string, hint: CatalogueIdentity | undefi
   } finally { budget.dispose() }
 }
 
-export async function filmographySearch(query: string, { values: primary, people, cards, warning }: SearchRows, saved: Normalized[],
+export async function filmographySearch(query: string, { values: primary, people, cards, warning: searchWarning }: SearchRows, saved: Normalized[],
   read: ReadFilmography, findCredits?: FindCredits, searchMore?: (name: string, signal: AbortSignal) => Promise<SearchRows>,
   preview?: (titles: Normalized[]) => Promise<void> | void): Promise<{ values: Normalized[]; actors?: ActorMatch[]; warning?: unknown; rejected?: Normalized[] }> {
   const wanted = key(query)
@@ -266,6 +266,8 @@ export async function filmographySearch(query: string, { values: primary, people
     }
     // Several unrelated series can share a short title. One unambiguous series is enough.
     const complete = matching.length === 1 && matching[0].kind === 'tv' && !recheck.size
+    // The caller still reports a gap, but it does not prevent independent catalogue checks.
+    const warning = searchWarning instanceof MissingSearchPage ? undefined : searchWarning
     if (complete || !findCredits || budget.signal.aborted || searchTopics.has(query) || (titles.length && initialQuery(query)) ||
         (warning && !missingMetadata(warning))) {
       return { values: titles }

@@ -1,9 +1,37 @@
 package app.panda.tv.ui
 
+import app.panda.tv.model.Availability
+import app.panda.tv.model.MediaItem
+import app.panda.tv.model.MediaType
+import app.panda.tv.model.Rules
 import org.junit.Assert.*
 import org.junit.Test
 
 class PlayerLifecycleTest {
+    private val series = MediaItem("db-1", "剧集", MediaType.TV, emptyList(), episodes = 3)
+
+    @Test fun `background catalogue refresh cannot relabel a playing numeric episode`() {
+        val partial = Availability(episodes = 3, episodeNumbers = listOf(1, 3)).applyTo(series)
+        assertEquals(3, Rules.episodeToPlay(partial, 2))
+        assertNull(refreshedPlayingEpisode(partial, 2, null))
+        assertEquals(3, refreshedPlayingEpisode(partial, 3, null))
+    }
+
+    @Test fun `shorter and empty lists keep the existing episode until a compatible refresh`() {
+        assertNull(refreshedPlayingEpisode(Availability(episodes = 2).applyTo(series), 3, null))
+        assertNull(refreshedPlayingEpisode(Availability().applyTo(series), 3, null))
+        assertNull(refreshedPlayingEpisode(Availability().applyTo(series), 1, null))
+        assertEquals(3, refreshedPlayingEpisode(series, 3, null))
+    }
+
+    @Test fun `only the same stable key may remap a playing episode after a reorder`() {
+        val updated = Availability(episodes = 3, episodeKeys = listOf("b", "a", "c")).applyTo(series)
+        assertNull(refreshedPlayingEpisode(updated, 2, null))
+        assertNull(refreshedPlayingEpisode(updated, 2, "removed"))
+        assertNull(refreshedPlayingEpisode(series, 2, "b"))
+        assertEquals(1, refreshedPlayingEpisode(updated, 2, "b"))
+    }
+
     @Test fun `a paused startup retains only its remaining active budget`() {
         val budget = PlaybackStartupBudget()
         assertEquals(15000L, budget.resume(1000L))

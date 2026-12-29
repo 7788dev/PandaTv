@@ -206,6 +206,10 @@ export function standardStations() {
   names.forEach((name, i) => { if (name) add('CCTV-' + (i + 1) + ' ' + name, '央视频道', 'CCTV-' + (i + 1)) })
   for (const [code, name] of Object.entries({ BEIJING: '北京', HUNAN: '湖南', ZHEJIANG: '浙江', SHENZHEN: '深圳',
     ANHUI: '安徽', SHANDONG: '山东', TIANJIN: '天津', HUBEI: '湖北', JIANGXI: '江西', HEILONGJIANG: '黑龙江',
-    JILIN: '吉林', SHANXI: '山西', HAINAN: '海南' })) add(name + '卫视', '卫视频道', code)
-  return [...stations.byName.values()]
+    JILIN: '吉林', SHANXI: '陕西', HAINAN: '海南' })) add(name + '卫视', '卫视频道', code)
+  const channels = [...stations.byName.values()]
+  // The SHANXI feed carries 陕西卫视. Keep its original ID for saved channels and deep links.
+  const shaanxi = channels.find(channel => channel.name === '陕西卫视')
+  if (shaanxi) shaanxi.id = sha256Hex(JSON.stringify([shaanxi.group, '山西卫视'])).slice(0, 24)
+  return channels
 }

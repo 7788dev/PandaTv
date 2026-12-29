@@ -78,7 +78,10 @@ export function align(input: AlignInput, deps: AlignDeps): AlignmentResult {
     return reject(verdict.reason === 'history-inconsistent' ? 'history-inconsistent' : 'duration-suspect')
   }
 
-  const cache = deps.offsets?.lookup({
+  // An MP4 can change at the same provider and episode. Without a manifest
+  // fingerprint, wait for both durations and prefer newly decoded samples.
+  const canReuseOffset = input.to.fingerprint || (verdict.measured && input.samples === undefined)
+  const cache = canReuseOffset && deps.offsets?.lookup({
     workId: input.workId,
     episode: input.episode,
     fromSource: input.from.sourceKey,
@@ -116,7 +119,9 @@ export function align(input: AlignInput, deps: AlignDeps): AlignmentResult {
     return { ...base, layer: 'degraded', verified: false, reason: 'over-budget', samplesUsed: search.used }
   }
   if (search.offset === undefined) {
-    return { ...base, layer: 'rejected', verified: false, reason: 'no-match', samplesUsed: search.used }
+    // A probe at zero may have measured the duration for the first time.
+    // Return the new anchors so the player can resample without another cache lookup.
+    return { ...reject('no-match'), samplesUsed: search.used, candidateOffsets: anchors }
   }
   if (input.from.duration !== undefined && input.from.durationSource !== 'missing' &&
       input.to.duration !== undefined && input.to.durationSource !== 'missing') {

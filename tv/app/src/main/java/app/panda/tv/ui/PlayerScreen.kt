@@ -67,6 +67,13 @@ import java.util.concurrent.atomic.AtomicInteger
 internal fun playbackFailureKind(firstFrameRendered: Boolean): FailureKind =
     if (firstFrameRendered) FailureKind.STALL else FailureKind.PROBE
 
+internal fun refreshedPlayingEpisode(refreshed: MediaItem, current: Int, key: String?): Int? {
+    // The player hasn't changed media. A neighbouring episode is not a valid fallback here.
+    if (key != null) return refreshed.episodeKeys?.indexOf(key)?.takeIf { it >= 0 }?.plus(1)
+    if (refreshed.episodeKeys != null || current !in 1..(refreshed.episodes ?: 0)) return null
+    return current.takeUnless { refreshed.episodeNumbers?.contains(it) == false }
+}
+
 @OptIn(UnstableApi::class)
 class PlayerScreen(
     ctx: Context,
@@ -1030,9 +1037,9 @@ class PlayerScreen(
                         if (available != null) {
                             val key = item.episodeKey(targetEpisode)
                             val refreshed = available.applyTo(item)
-                            val hasCurrent = if (key == null) refreshed.episodeKeys == null else refreshed.episodeKeys?.contains(key) == true
-                            if (hasCurrent) {
-                                episode = Rules.episodeToPlay(refreshed, targetEpisode, key)
+                            val current = refreshedPlayingEpisode(refreshed, targetEpisode, key)
+                            if (current != null) {
+                                episode = current
                                 playingEpisode = episode
                                 mediaItem = refreshed
                                 updateHeader(refreshed)
