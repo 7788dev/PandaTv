@@ -4,7 +4,8 @@ import WebKit
 final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUIDelegate {
   private var webView: WKWebView!
   private var proxyServer: LocalProxyServer?
-  private var bootErrorLabel: UILabel?
+  private var bootErrorButton: UIButton?
+  private var lastRecovery: TimeInterval?
   private var isFullscreen = false
   private let configureWebView: (WKWebViewConfiguration) -> Void
 
@@ -81,6 +82,7 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
     let bootstrapPayload: [String: Any] = [
       "token": server.sessionSecret,
       "platform": platform,
+      "ipaTransfer": true,
       "version": version,
       "arch": "arm64",
       "origin": server.origin,
@@ -109,8 +111,22 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
     view.addSubview(wv)
     self.webView = wv
 
-    if let url = URL(string: "\(server.origin)/index.html") {
-      wv.load(URLRequest(url: url))
+    loadHome()
+  }
+
+  @objc private func loadHome() {
+    bootErrorButton?.removeFromSuperview()
+    bootErrorButton = nil
+    guard let server = proxyServer else {
+      startServerAndLoadWebView()
+      return
+    }
+    // A terminated player may have been in fullscreen. Start at the local
+    // home page so a broken stream cannot immediately reopen itself.
+    guard let url = URL(string: "\(server.origin)/index.html"),
+          webView.load(URLRequest(url: url)) != nil else {
+      showBootError()
+      return
     }
   }
 
@@ -122,6 +138,15 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
       }
     case "fullscreen":
       setFullscreen((event.payload["enabled"] as? Bool) ?? false)
+
+    case "share-ipa":
+      guard let file = event.payload["file"] as? URL, presentedViewController == nil else { return }
+      let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
+      sheet.popoverPresentationController?.sourceView = view
+      sheet.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+      sheet.popoverPresentationController?.permittedArrowDirections = []
+      sheet.completionWithItemsHandler = { _, _, _, _ in try? FileManager.default.removeItem(at: file) }
+      present(sheet, animated: true)
 
     case "open-url":
       if let raw = event.payload["url"] as? String,
@@ -174,25 +199,24 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
   }
 
   private func showBootError(_ message: String = "Panda 启动失败") {
-    if let existing = bootErrorLabel {
-      existing.text = message
-      view.bringSubviewToFront(existing)
-      return
-    }
-    let label = UILabel()
-    label.translatesAutoresizingMaskIntoConstraints = false
-    label.textColor = UIColor(red: 246.0 / 255.0, green: 247.0 / 255.0, blue: 250.0 / 255.0, alpha: 1.0)
-    label.font = .systemFont(ofSize: 15)
-    label.numberOfLines = 0
-    label.textAlignment = .center
-    label.text = message
-    view.addSubview(label)
-    bootErrorLabel = label
+    let retry = bootErrorButton ?? UIButton(type: .system)
+    retry.setTitle("\(message)，轻点重新加载", for: .normal)
+    guard bootErrorButton == nil else { return }
+    retry.translatesAutoresizingMaskIntoConstraints = false
+    retry.tintColor = .white
+    retry.backgroundColor = view.backgroundColor
+    retry.titleLabel?.font = .preferredFont(forTextStyle: .body)
+    retry.titleLabel?.numberOfLines = 0
+    retry.titleLabel?.textAlignment = .center
+    retry.accessibilityIdentifier = "reloadPage"
+    retry.addTarget(self, action: #selector(loadHome), for: .touchUpInside)
+    view.addSubview(retry)
+    bootErrorButton = retry
     NSLayoutConstraint.activate([
-      label.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-      label.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-      label.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 24),
-      label.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -24),
+      retry.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+      retry.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 24),
+      retry.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -24),
+      retry.heightAnchor.constraint(greaterThanOrEqualToConstant: 48),
     ])
   }
 
@@ -220,7 +244,15 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
   }
 
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-    showBootError("请重新打开 Panda")
+    guard webView === self.webView else { return }
+    setFullscreen(false)
+    let now = ProcessInfo.processInfo.systemUptime
+    if let lastRecovery, now - lastRecovery < 60 {
+      showBootError("页面已停止")
+      return
+    }
+    lastRecovery = now
+    loadHome()
   }
 
   func webView(

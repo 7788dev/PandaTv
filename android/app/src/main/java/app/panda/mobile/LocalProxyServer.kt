@@ -271,7 +271,7 @@ class LocalProxyServer(
                     handleRegisterPlaylist(req, output)
                 }
                 req.path.startsWith("/__panda/playlist/") && req.method == "GET" -> handleGetPlaylist(req, output)
-                req.path.startsWith("/__panda/seg/") && req.method == "GET" -> {
+                req.path.startsWith("/__panda/seg/") && (req.method == "GET" || req.method == "HEAD") -> {
                     val tokenPart = req.path.removePrefix("/__panda/seg/")
                     if (tokenPart != sessionKey) {
                         writeResponse(output, 401, mapOf("Content-Type" to "text/plain"), "Unauthorized".toByteArray())
@@ -306,6 +306,14 @@ class LocalProxyServer(
                         return
                     }
                     handleUpdateDownload(req, output)
+                }
+                req.path in listOf("/__panda/update/pause", "/__panda/update/cancel") && req.method == "POST" -> {
+                    if (!isAuthorizedHeader(req)) {
+                        writeResponse(output, 401, emptyMap(), ByteArray(0))
+                        return
+                    }
+                    updater?.cancel(discard = req.path.endsWith("/cancel"))
+                    handleUpdateStatus(output)
                 }
                 req.path == "/__panda/update/status" && req.method == "GET" -> {
                     if (!isAuthorizedHeader(req)) {
@@ -711,10 +719,16 @@ class LocalProxyServer(
             val text = value.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString.orEmpty()
             if (isPlaybackHeader(key, text)) reqBuilder.header(key, text)
         }
-        if (!live) req.headers["range"]?.let { range ->
-            reqBuilder.header("Range", range)
+        val mp4 = !live && req.query["format"] == "mp4"
+        if (!live) {
+            req.headers["range"]?.let { reqBuilder.header("Range", it) }
+            if (mp4 || "range" in req.headers) reqBuilder.header("Accept-Encoding", "identity")
         }
-        if (req.method == "HEAD") reqBuilder.head()
+        // A signed MP4 can be GET-only. As on iOS, discard the probe body
+        // after its headers and preserve explicit ranges requested by the player.
+        val probe = mp4 && req.method == "HEAD" && "range" !in req.headers
+        if (probe) reqBuilder.header("Range", "bytes=0-0")
+        if (req.method == "HEAD" && !live && !mp4) reqBuilder.head()
 
         try {
             val request = reqBuilder.build()
@@ -728,33 +742,63 @@ class LocalProxyServer(
                     }
                     val text = rewriteLive(source.readUtf8(), resp.request.url, "$origin/__panda/seg/$sessionKey?public=1$suffix")
                     val headers = corsHeaders() + mapOf("Content-Type" to "application/vnd.apple.mpegurl", "Cache-Control" to "no-store")
-                    writeResponse(output, 200, headers, text.toByteArray())
+                    val bytes = text.toByteArray()
+                    if (req.method == "HEAD") writeResponseHeaders(output, 200, headers, bytes.size.toLong())
+                    else writeResponse(output, 200, headers, bytes)
                     return
                 }
                 if (publicOnly && (resp.code in 300..399 || resp.header("Content-Type").orEmpty().contains("mpegurl", ignoreCase = true))) {
                     throw IOException("Invalid media response")
                 }
                 val body = resp.body
-                val contentLength = resp.header("Content-Length")?.toLongOrNull() ?: body?.contentLength() ?: -1L
-                val range = if (resp.code == 200 && resp.header("Content-Encoding") == null) {
+                val contentLength = resp.header("Content-Length")?.toLongOrNull()
+                    ?: if (req.method == "HEAD") -1L else body?.contentLength() ?: -1L
+                val encoding = resp.header("Content-Encoding")
+                val identity = encoding == null || encoding.equals("identity", ignoreCase = true)
+                val part = if (resp.code == 206 && identity) partialContent(resp.header("Content-Range")) else null
+                val range = if (resp.code == 200 && identity) {
                     boundedRange(req.headers["range"], contentLength)
                 } else null
-                val status = if (range != null) 206 else resp.code
-                val length = range?.let { it.last - it.first + 1 } ?: contentLength
+                if (range != null && range.isEmpty()) {
+                    val headers = corsHeaders() + mapOf("Accept-Ranges" to "bytes", "Content-Range" to "bytes */$contentLength")
+                    writeResponseHeaders(output, 416, headers, 0L)
+                    return
+                }
+                val fileMetadata = probe && resp.code == 206
+                val status = when {
+                    fileMetadata -> 200
+                    range != null -> 206
+                    else -> resp.code
+                }
+                val length = when {
+                    fileMetadata -> part?.total ?: -1L
+                    range != null -> range.last - range.first + 1
+                    contentLength >= 0L -> contentLength
+                    else -> part?.length ?: -1L
+                }
+                val type = resp.header("Content-Type")
+                val mediaType = when {
+                    castMime != null -> castMime
+                    mp4 && (status == 200 || status == 206) &&
+                        type.orEmpty().substringBefore(';').trim().lowercase() in MP4_FALLBACK_TYPES -> "video/mp4"
+                    else -> type ?: "video/mp2t"
+                }
                 val headers = LinkedHashMap<String, String>(corsHeaders()).apply {
-                    put("Content-Type", castMime ?: resp.header("Content-Type") ?: "video/mp2t")
+                    put("Content-Type", mediaType)
                     put("Accept-Ranges", "bytes")
-                    resp.header("Content-Range")?.let { put("Content-Range", it) }
+                    if (!fileMetadata) resp.header("Content-Range")?.let { put("Content-Range", it) }
                     if (range != null) put("Content-Range", "bytes ${range.first}-${range.last}/${if (contentLength >= 0L) contentLength.toString() else "*"}")
                     put("Cache-Control", "no-store")
                 }
                 if (req.method == "HEAD") {
                     writeResponseHeaders(output, status, headers, length)
-                } else if (body != null && (length >= 0L || publicOnly || onMedia != null)) {
+                } else if (body != null) {
+                    // A chunked response may be an entire movie. Stream until EOF
+                    // and let Connection: close delimit it without buffering.
                     if (resp.isSuccessful) onMedia?.invoke()
                     writeStreamingResponse(output, status, headers, length, body.byteStream(), range?.first ?: 0L)
                 } else {
-                    writeResponse(output, resp.code, headers, body?.bytes() ?: ByteArray(0))
+                    writeResponse(output, resp.code, headers, ByteArray(0))
                 }
             }
         } catch (_: Exception) {
@@ -871,7 +915,7 @@ class LocalProxyServer(
             writeJson(output, 400, JsonObject().apply { addProperty("status", "error"); addProperty("error", "Invalid asset") })
             return
         }
-        val snapshot = currentUpdater.startDownload(asset)
+        val snapshot = currentUpdater.startDownload(asset, json.get("route")?.asString?.toIntOrNull() ?: -1)
         writeJson(output, 200, snapshotToJson(snapshot))
     }
 
@@ -907,6 +951,9 @@ class LocalProxyServer(
         addProperty("transferred", snapshot.transferred)
         addProperty("total", snapshot.total)
         snapshot.error?.let { addProperty("error", it) }
+        snapshot.phase?.let { addProperty("phase", it) }
+        if (snapshot.route >= 0) addProperty("route", snapshot.route)
+        addProperty("bytesPerSecond", snapshot.bytesPerSecond)
     }
 
     private fun writeJson(output: OutputStream, status: Int, obj: JsonObject) {
@@ -999,13 +1046,35 @@ class LocalProxyServer(
     }
 
     companion object {
-        private val CLOSED_RANGE = Regex("bytes=(\\d+)-(\\d+)")
+        private val MP4_FALLBACK_TYPES = setOf("", "application/octet-stream", "binary/octet-stream", "image/jpeg", "image/png")
+        private val SINGLE_RANGE = Regex("bytes=(\\d*)-(\\d*)", RegexOption.IGNORE_CASE)
+        private val CONTENT_RANGE = Regex("bytes (\\d+)-(\\d+)/(\\d+|\\*)", RegexOption.IGNORE_CASE)
+        private data class PartialContent(val length: Long, val total: Long?)
 
+        private fun partialContent(header: String?): PartialContent? {
+            val (first, last, size) = CONTENT_RANGE.matchEntire(header ?: return null)?.destructured ?: return null
+            val start = first.toLongOrNull() ?: return null
+            val end = last.toLongOrNull() ?: return null
+            if (end < start || end - start == Long.MAX_VALUE) return null
+            val total = if (size == "*") null else size.toLongOrNull() ?: return null
+            if (total != null && end >= total) return null
+            return PartialContent(end - start + 1, total)
+        }
+
+        // null leaves the response untouched. An empty range signals a known EOF.
         private fun boundedRange(header: String?, total: Long): LongRange? {
-            val match = CLOSED_RANGE.matchEntire(header ?: return null) ?: return null
-            val start = match.groupValues[1].toLongOrNull() ?: return null
-            val end = match.groupValues[2].toLongOrNull() ?: return null
-            return (start..end).takeIf { end >= start && end - start < Long.MAX_VALUE && (total < 0L || end < total) }
+            val (first, last) = SINGLE_RANGE.matchEntire(header ?: return null)?.destructured ?: return null
+            if (first.isEmpty()) {
+                val suffix = last.toLongOrNull() ?: return null
+                if (total < 0L) return null
+                return maxOf(0L, total - suffix) until total
+            }
+            val start = first.toLongOrNull() ?: return null
+            if (last.isEmpty()) return if (total >= 0L) start until total else null
+            val end = last.toLongOrNull() ?: return null
+            if (end < start) return null
+            if (total >= 0L) return start..minOf(end, total - 1)
+            return (start..end).takeIf { end - start < Long.MAX_VALUE }
         }
 
         private val KEY_REGEX = Regex("^[A-Za-z0-9._-]{1,64}$")
@@ -1181,6 +1250,7 @@ class LocalProxyServer(
             405 -> "Method Not Allowed"
             409 -> "Conflict"
             413 -> "Payload Too Large"
+            416 -> "Range Not Satisfiable"
             500 -> "Internal Server Error"
             501 -> "Not Implemented"
             502 -> "Bad Gateway"

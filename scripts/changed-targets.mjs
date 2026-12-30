@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import { parseVersions } from './versions.mjs'
 
-const all = /^(?:\.github\/workflows\/(?:build|ci|release)\.yml$|scripts\/(?:changed-targets|ci-release|versions)\b|versions\.json$)/
+const all = /^(?:\.github\/workflows\/(?:build|ci|release)\.yml$|scripts\/(?:changed-targets|ci-release|SignUpdate|versions)\b|versions\.json$)/
 const playbackAssets = /^resources\/(?:drpy\/official-routes\.json|play-sources\.json|rule-calibration\.json|search-|LICENSE-pinyin-pro\.txt)/
 const notices = /^(?:LICENSE$|THIRD_PARTY_NOTICES\.md$|resources\/(?:licenses\/|(?:LICENSE-lucide\.txt|dependency-licenses\.json|third-party-sources\.txt)$))/
 const nodeBuild = /^(?:package(?:-lock)?\.json|\.npmrc|tsconfig\.json)$/
@@ -56,7 +56,7 @@ export function changedTargets(paths, { allowEmpty = false, readVersionFile } = 
   return {
     desktop: globalChange || nodeChange || inputs.includes(localSourceRules) || versionsChanged.has('desktop') || inputs.some(path =>
       /^(?:src\/|resources\/|e2e\/|tests\/|(?:vite\.mobile|electron\.vite|playwright(?:\.mobile)?|vitest)\.config\.ts$|scripts\/(?:asar-check|check-rule-literals|generate-fixture-hls))/.test(path)),
-    tv: globalChange || nodeChange || versionsChanged.has('tv') || inputs.some(path => isTvParityInput(path) ||
+    tv: globalChange || nodeChange || inputs.includes('src/shared/update-key.json') || versionsChanged.has('tv') || inputs.some(path => isTvParityInput(path) ||
       /^(?:tv\/|src\/tvbox-runtime\/|src\/copy\.extra\.ts$|src\/shared\/(?:bundled-spiders|drpy-runtime|js-spiders|tvbox-js-assets|tvbox-dom|request-deadline)\.ts$|vite\.tvbox\.config\.ts$)/.test(path)),
     android: mobile || versionsChanged.has('android') || inputs.some(path =>
       path.startsWith('android/') || androidRuntime.has(path) || path === 'tv/app/src/main/assets/cacerts.pem'),

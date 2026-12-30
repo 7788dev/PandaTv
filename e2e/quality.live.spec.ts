@@ -2,8 +2,9 @@ import { test, expect, _electron, type ElectronApplication, type Page } from '@p
 import { readFileSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { join, resolve } from 'node:path'
-import { choose, clickPlayerControl, desktopTestWindow, playing, resize, screenshot } from './quality-desktop'
+import { choose, clickPlayerControl, desktopTestWindow, hoverPlayerLocator, playing, resize, screenshot } from './quality-desktop'
 import { extra } from '../src/copy.extra'
+import { playbackSourceKey } from '../src/shared/playback-sources'
 import { createTempRun } from '../scripts/temp-manager.cjs'
 import { installPerformanceProbe, recordPerformance } from './quality-performance'
 
@@ -146,8 +147,10 @@ test('real playback episode source seek exit reentry and media resource release'
     // catalogue. Observe that candidate's verdict as well as the requested one.
     const withheld = () => logs.find(entry => entry.at >= switchStarted && entry.process === 'renderer' &&
       entry.message.startsWith('[alignment] '))
+    // The main process logs probes by provider, while the menu distinguishes its individual lines.
+    const provider = playbackSourceKey(alternative.key)
     const probeFailures = () => logs.filter(entry => entry.at >= switchStarted && entry.process === 'main' &&
-      entry.message.startsWith('[source] ' + alternative.key + ' probe:')).map(entry => entry.message.replace(/https?:\/\/\S+/g, '<redacted-url>'))
+      entry.message.startsWith('[source] ' + provider + ' probe:')).map(entry => entry.message.replace(/https?:\/\/\S+/g, '<redacted-url>'))
     const upstreamFailed = () => probeFailures().length > 0 && logs.some(entry => entry.at >= switchStarted &&
       entry.process === 'main' && entry.message.startsWith('[failure] PLAYBACK '))
     await choose(page, '线路', alternative.name)
@@ -195,9 +198,11 @@ test('real playback episode source seek exit reentry and media resource release'
     break
   }
   if (!report.switchedSource) report.sourceSwitchUnavailable = { reason: attempts.length ? 'Alternatives failed probing or alignment; playback stayed active' : 'Only one catalogue was selectable', available, attempts }
+  const seek = page.locator('.seek')
+  await hoverPlayerLocator(page, seek)
   const seekAt = await page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).currentTime)
   const seekStarted = Date.now()
-  await page.locator('.seek').focus(); await page.keyboard.press('PageUp')
+  await seek.press('PageUp')
   await playing(page, seekAt + 58, 90000)
   report.seekMs = Date.now() - seekStarted
   await screenshot(page, join(dir, 'episode-2-seek-live.png'))

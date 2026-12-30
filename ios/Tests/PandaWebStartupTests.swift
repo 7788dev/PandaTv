@@ -91,6 +91,32 @@ final class PandaWebStartupTests: XCTestCase {
       routeAttachment.lifetime = .keepAlways
       add(routeAttachment)
     }
+    if profile == "current" {
+      controller.setFullscreen(true)
+      controller.webViewWebContentProcessDidTerminate(webView)
+      XCTAssertFalse(controller.prefersStatusBarHidden)
+      XCTAssertEqual(controller.supportedInterfaceOrientations, WebShellViewController.browsingOrientations)
+      try await waitForHome(webView)
+      controller.webViewWebContentProcessDidTerminate(webView)
+      let retry = try XCTUnwrap(controller.view.subviews.first { $0.accessibilityIdentifier == "reloadPage" } as? UIButton)
+      _ = try await webView.evaluateJavaScript("location.hash = '#/settings'")
+      retry.sendActions(for: .touchUpInside)
+      XCTAssertNil(retry.superview)
+      try await waitForHome(webView)
+    }
+  }
+
+  @MainActor
+  private func waitForHome(_ webView: WKWebView) async throws {
+    let deadline = Date().addingTimeInterval(15)
+    while Date() < deadline {
+      let ready = try? await webView.evaluateJavaScript("""
+        location.pathname === '/index.html' && ['', '#/'].includes(location.hash) && !!document.querySelector('.app')
+        """)
+      if ready as? Bool == true { return }
+      try await Task.sleep(nanoseconds: 100_000_000)
+    }
+    XCTFail("Failed to restore the local home page")
   }
 
   // Capture live content when available, keeping the layout check independent of the CDN.

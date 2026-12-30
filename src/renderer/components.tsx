@@ -16,6 +16,18 @@ import { catalogueHint } from './player-model'
 
 export const dataAttr = (on: unknown) => on ? '' : undefined
 
+/** Keep keyboard focus in player dialogs rendered inline on mobile WebViews. */
+export function wrapDialogTab(event: KeyboardEvent<HTMLElement>) {
+  if (event.key !== 'Tab' || event.defaultPrevented) return
+  const controls = event.currentTarget.querySelectorAll<HTMLElement>('button:enabled, input:enabled, a[href]')
+  const first = controls[0]
+  const last = controls[controls.length - 1]
+  if (event.target !== (event.shiftKey ? first : last)) return
+  event.preventDefault()
+  const next = event.shiftKey ? last : first
+  next?.focus()
+}
+
 export function Icon({ name, size = '', className = '' }: { name: IconName; size?: '' | 'sm' | 'lg' | 'xl'; className?: string }) {
   return <svg className={`icon${size ? ` icon--${size}` : ''} ${className}`} aria-hidden="true"><use href={`${sprite}#${name}`} /></svg>
 }

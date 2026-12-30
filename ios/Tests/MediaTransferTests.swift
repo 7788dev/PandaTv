@@ -50,10 +50,27 @@ final class MediaTransferTests: XCTestCase {
     let segment = MediaTransfer(request: request, response: response, mediaType: nil)
     XCTAssertEqual(segment.headers["Content-Type"], "video/mp2t")
     XCTAssertEqual(segment.headers["Content-Range"], "bytes 120-190563/190564")
+    XCTAssertEqual(segment.headers["Content-Length"], "190444")
     XCTAssertEqual(segment.skip, 0)
     request.setValue("bytes=0-1", forHTTPHeaderField: "Range")
     let other = MediaTransfer(request: request, response: response, mediaType: nil)
     XCTAssertEqual(other.headers["Content-Type"], "image/png; charset=binary")
+  }
+
+  func testSegmentRangesUseIdentityWithoutChangingTheRequestMethod() throws {
+    var request = URLRequest(url: url)
+    request.setValue("gzip", forHTTPHeaderField: "Accept-Encoding")
+    request.setValue("bytes=188-375", forHTTPHeaderField: "Range")
+    for method in ["HEAD", "GET"] {
+      request.httpMethod = method
+      let probe = MediaTransfer.upstreamRequest(request, mediaType: nil)
+      XCTAssertEqual(probe.httpMethod, method)
+      XCTAssertEqual(probe.value(forHTTPHeaderField: "Range"), "bytes=188-375")
+      XCTAssertEqual(probe.value(forHTTPHeaderField: "Accept-Encoding"), "identity")
+    }
+    let invalid = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 206, httpVersion: "HTTP/1.1",
+      headerFields: ["Content-Range": "bytes 188-375/100"]))
+    XCTAssertNil(MediaTransfer(request: request, response: invalid, mediaType: nil).headers["Content-Length"])
   }
 
   func testPartialResponseWithoutLengthKeepsItsOwnOffset() throws {

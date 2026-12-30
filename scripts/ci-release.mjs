@@ -1,5 +1,6 @@
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { createHash, verify } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { checkVersions, readVersions, syncVersions } from './versions.mjs';
@@ -128,6 +129,33 @@ export function checksums(directory, values) {
   return lines;
 }
 
+export function updateManifest(directory, values, notes, sign, spki) {
+  const base = 'https://github.com/7788dev/PandaTv/releases';
+  const tag = `v${values.desktop_version}`;
+  const assets = packageNames(values).map(name => {
+    const data = readFileSync(join(directory, name));
+    const sha = createHash('sha256').update(data).digest('hex');
+    return {
+      name, size: data.length, state: 'uploaded', digest: `sha256:${sha}`,
+      browser_download_url: `${base}/download/${tag}/${name}`,
+    };
+  });
+  const sums = assets.map(asset => `${asset.digest.slice(7)}  ${asset.name}\n`).join('');
+  if (sums !== readFileSync(join(directory, 'SHA256SUMS.txt'), 'utf8')) throw new Error('Release packages changed after verification');
+  const payload = JSON.stringify({
+    tag_name: tag, html_url: `${base}/tag/${tag}`, draft: false, prerelease: false,
+    body: notes.slice(0, 1800), assets,
+  });
+  const signature = sign(payload);
+  const key = { key: Buffer.from(spki, 'base64'), type: 'spki', format: 'der' };
+  if (!verify('sha256', Buffer.from('Panda Release v1\n' + payload), key, Buffer.from(signature, 'base64'))) {
+    throw new Error('Manifest signing key does not match the public key embedded in Panda');
+  }
+  const envelope = JSON.stringify({ payload, signature });
+  if (Buffer.byteLength(envelope) > 32768) throw new Error('Update manifest too large');
+  writeFileSync(join(directory, 'latest.json'), envelope);
+}
+
 function main(command) {
   if (command === 'prepare') syncVersions(root);
   const values = metadata(root, process.env.PANDA_RELEASE_TAG || '');
@@ -234,6 +262,14 @@ function main(command) {
       mkdirSync(output, { recursive: true });
       copyFileSync(source, join(output, name));
       console.log(`Collected ${name}`);
+      break;
+    }
+    case 'sign-updates': {
+      const { spki } = JSON.parse(readFileSync(join(root, 'src/shared/update-key.json'), 'utf8'));
+      const notes = readFileSync(join(root, '.tmp/release-notes.txt'), 'utf8');
+      updateManifest(output, values, notes, payload => execFileSync('java', [join(root, 'scripts/SignUpdate.java')], {
+        input: Buffer.from(payload), encoding: 'utf8',
+      }), spki);
       break;
     }
     case 'checksums':

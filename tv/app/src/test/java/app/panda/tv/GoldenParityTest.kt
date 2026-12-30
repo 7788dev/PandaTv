@@ -67,6 +67,30 @@ class GoldenParityTest {
     }
 
     @Test
+    fun sparseEpisodeLookupsAvoidScanningEarlierPages() {
+        var reads = 0
+        val numbers = object : AbstractList<Int>() {
+            override val size = 10_000
+            override fun get(index: Int): Int {
+                reads++
+                return index * 2 + 1
+            }
+        }
+        val item = MediaItem(id = "series", title = "剧集", type = MediaType.TV,
+            genres = emptyList(), episodes = 19_999, episodeNumbers = numbers)
+        assertEquals(19_997, Rules.nextEpisode(item, 19_995))
+        assertNull(Rules.nextEpisode(item, 19_999))
+        assertEquals(19_997, Rules.episodeToPlay(item, 19_996))
+        assertEquals(19_999, Rules.episodeToPlay(item, 20_000))
+        assertEquals(listOf(19_995, 19_997), Rules.playableEpisodes(item, 19_995, 19_998))
+        assertTrue(Rules.playableEpisodes(item, 4, 3).isEmpty())
+        assertTrue("Random lookups took $reads reads", reads < 128)
+        reads = 0
+        assertEquals(19_999, Rules.episodeRanges(19_999, numbers).last().to)
+        assertTrue("Building page labels took $reads reads", reads <= 2 * numbers.size)
+    }
+
+    @Test
     fun `rules match desktop contract`() {
         val r = Json.row(vectors["rules"])
         val base = MediaItem(

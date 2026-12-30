@@ -21,7 +21,6 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem as Media3Item
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
-import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -97,7 +96,6 @@ class PlayerScreen(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val root = FrameLayout(ctx).apply {
         setBackgroundColor(Color.BLACK)
-        keepScreenOn = true
     }
     private val surfaceView = SurfaceView(ctx).apply {
         isFocusable = false
@@ -277,7 +275,7 @@ class PlayerScreen(
         },
     )
     private val initialSettings = nav.app.userStore.get().settings.also { PlaybackPreferences.observeDefaults(it) }
-    private var quality: Quality = PlaybackPreferences.quality ?: initialSettings.quality
+    private var quality: Quality = PlaybackPreferences.quality ?: Quality.Q1080P
     private var actualQuality: Quality? = null
     private var lastPanelAnchor: View? = null
     private var requestedSpeed: Double = PlaybackPreferences.speed ?: initialSettings.speed
@@ -341,9 +339,11 @@ class PlayerScreen(
 
     override fun onHidden() {
         screenShown = false
+        root.keepScreenOn = false
         hideSourceNotice()
         pauseStartupWatch()
         resetProgressWatch()
+        tickJob?.cancel()
         idleJob?.cancel()
         timelineJob?.cancel()
         showBuffering(false)
@@ -358,6 +358,7 @@ class PlayerScreen(
     override fun onShown() {
         screenShown = true
         resetProgressWatch()
+        if (tickJob?.isActive != true) startTickLoop()
         if (overlayVisible) showOverlay()
         exoPlayer?.let { p ->
             if (p.playbackState == Player.STATE_BUFFERING || (playbackData == null && errorBox.visibility != View.VISIBLE)) showBuffering(true)
@@ -441,11 +442,14 @@ class PlayerScreen(
                 return true
             }
             KeyEvent.KEYCODE_MEDIA_PLAY -> {
-                resumePlayback()
-                showOverlay()
+                if (event.repeatCount == 0) {
+                    resumePlayback()
+                    showOverlay()
+                }
                 return true
             }
             KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                if (event.repeatCount != 0) return true
                 playRequested = false
                 exoPlayer?.pause()
                 showOverlay()
@@ -483,6 +487,7 @@ class PlayerScreen(
                     return true
                 }
                 KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                    if (event.repeatCount != 0) return true
                     consumedConfirmKey = event.keyCode
                     togglePlayPause()
                     showOverlay()
@@ -722,6 +727,8 @@ class PlayerScreen(
         val renderers = DefaultRenderersFactory(ctx).setEnableDecoderFallback(true)
         val player = ExoPlayer.Builder(ctx, renderers)
             .setLoadControl(loadControl)
+            .setAudioAttributes(androidx.media3.common.AudioAttributes.DEFAULT, true)
+            .setHandleAudioBecomingNoisy(true)
             // Align renderer work with CPU wake cycles; this reduces needless wakeups while
             // keeping frame release responsive when playback speed changes.
             .experimentalSetDynamicSchedulingEnabled(true)
@@ -742,6 +749,9 @@ class PlayerScreen(
                 activeMediaId != null && player.currentMediaItem?.mediaId == activeMediaId
 
             override fun onEvents(player: Player, events: Player.Events) {
+                root.keepScreenOn = screenShown && isCurrentMedia() && PlaybackProgressPolicy.keepScreenOn(
+                    player.playWhenReady, player.playbackState, player.playbackSuppressionReason,
+                )
                 if (!isCurrentMedia()) return
                 if (events.containsAny(
                         Player.EVENT_TIMELINE_CHANGED, Player.EVENT_PLAYBACK_STATE_CHANGED,
@@ -753,6 +763,11 @@ class PlayerScreen(
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 if (!isCurrentMedia()) return
                 picture.update(videoSize)
+                val decoded = Quality.forPicture(videoSize.width, videoSize.height) ?: return
+                if (actualQuality != decoded) {
+                    actualQuality = decoded
+                    syncButtons()
+                }
             }
 
             override fun onPositionDiscontinuity(
@@ -844,7 +859,8 @@ class PlayerScreen(
                 if (!isCurrentMedia()) return
                 if (sourceStarted) danmu.onPlaybackState(isPlaying, player.currentPosition.coerceAtLeast(0L))
                 else danmu.invalidate()
-                resetProgressWatch()
+                // BUFFERING and READY can alternate without a single new frame.
+                // Only a change in playback intent or suppression suspends the watch.
                 if (isPlaying) {
                     sourceNotice.resume()
                     if (sourceStarted) showSourceNotice()
@@ -862,28 +878,22 @@ class PlayerScreen(
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (!isCurrentMedia()) return
+                if (PlaybackProgressPolicy.audioInterrupted(playWhenReady, reason)) {
+                    playRequested = false
+                    if (screenShown) {
+                        showOverlay()
+                        showOsd(TvIcon.PAUSE, Copy.Player.PAUSE)
+                    }
+                }
+                resetProgressWatch()
                 if (playWhenReady) watchStartup() else pauseStartupWatch()
                 syncButtons()
             }
 
-            override fun onTracksChanged(tracks: Tracks) {
+            override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
                 if (!isCurrentMedia()) return
-                for (group in tracks.groups) {
-                    if (group.type == C.TRACK_TYPE_VIDEO && group.isSelected) {
-                        for (i in 0 until group.length) {
-                            if (group.isTrackSelected(i)) {
-                                val fmt = group.getTrackFormat(i)
-                                Quality.forPicture(fmt.width, fmt.height)?.let { q ->
-                                    if (actualQuality != q) {
-                                        actualQuality = q
-                                        syncButtons()
-                                    }
-                                }
-                                break
-                            }
-                        }
-                    }
-                }
+                resetProgressWatch()
+                watchStartup()
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -1143,6 +1153,7 @@ class PlayerScreen(
         pauseStartupWatch()
         val player = exoPlayer ?: return
         if (destroyed || !screenShown || !playRequested || !player.playWhenReady || sourceStarted ||
+            player.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE ||
             playbackData == null || errorBox.visibility == View.VISIBLE) return
         val generation = loadGeneration
         val remaining = startupBudget.resume(android.os.SystemClock.elapsedRealtime())
@@ -1340,6 +1351,7 @@ class PlayerScreen(
                 if (screenShown && sourceStarted && !userSeeking && pendingRemoteSeekMs == null) danmu.updatePosition(posMs)
                 val nowMs = android.os.SystemClock.elapsedRealtime()
                 val monitoring = screenShown && sourceStarted && playRequested && p.playWhenReady && !userSeeking && pendingRemoteSeekMs == null &&
+                    p.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
                     p.playbackState != Player.STATE_IDLE && p.playbackState != Player.STATE_ENDED
                 val previousPosition = progressSample.positionMs
                 progressSample = PlaybackProgressPolicy.observe(posMs, nowMs, progressSample, monitoring)
@@ -1387,21 +1399,6 @@ class PlayerScreen(
 
                     val settings = nav.app.userStore.get().settings
                     val following = nextEpisode()
-                    val enoughAhead = p.bufferedPosition >= durMs - 50L || p.bufferedPosition - posMs >= 10_000L * speed
-                    if (following != null && preparedNext != following && durSec - posSec <= 90.0 &&
-                        monitoring && p.isPlaying && enoughAhead) {
-                        preparedNext = following
-                        preloadJob?.cancel()
-                        mediaItem?.let { item ->
-                            val targetEpisode = following
-                            val targetQuality = quality
-                            preloadJob = scope.launch(Dispatchers.IO) {
-                                runCatching {
-                                    nav.app.playback.resolve(item, targetEpisode, targetQuality, hints = nav.app.douban.workHints(item.id))
-                                }
-                            }
-                        }
-                    }
                     if (monitoring && p.isPlaying) observeProgress(posMs)
                     if (monitoring && p.isPlaying && nowMs - lastSavedAt >= Constants.HISTORY_SAVE_SECONDS * 1000L) {
                         saveHistory()
@@ -1417,6 +1414,20 @@ class PlayerScreen(
                     val opening = explicit.intro ?: learnedChapters.intro?.takeIf { it.end <= (explicit.outro ?: durSec) }
                     val closing = explicit.outro ?: learnedChapters.outro?.takeIf { following != null && it >= (opening?.end ?: 0.0) }
                     val end = if (settings.skipIntro) closing ?: durSec else durSec
+                    if (following != null && preparedNext != following && settings.autoNext && !upNextCancelled &&
+                        monitoring && p.isPlaying &&
+                        PlaybackProgressPolicy.canPrepareNext(posSec, p.bufferedPosition / 1000.0, end, speed)) {
+                        mediaItem?.let { item ->
+                            preparedNext = following
+                            preloadJob?.cancel()
+                            val targetQuality = quality
+                            preloadJob = scope.launch(Dispatchers.IO) {
+                                runCatching {
+                                    nav.app.playback.resolve(item, following, targetQuality, hints = nav.app.douban.workHints(item.id))
+                                }
+                            }
+                        }
+                    }
                     if (monitoring && p.isPlaying && p.isCurrentMediaItemSeekable && settings.skipIntro) {
                         if (series != null && currentEpisode != null && explicit.intro == null) {
                             openingSeek.confirm(posSec)?.let {
@@ -1447,7 +1458,7 @@ class PlayerScreen(
                             continue
                         }
                     }
-                    val up = Rules.upNextSeconds(posSec, end, hasNextEpisode(), settings.autoNext, upNextCancelled)
+                    val up = Rules.upNextSeconds(posSec, end, following != null, settings.autoNext, upNextCancelled)
                     if (up != null && panelMode == null && !picture.isOpen) {
                         val wasGone = upNextBox.visibility != View.VISIBLE
                         upNextBox.visibility = View.VISIBLE
@@ -1690,7 +1701,9 @@ class PlayerScreen(
 
     private fun loadDanmu(retry: Boolean = false) {
         val item = mediaItem ?: return
-        if (sourceStarted && playingEpisode == episode) danmu.load(item, episode, retry)
+        if (sourceStarted && playingEpisode == episode) {
+            danmu.load(item, episode, retry, nav.app.douban.workHints(item.id))
+        }
     }
 
     private fun stepDanmuSize(delta: Int, wrap: Boolean = false) {
@@ -1813,11 +1826,20 @@ class PlayerScreen(
                 }
                 pick = { index ->
                     if (index < modes.size) {
+                        val previous = danmu.mode.ordinal
+                        val oldCount = count
                         danmu.choose(modes[index])
                         loadDanmu(retry = false)
                         count = modes.size + if (danmu.mode == DanmuMode.OFF) 0 else 2
                         panelCaption.text = danmu.status
-                        sideGrid.adapter?.notifyDataSetChanged()
+                        sideGrid.adapter?.let { adapter ->
+                            if (count > oldCount) adapter.notifyItemRangeInserted(oldCount, count - oldCount)
+                            if (count < oldCount) adapter.notifyItemRangeRemoved(count, oldCount - count)
+                            if (previous != index) {
+                                adapter.notifyItemChanged(previous)
+                                adapter.notifyItemChanged(index)
+                            }
+                        }
                         sideGrid.selectedPosition = index.coerceIn(0, count - 1)
                         sideGrid.post { if (!destroyed && panelMode == Panel.DANMU) sideGrid.requestFocus() }
                     } else {

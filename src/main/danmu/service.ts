@@ -189,6 +189,7 @@ export class DanmuService {
    */
   private async searchCandidatesFast(
     keyword: string,
+    queryTitle: string,
     aliases: string[],
     year: number | undefined,
     type: MediaType | undefined,
@@ -238,7 +239,7 @@ export class DanmuService {
             lruSet(this.candidateIndex, candidate.id, candidate, 128)
             results.push(candidate)
           }
-          if (stopOnStrongMatch && candidates.some(candidate => isStrongMatch(candidate, clean, aliases, year, type, preferredPlatform))) {
+          if (stopOnStrongMatch && candidates.some(candidate => isStrongMatch(candidate, queryTitle, aliases, year, type, preferredPlatform))) {
             finish(false)
             return
           }
@@ -365,11 +366,13 @@ export class DanmuService {
     const { signal } = controller
 
     try {
-      const queryTitle = sanitizeSearchKeyword(request.keyword || request.title)
-      if (!queryTitle) return { comments: [], candidates: [], totalRaw: 0 }
+      const keyword = sanitizeSearchKeyword(request.keyword || request.title)
+      const queryTitle = request.type === 'movie' ? sanitizeSearchKeyword(request.title) : keyword
+      if (!keyword || !queryTitle) return { comments: [], candidates: [], totalRaw: 0 }
 
       const cacheKey = [
         request.workId ?? queryTitle,
+        request.year ?? '',
         request.type ?? '',
         request.keyword ?? '',
         request.episode,
@@ -391,21 +394,23 @@ export class DanmuService {
       const order = platformOrderFor(request.type, request.platform)
 
       // If caller selected a specific candidate already in memory, prioritize it first.
-      const explicitCandidate = request.candidateId ? lruGet(this.candidateIndex, request.candidateId) : undefined
+      const selected = request.candidateId ? lruGet(this.candidateIndex, request.candidateId) : undefined
+      const explicitCandidate = selected && (request.type !== 'movie' ||
+        scoreCandidate(selected, queryTitle, aliases, request.year, request.type, request.platform) >= 0) ? selected : undefined
 
       const primarySearch = range && explicitCandidate ? [explicitCandidate]
         : range
-          ? await this.searchCandidatesFast(queryTitle, aliases, request.year, request.type, request.platform, signal)
-          : await this.searchCandidates(queryTitle, request.type, request.platform, signal)
+          ? await this.searchCandidatesFast(keyword, queryTitle, aliases, request.year, request.type, request.platform, signal)
+          : await this.searchCandidates(keyword, request.type, request.platform, signal)
       if (signal.aborted) return { comments: [], candidates: [], totalRaw: 0 }
 
       let pool = primarySearch
-      let searchTitle = queryTitle
-      const seasonless = stripSeasonSuffix(queryTitle)
-      if (!pool.length && seasonless && seasonless !== queryTitle) {
+      let searchTitle = keyword
+      const seasonless = stripSeasonSuffix(keyword)
+      if (!pool.length && seasonless && seasonless !== keyword) {
         searchTitle = seasonless
         pool = range
-          ? await this.searchCandidatesFast(seasonless, aliases, request.year, request.type, request.platform, signal)
+          ? await this.searchCandidatesFast(seasonless, queryTitle, aliases, request.year, request.type, request.platform, signal)
           : await this.searchCandidates(seasonless, request.type, request.platform, signal)
         if (signal.aborted) return { comments: [], candidates: [], totalRaw: 0 }
       }
@@ -455,7 +460,7 @@ export class DanmuService {
       if (!found && range && tried.size && !signal.aborted) {
         // An exact title does not guarantee comments. Restore cancelled searches without
         // selecting the same unusable hit again, and keep the normal search deadline.
-        const fallback = await this.searchCandidatesFast(searchTitle, aliases, request.year, request.type, request.platform, signal, false)
+        const fallback = await this.searchCandidatesFast(searchTitle, queryTitle, aliases, request.year, request.type, request.platform, signal, false)
         uniqueCandidates = rankCandidates([...pool, ...fallback])
         const alternatives = preferredFirst(uniqueCandidates).filter(candidate => !tried.has(candidate.id))
         found = await attempt(alternatives.slice(0, 3))

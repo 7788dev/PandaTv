@@ -7,12 +7,9 @@ export class PlaybackPreferences {
   activeSpeed?: Speed
   quality?: Quality
   videoFitMode?: VideoFitMode
-  private defaultQuality?: Quality
   private defaultSpeed?: Speed
 
-  observeDefaults(settings: { quality: Quality; speed?: Speed }) {
-    if (this.defaultQuality !== undefined && this.defaultQuality !== settings.quality) this.quality = undefined
-    this.defaultQuality = settings.quality
+  observeDefaults(settings: { speed?: Speed }) {
     if (settings.speed !== undefined) {
       if (this.defaultSpeed !== undefined && this.defaultSpeed !== settings.speed) { this.speed = undefined; this.activeSpeed = undefined }
       this.defaultSpeed = settings.speed
@@ -20,13 +17,11 @@ export class PlaybackPreferences {
   }
 
   defaultsSaved(patch: Partial<Settings>) {
-    if (patch.quality !== undefined) { this.quality = undefined; this.defaultQuality = patch.quality }
     if (patch.speed !== undefined) { this.speed = undefined; this.activeSpeed = undefined; this.defaultSpeed = patch.speed }
   }
 
-  wantedQuality(settings: { quality: Quality }) {
-    this.observeDefaults(settings)
-    return this.quality ?? settings.quality
+  wantedQuality(): Quality {
+    return this.quality ?? '1080P'
   }
 }
 

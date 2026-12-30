@@ -91,6 +91,28 @@ final class PandaShellTests: XCTestCase {
     }
   }
 
+  func testIpaTransferChecksTokenOffsetAndDigest() throws {
+    let sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    func send(_ op: String, _ offset: Int = 0, _ bytes: String = "", authorized: Bool = true) throws -> (Data, HTTPURLResponse) {
+      let path = "/__panda/update/ipa?name=Panda-iOS-1.3.0-unsigned.ipa&size=3&sha=\(sha)&op=\(op)&offset=\(offset)"
+      var req = URLRequest(url: try XCTUnwrap(URL(string: server.origin + path)))
+      req.httpMethod = "POST"
+      req.httpBody = Data(bytes.utf8)
+      if authorized { req.setValue(testKey, forHTTPHeaderField: "X-Panda-Token") }
+      return try syncRequest(req)
+    }
+    defer { _ = try? send("reset") }
+    XCTAssertEqual(try send("size", authorized: false).1.statusCode, 401)
+    XCTAssertEqual(try send("append", 0, "ab").1.statusCode, 204)
+    XCTAssertEqual(try send("size").0, Data("2".utf8))
+    XCTAssertEqual(try send("append", 1, "c").1.statusCode, 409)
+    XCTAssertEqual(try send("share").1.statusCode, 409)
+    XCTAssertEqual(try send("append", 2, "c").1.statusCode, 204)
+    XCTAssertEqual(try send("verify").1.statusCode, 200)
+    XCTAssertEqual(try send("append", 0, "bad").1.statusCode, 204)
+    XCTAssertEqual(try send("verify").1.statusCode, 204)
+  }
+
   func testConfigAndStaticServing() throws {
     let configURL = URL(string: "\(server.origin)/__panda/config.json")!
     let (data, resp) = try syncRequest(URLRequest(url: configURL))

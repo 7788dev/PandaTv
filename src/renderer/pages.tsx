@@ -1,10 +1,10 @@
 import { lazy, memo, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Switch } from '@base-ui/react/switch'
 import type { ChannelFilters, ChannelQuery, ChannelSort, HistoryEntry, HomeFeed, MediaItem, MediaType, Page, RankBoard, Settings } from '../contract/types'
-import { DEFAULT_DANMU, FULLSCREEN_CLOCK_MODES, QUALITIES, SPEEDS } from '../contract/constants'
+import { DEFAULT_DANMU, FULLSCREEN_CLOCK_MODES, SPEEDS } from '../contract/constants'
 import { avatarText, continuing, episodeCountText, episodeRanges, episodeToPlay, groupHistory, playLabel, rangeOf, rankSub, speedLabel, statusText } from '../contract/rules'
 import { fmt, t } from '../contract/copy'
-import logo from './brand/logo-mark.svg?url'
+import { SoftwareUpdate } from './SoftwareUpdate'
 import type { Detail, SearchResults } from '../shared/api'
 import { extra } from '../copy.extra'
 import { Cast, ContinueCard, dataAttr, EmptyState, EpisodeCells, EpisodeRangeBar, ErrorState, FavoriteButton, HistoryRemoveButton, Icon, IconButton, MediaCard, MediaImage, MetaRow, PosterBox, SelectMenu, Shelf, SkeletonCard, SkeletonGrid, Spinner, Tabs } from './components'
@@ -735,16 +735,15 @@ export function DetailPage({ id }: { id: string }) {
   const preferredEpisode = history?.episode ?? 1
   const historyEpisode = availability.data ? episodeToPlay(availability.data, preferredEpisode, history?.episodeKey) : preferredEpisode
   const historyKey = availability.data?.episodeKeys?.[historyEpisode - 1]
-  const historyQuality = state.settings.quality
   const hasAvailability = Boolean(availability.data)
   // Someone who stays on the page is likely to press play: the source for the episode they
   // would get is chosen meanwhile, so the picture comes at once. A failure here is not theirs to see.
   useEffect(() => {
     if (!hasAvailability) return
     const timer = setTimeout(() => void window.panda.data.playback(id, historyEpisode,
-      playbackPreferences.wantedQuality({ quality: historyQuality }), historyKey).catch(() => {}), Math.max(0, prepareAt - performance.now()))
+      playbackPreferences.wantedQuality(), historyKey).catch(() => {}), Math.max(0, prepareAt - performance.now()))
     return () => clearTimeout(timer)
-  }, [id, prepareAt, hasAvailability, historyEpisode, historyKey, historyQuality])
+  }, [id, prepareAt, hasAvailability, historyEpisode, historyKey])
   if (result.error) return <main className="page"><ErrorState error={result.error} retry={result.reload} /></main>
   if (!result.data) return <main className="page"><SkeletonGrid count={7} /></main>
   const item: Detail = { ...(enriched.data ?? result.data), ...availability.data }
@@ -991,7 +990,7 @@ const PlaybackSettings = memo(function PlaybackSettings({ mobile }: { mobile: bo
   const { state, dispatch } = useUser()
   const notify = useNotify()
   const change = (patch: Partial<Settings>) => void dispatch({ type: 'settings', patch }).catch(error => notify(errorText(error)))
-  const { quality, speed, fullscreenClock = 'controls' } = state.settings
+  const { speed, fullscreenClock = 'controls' } = state.settings
   const Choice = mobile && typeof PointerEvent !== 'undefined' ? MobilePlayerPicker : SelectMenu
   return <section className="setgroup">
     <h2 className="setgroup__label">{mobile && <Icon name="sliders" size="sm" />}{t.settings.playback}</h2>
@@ -1006,12 +1005,6 @@ const PlaybackSettings = memo(function PlaybackSettings({ mobile }: { mobile: bo
           : <Switch.Root className="switch" checked={checked} onCheckedChange={value => change({ [key]: value })} aria-label={label}><Switch.Thumb className="switch__thumb" /></Switch.Root>}
       </div>
     })}
-    <div className="setrow">
-      <span className="setrow__label">{t.settings.quality}</span>
-      <Choice anchored className="select" label={t.settings.quality} items={QUALITIES.map(value => ({ value, label: value }))} value={quality} onChange={quality => change({ quality })}>
-        <span>{quality}</span><Icon name="chevron-down" size="sm" />
-      </Choice>
-    </div>
     <div className="setrow">
       <span className="setrow__label">{t.settings.speed}</span>
       <Choice anchored className="select" label={t.settings.speed} items={SPEEDS.map(value => ({ value, label: speedLabel(value) }))} value={speed} onChange={speed => change({ speed })}>
@@ -1036,90 +1029,12 @@ export const SettingsPage = memo(function SettingsPage({ tablet }: { tablet: boo
   const confirm = useConfirm()
   const notify = useNotify()
   const info = useRemote(() => window.panda.app.info(), [])
-  const [checking, setChecking] = useState(false)
-  const [downloading, setDownloading] = useState(false)
-  const [installing, setInstalling] = useState(false)
-  const [downloadPercent, setDownloadPercent] = useState<number>()
-  const [update, setUpdate] = useState<{ version?: string; message: string; showReleases?: boolean; canDownload?: boolean; downloaded?: boolean }>()
-  useEffect(() => window.panda.app.onUpdateProgress(({ transferred, total }) => {
-    setDownloadPercent(total > 0 ? Math.min(100, Math.floor((transferred / total) * 100)) : undefined)
-  }), [])
   const clear = async (what: 'history' | 'search') => {
     if (!await confirm({ title: what === 'history' ? t.me.clearHistoryTitle : t.settings.clearSearchesTitle, confirm: t.action.clear, danger: true })) return
     try { await dispatch({ type: what === 'history' ? 'history:clear' : 'search:clear' }); notify(t.toast.cleared) } catch (error) { notify(errorText(error)) }
   }
-  const check = async () => {
-    setChecking(true)
-    setUpdate(undefined)
-    setDownloadPercent(undefined)
-    try {
-      const result = await window.panda.app.checkUpdate()
-      if (result.status === 'available') {
-        setUpdate({ version: result.version, message: fmt(extra.updateAvailable, { v: result.version }), showReleases: result.canOpenReleases, canDownload: result.canDownload })
-      }
-      else setUpdate({ message: result.status === 'current' ? t.settings.upToDate : extra.updateUnpublished })
-    } catch (error) { setUpdate({ message: errorText(error) }) }
-    finally { setChecking(false) }
-  }
-  const platform = info.data?.platform ?? window.panda?.app.platform ?? 'win32'
-  const isWindows = platform === 'win32'
-  const isAndroid = platform === 'android'
-  const isAppleMobile = platform === 'ios' || platform === 'ipados'
-  const installAndroid = async () => {
-    setInstalling(true)
-    try { await window.panda.app.installUpdate() }
-    catch (error) { notify(errorText(error)) }
-    finally { setInstalling(false) }
-  }
-  const installReady = async (version?: string) => {
-    const title = fmt(isWindows ? extra.updateReadyConfirm : extra.updateReadyOpenConfirm, { v: version ?? '' })
-    const confirmLabel = isWindows ? extra.updateInstallNow : extra.updateOpenPackage
-    if (!await confirm({ title, confirm: confirmLabel })) return
-    setInstalling(true)
-    try { await window.panda.app.installUpdate() }
-    catch (error) { setInstalling(false); notify(errorText(error)) }
-    finally { if (!isWindows) setInstalling(false) }
-  }
-  const download = async () => {
-    if (isAppleMobile) {
-      setDownloading(true)
-      try {
-        await window.panda.app.downloadUpdate()
-        notify(extra.updateIpaOpened)
-      } catch (error) { notify(errorText(error)) }
-      finally { setDownloading(false) }
-      return
-    }
-    if (isAndroid) {
-      if (update?.downloaded) { await installAndroid(); return }
-      setDownloading(true)
-      setDownloadPercent(0)
-      let ready = false
-      try {
-        ready = await window.panda.app.downloadUpdate()
-        if (ready) setUpdate(current => current ? { ...current, downloaded: true } : current)
-      } catch (error) { notify(errorText(error)) }
-      finally { setDownloading(false); setDownloadPercent(undefined) }
-      if (ready) await installAndroid()
-      return
-    }
-    if (update?.downloaded) { await installReady(update.version); return }
-    setDownloading(true)
-    setDownloadPercent(0)
-    let ready = false
-    try {
-      ready = await window.panda.app.downloadUpdate()
-      if (ready) setUpdate(current => current ? { ...current, downloaded: true } : current)
-    } catch (error) { notify(errorText(error)) }
-    finally { setDownloading(false); setDownloadPercent(undefined) }
-    if (ready) await installReady(update?.version)
-  }
-  const downloadLabel = isAppleMobile
-    ? extra.updateDownloadIpa
-    : downloading
-      ? (downloadPercent !== undefined && downloadPercent > 0 ? fmt(extra.updateDownloadingProgress, { percent: downloadPercent }) : extra.updateDownloading)
-      : update?.downloaded ? (isAndroid ? extra.updateInstallApk : (isWindows ? extra.updateInstallNow : extra.updateOpenPackage)) : extra.updateDownload
-  const mobile = isAndroid || isAppleMobile
+  const platform = info.data?.platform ?? window.panda.app.platform
+  const mobile = isMobilePlatform(platform)
   return <main className="page settings">
     {!tablet && <header className="page__head"><h1 className="page__title">{t.settings.title}</h1></header>}
     <div className="settings__body">
@@ -1136,18 +1051,9 @@ export const SettingsPage = memo(function SettingsPage({ tablet }: { tablet: boo
         <button className="btn btn--sm" aria-label={mobile ? t.settings.clearSearches : undefined} onClick={() => void clear('search')}>{t.action.clear}</button>
       </div>
     </section>
-    <section className="setgroup"><h2 className="setgroup__label">{mobile && <Icon name="info" size="sm" />}{t.settings.about}</h2><div className="about"><img className="about__mark" src={logo} alt="" /><div><div className="about__name">{t.app.name}</div>{info.data && <div className="about__version">{fmt(t.app.version, { v: info.data.version })}</div>}</div><button className="btn btn--sm" disabled={checking || downloading || installing} onClick={() => void check()}>{checking ? extra.updateChecking : t.settings.checkUpdate}</button></div>
-      <div role="status">{update && <div className="setrow setrow--update">
-        <div className="setrow__info">
-          <span className="setrow__label">{update.message}</span>
-          {isAppleMobile && update.canDownload && <span className="setrow__hint">{extra.updateIpaHint}</span>}
-          {isAndroid && downloading && <div className="update-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={downloadPercent ?? 0}><span className="update-progress__fill" style={{ width: `${downloadPercent ?? 0}%` }} /></div>}
-        </div>
-        {(update.canDownload || update.showReleases) && <div className="setrow__side">
-          {update.canDownload && <button className="btn btn--primary btn--sm" disabled={downloading || installing} onClick={() => void download()}>{downloadLabel}</button>}
-          {update.showReleases && <button className="btn btn--sm" onClick={() => void window.panda.app.openReleases().catch(error => notify(errorText(error)))}>{extra.openReleases}</button>}
-        </div>}
-      </div>}</div>
+    <section className="setgroup">
+      <h2 className="setgroup__label">{mobile && <Icon name="info" size="sm" />}{t.settings.about}</h2>
+      <SoftwareUpdate version={info.data?.version} platform={platform} />
       {Boolean(info.error) && <ErrorState error={info.error} retry={info.reload} />}
       <AboutNotices />
     </section>

@@ -13,7 +13,7 @@ import { headersForTarget } from '../../shared/custom-route-address'
 
 const mediaKey = (url: string, scope?: string) => scope ? `${scope}\n${url}` : url
 
-interface Capability { url: string; kind: 'image' | 'media'; source?: PlaySource; headerOrigin?: string; rules?: SourceRules; preserveTimeline: boolean; usedAt: number; live?: 'media' | 'manifest' }
+interface Capability { url: string; kind: 'image' | 'media' | 'mp4'; source?: PlaySource; headerOrigin?: string; rules?: SourceRules; preserveTimeline: boolean; usedAt: number; live?: 'media' | 'manifest' }
 export interface ProxyOptions {
   rules?: SourceRules
   onDiagnostic?: (source: string, result: Omit<FilterResult, 'text'>) => void
@@ -38,6 +38,32 @@ export function normalizeRange(value: string | undefined): string | undefined {
   const [start, end] = value.slice(6).split('-').map(Number)
   if (!Number.isSafeInteger(start) || start < 0 || (value.endsWith('-') ? false : (!Number.isSafeInteger(end) || end < start))) throw new Error('无效的媒体范围')
   return value
+}
+
+// A 206 may be chunked. Only infer a length from a consistent single range.
+function partialContent(value: string | undefined) {
+  const match = /^bytes (\d+)-(\d+)\/(\d+|\*)$/i.exec(value ?? '')
+  if (!match) return
+  const start = Number(match[1]), end = Number(match[2])
+  const total = match[3] === '*' ? undefined : Number(match[3])
+  const length = end - start + 1
+  if (![start, end, length].every(Number.isSafeInteger) || length <= 0) return
+  if (total !== undefined && (!Number.isSafeInteger(total) || end >= total)) return
+  return { total, length }
+}
+
+// The request has passed normalizeRange. Without a file size only a closed
+// interval has a determinate length. A zero length means a known EOF.
+function localRange(range: string, size: string | undefined) {
+  const total = Number(size)
+  const known = Number.isSafeInteger(total) && total >= 0
+  const [first, last] = range.slice(6).split('-')
+  if (!known && (!first || !last)) return
+  const start = first ? Number(first) : Math.max(0, total - Number(last))
+  const end = first && last ? Math.min(Number(last), known ? total - 1 : Infinity) : total - 1
+  const length = Math.max(0, end - start + 1)
+  if (!Number.isSafeInteger(length)) return
+  return { start, length, contentRange: `bytes ${length ? start + '-' + end : '*'}/${known ? total : '*'}` }
 }
 
 /** LL-HLS reload directives apply to this request only. Keep signed CDN parameters byte-for-byte. */
@@ -307,10 +333,10 @@ export class MediaProxy {
    * `fresh` mints a new address even for a URL that was registered before. The native media
    * stack can keep a failed read of an address it has seen, so a retried file needs a new one.
    */
-  registerMedia(raw: string, source: PlaySource, { preserveTimeline = false, fresh = false, rules = this.rules, headerOrigin, live }:
-    { preserveTimeline?: boolean; fresh?: boolean; rules?: SourceRules; headerOrigin?: string; live?: Capability['live'] } = {}): string {
+  registerMedia(raw: string, source: PlaySource, { preserveTimeline = false, fresh = false, rules = this.rules, headerOrigin, live, mp4 }:
+    { preserveTimeline?: boolean; fresh?: boolean; rules?: SourceRules; headerOrigin?: string; live?: Capability['live']; mp4?: boolean } = {}): string {
     const url = validateMediaUrl(raw)
-    return this.register({ url: url.href, source, rules, kind: 'media', live, preserveTimeline, headerOrigin: isCustomSource(source) ? headerOrigin ?? url.origin : undefined, usedAt: Date.now() }, fresh)
+    return this.register({ url: url.href, source, rules, kind: mp4 ? 'mp4' : 'media', live, preserveTimeline, headerOrigin: isCustomSource(source) ? headerOrigin ?? url.origin : undefined, usedAt: Date.now() }, fresh)
   }
 
   private register(cap: Capability, fresh = false): string {
@@ -356,16 +382,21 @@ export class MediaProxy {
     // What choosing the source already read answers the player's first requests.
     const custom = cap.source && isCustomSource(cap.source) ? cap.source : undefined
     const key = mediaKey(cap.url, custom && customMediaScope(custom, cap.headerOrigin))
-    const kept = cap.live || head || range ? undefined : this.kept(key)
+    const reuseSegment = cap.kind === 'media' && !cap.live && !head && !range
+    const kept = reuseSegment ? this.kept(key) : undefined
     if (kept) {
       if (isPlaylist(kept.url, kept.type)) return playlistBody(kept.body.toString('utf8'), kept.url)
       client.writeHead(200, { 'Content-Type': kept.type || 'application/octet-stream', 'Content-Length': kept.body.length }); client.end(kept.body); return
     }
-    const flow = cap.live || head || range ? undefined : this.flows.get(key)
+    const flow = reuseSegment ? this.flows.get(key) : undefined
     if (flow) return this.join(flow, client, signal)
     const headers: Record<string, string> = custom ? { ...headersForTarget(cap.headerOrigin ?? cap.url, cap.url, custom.custom.headers) } : {}
+    // As on iOS, a signed MP4 may only support GET. Cancel its body after headers.
+    const file = cap.kind === 'mp4'
+    const probe = head && file
     if (range) headers.Range = normalizeRange(range)!
-    const { response, url } = await openPublic(cap.url, { method: head ? 'HEAD' : 'GET', headers, timeoutMs: 20000, signal })
+    else if (probe) headers.Range = 'bytes=0-0'
+    const { response, url } = await openPublic(cap.url, { method: head && !probe ? 'HEAD' : 'GET', headers, timeoutMs: 20000, signal })
     const status = response.statusCode ?? 502
     if (status < 200 || status >= 300) {
       if (status === 416 && typeof response.headers['content-range'] === 'string') client.setHeader('Content-Range', response.headers['content-range'])
@@ -374,27 +405,43 @@ export class MediaProxy {
     const type = String(response.headers['content-type'] ?? '')
     if ((cap.live === 'manifest' || isPlaylist(url, type)) && !head) return playlistBody((await readLimited(response, 4 * 1024 * 1024)).toString('utf8'), url)
     if (/(?:text\/html|application\/json)/i.test(type)) { response.destroy(); throw new Error('上游未返回媒体') }
-    const outHeaders: Record<string, string> = { 'Content-Type': type || 'application/octet-stream' }
+    // A verified file can redirect to a URL without an extension or a useful MIME type.
+    const generic = !type || /^(?:(?:application|binary)\/octet-stream|image\/(?:jpeg|png))(?:\s*;|$)/i.test(type)
+    const outHeaders: Record<string, string> = { 'Content-Type': file && generic ? 'video/mp4' : type || 'application/octet-stream' }
     for (const name of ['content-length', 'content-range', 'accept-ranges']) if (typeof response.headers[name] === 'string') outHeaders[name] = response.headers[name]!
     let body: AsyncIterable<Buffer> = response
     let servedStatus = status
-    const bounds = status === 200 && !response.headers['content-encoding'] && /^bytes=(\d+)-(\d+)$/.exec(range ?? '')
+    const encoding = response.headers['content-encoding']
+    const identity = !encoding || encoding.toLowerCase() === 'identity'
+    const part = status === 206 && identity ? partialContent(outHeaders['content-range']) : undefined
+    if (probe && !range && status === 206) {
+      servedStatus = 200
+      delete outHeaders['content-range']
+      delete outHeaders['content-length']
+      if (part?.total !== undefined) outHeaders['content-length'] = String(part.total)
+    } else if (part && !outHeaders['content-length']) {
+      outHeaders['content-length'] = String(part.length)
+      if (!head) body = byteRangeChunks(response, 0, part.length)
+    }
+    if (part || (file && status === 200 && identity && outHeaders['content-length'])) outHeaders['accept-ranges'] = 'bytes'
+    const bounds = status === 200 && range && identity && localRange(range, response.headers['content-length'])
     if (bounds) {
-      const start = Number(bounds[1]), end = Number(bounds[2]), length = end - start + 1
-      const total = Number(response.headers['content-length'])
-      if (Number.isSafeInteger(length) && (!Number.isFinite(total) || end < total)) {
-        servedStatus = 206
-        outHeaders['content-range'] = `bytes ${start}-${end}/${Number.isFinite(total) ? total : '*'}`
-        outHeaders['content-length'] = String(length)
-        body = byteRangeChunks(response, start, length)
-      }
+      outHeaders['accept-ranges'] = 'bytes'
+      outHeaders['content-range'] = bounds.contentRange
+      outHeaders['content-length'] = String(bounds.length)
+      if (!bounds.length) { response.destroy(); client.writeHead(416, outHeaders).end(); return }
+      servedStatus = 206
+      body = byteRangeChunks(response, bounds.start, bounds.length)
     }
     client.writeHead(servedStatus, outHeaders)
     if (head) { response.destroy(); client.end(); return }
-    let bytes = 0
     // Files stream with backpressure; individual segment responses have bounded size.
-    const capBytes = /\.mp4$/i.test(url.pathname) || /^video\/mp4\b/i.test(type) ? Infinity : SEGMENT_BYTES
-    const budget = new Transform({ transform(chunk: Buffer, _encoding, callback) { bytes += chunk.length; callback(bytes > capBytes ? new Error('资源超过大小限制') : null, chunk) } })
+    if (file || /\.mp4$/i.test(url.pathname) || /^video\/mp4\b/i.test(type)) {
+      await pipeline(body, client, { signal })
+      return
+    }
+    let bytes = 0
+    const budget = new Transform({ transform(chunk: Buffer, _encoding, callback) { bytes += chunk.length; callback(bytes > SEGMENT_BYTES ? new Error('资源超过大小限制') : null, chunk) } })
     await pipeline(body, budget, client, { signal })
   }
 

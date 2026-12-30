@@ -17,15 +17,18 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.DisplayMetrics
+import android.view.Gravity
 import android.view.OrientationEventListener
 import android.view.View
 import android.view.WindowManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.webkit.ValueCallback
+import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.Toast
 import android.window.OnBackInvokedCallback
@@ -47,9 +50,21 @@ internal fun isTabletSize(shortSidePx: Int, densityDpi: Int, stableDensityDpi: I
     return density > 0 && shortSidePx * DisplayMetrics.DENSITY_DEFAULT >= 600 * density
 }
 
+internal class RendererRecovery {
+    private var lastRestartMs: Long? = null
+
+    fun allowAutomaticRestart(nowMs: Long): Boolean {
+        val previous = lastRestartMs
+        if (previous != null && nowMs - previous < 60_000L) return false
+        lastRestartMs = nowMs
+        return true
+    }
+}
+
 class MainActivity : Activity() {
     private lateinit var rootLayout: FrameLayout
-    private lateinit var webView: WebView
+    private var webView: WebView? = null
+    private val rendererRecovery = RendererRecovery()
     private var proxyServer: LocalProxyServer? = null
     private var mobileUpdater: MobileUpdater? = null
     private var pendingInstallApk: File? = null
@@ -131,15 +146,6 @@ class MainActivity : Activity() {
         server.start()
         proxyServer = server
 
-        webView = createWebView(server)
-        rootLayout.addView(
-            webView,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT,
-            ),
-        )
-
         ViewCompat.setOnApplyWindowInsetsListener(rootLayout) { _, insets ->
             val bars = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
@@ -185,7 +191,52 @@ class MainActivity : Activity() {
             )
         }
 
-        webView.loadUrl("${server.origin}/index.html")
+        loadHome(server)
+    }
+
+    private fun loadHome(server: LocalProxyServer) {
+        val page = createWebView(server)
+        webView = page
+        rootLayout.addView(page, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+        page.loadUrl("${server.origin}/index.html")
+    }
+
+    private fun removePage(page: WebView) {
+        webView = null
+        rootLayout.removeView(page)
+        page.destroy()
+    }
+
+    private fun recoverPage(page: WebView, server: LocalProxyServer) {
+        if (page !== webView) return
+        // A terminated renderer cannot run the player's pagehide cleanup.
+        server.casting?.resetForRenderer()
+        // The old renderer cannot accept JS, custom view or chooser callbacks.
+        fileChooserCallback = null
+        customViewCallback = null
+        customView?.let { rootLayout.removeView(it) }
+        customView = null
+        backInFlight = false
+        lastBackExitPromptMs = 0L
+        webFullscreen = false
+        webFullscreenLocked = false
+        removePage(page)
+        if (isFinishing || isDestroyed) return
+        updateFullscreenMode()
+        if (rendererRecovery.allowAutomaticRestart(SystemClock.elapsedRealtime())) {
+            loadHome(server)
+            return
+        }
+        val retry = Button(this).apply {
+            setText(R.string.reload_page)
+            setOnClickListener {
+                rootLayout.removeView(this)
+                loadHome(server)
+            }
+        }
+        rootLayout.addView(retry, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER,
+        ))
     }
 
     override fun onResume() {
@@ -248,9 +299,7 @@ class MainActivity : Activity() {
         proxyServer?.stop()
         proxyServer = null
         mobileUpdater = null
-        if (::webView.isInitialized) {
-            webView.destroy()
-        }
+        webView?.let(::removePage)
         super.onDestroy()
     }
 
@@ -268,14 +317,15 @@ class MainActivity : Activity() {
             hideCustomView()
             return
         }
-        if (!::webView.isInitialized) {
+        val page = webView
+        if (page == null) {
             confirmBackExit()
             return
         }
         if (backInFlight) return
         backInFlight = true
         try {
-            webView.evaluateJavascript(
+            page.evaluateJavascript(
                 """
                 (function() {
                     try {
@@ -296,6 +346,7 @@ class MainActivity : Activity() {
                 })()
                 """.trimIndent(),
             ) { result ->
+                if (page !== webView) return@evaluateJavascript
                 backInFlight = false
                 if (isFinishing || isDestroyed) return@evaluateJavascript
                 if (result == "\"handled\"" || result == "\"back\"") {
@@ -326,8 +377,8 @@ class MainActivity : Activity() {
 
     private fun evaluateJavascript(script: String, callback: ((String?) -> Unit)?) {
         try {
-            if (!::webView.isInitialized || isFinishing || isDestroyed) return
-            webView.evaluateJavascript(script) { value -> callback?.invoke(value) }
+            if (isFinishing || isDestroyed) return
+            webView?.evaluateJavascript(script) { value -> callback?.invoke(value) }
         } catch (_: Exception) {
             // The WebView can be torn down between the check and the call.
         }
@@ -407,6 +458,11 @@ class MainActivity : Activity() {
             textZoom = 100
         }
         webViewClient = object : WebViewClient() {
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                recoverPage(view, server)
+                return true
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val uri = request?.url ?: return false
                 val host = uri.host ?: ""
@@ -420,7 +476,7 @@ class MainActivity : Activity() {
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
-                if (lastInsetsCss.isNotEmpty()) {
+                if (view === this@MainActivity.webView && lastInsetsCss.isNotEmpty()) {
                     this@MainActivity.evaluateJavascript(lastInsetsCss, null)
                 }
             }
@@ -503,7 +559,9 @@ class MainActivity : Activity() {
             "cloud-login" -> {
                 val provider = app.panda.tv.tvbox.CloudDriveProvider.fromId(action.payload.get("provider")?.asString) ?: return
                 cloudLoginDialog?.dismiss()
-                cloudLoginDialog = CloudDriveLoginDialog(this, provider) { credential ->
+                cloudLoginDialog = CloudDriveLoginDialog(this, provider, onClosed = { dialog ->
+                    if (cloudLoginDialog === dialog) cloudLoginDialog = null
+                }) { credential ->
                     checkNotNull(proxyServer) { "网盘服务不可用" }.saveCloudLogin(action.payload, credential)
                 }.also { it.show() }
             }
@@ -535,7 +593,7 @@ class MainActivity : Activity() {
         if (reverseLandscape == reverse) return
         reverseLandscape = reverse
         // Keep logical touch coordinates and cutout insets in the same space.
-        webView.rotation = if (reverse) 180f else 0f
+        webView?.rotation = if (reverse) 180f else 0f
         rootLayout.requestApplyInsets()
     }
 

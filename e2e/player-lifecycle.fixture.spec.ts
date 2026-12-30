@@ -34,6 +34,134 @@ test('desktop reports an official HTTP 403 and plays a recovered fallback on ret
   expect(await page.evaluate(async () => (await window.panda.data.sources('db-1001', 1)).current)).toMatch(/^[bc]$/)
 })
 
+test('desktop playback moves the thumb and fill without restyling the entire seek bar', async () => {
+  const { page } = desktop
+  await openFixturePlayer(page, 'db-1001')
+  const slider = page.locator('.seek')
+  await slider.hover()
+  const writes = await slider.evaluate(async bar => {
+    const video = document.querySelector<HTMLVideoElement>('.player__video')!
+    const start = video.currentTime
+    let count = 0
+    const observer = new MutationObserver(changes => { count += changes.length })
+    observer.observe(bar, { attributeFilter: ['style'] })
+    while (video.currentTime - start < 1) await new Promise(resolve => requestAnimationFrame(resolve))
+    observer.disconnect()
+    return count
+  })
+  // Hover can update its tooltip once, independently of the playback clock.
+  expect(writes).toBeLessThanOrEqual(1)
+  await page.keyboard.press('k')
+  await expect(page.locator('.player__video')).toHaveJSProperty('paused', true)
+  await slider.click({ position: { x: Math.round((await slider.boundingBox())!.width * .65), y: 10 } })
+  await expect.poll(() => slider.evaluate(bar => {
+    const track = bar.getBoundingClientRect()
+    const thumb = bar.querySelector('.seek__thumb')!.getBoundingClientRect()
+    const fill = bar.querySelector('.seek__played')!.getBoundingClientRect()
+    const target = track.left + track.width * .65
+    return Math.max(Math.abs(thumb.left + thumb.width / 2 - target), Math.abs(fill.right - target))
+  })).toBeLessThan(2)
+})
+
+test('an interrupted timeline drag discards the preview and the late mouse release', async () => {
+  const { page } = desktop
+  await openFixturePlayer(page, 'db-1001')
+  const video = page.locator('.player__video')
+  await page.keyboard.press('k')
+  await expect(video).toHaveJSProperty('paused', true)
+  const position = () => video.evaluate((v: HTMLVideoElement) => v.currentTime)
+  const before = await position()
+  const slider = page.locator('.seek')
+  const bar = (await slider.boundingBox())!
+  await page.mouse.move(bar.x + bar.width * .7, bar.y + bar.height / 2)
+  await page.mouse.down()
+  await expect(slider).toHaveAttribute('data-dragging', '')
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')))
+  await expect(slider).not.toHaveAttribute('data-dragging', '', { timeout: 1500 })
+  await page.mouse.up()
+  expect(await position()).toBeCloseTo(before, 1)
+  await expect(slider).toHaveAttribute('aria-valuenow', String(Math.floor(before)))
+  await slider.click({ position: { x: Math.round(bar.width * .5), y: 10 } })
+  await expect.poll(position).toBeCloseTo(Number(await slider.getAttribute('aria-valuemax')) / 2, 0)
+})
+
+test('hidden desktop controls sleep while the movie advances and catch up when revealed', async () => {
+  const { page } = desktop
+  await openFixturePlayer(page, 'db-1001')
+  const video = page.locator('.player__video')
+  const slider = page.locator('.seek')
+  await expect(page.locator('.player[data-idle]')).toBeAttached()
+  const initial = await slider.getAttribute('aria-valuenow')
+  const start = await video.evaluate((v: HTMLVideoElement) => v.currentTime)
+  await playing(page, start + 2)
+  await expect(page.locator('.player[data-idle]')).toBeAttached()
+  expect(await slider.getAttribute('aria-valuenow')).toBe(initial)
+  await video.hover({ position: { x: 80, y: 80 } })
+  await expect(page.locator('.player[data-idle]')).toHaveCount(0)
+  await expect.poll(() => slider.evaluate(element => {
+    const position = document.querySelector<HTMLVideoElement>('.player__video')!.currentTime
+    return Math.abs(Number(element.getAttribute('aria-valuenow')) - Math.floor(position))
+  })).toBeLessThanOrEqual(1)
+})
+
+test('a paused seek stuck on the old HLS line does not block a manual switch', async () => {
+  const { page, network } = desktop
+  network.state.segmentDelayMs = 350
+  await openFixturePlayer(page)
+  const video = page.locator('.player__video')
+  await page.keyboard.press('k')
+  await expect(video).toHaveJSProperty('paused', true)
+  const sources = () => page.evaluate(() => window.panda.data.sources('db-2001', 1))
+  const info = await sources()
+  const target = info.list.find(line => line.key !== 'a' && line.key !== info.current)!
+  const release = network.holdSegmentsAfterFirst(info.current)
+  try {
+    await page.locator('.seek').press('PageUp')
+    await expect(video).toHaveJSProperty('seeking', true)
+    const position = await video.evaluate((v: HTMLVideoElement) => v.currentTime)
+    expect(position).toBeGreaterThanOrEqual(60)
+    await choose(page, '线路', target.name)
+    await expect.poll(async () => (await sources()).current, { timeout: 8000 }).toBe(target.key)
+    await expect(video).toHaveJSProperty('seeking', false)
+    await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeCloseTo(position, 0)
+    await expect(video).toHaveJSProperty('paused', true)
+    await page.keyboard.press('k')
+    await playing(page, position + .5, 12000)
+  } finally { release() }
+})
+
+test('a paused seek saves bandwidth until the current episode resumes', async () => {
+  const { page, network } = desktop
+  await openFixturePlayer(page)
+  const video = page.locator('.player__video')
+  const next = () => network.calls.filter(call => call.path === '/episode-2.m3u8')
+  await page.keyboard.press('k')
+  await expect(video).toHaveJSProperty('paused', true)
+  expect(next()).toHaveLength(0)
+  for (const target of [45, 60]) {
+    await video.evaluate((v: HTMLVideoElement, time) => { v.currentTime = time }, target)
+    await expect(video).toHaveJSProperty('seeking', false)
+    await expect(page.locator('.seek')).toHaveAttribute('aria-valuenow', String(target))
+  }
+  expect(next()).toHaveLength(0)
+  await page.keyboard.press('k')
+  await playing(page, 60)
+  await expect.poll(() => next().length).toBeGreaterThan(0)
+})
+
+test('disabling autoplay saves the next episode request until autoplay is enabled', async () => {
+  const { page, network } = desktop
+  await page.evaluate(() => window.panda.user.dispatch({ type: 'settings', patch: { autoNext: false } }))
+  await openFixturePlayer(page)
+  const next = () => network.calls.filter(call => call.path === '/episode-2.m3u8')
+  const video = page.locator('.player__video')
+  await video.evaluate((v: HTMLVideoElement) => { v.currentTime = 60 })
+  await playing(page, 62)
+  expect(next()).toHaveLength(0)
+  await page.evaluate(() => window.panda.user.dispatch({ type: 'settings', patch: { autoNext: true } }))
+  await expect.poll(() => next().length).toBeGreaterThan(0)
+})
+
 test('a failed quality change preserves the paused frame and allows the same choice again', async () => {
   const { page, network } = desktop
   network.state.sources.b = 'offline'

@@ -172,7 +172,7 @@ export async function installMobileBridge(): Promise<PandaBridge> {
             originalTitle: subject.originalTitle,
             aliases: meta?.aliases,
             year: subject.year,
-            type: subject.type,
+            type: meta?.kind === 'movie' && subject.type === 'anime' ? 'movie' : subject.type,
             episode: input.episode,
             episodeTitle: input.episodeTitle,
             keyword: input.keyword,
@@ -203,9 +203,10 @@ export async function installMobileBridge(): Promise<PandaBridge> {
       platform: cfg.platform,
       info: async () => ({ version: cfg.version, platform: cfg.platform, arch: cfg.arch }),
       checkUpdate: () => updater.checkUpdate(),
-      downloadUpdate: () => updater.downloadUpdate(progress => {
+      downloadUpdate: route => updater.downloadUpdate(progress => {
         for (const listener of progressListeners) listener(progress)
-      }),
+      }, route),
+      stopUpdate: discard => updater.stopUpdate(discard),
       installUpdate: () => updater.installUpdate(notice => {
         for (const listener of noticeListeners) listener(notice)
       }),

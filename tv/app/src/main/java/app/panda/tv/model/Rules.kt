@@ -16,17 +16,27 @@ object Rules {
 
     fun episodeCount(it: MediaItem): Int = it.episodes ?: 1
 
-    fun playableEpisodes(item: MediaItem, from: Int = 1, to: Int = episodeCount(item)): List<Int> =
-        item.episodeNumbers?.filter { it in from..to } ?: (from..to).toList()
+    // catalogueNumbers produces sorted, unique episode numbers. The player asks
+    // for the next one every second, including near the end of a long catalogue.
+    private fun List<Int>.episodeIndex(number: Int, after: Boolean = false): Int {
+        val index = binarySearch(number)
+        return if (index < 0) -index - 1 else if (after) index + 1 else index
+    }
+
+    fun playableEpisodes(item: MediaItem, from: Int = 1, to: Int = episodeCount(item)): List<Int> {
+        if (to < from) return emptyList()
+        val numbers = item.episodeNumbers ?: return (from..to).toList()
+        return numbers.subList(numbers.episodeIndex(from), numbers.episodeIndex(to, after = true)).toList()
+    }
 
     fun nextEpisode(item: MediaItem, current: Int): Int? {
-        item.episodeNumbers?.let { return it.firstOrNull { number -> number > current } }
-        return (current + 1).takeIf { it <= episodeCount(item) }
+        item.episodeNumbers?.let { return it.getOrNull(it.episodeIndex(current, after = true)) }
+        return if (current < episodeCount(item)) current + 1 else null
     }
 
     fun episodeToPlay(item: MediaItem, preferred: Int, key: String? = null): Int {
         if (key != null) item.episodeKeys?.indexOf(key)?.takeIf { it >= 0 }?.let { return it + 1 }
-        item.episodeNumbers?.let { numbers -> return numbers.firstOrNull { it >= preferred } ?: numbers.lastOrNull() ?: 1 }
+        item.episodeNumbers?.let { return it.getOrNull(it.episodeIndex(preferred)) ?: it.lastOrNull() ?: 1 }
         return min(preferred, episodeCount(item))
     }
 
@@ -171,13 +181,20 @@ object Rules {
 
     fun episodeRanges(count: Int, numbers: List<Int>? = null): List<EpisodeRange> {
         val ranges = ArrayList<EpisodeRange>()
+        val size = Constants.EPISODE_RANGE_SIZE
         var from = 1
+        var index = 0
         while (from <= count) {
-            val to = min(count, from + Constants.EPISODE_RANGE_SIZE - 1)
-            if (numbers == null || numbers.any { it in from..to }) {
-                ranges.add(EpisodeRange(from, to, Copy.fmt(Copy.Status.RANGE, "a" to from, "b" to to)))
+            if (numbers != null) {
+                while (index < numbers.size && numbers[index] < from) index++
+                val next = numbers.getOrNull(index) ?: break
+                if (next > count) break
+                from = (next - 1) / size * size + 1
             }
-            from += Constants.EPISODE_RANGE_SIZE
+            val to = from + min(count - from, size - 1)
+            ranges.add(EpisodeRange(from, to, Copy.fmt(Copy.Status.RANGE, "a" to from, "b" to to)))
+            if (to == count) break
+            from = to + 1
         }
         return ranges
     }

@@ -30,6 +30,21 @@ export function playbackBuffer(buffered: TimeRanges, position: number, duration:
   return { ahead: 0, bufferedToEnd: false }
 }
 
+/** As on TV, leave ten seconds of uninterrupted playback for the current episode. */
+export function canPrepareNext(video: Pick<HTMLMediaElement, 'paused' | 'seeking' | 'ended' | 'duration' | 'currentTime' |
+  'playbackRate' | 'buffered' | 'readyState' | 'HAVE_ENOUGH_DATA'>,
+  end = video.duration) {
+  if (video.paused || video.seeking || video.ended || video.playbackRate <= 0) return false
+  const remaining = end - video.currentTime
+  if (!(remaining > 0 && remaining <= 90)) return false
+  const ranges = video.buffered
+  // Native WebKit can play a complete file without publishing any TimeRanges.
+  // Trust its play-through estimate only when no actual ranges are available.
+  if (!ranges.length) return video.readyState === video.HAVE_ENOUGH_DATA && video.currentTime > 0
+  const buffer = playbackBuffer(ranges, video.currentTime, end)
+  return buffer.bufferedToEnd || buffer.ahead >= 10 * video.playbackRate
+}
+
 /** Only a suspended player may keep resetting the progress deadline.
  * A seek can stay pending indefinitely if its range request never completes. */
 export function playbackWatch(video: Pick<HTMLMediaElement, 'paused' | 'ended' | 'seeking'>, started: boolean, stillMs: number, limitMs: number) {
@@ -38,11 +53,13 @@ export function playbackWatch(video: Pick<HTMLMediaElement, 'paused' | 'ended' |
   return started && stillMs >= limitMs ? 'timeout' : 'seeking'
 }
 
-/** Position when the media actually moved; undefined while it stands still or is seeking. */
+/** Keep the last high-water mark through sub-second clock corrections.
+ * A larger rewind starts a new timeline, as on TV. */
 export function playbackProgress(previous: number, current: number, seeking: boolean): number | undefined {
   if (seeking || !Number.isFinite(current) || current < 0) return undefined
   if (!Number.isFinite(previous) || previous < 0) return current
-  return Math.abs(current - previous) > 0.05 ? current : undefined
+  const delta = current - previous
+  return delta > 0.05 || delta <= -1 ? current : undefined
 }
 
 export function needsStartupSeek(current: number, target: number, format: Playback['format'],

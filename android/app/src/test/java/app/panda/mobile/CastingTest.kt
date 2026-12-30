@@ -18,8 +18,10 @@ import java.net.InetSocketAddress
 import java.net.URL
 import java.nio.file.Files
 import java.util.Base64
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class CastingTest {
     private val loopback = InetAddress.getByName("127.0.0.1") as Inet4Address
@@ -208,6 +210,69 @@ class CastingTest {
             assertTrue(command(proxy, "status", cast)["stopped"].asBoolean)
             assertTrue(runCatching { request(videoUrl) }.isFailure)
             assertEquals(listOf("SetAVTransportURI", "Play", "Seek"), calls.take(3))
+        } finally {
+            proxy.stop()
+            receiver.stop(0)
+            worker.shutdownNow()
+            temp.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun rendererLossReleasesPendingAndActiveCastsBeforeReusingTheReceiver() {
+        val worker = Executors.newCachedThreadPool()
+        val receiver = HttpServer.create(InetSocketAddress(loopback, 0), 0).apply { executor = worker }
+        val temp = Files.createTempDirectory("panda-cast-recovery").toFile()
+        val proxy = LocalProxyServer({ null }, temp, "1.2.5", sessionKey = token)
+        val media = CopyOnWriteArrayList<String>()
+        val calls = CopyOnWriteArrayList<String>()
+        val opening = CountDownLatch(1)
+        val stopped = CountDownLatch(2)
+        val origin = "http://127.0.0.1:${receiver.address.port}"
+        val device = DlnaDevice("tv", "TV", CastLink(loopback, 8), loopback, "$origin/control".toHttpUrl(), transport)
+        val casting = MobileCasting({ listOf(device) }, Dlna(), proxy::prepareCast)
+        proxy.casting = casting
+        receiver.createContext("/movie.mp4") { it.reply("data") }
+        receiver.createContext("/control") { exchange ->
+            val action = exchange.requestHeaders.getFirst("SOAPAction").substringAfter('#').trim('"')
+            val body = exchange.requestBody.bufferedReader().use { it.readText() }
+            calls.add(action)
+            when (action) {
+                "SetAVTransportURI" -> media.add(body.substringAfter("<CurrentURI>").substringBefore("</CurrentURI>"))
+                // The first receiver acknowledges Play but never requests the stream.
+                "Play" -> if (media.size == 1) opening.countDown() else request(media.last())
+                "Stop" -> stopped.countDown()
+            }
+            exchange.reply("<response/>")
+        }
+        receiver.start()
+        try {
+            proxy.start()
+            val input = JsonObject().apply {
+                addProperty("deviceId", device.id)
+                addProperty("format", "mp4")
+                addProperty("url", "${proxy.origin}/__panda/seg/$token?u=${encode("$origin/movie.mp4")}&format=mp4")
+            }
+            command(proxy, "discover")
+            val pending = worker.submit<Int> {
+                request("${proxy.origin}/__panda/cast/start", "POST", input.toString(), authorized = true).status
+            }
+            assertTrue(opening.await(3, TimeUnit.SECONDS))
+            casting.resetForRenderer()
+            assertEquals(502, pending.get(3, TimeUnit.SECONDS))
+            assertTrue(runCatching { request(media.first()) }.isFailure)
+            command(proxy, "discover")
+            val active = command(proxy, "start", input)
+            casting.resetForRenderer()
+            assertTrue(stopped.await(3, TimeUnit.SECONDS))
+            assertTrue(runCatching { request(media[1]) }.isFailure)
+            command(proxy, "discover")
+            val next = command(proxy, "start", input)
+            assertEquals(502, request("${proxy.origin}/__panda/cast/stop", "POST", active.toString(), authorized = true).status)
+            assertEquals("data", request(media.last()).body)
+            assertEquals(List(2) { listOf("SetAVTransportURI", "Play", "Stop") }.flatten() +
+                listOf("SetAVTransportURI", "Play"), calls)
+            command(proxy, "stop", next)
         } finally {
             proxy.stop()
             receiver.stop(0)

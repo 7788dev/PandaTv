@@ -774,7 +774,9 @@ export class PlaybackService {
     checkRoutePool(pool)
     // Automatic recovery reaches the addresses that health ranking has set back, too: a line
     // that actually failed in the player has to be used up before the player is told so.
-    const allowCooled = options.userRetry || options.tryCooledLast || recovering
+    // A slower runner-up from the previous episode may be the only working
+    // line for this one. Give it a turn only after the confirmed line failed.
+    const allowCooled = options.userRetry || options.tryCooledLast || recovering || sameLine.some(attempt => failed.has(attempt))
     const cooled = all.filter(attempt => untried(attempt) && !eligible(attempt) && (allowCooled || isDrpy(attempt.source)))
     for (const group of byRoute(cooled)) {
       if (group.length) { try { return await contest(group) } catch { checkRoutePool(pool) } }
@@ -875,7 +877,7 @@ export class PlaybackService {
         const reading = mp4Duration(head)
         // A fresh address each time: Chromium can retain a native media read that failed even
         // for a no-store response, so reusing the same proxy URL would replay that failure.
-        const url = this.options.proxy.registerMedia(episode.url, source, { fresh: true, rules, headerOrigin })
+        const url = this.options.proxy.registerMedia(episode.url, source, { fresh: true, mp4: true, rules, headerOrigin })
         return { playback: { url, format: 'mp4', sourceKey: source.key, duration: reading.seconds ?? undefined, durationSource: reading.source, ...mp4Chapters(head, reading.seconds) }, whole: Promise.resolve(), margin: () => undefined, received: () => head.length }
       }
       let current = episode.url; let selected: Quality | undefined; let qualities: Quality[] | undefined; let preserveTimeline = false

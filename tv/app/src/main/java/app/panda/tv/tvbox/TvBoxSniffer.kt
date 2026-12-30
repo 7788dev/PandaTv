@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -60,6 +61,12 @@ internal class TvBoxSniffer(private val context: Context) {
                             headers.entries.firstOrNull { it.key.equals("user-agent", true) }?.let { userAgentString = it.value }
                         }
                         browser.webViewClient = object : WebViewClient() {
+                            override fun onRenderProcessGone(dead: WebView, detail: RenderProcessGoneDetail): Boolean {
+                                if (view.compareAndSet(dead, null)) dead.destroy()
+                                done.countDown()
+                                return true
+                            }
+
                             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
                                 runCatching { PublicNetwork.validatePublicUrl(request.url.toString()) }.isFailure
 

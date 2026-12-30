@@ -146,8 +146,14 @@ export function MobilePlayerPicker<Value extends string | number>({
   }
 
   const revealFocusedOption = (option: HTMLButtonElement) => {
+    const scroller = list.current
+    if (!scroller) return
+    if (!isPlayerRotated(scroller)) {
+      option.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+      return
+    }
     const metrics = measurements.current ?? measure()
-    if (!metrics || !isPlayerRotated(metrics.scroller)) return
+    if (!metrics) return
     stopAnimation()
     const top = option.offsetTop
     const bottom = top + option.offsetHeight
@@ -231,18 +237,19 @@ export function MobilePlayerPicker<Value extends string | number>({
     }
     const options = Array.from(list.current?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]') ?? [])
     if (!options.length) return
+    if (event.key === 'Tab' && closeButton.current) options.unshift(closeButton.current)
     const current = options.indexOf(document.activeElement as HTMLButtonElement)
     let next = -1
     if (event.key === 'ArrowDown') next = current >= 0 && current < options.length - 1 ? current + 1 : 0
     else if (event.key === 'ArrowUp') next = current > 0 ? current - 1 : options.length - 1
-    else if (anchored && event.key === 'Tab') next = (current + (event.shiftKey ? -1 : 1) + options.length) % options.length
+    else if (event.key === 'Tab') next = (current + (event.shiftKey ? -1 : 1) + options.length) % options.length
     else if (event.key === 'Home') next = 0
     else if (event.key === 'End') next = options.length - 1
     const option = options[next]
     if (!option) return
     event.preventDefault()
     option.focus({ preventScroll: !anchored })
-    revealFocusedOption(option)
+    if (!anchored && option !== closeButton.current) revealFocusedOption(option)
   }
 
   // Chromium does not pan a vertical scroller inside an ancestor rotated by

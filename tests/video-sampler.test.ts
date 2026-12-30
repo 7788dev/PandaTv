@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { createVideoSampler, frameSample } from '../src/renderer/playback-alignment'
+import { createVideoSampler, frameSample, waitForSeek } from '../src/renderer/playback-alignment'
 
 // Keep the renderer's queue, validation and fallback intact. Control only the
 // browser boundary so overlapping decoder reads can finish at known times.
@@ -37,6 +37,24 @@ afterEach(() => {
   vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.clearAllMocks()
+})
+
+it('bounds an old seek without an anchor and releases its listeners on timeout, completion or cancellation', async () => {
+  vi.useFakeTimers()
+  const media = new EventTarget() as HTMLVideoElement
+  const remove = vi.spyOn(media, 'removeEventListener')
+  const controller = new AbortController()
+  const stalled = waitForSeek(media, controller.signal, 15000)
+  vi.advanceTimersByTime(15000)
+  await expect(stalled).rejects.toThrow('alignment-prepare-timeout')
+  const ready = waitForSeek(media, controller.signal, 15000)
+  media.dispatchEvent(new Event('seeked'))
+  await expect(ready).resolves.toBeUndefined()
+  const cancelled = waitForSeek(media, controller.signal, 15000)
+  controller.abort()
+  await expect(cancelled).rejects.toMatchObject({ name: 'AbortError' })
+  expect(remove).toHaveBeenCalledTimes(3)
+  expect(vi.getTimerCount()).toBe(0)
 })
 
 it('matches the playing and paused frame replies in submission order and cancels outstanding reads on close', async () => {

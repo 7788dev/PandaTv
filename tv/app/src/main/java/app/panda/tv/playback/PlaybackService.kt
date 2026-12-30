@@ -1774,7 +1774,8 @@ class PlaybackService(
         val (healthy, cooled) = allAttempts.filter {
             it.candidateId !in excluded && it.candidateId !in tried
         }.partition(::eligible)
-        val groups = listOf(healthy, if (userRetry || recovering) cooled else cooled.filter { it.drpy })
+        val continuationFailed = sameLine.any { it in failed }
+        val groups = listOf(healthy, if (userRetry || recovering || continuationFailed) cooled else cooled.filter { it.drpy })
         for (group in groups.flatMap(::inRouteOrder)) {
             tryGroup(group)?.let { return it }
         }
@@ -2419,7 +2420,14 @@ class PlaybackService(
             text.contains("csp_bili")
     }
 
-    private fun TvBoxSite.catalogueKey(): String = crawlerKey.ifBlank { key.substringAfter(':') }
+    // A resolver may supply an already scoped key as the default crawler key.
+    // Random route digits (notably "115") say nothing about the site's provider.
+    private val routeUuidPrefix = Regex("(?i)^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}:")
+    private fun TvBoxSite.catalogueKey(): String = when {
+        crawlerKey.isBlank() -> key.substringAfter(':')
+        crawlerKey == key -> key.replaceFirst(routeUuidPrefix, "")
+        else -> crawlerKey
+    }
 
     private fun isCloudDriveTvBoxSite(site: TvBoxSite): Boolean =
         CloudDriveRules.cloudOnlySource(site.catalogueKey(), site.name, site.api)

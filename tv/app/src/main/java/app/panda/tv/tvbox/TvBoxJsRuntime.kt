@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Base64
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -106,14 +107,14 @@ internal class TvBoxJsRuntime(private val context: Context) {
         }
         @JavascriptInterface fun request(url: String, options: String): String = try {
             require(options.length <= MAX_BYTES) { "TVBox 请求超出限制" }
-            owner.fetch(url, Json.parseObject(options))
+            owner.fetch(loaded, url, Json.parseObject(options))
         } catch (error: Exception) { Json.stringify(mapOf("error" to (error.message ?: "TVBox 网络请求失败"))) }
 
         @JavascriptInterface fun requestAsync(id: String, url: String, options: String) {
             owner.downloads.launch {
                 val reply = try {
                     require(options.length <= MAX_BYTES)
-                    owner.fetch(url, Json.parseObject(options), danmu = true)
+                    owner.fetch(loaded, url, Json.parseObject(options), danmu = true)
                 } catch (_: Exception) {
                     "{\"error\":\"DANMU_REQUEST_FAILED\"}"
                 }
@@ -162,6 +163,14 @@ internal class TvBoxJsRuntime(private val context: Context) {
                         }
                         view.addJavascriptInterface(Bridge(this, latch), "pandaJs")
                         view.webViewClient = object : WebViewClient() {
+                            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                                // Wake pending callers immediately. The next request creates a fresh renderer.
+                                synchronized(lock) {
+                                    if (browser === view) detachBrowser("TVBox JavaScript 引擎已停止") else null
+                                }?.destroy()
+                                return true
+                            }
+
                             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
                             @Suppress("DEPRECATION")
                             override fun shouldOverrideUrlLoading(view: WebView, url: String) = true
@@ -199,11 +208,14 @@ internal class TvBoxJsRuntime(private val context: Context) {
         }
         return try { result.get(45, TimeUnit.SECONDS) } finally {
             pending.remove(id)
-            if (!result.isDone) main.post { synchronized(lock) { browser }?.evaluateJavascript("window.pandaJsCancel(${Json.stringify(id)})", null) }
+            if (!result.isDone) main.post {
+                val view = synchronized(lock) { browser.takeIf { ready === loaded } }
+                view?.evaluateJavascript("window.pandaJsCancel(${Json.stringify(id)})", null)
+            }
         }
     }
 
-    private fun fetch(url: String, options: Map<String, Any?>, danmu: Boolean = false): String {
+    private fun fetch(loaded: CountDownLatch, url: String, options: Map<String, Any?>, danmu: Boolean = false): String {
         var address = url
         var method = if (options["method"] == "POST") "POST" else "GET"
         val rawBody = Json.text(options["body"]).orEmpty()
@@ -223,7 +235,7 @@ internal class TvBoxJsRuntime(private val context: Context) {
                 network.timeout().timeout(timeout.coerceIn(500, 15000).toLong(), TimeUnit.MILLISECONDS)
             }
             synchronized(lock) {
-                check(!closed) { "TVBox JavaScript 引擎已关闭" }
+                check(!closed && ready === loaded) { "TVBox JavaScript 引擎已关闭" }
                 requests[network] = true
             }
             try { network.execute().use { response ->
@@ -253,19 +265,24 @@ internal class TvBoxJsRuntime(private val context: Context) {
         throw IOException("TVBox 请求重定向次数过多")
     }
 
+    // Called with lock held, before a replacement can register any requests.
+    private fun detachBrowser(message: String): WebView? {
+        loadError = message
+        ready?.countDown()
+        ready = null
+        requests.keys.forEach { it.cancel() }
+        pending.values.forEach { it.completeExceptionally(IOException(message)) }
+        pending.clear()
+        return browser.also { browser = null }
+    }
+
     fun close() {
         downloads.cancel()
         val view = synchronized(lock) {
             closed = true
-            loadError = "TVBox 线路已更新"
-            ready?.countDown()
-            ready = null
-            requests.keys.forEach { it.cancel() }
-            pending.values.forEach { it.completeExceptionally(IOException("TVBox 线路已更新")) }
-            pending.clear()
-            browser.also { browser = null }
+            detachBrowser("TVBox 线路已更新")
         }
-        main.post { view?.let { it.stopLoading(); it.removeJavascriptInterface("pandaJs"); it.destroy() } }
+        main.post { view?.destroy() }
     }
 
     companion object {
