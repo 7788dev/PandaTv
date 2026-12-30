@@ -79,7 +79,6 @@ class LivePlayerScreen(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val root = FrameLayout(ctx).apply {
         setBackgroundColor(Color.BLACK)
-        keepScreenOn = true
     }
     private val liveRenderMode = nav.app.userStore.get().settings.liveRenderMode
     private val videoView: View = when (liveRenderMode) {
@@ -178,7 +177,7 @@ class LivePlayerScreen(
     private var channelIndex = -1
     private var lineIndex = 0
     private var attemptedLines = 0
-    private var playRequested = true
+    private var playRequested = restored?.getBoolean("play", true) ?: true
     private var destroyed = false
     private var screenShown = false
     private var drawerOpen = false
@@ -232,8 +231,8 @@ class LivePlayerScreen(
                     LiveProgramme(title, restored.getLong("start"), restored.getLong("end"), restored.getString("column"))
                 }
                 if (programme != null && channels[index].id == wantedChannel) {
-                    playReplay(index, programme, restored?.getLong("position") ?: 0L)
-                } else playChannel(index, 0)
+                    playReplay(index, programme, restored?.getLong("position") ?: 0L, autoplay = playRequested)
+                } else playChannel(index, 0, autoplay = playRequested)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -246,6 +245,7 @@ class LivePlayerScreen(
         putString("page", "liveplayer")
         putString("channelId", currentChannel()?.id)
         putString("sourceId", sourceId)
+        putBoolean("play", playRequested)
         replay?.let {
             putString("programmeTitle", it.title)
             putString("column", it.column)
@@ -266,6 +266,8 @@ class LivePlayerScreen(
 
     override fun onHidden() {
         screenShown = false
+        root.keepScreenOn = false
+        idleJob?.cancel()
         programmeJob?.cancel()
         watchJob?.cancel()
         exoPlayer?.pause()
@@ -352,11 +354,11 @@ class LivePlayerScreen(
                 return true
             }
             KeyEvent.KEYCODE_MEDIA_PLAY -> {
-                setPlaying(true)
+                if (event.repeatCount == 0) setPlaying(true)
                 return true
             }
             KeyEvent.KEYCODE_MEDIA_PAUSE -> {
-                setPlaying(false)
+                if (event.repeatCount == 0) setPlaying(false)
                 return true
             }
         }
@@ -450,10 +452,18 @@ class LivePlayerScreen(
             .build()
         val player = ExoPlayer.Builder(ctx, DefaultRenderersFactory(ctx).setEnableDecoderFallback(true))
             .setLoadControl(loadControl)
+            .setAudioAttributes(androidx.media3.common.AudioAttributes.DEFAULT, true)
+            .setHandleAudioBecomingNoisy(true)
             .experimentalSetDynamicSchedulingEnabled(true)
             .build()
         attachVideoOutput(player)
         player.addListener(object : Player.Listener {
+            override fun onEvents(player: Player, events: Player.Events) {
+                root.keepScreenOn = screenShown && activeMediaId != null && PlaybackProgressPolicy.keepScreenOn(
+                    player.playWhenReady, player.playbackState, player.playbackSuppressionReason,
+                )
+            }
+
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 picture.update(videoSize)
                 if (sourceStarted && isActiveLine(player)) updateLiveSubtitle(videoSize)
@@ -469,6 +479,21 @@ class LivePlayerScreen(
                 showOverlay()
             }
 
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (!isActiveLine(player)) return
+                if (PlaybackProgressPolicy.audioInterrupted(playWhenReady, reason)) {
+                    playRequested = false
+                    watchJob?.cancel()
+                    showOverlay()
+                    showOsd(Copy.Player.PAUSE)
+                } else if (playWhenReady && screenShown &&
+                    player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
+                    playRequested = true
+                    watchPlayback(player)
+                    showOverlay()
+                }
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (!isActiveLine(player)) return
                 when (playbackState) {
@@ -480,7 +505,11 @@ class LivePlayerScreen(
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (isPlaying) scheduleIdleHide()
+                if (isPlaying) scheduleIdleHide() else idleJob?.cancel()
+            }
+
+            override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+                if (isActiveLine(player)) watchPlayback(player)
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -499,7 +528,7 @@ class LivePlayerScreen(
 
     private fun currentChannel(): LiveChannel? = channels.getOrNull(channelIndex)
 
-    private fun playChannel(index: Int, line: Int) {
+    private fun playChannel(index: Int, line: Int, autoplay: Boolean = true) {
         val channel = channels.getOrNull(index) ?: return
         if (channel.lines.isEmpty()) return
         replayJob?.cancel()
@@ -510,7 +539,7 @@ class LivePlayerScreen(
         toLive.visibility = View.GONE
         hintTv.text = if (channel.lines.size > 1) Copy.Live.PLAYER_HINT else Copy.Live.SINGLE_LINE_HINT
         channelIndex = index
-        playRequested = true
+        playRequested = autoplay
         lineIndex = line.coerceIn(0, channel.lines.size - 1)
         attemptedLines = 0
         titleTv.text = channel.name
@@ -520,7 +549,7 @@ class LivePlayerScreen(
         if (drawerOpen) filterDrawer(drawerGroup?.takeIf { channel.group == it })
     }
 
-    private fun playReplay(index: Int, programme: LiveProgramme, positionMs: Long = 0L) {
+    private fun playReplay(index: Int, programme: LiveProgramme, positionMs: Long = 0L, autoplay: Boolean = true) {
         val channel = channels.getOrNull(index) ?: return
         replayJob?.cancel()
         programmeJob?.cancel()
@@ -533,7 +562,7 @@ class LivePlayerScreen(
         replay = programme
         replayLines = emptyList()
         resumeReplayMs = positionMs
-        playRequested = true
+        playRequested = autoplay
         lineIndex = 0
         attemptedLines = 0
         titleTv.text = programme.title
@@ -570,18 +599,23 @@ class LivePlayerScreen(
         val live = schedule.firstOrNull { it.playing(now) }
         val fraction = when {
             replay != null && player.duration > 0 -> {
-                programmeTv.text = listOf(player.currentPosition, player.duration).joinToString(" / ") { Rules.clock(it / 1000.0) }
+                val text = "${Rules.clock(player.currentPosition / 1000.0)} / ${Rules.clock(player.duration / 1000.0)}"
+                if (programmeTv.text != text) programmeTv.text = text
                 player.currentPosition.toDouble() / player.duration
             }
             replay == null && live != null -> {
-                programmeTv.text = listOf(live.timeRange(), live.title).joinToString("    ")
+                val text = "${live.timeRange()}    ${live.title}"
+                if (programmeTv.text != text) programmeTv.text = text
                 (now - live.start).toDouble() / (live.end - live.start)
             }
             else -> null
         }
         rail.visibility = if (fraction == null) View.GONE else View.VISIBLE
         programmeTv.visibility = rail.visibility
-        if (fraction != null) progress.layoutParams = FrameLayout.LayoutParams((m.innerW * fraction.coerceIn(0.0, 1.0)).toInt(), -1)
+        if (fraction != null) {
+            val width = (m.innerW * fraction.coerceIn(0.0, 1.0)).toInt()
+            if (progress.layoutParams.width != width) progress.layoutParams = progress.layoutParams.apply { this.width = width }
+        }
     }
 
     private fun seekReplay(offset: Long) {
@@ -660,7 +694,7 @@ class LivePlayerScreen(
     private fun watchPlayback(player: ExoPlayer) {
         watchJob?.cancel()
         val mediaId = activeMediaId ?: return
-        if (!screenShown || !playRequested) return
+        if (!screenShown || !playRequested || player.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) return
         watchJob = scope.launch {
             val startedAt = SystemClock.elapsedRealtime()
             var progress = PlaybackProgressSample(player.currentPosition, startedAt)
@@ -740,6 +774,7 @@ class LivePlayerScreen(
         val player = exoPlayer ?: return
         playRequested = value
         if (playRequested && activeMediaId != null && screenShown) player.play() else player.pause()
+        if (playRequested) scheduleIdleHide() else idleJob?.cancel()
         watchPlayback(player)
         showOverlay()
         showOsd(if (playRequested) Copy.Player.PLAY else Copy.Player.PAUSE)

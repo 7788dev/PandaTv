@@ -109,12 +109,17 @@ export function createVideoSampler() {
   return { sample, dispose }
 }
 
-function waitForMedia(video: HTMLVideoElement, name: 'loadedmetadata' | 'loadeddata' | 'seeked', signal: AbortSignal): Promise<void> {
+function waitForMedia(video: HTMLVideoElement, name: 'loadedmetadata' | 'loadeddata' | 'seeked', signal: AbortSignal, timeoutMs?: number): Promise<void> {
   return new Promise((resolve, reject) => {
     checkAbort(signal)
     const done = () => { cleanup(); resolve() }
     const stop = () => { cleanup(); reject(abortReason(signal)) }
+    const timeout = timeoutMs === undefined ? undefined : setTimeout(() => {
+      cleanup()
+      reject(new Error('alignment-prepare-timeout'))
+    }, timeoutMs)
     const cleanup = () => {
+      clearTimeout(timeout)
       video.removeEventListener(name, done)
       signal.removeEventListener('abort', stop)
     }
@@ -123,8 +128,8 @@ function waitForMedia(video: HTMLVideoElement, name: 'loadedmetadata' | 'loadedd
   })
 }
 
-export function waitForSeek(video: HTMLVideoElement, signal: AbortSignal): Promise<void> {
-  return waitForMedia(video, 'seeked', signal)
+export function waitForSeek(video: HTMLVideoElement, signal: AbortSignal, timeoutMs: number): Promise<void> {
+  return waitForMedia(video, 'seeked', signal, timeoutMs)
 }
 
 export function switchOffset(

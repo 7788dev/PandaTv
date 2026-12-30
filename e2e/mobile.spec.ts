@@ -2,7 +2,8 @@ import { expect, test, type Page } from '@playwright/test'
 import { join } from 'node:path'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
-import { fmt } from '../src/contract/copy'
+import { checkUpdateLayout } from './update-fixture'
+import { fmt, t } from '../src/contract/copy'
 import { extra } from '../src/copy.extra'
 import { initialUserState } from '../src/shared/user-state'
 import { sha256Hex } from '../src/shared/hash'
@@ -17,6 +18,14 @@ const work = 'db-1001'
 const backup = 'user-state-backup'
 
 for (const tablet of [false, true]) {
+  test('update layout supports pause and resume on ' + (tablet ? 'tablet' : 'phone'), async ({ page, browserName }) => {
+    await page.setViewportSize(tablet ? { width: 1194, height: 834 } : { width: 390, height: 844 })
+    const apple = browserName === 'webkit'
+    const profile = apple ? tablet ? 'ipad' : 'iphone' : tablet ? 'web-tablet' : 'web-phone'
+    const host = await videoHost(Buffer.alloc(6 * 1048576), undefined, undefined, 65536)
+    try { await checkUpdateLayout(page, host.origin, profile) } finally { host.close() }
+  })
+
   test('IPTV ' + (tablet ? 'tablet' : 'phone') + ' manages sources, plays, rotates and restores the selected channel', async ({ page, browserName }) => {
     const portrait = tablet ? { width: 820, height: 1180 } : { width: 320, height: 640 }
     await page.setViewportSize(portrait)
@@ -118,12 +127,24 @@ for (const tablet of [false, true]) {
     await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(8)
     await capture('replay')
     if (browserName === 'chromium') await dragReplayBack(page)
-    await page.locator('.live-slots button').first().tap()
+    const dates = page.getByRole('navigation', { name: '回放日期' })
+    const previousDay = dates.getByRole('button').nth(1)
+    const day = await previousDay.innerText()
+    await previousDay.tap()
+    const slot = page.locator('.live-slots button').last()
+    const programme = await slot.innerText()
+    await slot.tap()
     await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.readyState > 0)).toBe(true)
     await expect.poll(async () => {
       const url = new URL(await video.evaluate((v: HTMLVideoElement) => v.currentSrc))
       return Buffer.from(url.searchParams.get('u')!, 'base64url').toString()
     }).toMatch(/\/archive\.mp4\?start=\d+$/)
+    await page.getByRole('button', { name: '回放', exact: true }).tap()
+    await expect(dates.locator('[aria-pressed=true]')).toHaveText(day)
+    const selectedSlot = page.locator('.live-slots [aria-pressed=true]')
+    await expect(selectedSlot).toHaveText(programme)
+    await expect(selectedSlot).toBeInViewport({ ratio: .95 })
+    await page.getByRole('button', { name: '关闭回放' }).tap()
     await page.getByRole('button', { name: '回到直播' }).tap()
     await expect(page.locator('.live-edge')).toHaveCount(0)
     await page.getByRole('button', { name: '退出全屏', exact: true }).tap()
@@ -172,6 +193,46 @@ for (const tablet of [false, true]) {
     }
   })
 }
+
+for (const legacy of [false, true]) test(`IPTV touch controls disappear after a tap and remain available to the keyboard${legacy ? ' on legacy Android' : ''}`, async ({ page, browserName }) => {
+  test.skip(legacy && browserName !== 'chromium', 'Android WebView runtime')
+  const host = await videoHost(readFileSync(join('e2e', 'fixtures', 'alignment.mp4')))
+  page.once('close', host.close)
+  await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android', host.origin)
+  if (legacy) await useLegacyBundle(page, host.origin)
+  await page.route(host.origin + '/__panda/seg/test-token?*', route => route.continue())
+  await page.goto(host.origin + '/#/live')
+  await page.locator('.live-channel').first().waitFor()
+  await page.evaluate(async () => {
+    await window.panda.live.change({ type: 'save', name: '测试', input: '新闻,https://fixture.example.org/live.mp4' })
+  })
+  await page.reload()
+  await page.getByRole('button', { name: '新闻', exact: true }).tap()
+  await expect(page.locator('.live-now b')).toHaveText('直播中', { timeout: 12_000 })
+  const controls = page.locator('.live-controls')
+  const video = page.locator('.live-video video')
+  await controls.getByRole('button', { name: '静音', exact: true }).tap()
+  await expect(video).toHaveJSProperty('muted', true)
+  await expect(page.locator('.live-video[data-controls]')).toHaveCount(0, { timeout: 5500 })
+  await expect(controls).toHaveCSS('opacity', '0', { timeout: 1200 })
+  await video.tap()
+  await expect(controls).toHaveCSS('opacity', '1')
+  const replay = controls.getByRole('button', { name: '回放', exact: true })
+  await replay.tap()
+  await page.keyboard.press('Escape')
+  await expect(replay).toBeFocused()
+  // The player must retain keyboard focus past its idle deadline even on
+  // engines without :has() or :focus-visible.
+  await page.waitForTimeout(3600)
+  await expect(replay).toBeFocused()
+  await expect(page.locator('.live-video')).toHaveAttribute('data-controls', '', { timeout: 1000 })
+  await expect(controls).toHaveCSS('opacity', '1')
+  await expect(replay).toHaveCSS('outline-style', 'solid')
+  await expect(replay).toHaveCSS('outline-offset', '-2px')
+  await controls.getByRole('button', { name: '取消静音', exact: true }).tap()
+  await expect(video).toHaveJSProperty('muted', false)
+  await expect(controls).toHaveCSS('opacity', '0', { timeout: 5500 })
+})
 
 test('IPTV Android phone drags a live replay along the rotated fullscreen track', async ({ page, browserName }) => {
   test.skip(browserName !== 'chromium', 'Android in-page rotation')
@@ -329,7 +390,7 @@ async function touchSwipe(page: Page, from: { x: number; y: number }, to: { x: n
 }
 
 async function videoHost(content: Buffer | ((url: URL) => Buffer) = castVideo, beforeResponse?: (url: URL) => Promise<boolean>,
-  disconnect?: { afterBytes: number; when: Promise<void>; matches: (url: URL) => boolean }) {
+  disconnect?: { afterBytes: number; when: Promise<void>; matches: (url: URL) => boolean }, chunkSize?: number) {
   const server = createServer(async (request, response) => {
     // Match the native shells' per-request connection lifecycle.
     const headers = { Connection: 'close', 'Access-Control-Allow-Origin': '*' }
@@ -354,6 +415,12 @@ async function videoHost(content: Buffer | ((url: URL) => Buffer) = castVideo, b
       if (start < disconnect.afterBytes) response.write(media.subarray(start, disconnect.afterBytes))
       await disconnect.when
       response.destroy()
+    } else if (chunkSize) {
+      for (let pos = start; pos <= end && !response.destroyed; pos += chunkSize) {
+        response.write(media.subarray(pos, Math.min(end + 1, pos + chunkSize)))
+        await new Promise(resolve => setTimeout(resolve, 42))
+      }
+      response.end()
     } else response.end(media.subarray(start, end + 1))
   })
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -941,6 +1008,10 @@ for (const legacy of [false, true]) test(`long mobile series keep the current ep
   await sheet.getByRole('button', { name: '跳集' }).tap()
   const input = sheet.getByRole('textbox')
   const play = sheet.getByRole('button', { name: '播放' })
+  await input.press('Escape')
+  const jump = sheet.getByRole('button', { name: '跳集' })
+  await expect(jump).toBeFocused()
+  await jump.press('Enter')
   for (const invalid of ['0', '874', '3.5', '421']) {
     await input.fill(invalid)
     await expect(play).toBeDisabled()
@@ -959,6 +1030,13 @@ for (const legacy of [false, true]) test(`long mobile series keep the current ep
   await expect(drawer.getByRole('tab', { selected: true })).toHaveText('851-873')
   await expect(drawer.locator('.ep')).toHaveCount(23)
   await expect(drawer.locator('[data-current]')).toBeInViewport({ ratio: 0.99 })
+  if (browserName === 'chromium') {
+    await drawer.locator('.ep').last().press('Tab')
+    const first = drawer.getByRole('button', { name: '跳集' })
+    await expect(first).toBeFocused()
+    await first.press('Shift+Tab')
+    await expect(drawer.locator('.ep').last()).toBeFocused()
+  }
   await drawer.getByRole('tab', { name: '351-400' }).tap()
   await drawer.getByRole('link', { name: '第400集' }).tap()
   await expect(heading).toHaveText('第400集')
@@ -1547,7 +1625,7 @@ for (const device of fullscreenDevices) {
 
     try {
 
-  await openInlinePlayer(page, host.origin)
+      await openInlinePlayer(page, host.origin)
 
       const app = page.locator('.app')
       const watch = page.locator('.mobile-watch')
@@ -1676,6 +1754,16 @@ test('mobile route picker opens from the right and scrolls through every line', 
   const list = sheet.locator('.line-sheet__body')
   expect(await list.evaluate(element => element.scrollHeight > element.clientHeight)).toBe(true)
   await expect(list).toHaveCSS('overflow-y', 'auto')
+  const last = sheet.getByRole('menuitemradio').last()
+  await page.keyboard.press('End')
+  await expect(last).toBeFocused()
+  await expect(last).toBeInViewport({ ratio: 1 })
+  await page.keyboard.press('Tab')
+  await expect(sheet.locator('.line-sheet__close')).toBeFocused()
+  await page.keyboard.press('Shift+Tab')
+  await expect(last).toBeFocused()
+  await page.keyboard.press('Home')
+  await expect(sheet.getByRole('menuitemradio').first()).toBeInViewport({ ratio: 1 })
   await list.evaluate(element => { element.scrollTop = 0 })
   if (browserName === 'chromium') {
     const box = (await list.boundingBox())!
@@ -1686,7 +1774,6 @@ test('mobile route picker opens from the right and scrolls through every line', 
     await expect.poll(() => list.evaluate(element => element.scrollTop)).toBeGreaterThan(100)
   }
   await list.evaluate(element => { element.scrollTop = element.scrollHeight })
-  const last = page.getByRole('menuitemradio').last()
   await expect(last).toHaveAccessibleName('自定义片源 18')
   await expect(last).toBeInViewport({ ratio: 1 })
   await last.tap()
@@ -2490,7 +2577,7 @@ test('mobile settings defer reading route lists until the manager opens', async 
     if (key && request.method() === 'GET') reads.push(key)
   })
   await openSettings(page)
-  await page.locator('.settings .select').first().tap()
+  await page.getByRole('button', { name: t.settings.speed, exact: true }).tap()
   await expect(page.getByRole('menu')).toBeVisible()
   await page.evaluate(() => window.__pandaHandleBack?.())
   await expect(page.getByRole('menu')).toBeHidden()
@@ -2526,8 +2613,8 @@ test('focused settings controls and nested Back work on WebViews without WeakRef
     await back()
     await expect(page.locator('.route-settings__dialog')).toHaveCount(0)
   }
-  const quality = page.locator('.settings .select').first()
-  await quality.tap()
+  const speed = page.getByRole('button', { name: t.settings.speed, exact: true })
+  await speed.tap()
   const menu = page.getByRole('menu')
   await expect(menu).toBeVisible()
   await expect(menu.getByRole('menuitemradio', { checked: true })).toBeFocused()
@@ -2535,13 +2622,13 @@ test('focused settings controls and nested Back work on WebViews without WeakRef
   await expect(menu).toBeInViewport({ ratio: 0.99 })
   await page.keyboard.press('End')
   await page.keyboard.press('Enter')
-  await expect(quality).toHaveText('480P')
+  await expect(speed).toHaveText('2.0×')
   await page.setViewportSize({ width: 320, height: 685 })
-  await quality.tap()
-  await expect(menu.getByRole('menuitemradio', { name: '480P' })).toHaveAttribute('aria-checked', 'true')
+  await speed.tap()
+  await expect(menu.getByRole('menuitemradio', { name: '2.0×', exact: true })).toHaveAttribute('aria-checked', 'true')
   await back()
   await expect(menu).toBeHidden()
-  await expect(quality).toBeFocused()
+  await expect(speed).toBeFocused()
   const clear = page.getByRole('button', { name: '清空观看历史' })
   await clear.focus()
   await clear.press('Enter')
@@ -2980,7 +3067,7 @@ async function checkBuiltinDrpySwitch(page: Page, platform: 'android' | 'ios' | 
   expect(media[0]).toBe('https://media.fixture.example.org/official-1')
   const startup = media.filter(url => url !== 'https://media.fixture.example.org/official-2')
   expect([...new Set(startup)]).toEqual(['https://media.fixture.example.org/official-1'])
-  expect([...formats]).toEqual([platform === 'android' ? null : 'mp4'])
+  expect([...formats]).toEqual(['mp4'])
   await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0.5)
   await pauseInlineAfterStartup(page)
   const position = await video.evaluate((v: HTMLVideoElement) => v.currentTime)

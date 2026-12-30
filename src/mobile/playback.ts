@@ -1556,10 +1556,12 @@ export class MobilePlaybackService {
           }
         }
       }
+      let continuationFailed = false
       if (keep) {
         const preferred = list.filter(option => matchesPlaybackLine(option, keep))
         const sameLine = await tryOptions(preferred, true, preferred.length < list.length ? BUILTIN_DRPY_PROBE_MS : undefined)
         if (sameLine) return sameLine
+        continuationFailed = preferred.some(option => tried.has(option.candidateId))
       }
       const early = await tryOptions(list)
       if (early) return early
@@ -1577,7 +1579,7 @@ export class MobilePlaybackService {
       // Recovery reaches untried cooled addresses after the healthier alternatives.
       if (!budget.signal.aborted) {
         const recovering = failed.size > 0 || (options.failure !== undefined && options.failedCandidates !== undefined)
-        const fallback = recovering || options.tryCooledLast ? list : list.filter(option => isDrpy(option.source))
+        const fallback = recovering || continuationFailed || options.tryCooledLast ? list : list.filter(option => isDrpy(option.source))
         const recovered = await tryOptions(fallback, true)
         if (recovered) return recovered
       }

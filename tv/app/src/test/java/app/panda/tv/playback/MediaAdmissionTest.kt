@@ -199,6 +199,25 @@ class MediaAdmissionTest {
         } finally { dir.deleteRecursively() }
     }
 
+    @Test fun `a cooled backup can continue after the decoded line fails on the next episode`() = runBlocking {
+        val dir = Files.createTempDirectory("panda-tv-continuation").toFile()
+        try {
+            val store = health(java.io.File(dir, "health.json"))
+            store.markCooldown("b")
+            val opened = Collections.synchronizedList(mutableListOf<String>())
+            val service = client(listOf("a", "b"), media { url ->
+                opened.add(URL(url).host.substringBefore('.'))
+                if (url.contains("a.media") && url.endsWith("episode-2.mp4")) error("missing episode")
+                admissionResponse(url).first
+            }, serial = true, health = store)
+            val first = service.resolve(admissionSerial, 1)
+            service.confirmPlayback(admissionSerial.id, 1, requireNotNull(first.lineKey))
+            assertEquals(listOf("a"), opened)
+            assertEquals("b", service.resolve(admissionSerial, 2).sourceKey)
+            assertEquals(listOf("a", "a", "b"), opened)
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test fun `fast winner does not await a canceled blocking probe`() = runBlocking {
         val blocked = CountDownLatch(1)
         val started = CompletableDeferred<Unit>()

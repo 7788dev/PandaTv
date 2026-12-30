@@ -1,5 +1,6 @@
 import './console-pipes'
 import { app, BrowserWindow, dialog, ipcMain, Menu, screen, session, shell, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron'
+import { rm } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
@@ -24,7 +25,7 @@ import { LanHistory } from './lan-history'
 import { historyExchange } from '../shared/lan-history'
 import { restoreFavoriteListings } from '../shared/user-state'
 import { invokeData, rpc, type Services } from './ipc'
-import { checkUpdate, cleanupUpdateCache, downloadUpdate, launchUpdateInstaller, RELEASE_PAGE, type UpdateAsset } from './updates'
+import { checkUpdate, cleanupUpdateCache, downloadUpdate, launchUpdateInstaller, RELEASE_PAGE, updatePartialPath, type UpdateAsset } from './updates'
 import type { DesktopPlatform } from '../shared/api'
 
 if (process.env.PANDA_USER_DATA_DIR) app.setPath('userData', resolve(process.env.PANDA_USER_DATA_DIR))
@@ -49,7 +50,8 @@ let savedWindowBounds: Electron.Rectangle | undefined
 let canClose = false
 let checkedUpdateAsset: UpdateAsset | undefined
 let downloadedUpdate: { asset: UpdateAsset; filePath: string } | undefined
-let downloadingUpdate = false
+let downloadingUpdate: AbortController | undefined
+let discardUpdate = false
 let installingUpdate = false
 // Automated UI replay must not take focus away from the person using the machine.
 // This only changes how the test window is shown; normal launches still focus it.
@@ -168,7 +170,7 @@ async function loadRenderer(window: BrowserWindow) {
 }
 async function createWindow() {
   const updatesDir = join(app.getPath('userData'), 'updates')
-  void cleanupUpdateCache(updatesDir)
+  const startupCleanup = cleanupUpdateCache(updatesDir)
   const restoredWindow = readBounds()
   const geometry = windowOptions(restoredWindow.bounds)
   if ('x' in geometry) {
@@ -314,6 +316,7 @@ async function createWindow() {
           mainWindow!.setFullScreen(args[0]); return
         case 'app.info': return { version: app.getVersion(), platform: desktopPlatform, arch: process.arch }
         case 'app.checkUpdate': {
+          if (downloadingUpdate || installingUpdate) throw new Error(extra.updateFailed)
           checkedUpdateAsset = undefined
           const { asset, ...result } = await checkUpdate(app.getVersion())
           checkedUpdateAsset = asset
@@ -325,18 +328,32 @@ async function createWindow() {
         case 'app.downloadUpdate': {
           const asset = checkedUpdateAsset
           if (!asset || downloadingUpdate || installingUpdate) throw new Error(extra.updateDownloadFailed)
-          downloadingUpdate = true
+          const controller = new AbortController()
+          downloadingUpdate = controller
+          discardUpdate = false
           try {
             const destination = join(updatesDir, asset.name)
-            await cleanupUpdateCache(updatesDir, asset.name)
+            await startupCleanup
+            await cleanupUpdateCache(updatesDir, asset.name, asset.sha256)
             await downloadUpdate(asset, destination, progress => {
               if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('panda:update-progress', progress)
-            })
+            }, controller.signal, typeof args[0] === 'number' ? args[0] : -1)
+            if (controller.signal.aborted) return false
             downloadedUpdate = { asset, filePath: destination }
             return true
+          } catch (error) {
+            if (controller.signal.aborted) return false
+            throw error
           } finally {
-            downloadingUpdate = false
+            if (discardUpdate) await rm(updatePartialPath(updatesDir, asset), { force: true }).catch(() => {})
+            downloadingUpdate = undefined
           }
+        }
+        case 'app.stopUpdate': {
+          discardUpdate = args[0] === true
+          if (downloadingUpdate) downloadingUpdate.abort()
+          else if (discardUpdate && checkedUpdateAsset) await rm(updatePartialPath(updatesDir, checkedUpdateAsset), { force: true })
+          return
         }
         case 'app.installUpdate': {
           const ready = downloadedUpdate

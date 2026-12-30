@@ -59,6 +59,7 @@ Release 附件为：
 - `Panda-Android-<Android版本>.apk`
 - `Panda-iOS-<iOS版本>-unsigned.ipa`
 - `SHA256SUMS.txt`
+- `latest.json`，含各端独立版本的附件信息、发布说明和 RSA-SHA256 签名。发布任务在草稿上传安装包并校验后使用现有 `TV_*` 签名配置生成清单，验证内置公钥匹配后才公开。轮换签名证书时需同步 `src/shared/update-key.json` 和 `TvUpdates.kt` 的公钥。旧版本和清单不可用时，客户端回退到 GitHub Releases API。
 
 标签与源码版本不符、任一构建或检查失败、缺少签名密钥或缺少附件时均不能发布。先上传到草稿，全部上传成功后公开。已公开的版本不自动覆盖。
 

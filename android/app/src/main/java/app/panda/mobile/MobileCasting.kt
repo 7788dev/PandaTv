@@ -7,19 +7,22 @@ import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 internal class MobileCasting(
     private val discover: () -> List<DlnaDevice>,
     private val dlna: Dlna,
     private val prepare: (DlnaDevice, String, String) -> PreparedCast,
 ) : Closeable {
-    private var devices = emptyMap<String, DlnaDevice>()
+    private class Renderer {
+        var devices = emptyMap<String, DlnaDevice>()
+        @Volatile var awaitingMedia: CountDownLatch? = null
+    }
+
+    private val renderer = AtomicReference<Renderer?>(Renderer())
     private var active: Session? = null
 
-    @Volatile
-    private var closed = false
-
-    private class Session(val id: String, val device: DlnaDevice, val media: PreparedCast) {
+    private class Session(val owner: Renderer, val id: String, val device: DlnaDevice, val media: PreparedCast) {
         var position = 0.0
         var paused = false
         var stoppedSince: Long? = null
@@ -34,21 +37,33 @@ internal class MobileCasting(
         }
     }
 
-    @Synchronized
     fun handle(action: String, payload: JsonObject): JsonObject {
-        if (closed) throw IOException("Casting is unavailable")
+        // Capture the caller before waiting behind an in-flight SOAP request.
+        val owner = renderer.get() ?: throw IOException("Casting is unavailable")
+        return handle(owner, action, payload)
+    }
+
+    private fun requireCurrent(owner: Renderer) {
+        if (owner !== renderer.get()) throw IOException("Cast cancelled")
+    }
+
+    @Synchronized
+    private fun handle(owner: Renderer, action: String, payload: JsonObject): JsonObject {
+        requireCurrent(owner)
+        // A new page can reach the controller before the cleanup worker.
+        stopOrphanedCast()
         if (action == "discover") {
-            devices = discover().associateBy { it.id }
+            owner.devices = discover().associateBy { it.id }
             return JsonObject().apply {
                 add("devices", JsonArray().apply {
-                    devices.values.forEach { device -> add(JsonObject().apply {
+                    owner.devices.values.forEach { device -> add(JsonObject().apply {
                         addProperty("id", device.id)
                         addProperty("name", device.name)
                     }) }
                 })
             }
         }
-        if (action == "start") return start(payload)
+        if (action == "start") return start(owner, payload)
         val session = active?.takeIf { it.id == payload.get("id")?.asString } ?: throw IOException("Cast ended")
         if (action == "stop") {
             // A stopped receiver often resets both clocks to zero before we disconnect.
@@ -90,31 +105,37 @@ internal class MobileCasting(
         return session.snapshot()
     }
 
-    private fun start(payload: JsonObject): JsonObject {
+    private fun start(owner: Renderer, payload: JsonObject): JsonObject {
         if (active != null) throw IOException("A cast is already playing")
-        val device = devices[payload.get("deviceId")?.asString] ?: throw IOException("Receiver unavailable")
+        val device = owner.devices[payload.get("deviceId")?.asString] ?: throw IOException("Receiver unavailable")
         val url = payload.get("url")?.asString ?: throw IllegalArgumentException("Missing media")
         val format = payload.get("format")?.asString ?: throw IllegalArgumentException("Missing format")
         val title = payload.get("title")?.asString.orEmpty().filterNot(Char::isISOControl).take(160)
         val position = payload.get("position")?.asDouble?.takeIf { it.isFinite() && it > 0 }?.toInt() ?: 0
         // A client can send stop during startup, before it receives the start response.
         val id = payload.get("id")?.asString?.takeIf { it.length in 1..80 } ?: UUID.randomUUID().toString()
-        val session = Session(id, device, prepare(device, url, format))
+        val session = Session(owner, id, device, prepare(device, url, format))
         var loaded = false
+        owner.awaitingMedia = session.media.fetched
         try {
+            requireCurrent(owner)
             dlna.load(device, session.media.url, title, session.media.mime)
             loaded = true
+            requireCurrent(owner)
             dlna.play(device)
             if (!session.media.fetched.await(8, TimeUnit.SECONDS)) throw IOException("Receiver did not request media")
+            requireCurrent(owner)
             if (position > 0) {
                 if (runCatching { dlna.seek(device, position) }.isSuccess) session.position = position.toDouble()
             }
-            if (closed) throw IOException("Casting closed")
+            requireCurrent(owner)
             active = session
             return session.snapshot().apply { addProperty("resumed", position == 0 || session.position > 0) }
         } catch (failure: Exception) {
             stop(session, sendStop = loaded)
             throw failure
+        } finally {
+            owner.awaitingMedia = null
         }
     }
 
@@ -124,10 +145,20 @@ internal class MobileCasting(
         if (sendStop) runCatching { dlna.stop(session.device) }
     }
 
-    override fun close() {
-        closed = true
-        // The activity's destruction runs on the main thread. SOAP calls stay on a worker.
-        Thread({ synchronized(this) { active?.let { stop(it) } } }, "panda-cast-close").apply {
+    @Synchronized
+    private fun stopOrphanedCast() {
+        active?.takeIf { it.owner !== renderer.get() }?.let { stop(it) }
+    }
+
+    fun resetForRenderer() = replaceRenderer(Renderer())
+
+    override fun close() = replaceRenderer(null)
+
+    private fun replaceRenderer(next: Renderer?) {
+        // Never block the UI on the controller lock or reopen a closed controller.
+        val old = renderer.getAndUpdate { if (it == null) null else next } ?: return
+        old.awaitingMedia?.countDown()
+        Thread({ stopOrphanedCast() }, "panda-cast-close").apply {
             isDaemon = true
             start()
         }

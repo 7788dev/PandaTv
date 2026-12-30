@@ -153,7 +153,7 @@ describe('createMobileUpdater', () => {
     })
 
     const checked = await updater.checkUpdate()
-    expect(checked).toEqual({
+    expect(checked).toMatchObject({
       status: 'available',
       version: '1.2.2',
       canOpenReleases: true,
@@ -249,7 +249,7 @@ describe('createMobileUpdater', () => {
     })
 
     const checked = await updater.checkUpdate()
-    expect(checked).toEqual({
+    expect(checked).toMatchObject({
       status: 'available',
       version: '1.2.2',
       canOpenReleases: true,

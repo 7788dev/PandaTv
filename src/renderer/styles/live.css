@@ -54,8 +54,7 @@
     transition: opacity var(--dur-2);
   }
   .live-top { inset: 0 0 auto; padding: 8px 14px 25px; background: linear-gradient(#000a, transparent); }
-  .live-video[data-controls] .live-top, .live-video[data-controls] .live-controls,
-  .live-top:focus-within, .live-controls:focus-within { opacity: 1; pointer-events: auto; }
+  .live-video[data-controls] .live-top, .live-video[data-controls] .live-controls { opacity: 1; pointer-events: auto; }
   .live-video .icon-btn { width: 44px; height: 44px; color: inherit; }
   .live-video .icon-btn:disabled { opacity: .38; }
   .live-controls > span { flex: 1; }

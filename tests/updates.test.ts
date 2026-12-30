@@ -1,6 +1,8 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import type { ChildProcess } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, generateKeyPairSync, sign } from 'node:crypto'
+import { signedRelease, verifyManifest, RELEASE_PAGE } from '../src/shared/update-manifest'
+import { transferUpdate, type OpenUpdate } from '../src/shared/update-transfer'
 import { EventEmitter } from 'node:events'
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import type { IncomingMessage } from 'node:http'
@@ -9,7 +11,7 @@ import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { extra } from '../src/copy.extra'
 import * as network from '../src/main/playback/network'
-import { checkUpdate, cleanupUpdateCache, DOWNLOAD_PREFIXES, downloadUpdate, installerArgs, launchUpdateInstaller, matchDesktopAssetVersion } from '../src/main/updates'
+import { checkUpdate, cleanupUpdateCache, DOWNLOAD_PREFIXES, downloadUpdate, installerArgs, launchUpdateInstaller, matchDesktopAssetVersion, updatePartialPath } from '../src/main/updates'
 
 const reply = (value: unknown) => ({ text: JSON.stringify(value), url: new URL('https://api.github.com') })
 const asset = (name: string, state = 'uploaded', size = 100) => ({ name, state, size })
@@ -212,4 +214,119 @@ it('replaces a writable Linux AppImage in place and launches .deb packages direc
     }, 'linux')
     expect(debLaunched).toEqual([{ filePath: 'xdg-open', args: [debPath] }])
   } finally { rmSync(directory, { recursive: true, force: true }) }
+})
+
+it('drops invalid signatures and selects the newest signed release across stale mirrors', async () => {
+  const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+  const pin = publicKey.export({ type: 'spki', format: 'der' }).toString('base64')
+  const envelope = (tag: string) => {
+    const payload = JSON.stringify({
+      ...release({ ...asset(name), ...{ digest: `sha256:${sha256}`, browser_download_url: RELEASE_PAGE + '/download/' + tag + '/' + name } }),
+      html_url: RELEASE_PAGE + '/tag/' + tag, tag_name: tag, body: '安装包更新',
+    })
+    const signature = sign('sha256', Buffer.from('Panda Release v1\n' + payload), privateKey).toString('base64')
+    return JSON.stringify({ payload, signature })
+  }
+  const newest = envelope('v1.10.1')
+  const modified = newest.replace('安装包更新', '其它内容')
+  await expect(verifyManifest(newest)).rejects.toThrow()
+  await expect(verifyManifest(modified, pin)).rejects.toThrow()
+  const replies = [modified, envelope('v1.9.9'), newest]
+  await expect(signedRelease(async () => {
+    const reply = replies.shift()!
+    if (reply === newest) await new Promise(resolve => setTimeout(resolve, 340))
+    return reply
+  }, pin)).resolves.toMatchObject({ tag_name: 'v1.10.1' })
+  await expect(signedRelease(async () => modified, pin)).resolves.toBeUndefined()
+})
+
+it('keeps the partial file when a mirror disconnects, rejects the wrong offset and handles a 200 fallback', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'panda-update-'))
+  const open = vi.spyOn(network, 'openPublic')
+    .mockResolvedValueOnce({ url: new URL(origin), response: Object.assign(Readable.from([content.subarray(0, 8)]),
+      { statusCode: 200, headers: {} }) as unknown as IncomingMessage })
+    .mockResolvedValueOnce({ url: new URL(origin), response: Object.assign(Readable.from([content.subarray(8)]),
+      { statusCode: 206, headers: { 'content-range': `bytes 0-${content.length - 9}/${content.length}` } }) as unknown as IncomingMessage })
+    .mockResolvedValueOnce(stream(origin, content))
+  try {
+    const destination = join(directory, name)
+    await downloadUpdate(verified, destination)
+    expect(open.mock.calls.map(([, options]) => options?.headers?.Range)).toEqual([undefined, 'bytes=8-', 'bytes=8-'])
+    expect(readFileSync(destination)).toEqual(content)
+  } finally { rmSync(directory, { recursive: true, force: true }) }
+})
+
+it.each([true, false])('tries one bounded full pass when every mirror rejects resume (available %s)', async available => {
+  const directory = mkdtempSync(join(tmpdir(), 'panda-update-'))
+  const part = updatePartialPath(directory, verified)
+  const destination = join(directory, name)
+  const saved = content.subarray(0, 8)
+  writeFileSync(part, saved)
+  const open = vi.spyOn(network, 'openPublic').mockImplementation(async (url, options) => {
+    if (!options?.headers?.Range && available) return stream(String(url), content)
+    const result = stream(String(url), Buffer.alloc(0))
+    result.response.statusCode = 416
+    return result
+  })
+  try {
+    if (available) {
+      await downloadUpdate(verified, destination)
+      expect(readFileSync(destination)).toEqual(content)
+    } else {
+      await expect(downloadUpdate(verified, destination)).rejects.toThrow(extra.updateDownloadFailed)
+      expect(readFileSync(part)).toEqual(saved)
+    }
+    expect(open.mock.calls.map(([, options]) => options?.headers?.Range)).toEqual([
+      ...DOWNLOAD_PREFIXES.map(() => 'bytes=8-'), ...Array(available ? 1 : DOWNLOAD_PREFIXES.length).fill(undefined),
+    ])
+  } finally { rmSync(directory, { recursive: true, force: true }) }
+})
+
+it.each(['success', 'rejected', 'empty'])('switches a slow stream only after a real Range read (%s)', async outcome => {
+  let time = 10000
+  vi.spyOn(Date, 'now').mockImplementation(() => time)
+  const size = 1024 * 1024
+  const output: Buffer[] = []
+  const requests: string[] = []
+  let reprobed = false
+  let originalClosed = false
+  let closedBeforeResume: boolean | undefined
+  const source: OpenUpdate = async (url, range) => {
+    const probe = range === 'bytes=0-131071'
+    const offset = probe || !range ? 0 : Number(range.slice(6, -1))
+    const end = probe ? 131071 : size - 1
+    if (probe && requests.length) reprobed = true
+    if (!probe) requests.push(range ?? 'full')
+    if (!probe && requests.length > 2) throw new Error('no new connections')
+    if (offset) {
+      closedBeforeResume = originalClosed
+      if (outcome === 'rejected') throw new Error('resume unavailable')
+    }
+    return {
+      status: range ? 206 : 200, range: `bytes ${offset}-${end}/${size}`,
+      close() { if (!range) originalClosed = true },
+      stream: (async function * () {
+        if (offset && outcome === 'empty') return
+        if (probe || offset) yield Buffer.alloc(end - offset + 1, 7)
+        else {
+          time += 5500
+          yield Buffer.alloc(8192, 7)
+          yield Buffer.alloc(size - 8192, 7)
+        }
+      })(),
+    }
+  }
+  const phases: string[] = []
+  await transferUpdate({ url: origin, size }, source, {
+    size: async () => Buffer.concat(output).length,
+    append: async chunk => { output.push(Buffer.from(chunk)) },
+    verify: async () => Buffer.concat(output).equals(Buffer.alloc(size, 7)),
+    reset: async () => { throw new Error('lost progress') },
+  }, new AbortController().signal, state => phases.push(state.phase!))
+  expect(reprobed).toBe(true)
+  expect(requests).toEqual(['full', 'bytes=8192-'])
+  expect(closedBeforeResume).toBe(false)
+  expect(originalClosed).toBe(true)
+  expect(phases.includes('switching')).toBe(outcome === 'success')
+  expect(phases.at(-1)).toBe('verifying')
 })

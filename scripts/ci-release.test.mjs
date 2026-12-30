@@ -1,11 +1,12 @@
 import { test } from 'node:test';
+import { generateKeyPairSync, sign, verify } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync, readdirSync, statSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createPackage } from '@electron/asar';
-import { metadata, propertyValue, prepareSigning, cleanSigning, packageNames, checksums } from './ci-release.mjs';
+import { metadata, propertyValue, prepareSigning, cleanSigning, packageNames, checksums, updateManifest } from './ci-release.mjs';
 import { changedTargets } from './changed-targets.mjs';
 import { syncVersions, checkVersions } from './versions.mjs';
 
@@ -175,6 +176,28 @@ test('unsigned CI APKs cannot pass the release artifact gate', t => {
   const values = { desktop_version: '1.2.3', tv_version: '4.5.6', android_version: '1.2.3', ios_version: '7.8.9' };
   for (const name of packageNames(values, false)) writeFileSync(join(directory, name), 'test');
   assert.throws(() => checksums(directory, values), /signed TV APK/);
+});
+
+test('only publishes a manifest signed for the exact verified platform files', t => {
+  const directory = temporary(t);
+  const values = { desktop_version: '1.10.1', tv_version: '1.9.0', android_version: '2.3.4', ios_version: '1.1.9' };
+  for (const name of packageNames(values)) writeFileSync(join(directory, name), 'test-' + name);
+  checksums(directory, values);
+  const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const spki = publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
+  const signer = data => sign('sha256', Buffer.from('Panda Release v1\n' + data), privateKey).toString('base64');
+  assert.throws(() => updateManifest(directory, values, '', () => 'bad', spki), /signing key/);
+  updateManifest(directory, values, '支持断点续传', signer, spki);
+  const { payload, signature } = JSON.parse(readFileSync(join(directory, 'latest.json'), 'utf8'));
+  assert.ok(verify('sha256', Buffer.from('Panda Release v1\n' + payload), publicKey, Buffer.from(signature, 'base64')));
+  const release = JSON.parse(payload);
+  assert.equal(release.assets.length, 8);
+  assert.equal(release.body, '支持断点续传');
+  assert.equal(release.assets[5].browser_download_url, 'https://github.com/7788dev/PandaTv/releases/download/v1.10.1/Panda-TV-1.9.0.apk');
+  writeFileSync(join(directory, release.assets[5].name), 'other bytes');
+  assert.throws(() => updateManifest(directory, values, '', signer, spki), /packages changed/);
+  const pin = JSON.parse(readFileSync('src/shared/update-key.json', 'utf8')).spki;
+  assert.ok(readFileSync('tv/app/src/main/java/app/panda/tv/data/TvUpdates.kt', 'utf8').includes('"' + pin + '"'));
 });
 
 test('release requires all eight nonempty packages and hashes the exact bytes', t => {

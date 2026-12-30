@@ -8,12 +8,13 @@ struct MediaTransfer {
   private(set) var remaining: Int64 = -1
 
   static func upstreamRequest(_ request: URLRequest, mediaType: String?) -> URLRequest {
-    guard mediaType == "video/mp4" else { return request }
+    // HLS byte ranges also address the original, uncompressed representation.
+    guard mediaType == "video/mp4" || request.value(forHTTPHeaderField: "Range") != nil else { return request }
     var upstream = request
     upstream.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
     // Signed MP4 links can be valid for GET only. Read just the headers of a
     // one-byte GET for a metadata probe and cancel the body in the relay.
-    if request.httpMethod == "HEAD" {
+    if mediaType == "video/mp4" && request.httpMethod == "HEAD" {
       upstream.httpMethod = "GET"
       if request.value(forHTTPHeaderField: "Range") == nil {
         upstream.setValue("bytes=0-0", forHTTPHeaderField: "Range")
@@ -55,8 +56,8 @@ struct MediaTransfer {
     }
     if status == 206, let contentRange = headers["Content-Range"] {
       headers["Accept-Ranges"] = "bytes"
-      if mediaType == "video/mp4", let part = Self.partialContent(contentRange) {
-        if request.httpMethod == "HEAD" && range == nil {
+      if let part = Self.partialContent(contentRange) {
+        if mediaType == "video/mp4" && request.httpMethod == "HEAD" && range == nil {
           // The local HEAD describes the file, not the upstream one-byte probe.
           status = 200
           headers["Content-Range"] = nil

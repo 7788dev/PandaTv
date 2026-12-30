@@ -8,6 +8,7 @@ import android.net.Uri
 import android.view.Gravity
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -24,6 +25,7 @@ import app.panda.tv.tvbox.CloudDriveScopes
 internal class CloudDriveLoginDialog(
     private val activity: Activity,
     private val provider: CloudDriveProvider,
+    private val onClosed: (CloudDriveLoginDialog) -> Unit,
     private val save: (String) -> Unit,
 ) : Dialog(activity) {
     private val loginUrl = when (provider) {
@@ -49,6 +51,7 @@ internal class CloudDriveLoginDialog(
     }
     private val done = Button(activity).apply { text = "完成登录" }
     private var saving = false
+    private var released = false
     private val browser = WebView(activity).apply {
         setBackgroundColor(Color.WHITE)
         settings.javaScriptEnabled = true
@@ -66,6 +69,12 @@ internal class CloudDriveLoginDialog(
         settings.displayZoomControls = false
         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
         webViewClient = object : WebViewClient() {
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                releaseBrowser(view)
+                dismiss()
+                return true
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean =
                 request?.isForMainFrame == true && !allowed(request.url)
             @Deprecated("Deprecated in Java")
@@ -84,8 +93,18 @@ internal class CloudDriveLoginDialog(
         column.addView(status)
         column.addView(browser, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         setContentView(column)
-        setOnDismissListener { browser.stopLoading(); browser.destroy() }
+        setOnDismissListener {
+            releaseBrowser(browser)
+            onClosed(this)
+        }
         done.setOnClickListener { finishLogin() }
+    }
+
+    private fun releaseBrowser(view: WebView) {
+        if (released) return
+        released = true
+        (view.parent as? ViewGroup)?.removeView(view)
+        view.destroy()
     }
 
     override fun show() {

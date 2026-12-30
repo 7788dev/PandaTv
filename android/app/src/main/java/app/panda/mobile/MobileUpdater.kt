@@ -1,14 +1,12 @@
 package app.panda.mobile
 
+import app.panda.tv.net.UpdateTransfer
+import app.panda.tv.net.UpdateStream
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.io.Closeable
 import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.io.IOException
-import java.io.InputStream
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ExecutorService
@@ -28,19 +26,12 @@ data class UpdateStateSnapshot(
     val transferred: Long = 0L,
     val total: Long = 0L,
     val error: String? = null,
+    val phase: String? = null,
+    val route: Int = -1,
+    val bytesPerSecond: Long = 0L,
 )
 
-class UpdateStreamResponse(
-    val statusCode: Int,
-    val finalUrl: String,
-    val contentLength: Long,
-    val stream: InputStream,
-    private val closer: () -> Unit,
-) : Closeable {
-    override fun close() {
-        closer()
-    }
-}
+typealias UpdateStreamResponse = UpdateStream
 
 class MobileUpdater(
     private val updatesDir: File,
@@ -75,11 +66,11 @@ class MobileUpdater(
     private var generation = 0L
     private var currentAsset: UpdateAsset? = null
     private var state = UpdateStateSnapshot(status = STATUS_IDLE)
-    private var activeCall: Call? = null
+    private val activeCalls = mutableSetOf<Call>()
 
     fun status(): UpdateStateSnapshot = synchronized(lock) { state }
 
-    fun startDownload(asset: UpdateAsset): UpdateStateSnapshot {
+    fun startDownload(asset: UpdateAsset, preferred: Int = -1): UpdateStateSnapshot {
         if (!validateAsset(asset)) {
             return UpdateStateSnapshot(
                 status = STATUS_ERROR,
@@ -95,6 +86,10 @@ class MobileUpdater(
             if (currentAsset == asset && state.status == STATUS_DOWNLOADING) {
                 return state
             }
+            generation += 1L
+            myGen = generation
+            activeCalls.forEach { it.cancel() }
+            activeCalls.clear()
             val cached = File(updatesDir, asset.name)
             if (verifyFile(cached, asset)) {
                 currentAsset = asset
@@ -106,21 +101,18 @@ class MobileUpdater(
                 )
                 return state
             }
-            generation += 1L
-            myGen = generation
-            activeCall?.cancel()
-            activeCall = null
             currentAsset = asset
             state = UpdateStateSnapshot(
                 status = STATUS_DOWNLOADING,
                 name = asset.name,
-                transferred = 0L,
+                transferred = UpdateTransfer.partial(updatesDir, asset.sha256).length().coerceAtMost(asset.size),
                 total = asset.size,
+                phase = if (preferred in downloadPrefixes.indices) "downloading" else "probing",
             )
         }
 
         try {
-            executor.execute { runDownload(asset, myGen) }
+            executor.execute { runDownload(asset, myGen, preferred) }
         } catch (_: Exception) {
             synchronized(lock) {
                 if (generation == myGen) {
@@ -155,13 +147,14 @@ class MobileUpdater(
         return null
     }
 
-    fun cancel() {
+    fun cancel(discard: Boolean = false) {
         synchronized(lock) {
             generation += 1L
-            activeCall?.cancel()
-            activeCall = null
-            if (state.status == STATUS_DOWNLOADING) {
-                state = UpdateStateSnapshot(status = STATUS_IDLE)
+            activeCalls.forEach { it.cancel() }
+            activeCalls.clear()
+            if (state.status == STATUS_DOWNLOADING) state = UpdateStateSnapshot(status = STATUS_IDLE)
+            if (discard) currentAsset?.let { asset ->
+                executor.execute { UpdateTransfer.partial(updatesDir, asset.sha256).delete() }
             }
         }
     }
@@ -173,147 +166,69 @@ class MobileUpdater(
 
     private fun isActive(myGen: Long): Boolean = synchronized(lock) { generation == myGen }
 
-    private fun runDownload(asset: UpdateAsset, myGen: Long) {
+    private fun runDownload(asset: UpdateAsset, myGen: Long, preferred: Int) {
         if (!isActive(myGen)) return
         updatesDir.mkdirs()
-        cleanupCache(updatesDir, keepName = asset.name)
-        val destination = File(updatesDir, asset.name)
-
-        if (verifyFile(destination, asset)) {
-            synchronized(lock) {
-                if (generation == myGen) {
-                    state = UpdateStateSnapshot(
-                        status = STATUS_READY,
-                        name = asset.name,
-                        transferred = asset.size,
-                        total = asset.size,
-                    )
-                }
-            }
-            return
-        }
-
-        for (prefix in downloadPrefixes) {
-            if (!isActive(myGen)) return
-            var tempFile: File? = null
-            try {
-                tempFile = File.createTempFile("panda-update-", ".part", updatesDir)
-                val targetUrl = prefix + asset.url
-                if (downloadSingleAttempt(targetUrl, asset, tempFile, myGen)) {
-                    if (!replaceFile(tempFile, destination)) {
-                        throw IOException("Failed to move verified APK into place")
-                    }
-                    tempFile = null
+        val part = UpdateTransfer.partial(updatesDir, asset.sha256)
+        cleanupCache(updatesDir, asset.name, part.name)
+        try {
+            UpdateTransfer.download(
+                asset.url, asset.size, asset.sha256, File(updatesDir, asset.name), downloadPrefixes, preferred,
+                open = { url, range, probe -> openStream(url, range, probe, myGen) },
+                checkActive = { if (!isActive(myGen)) throw InterruptedException() },
+                progress = { value ->
                     synchronized(lock) {
-                        if (generation == myGen) {
-                            state = UpdateStateSnapshot(
-                                status = STATUS_READY,
-                                name = asset.name,
-                                transferred = asset.size,
-                                total = asset.size,
-                            )
-                        }
+                        if (generation == myGen) state = state.copy(
+                            transferred = value.transferred, phase = value.phase,
+                            route = value.route, bytesPerSecond = value.bytesPerSecond,
+                        )
                     }
-                    return
-                }
-            } catch (_: Exception) {
-                // Fall through to next download mirror
-            } finally {
-                synchronized(lock) { activeCall = null }
-                tempFile?.delete()
-            }
-
-            if (!isActive(myGen)) return
+                },
+            )
             synchronized(lock) {
-                if (generation == myGen) {
-                    state = state.copy(transferred = 0L)
-                }
+                if (generation == myGen) state = UpdateStateSnapshot(STATUS_READY, asset.name, asset.size, asset.size)
             }
-        }
-
-        synchronized(lock) {
-            if (generation == myGen) {
-                state = UpdateStateSnapshot(
-                    status = STATUS_ERROR,
-                    name = asset.name,
-                    transferred = 0L,
-                    total = asset.size,
-                    error = "安装包下载或校验失败",
+        } catch (_: Exception) {
+            synchronized(lock) {
+                if (generation == myGen) state = UpdateStateSnapshot(
+                    STATUS_ERROR, asset.name, part.length(), asset.size, "安装包下载或校验失败",
                 )
             }
         }
     }
 
-    private fun downloadSingleAttempt(
-        url: String,
-        asset: UpdateAsset,
-        tempFile: File,
-        myGen: Long,
-    ): Boolean {
-        val response = openStream(url, myGen) ?: return false
-        response.use { resp ->
-            if (resp.statusCode !in 200..299) return false
-            if (!resp.finalUrl.startsWith("https://")) return false
-            if (resp.contentLength >= 0L && resp.contentLength != asset.size) return false
-
-            val digest = MessageDigest.getInstance("SHA-256")
-            val buffer = ByteArray(64 * 1024)
-            var written = 0L
-            var lastReported = 0L
-
-            FileOutputStream(tempFile).use { out ->
-                while (true) {
-                    if (!isActive(myGen)) return false
-                    val n = resp.stream.read(buffer)
-                    if (n == -1) break
-                    written += n
-                    if (written > asset.size) return false
-                    out.write(buffer, 0, n)
-                    digest.update(buffer, 0, n)
-                    if (written - lastReported >= PROGRESS_STEP_BYTES || written == asset.size) {
-                        lastReported = written
-                        synchronized(lock) {
-                            if (generation == myGen) {
-                                state = state.copy(transferred = written)
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (!isActive(myGen)) return false
-            if (written != asset.size) return false
-            return hexDigest(digest.digest()) == asset.sha256
-        }
-    }
-
-    private fun openStream(url: String, myGen: Long): UpdateStreamResponse? {
-        val custom = streamOpener
-        if (custom != null) return custom(url)
-
-        val request = Request.Builder()
-            .url(url)
+    private fun openStream(url: String, range: String?, probe: Boolean, myGen: Long): UpdateStream {
+        if (!isActive(myGen)) throw InterruptedException()
+        streamOpener?.let { return it(url) }
+        val request = Request.Builder().url(url)
             .header("User-Agent", "PandaMobile/$appVersion")
-            .get()
+            .header("Accept-Encoding", "identity")
+            .apply { if (range != null) header("Range", range) }
             .build()
         val call = httpClient.newCall(request)
+        if (probe) call.timeout().timeout(2400, TimeUnit.MILLISECONDS)
         synchronized(lock) {
-            if (generation != myGen) return null
-            activeCall = call
+            if (generation != myGen) throw InterruptedException()
+            activeCalls.add(call)
         }
-        val resp = call.execute()
-        val body = resp.body
-        if (body == null) {
-            resp.close()
-            return null
+        fun finished() {
+            synchronized(lock) { activeCalls.remove(call) }
         }
-        return UpdateStreamResponse(
-            statusCode = resp.code,
-            finalUrl = resp.request.url.toString(),
-            contentLength = body.contentLength(),
-            stream = body.byteStream(),
-            closer = { resp.close() },
-        )
+        try {
+            val response = call.execute()
+            val body = response.body
+            if (body == null) {
+                response.close()
+                throw IOException("更新响应为空")
+            }
+            return UpdateStream(
+                response.code, response.request.url.toString(), body.contentLength(),
+                body.byteStream(), { finished(); response.close() }, response.header("Content-Range"),
+            )
+        } catch (error: Exception) {
+            finished()
+            throw error
+        }
     }
 
     companion object {
@@ -323,16 +238,7 @@ class MobileUpdater(
         const val STATUS_ERROR = "error"
 
         private const val MAX_APK_BYTES = 256L * 1024L * 1024L
-        private const val PROGRESS_STEP_BYTES = 64L * 1024L
-
-        val DEFAULT_PREFIXES = listOf(
-            "https://gh-proxy.org/",
-            "https://hk.gh-proxy.com/",
-            "https://edgeone.gh-proxy.com/",
-            "https://ghfast.top/",
-            "https://gh-proxy.com/",
-            "",
-        )
+        val DEFAULT_PREFIXES = UpdateTransfer.prefixes
 
         private val APK_NAME_REGEX = Regex("^Panda-Android-(\\d{1,6}\\.\\d{1,6}\\.\\d{1,6})\\.apk$")
         private val ASSET_URL_REGEX = Regex(
@@ -341,8 +247,8 @@ class MobileUpdater(
         private val SHA256_REGEX = Regex("^[0-9a-f]{64}$")
 
         fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(45, TimeUnit.SECONDS)
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
@@ -357,46 +263,18 @@ class MobileUpdater(
             return true
         }
 
-        fun verifyFile(file: File, asset: UpdateAsset): Boolean {
-            if (!file.isFile || file.length() != asset.size) return false
-            return try {
-                val digest = MessageDigest.getInstance("SHA-256")
-                val buffer = ByteArray(64 * 1024)
-                FileInputStream(file).use { input ->
-                    while (true) {
-                        val n = input.read(buffer)
-                        if (n == -1) break
-                        digest.update(buffer, 0, n)
-                    }
-                }
-                hexDigest(digest.digest()) == asset.sha256
-            } catch (_: Exception) {
-                false
-            }
-        }
+        fun verifyFile(file: File, asset: UpdateAsset) = UpdateTransfer.verified(file, asset.size, asset.sha256)
 
-        fun cleanupCache(dir: File, keepName: String? = null) {
+        fun cleanupCache(dir: File, keepName: String? = null, keepPart: String? = null) {
             dir.listFiles()?.forEach { file ->
                 if (!file.isFile) return@forEach
                 val name = file.name
-                val stale = name.endsWith(".part") ||
+                val stale = (name.endsWith(".part") && name != keepPart) ||
                     name.endsWith(".tmp") ||
                     (name.endsWith(".apk") && name != keepName)
                 if (stale) {
                     file.delete()
                 }
-            }
-        }
-
-        private fun replaceFile(source: File, destination: File): Boolean {
-            if (destination.exists() && !destination.delete()) return false
-            if (source.renameTo(destination)) return true
-            return try {
-                source.copyTo(destination, overwrite = true)
-                source.delete()
-                true
-            } catch (_: Exception) {
-                false
             }
         }
 

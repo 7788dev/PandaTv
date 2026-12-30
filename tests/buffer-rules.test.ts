@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ResolvedBufferConfig } from '../src/shared/rules/config'
 import { bufferThreshold, shouldTakeOver } from '../src/shared/rules/buffer'
-import { playbackBuffer } from '../src/renderer/player-model'
+import { canPrepareNext, playbackBuffer } from '../src/renderer/player-model'
 import type { BufferSample } from '../src/shared/rules/types'
 
 const cfg: ResolvedBufferConfig = {
@@ -16,6 +16,30 @@ const cfg: ResolvedBufferConfig = {
 const sample = (at: number, ahead: number, position: number): BufferSample => ({ at, ahead, position })
 
 describe('buffer rules', () => {
+  it('prepares the next episode only with enough continuous media at the current speed', () => {
+    const buffered = { length: 2, start: (i: number) => [0, 100][i]!, end: (i: number) => [60, 120][i]! }
+    const video = { duration: 120, currentTime: 50, playbackRate: 1, paused: false, ended: false, seeking: false, buffered,
+      readyState: 4, HAVE_ENOUGH_DATA: 4 as const }
+    expect(canPrepareNext(video)).toBe(true)
+    expect(canPrepareNext({ ...video, currentTime: 29 })).toBe(false)
+    expect(canPrepareNext({ ...video, currentTime: 51 })).toBe(false)
+    expect(canPrepareNext({ ...video, playbackRate: 2 })).toBe(false)
+    expect(canPrepareNext({ ...video, currentTime: 119, playbackRate: 2 })).toBe(true)
+    expect(canPrepareNext({ ...video, currentTime: 70 })).toBe(false)
+    const native = { ...video, buffered: { ...buffered, length: 0 } }
+    expect(canPrepareNext(native)).toBe(true)
+    expect(canPrepareNext({ ...native, readyState: 3 })).toBe(false)
+    expect(canPrepareNext({ ...native, duration: 30, currentTime: 0 })).toBe(false)
+    expect(canPrepareNext({ ...native, paused: true })).toBe(false)
+    expect(canPrepareNext({ ...video, duration: NaN })).toBe(false)
+    // At 2x only the skipped credits can put the end inside the current buffer.
+    const credits = { ...video, duration: 180, currentTime: 55, playbackRate: 2 }
+    expect(canPrepareNext(credits, 60)).toBe(true)
+    expect(canPrepareNext(credits, 61)).toBe(false)
+    expect(canPrepareNext(credits, 55)).toBe(false)
+    for (const flag of ['paused', 'seeking', 'ended']) expect(canPrepareNext({ ...video, [flag]: true })).toBe(false)
+  })
+
   it('finishes a continuously buffered ending but still detects a frozen playhead', () => {
     const ranges = { length: 2, start: (i: number) => [0, 80][i]!, end: (i: number) => [12, 90][i]! }
     expect(playbackBuffer(ranges, 13, 90)).toEqual({ ahead: 0, bufferedToEnd: false })

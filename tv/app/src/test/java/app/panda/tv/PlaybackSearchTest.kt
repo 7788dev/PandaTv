@@ -1173,6 +1173,8 @@ class PlaybackSearchTest {
             "https://api.example.org/115/189/123",
             crawlerKey = "normal",
         )
+        val scoped = TvBoxSite("96031150-b9b4-47fe-b6f6-bafea0894fc2:catalogue", "普通二线", 3, "csp_Direct")
+        val pan115 = TvBoxSite("96031150-b9b4-47fe-b6f6-bafea0894fc2:pan115", "备用站点", 3, "csp_Other")
         val cloud = TvBoxSite(
             "11111111-4115-4116-8115-111111111116:mouou",
             "木偶4K",
@@ -1192,27 +1194,27 @@ class PlaybackSearchTest {
             override fun hasActiveRoute() = true
             override fun usesBuiltInRoutes() = false
             override fun configuredCloudProviders() = loggedIn
-            override suspend fun loadActiveConfig() = TvBoxConfig("https://config.example.org/tv", sites = listOf(direct, cloud, baidu))
+            override suspend fun loadActiveConfig() = TvBoxConfig("https://config.example.org/tv", sites = listOf(direct, scoped, cloud, baidu, pan115))
             override fun search(site: TvBoxSite, keyword: String, quick: Boolean) = listOf(TvBoxVod(
                 id = site.key,
                 name = item.title,
                 year = "2023",
                 typeName = "电视剧",
                 siteKey = site.key,
-                playFrom = if (site == direct) "普通" else "夸克原画\$\$\$普通",
-                playUrl = if (site == direct) "第1集\$https://media.example.org/115.mp4"
+                playFrom = if (site == cloud || site == baidu) "夸克原画\$\$\$普通" else "普通",
+                playUrl = if (site != cloud && site != baidu) "第1集\$https://media.example.org/115.mp4"
                 else "第1集\$quark_ep1\$\$\$第1集\$https://pan.baidu.com/s/share",
             ))
             override fun detail(site: TvBoxSite, vodId: String): TvBoxVod? = null
             override fun play(site: TvBoxSite, flag: String, id: String) = TvBoxPlayResult("https://media.example.org/play.mp4")
         }
         val playback = PlaybackService({ rules }, WarmMediaCache(), searchGraceMs = 15L, customRoutes = routes)
-        assertEquals(listOf("tvbox:${direct.key}"), playback.sources(item, 1, complete = true).list.map { it.key })
+        assertEquals(setOf("tvbox:${direct.key}", "tvbox:${scoped.key}"), playback.sources(item, 1, complete = true).list.map { it.key }.toSet())
 
         loggedIn = setOf(CloudDriveProvider.QUARK)
         playback.invalidateCaches()
         assertEquals(
-            setOf("tvbox:${direct.key}", "tvbox:${cloud.key}"),
+            setOf("tvbox:${direct.key}", "tvbox:${scoped.key}", "tvbox:${cloud.key}"),
             playback.sources(item, 1, complete = true).list.map { it.key }.toSet(),
         )
     }

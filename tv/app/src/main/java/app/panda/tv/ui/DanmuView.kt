@@ -9,6 +9,8 @@ import android.view.Choreographer
 import android.view.View
 import androidx.media3.common.Player
 import app.panda.tv.model.MediaItem
+import app.panda.tv.model.MediaType
+import app.panda.tv.playback.WorkHints
 import app.panda.tv.playback.DanmuBuffer
 import app.panda.tv.playback.DanmuClock
 import app.panda.tv.playback.DanmuTrack
@@ -179,7 +181,7 @@ internal class DanmuView(
         }
     }
 
-    fun load(item: MediaItem, episode: Int, retry: Boolean = false) {
+    fun load(item: MediaItem, episode: Int, retry: Boolean, hints: WorkHints) {
         if (mode == DanmuMode.OFF) return
         prepare()
         val episodeTitle = (item.danmuTitles ?: item.episodeTitles)?.getOrNull(episode - 1)?.trim()?.takeIf { it.isNotEmpty() }
@@ -190,9 +192,10 @@ internal class DanmuView(
         }
         clear()
         current = key
+        val type = if (hints.single == true && item.type == MediaType.ANIME) MediaType.MOVIE else item.type
         query = mapOf(
             "workId" to item.id, "title" to item.title, "originalTitle" to item.originalTitle,
-            "type" to item.type.wire, "year" to item.year, "episode" to episode,
+            "type" to type.wire, "aliases" to hints.aliases, "year" to item.year, "episode" to episode,
             "episodeTitle" to episodeTitle,
         ).filterValues { it != null }
         updatePosition(player()?.currentPosition ?: 0L, forceSync = true)

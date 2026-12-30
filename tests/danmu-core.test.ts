@@ -22,7 +22,7 @@ import { DanmuService } from '../src/main/danmu/service'
 import { segmentIndices } from '../src/main/danmu/segments'
 import * as danmuHttp from '../src/main/danmu/http'
 import { buildIqiyiSegmentUrl, getIqiyiEpisodes, parseIqiyiSegmentBuffer, searchIqiyi } from '../src/main/danmu/sources/iqiyi'
-import { getMangoEpisodes, parseMangoItems } from '../src/main/danmu/sources/mango'
+import { getMangoEpisodes, parseMangoItems, searchMango } from '../src/main/danmu/sources/mango'
 import { extractTencentVid, fetchTencentComments, getTencentEpisodes, parseTencentBarrageList } from '../src/main/danmu/sources/tencent'
 import { extractYoukuVideoId, getYoukuEpisodes, parseYoukuDanmuList } from '../src/main/danmu/sources/youku'
 import type { DanmuCandidate, RawDanmuComment } from '../src/main/danmu/types'
@@ -278,7 +278,11 @@ describe('danmu core parsers & codecs (adapted from huangxd-/danmu_api)', () => 
   it('keeps movie and drama selection when a title contains a date', () => {
     const links = ['第1集', '第2集'].map((title, index) => ({ title, number: index + 1, url: title }))
     expect(pickEpisodeLink(links, 2, '2025年6月8日的回忆', false, false)).toBe(links[1])
-    expect(pickEpisodeLink(links, 2, '第2期下', true)).toBe(links[0])
+    expect(pickEpisodeLink(links, 2, '第2期下', true)).toBeUndefined()
+    const film = { number: 1, url: 'movie', title: '正片' }
+    const trailer = { number: 2, url: 'trailer', title: '第1集 预告片' }
+    expect(pickEpisodeLink([trailer, film], 2, '2025年6月8日的回忆', true)).toBe(film)
+    expect(pickEpisodeLink([trailer], 1, undefined, true)).toBeUndefined()
   })
 
   it('uses a unique named issue and rejects indistinguishable parts or repeat counters', () => {
@@ -355,6 +359,105 @@ describe('danmu core parsers & codecs (adapted from huangxd-/danmu_api)', () => 
     expect((await service.fetch(request, range)).candidateId).toBe('mango:second')
     expect(comments.mock.calls.map(([url]) => url)).toEqual(['right'])
     expect((await service.fetch({ ...request, episodeTitle: '第2期上' }, range)).candidateId).toBe('mango:first')
+  })
+
+  it('keeps the movie identity of an animated feature when requesting danmu', async () => {
+    const fetch = vi.fn(async () => ({ comments: [], candidates: [], totalRaw: 0 }))
+    const services = {
+      data: {
+        subject: async () => ({ title: '蜡笔小新：奇奇怪怪！我的妖怪假期', type: 'anime', year: 2026 }),
+        getMetadata: () => ({ kind: 'movie', aliases: ['蜡笔小新：我的妖怪假期'] }),
+      },
+      danmu: { fetch, cancel: vi.fn() },
+    } as unknown as Services
+    await invokeData('danmu.fetch', [{ id: 'db-123', episode: 1 }], services)
+    expect(fetch).toHaveBeenCalledWith(expect.objectContaining({ type: 'movie' }))
+  })
+
+  it.each([undefined, { startMs: 0, endMs: 120_000 }])('never fills movie danmu with the series or a different film (range %o)', async range => {
+    const title = '蜡笔小新：奇奇怪怪！我的妖怪假期'
+    const request = { title, aliases: ['蜡笔小新', '蜡笔小新：我的妖怪假期'], year: 2026, type: 'movie' as const, episode: 1 }
+    const candidate = (id: string, text: string, count?: number, type = '动漫'): DanmuCandidate => ({
+      id, mediaId: id, title: text, episodeCount: count, platform: 'tencent', platformLabel: '腾讯视频', type, year: 2026,
+    })
+    const wrong = [
+      candidate('classic', '蜡笔小新', 1100),
+      candidate('short', '蜡笔小新'),
+      candidate('season', '蜡笔小新 第八季', 156),
+      candidate('other', '蜡笔小新：我们的恐龙日记', 1, '电影'),
+      candidate('series', title, 100),
+      candidate('unmarked', title),
+    ]
+    const comments = vi.fn(async (url: string) => [{ time: 1, mode: 1 as const, text: url, color: 0xffffff }])
+    const empty = async () => []
+    const make = (pool: DanmuCandidate[]) => new DanmuService({ adapters: {
+      tencent: { platform: 'tencent', search: async () => pool, comments,
+        episodes: async item => item.id === 'unmarked'
+          ? [1, 2].map(number => ({ number, title: `第${number}集`, url: 'tv' + number }))
+          : [{ number: 1, title: '正片', url: item.id }],
+      },
+      iqiyi: { platform: 'iqiyi', search: empty, episodes: empty, comments },
+      youku: { platform: 'youku', search: empty, episodes: empty, comments },
+      mango: { platform: 'mango', search: empty, episodes: empty, comments },
+      bilibili: { platform: 'bilibili', search: empty, episodes: empty, comments },
+    } })
+    const service = make(wrong)
+    expect((await service.fetch(request, range)).comments).toEqual([])
+    expect(comments).not.toHaveBeenCalled()
+    const film = candidate('film', '蜡笔小新剧场版：我的妖怪假期（普通话版）', 1)
+    const result = await make([...wrong, film]).fetch(request, range)
+    expect(result.candidateId).toBe('film')
+    expect(comments.mock.calls.map(([url]) => url)).toEqual(['film'])
+    expect((await service.fetch({ title: '蜡笔小新', type: 'anime', episode: 1, year: 2026 }, range)).candidateId).toBe('classic')
+  })
+
+  it.each([undefined, { startMs: 0, endMs: 120_000 }])('uses the manual keyword only for movie discovery (range %o)', async range => {
+    const title = '蜡笔小新：奇奇怪怪！我的妖怪假期'
+    const keyword = '我的妖怪假期'
+    const request = { title, keyword, type: 'movie' as const, year: 2026, episode: 1 }
+    const candidate = (id: string, name: string): DanmuCandidate => ({
+      id, mediaId: id, title: name, platform: 'tencent', platformLabel: '腾讯视频', type: '电影', year: 2026,
+    })
+    const search = vi.fn(async (_keyword: string) => [candidate('short', keyword), candidate('film', title)])
+    const comments = vi.fn(async (url: string) => [{ time: 1, mode: 1 as const, text: url, color: 0xffffff }])
+    const empty = async () => []
+    const service = new DanmuService({ adapters: {
+      tencent: { platform: 'tencent', search, episodes: async item => [{ number: 1, title: '正片', url: item.id }], comments },
+      iqiyi: { platform: 'iqiyi', search: empty, episodes: empty, comments },
+      youku: { platform: 'youku', search: empty, episodes: empty, comments },
+      mango: { platform: 'mango', search: empty, episodes: empty, comments },
+      bilibili: { platform: 'bilibili', search: empty, episodes: empty, comments },
+    } })
+    const result = await service.fetch(request, range)
+    expect(search.mock.calls[0]?.[0]).toBe(keyword)
+    expect(result.candidates.map(item => item.id)).toEqual(['film'])
+    expect((await service.fetch({ ...request, candidateId: 'film' }, range)).candidateId).toBe('film')
+    expect((await service.fetch({ ...request, title: '另一部电影' }, range)).comments).toEqual([])
+    expect(comments.mock.calls.map(([url]) => url)).toEqual(['film', 'film'])
+  })
+
+  it('lets a movie with a trailer reach Mango main-feature selection', async () => {
+    const title = '我的妖怪假期'
+    const http = vi.spyOn(danmuHttp, 'danmuGetJson')
+      .mockResolvedValueOnce({ status: 200, headers: {}, data: { data: { contents: [
+        { type: 'mediaRebirthV2', data: [{ clipId: 33, title, desc: '电影/2026', videoCount: 2 }] },
+      ] } } })
+      .mockResolvedValueOnce({ status: 200, headers: {}, data: { data: { list: [
+        { video_id: 1, t3: '预告片', isIntact: '0' }, { video_id: 2, t3: '正片', isIntact: '1' },
+      ] } } })
+    const empty = async () => []
+    const comments = vi.fn(async (url: string) => [{ time: 1, mode: 1 as const, text: url, color: 0xffffff }])
+    const service = new DanmuService({ adapters: {
+      mango: { platform: 'mango', search: searchMango, episodes: getMangoEpisodes, comments },
+      tencent: { platform: 'tencent', search: empty, episodes: empty, comments },
+      iqiyi: { platform: 'iqiyi', search: empty, episodes: empty, comments },
+      youku: { platform: 'youku', search: empty, episodes: empty, comments },
+      bilibili: { platform: 'bilibili', search: empty, episodes: empty, comments },
+    } })
+    try {
+      expect((await service.fetch({ title, type: 'movie', episode: 1 })).candidateId).toBe('mango:33')
+      expect(comments.mock.calls.map(([url]) => url)).toEqual(['https://www.mgtv.com/b/33/2.html'])
+    } finally { http.mockRestore() }
   })
 
   it('discards cancelled and superseded desktop requests while they are waiting for metadata', async () => {

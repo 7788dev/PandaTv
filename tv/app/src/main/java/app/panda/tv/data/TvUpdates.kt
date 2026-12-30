@@ -8,22 +8,28 @@ import kotlinx.coroutines.ensureActive
 import java.io.File
 import java.io.IOException
 import java.net.URI
-import java.security.MessageDigest
+import app.panda.tv.model.Base64Codec
+import app.panda.tv.net.UpdateStream
+import app.panda.tv.net.UpdateTransfer
+import app.panda.tv.net.TransferProgress
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.security.KeyFactory
+import java.security.Signature
+import java.security.spec.X509EncodedKeySpec
+import java.util.concurrent.ExecutorCompletionService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 data class TvUpdateAsset(val name: String, val url: String, val size: Long, val sha256: String)
-data class TvRelease(val version: String, val page: String, val asset: TvUpdateAsset? = null)
+data class TvRelease(val version: String, val page: String, val asset: TvUpdateAsset? = null, val notes: String? = null)
 
 object TvUpdates {
     private const val REPOSITORY = "https://github.com/7788dev/PandaTv"
     private const val RELEASES = "https://api.github.com/repos/7788dev/PandaTv/releases"
-    internal val downloadPrefixes = listOf(
-        "https://gh-proxy.org/",
-        "https://hk.gh-proxy.com/",
-        "https://edgeone.gh-proxy.com/",
-        "https://ghfast.top/",
-        "https://gh-proxy.com/",
-        "",
-    )
+    internal val downloadPrefixes = UpdateTransfer.prefixes
+    private const val SIGNING_KEY = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArzJAQdtEa2FueGQp1WnxXOuALY11os9/YWvuZmnDJ4IaVillUxx9uQeq/+Y/LVSHmf6ErF33eSN8nX/6vYOHMs6zg8yvHgYrmjLxZBXGe+8BV26TsjGyj0pDs58ilbALslB1WOuU970Q6beCNzhsw0U+gDb6NxRLHh6sx9XnoIaQ72hlk7IJYGscclTMxVLHmWf8aB8AYzo0ieUD9LxMs1imXOPfph+4Y9GTD6DokArcTS4AR3yF3TztFBD3NnKh4GR8PqPD0EEz2vPcROkJw3PCIrIkedKl5BMVuQ11jmm19wAWCnpNeYePVTRZ5tLHMp1BaYo6TYIGuetVmpOHfQIDAQAB"
+    private val transferLock = Mutex()
     private const val PAGE_SIZE = 30
     private val apk = Regex("""^Panda-TV-(\d{1,6}\.\d{1,6}\.\d{1,6})\.apk$""")
     private val releaseTag = Regex("[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}")
@@ -36,7 +42,49 @@ object TvUpdates {
         return 0
     }
 
-    fun latest(readPage: (Int) -> String = { page ->
+    internal fun signedRelease(text: String, spki: String = SIGNING_KEY): String {
+        val envelope = Json.parseObject(text)
+        val payload = envelope["payload"] as String
+        val verifier = Signature.getInstance("SHA256withRSA")
+        val key = KeyFactory.getInstance("RSA").generatePublic(X509EncodedKeySpec(Base64Codec.decode(spki)))
+        verifier.initVerify(key)
+        verifier.update("Panda Release v1\n$payload".toByteArray())
+        check(verifier.verify(Base64Codec.decode(envelope["signature"] as String)))
+        val release = Json.parseObject(payload)
+        check(release["html_url"] == "$REPOSITORY/releases/tag/${release["tag_name"]}")
+        return "[$payload]"
+    }
+
+    fun latest(): TvRelease? = latestManifest { source ->
+        val (text, url) = PublicNetwork.getText(source, connectTimeoutMs = 2000,
+            readTimeoutMs = 2400, limitBytes = 32768)
+        check(url.startsWith("https://"))
+        latest { signedRelease(text) }?.takeIf { it.asset != null }
+    } ?: latest(::releasePage)
+
+    internal fun latestManifest(read: (String) -> TvRelease?): TvRelease? {
+        val executor = Executors.newFixedThreadPool(3)
+        val results = ExecutorCompletionService<TvRelease?>(executor)
+        val path = "$REPOSITORY/releases/latest/download/latest.json?t=${System.currentTimeMillis() / 300000}"
+        try {
+            val sources = listOf(downloadPrefixes[0], downloadPrefixes[3], "")
+            for (prefix in sources) {
+                results.submit {
+                    try { read(prefix + path) } catch (_: Exception) { null }
+                }
+            }
+            val until = System.nanoTime() + 3_200_000_000L
+            var best: TvRelease? = null
+            for (ignored in sources) {
+                val result = results.poll(until - System.nanoTime(), TimeUnit.NANOSECONDS) ?: break
+                val found = result.get() ?: continue
+                if (best == null || compareVersions(found.version, best.version) > 0) best = found
+            }
+            return best
+        } finally { executor.shutdownNow() }
+    }
+
+    private fun releasePage(page: Int): String {
         var lastErr: Exception? = null
         var result: String? = null
         for (attempt in 0..1) {
@@ -52,8 +100,10 @@ object TvUpdates {
                 if (attempt == 0) Thread.sleep(300)
             }
         }
-        result ?: throw (lastErr ?: IOException("检查更新失败"))
-    }): TvRelease? {
+        return result ?: throw (lastErr ?: IOException("检查更新失败"))
+    }
+
+    fun latest(readPage: (Int) -> String): TvRelease? {
         var page = 1
         var latest: TvRelease? = null
         do {
@@ -74,7 +124,9 @@ object TvUpdates {
                     val download = if (downloadUrl != null && sha256 != null && downloadUrl == asset["browser_download_url"]) {
                         TvUpdateAsset(name, downloadUrl, size, sha256)
                     } else null
-                    latest = TvRelease(version, url, download)
+                    val notes = (release["body"] as? String)?.lineSequence()?.map { it.trim(' ', '#', '*', '-') }
+                        ?.firstOrNull { it.isNotEmpty() && !it.startsWith("What's Changed", true) && !it.startsWith("Full Changelog", true) }
+                    latest = TvRelease(version, url, download, notes?.take(150))
                 }
             }
             page++
@@ -82,89 +134,39 @@ object TvUpdates {
         return latest
     }
 
-    fun verifyFile(file: File, asset: TvUpdateAsset): Boolean {
-        if (!file.isFile || file.length() != asset.size) return false
-        return try {
-            val hash = MessageDigest.getInstance("SHA-256")
-            val buffer = ByteArray(64 * 1024)
-            file.inputStream().use { input ->
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    hash.update(buffer, 0, read)
-                }
-            }
-            hash.digest().joinToString("") { "%02x".format(it) } == asset.sha256
-        } catch (_: Exception) {
-            false
+    fun verifyFile(file: File, asset: TvUpdateAsset) = UpdateTransfer.verified(file, asset.size, asset.sha256)
+
+    fun cleanupCache(directory: File, keepName: String? = null, keepPart: String? = null) {
+        for (entry in directory.listFiles().orEmpty()) {
+            val name = entry.name
+            if (name != keepName && name != keepPart && (apk.matches(name) || name.startsWith("panda-update-"))) entry.delete()
         }
     }
 
-    fun cleanupCache(directory: File, keepName: String? = null) {
-        val entries = directory.listFiles() ?: return
-        for (entry in entries) {
-            val name = entry.name
-            if (name == keepName) continue
-            if (apk.matches(name) || name.startsWith("panda-update-")) {
-                entry.delete()
-            }
-        }
+    suspend fun discard(asset: TvUpdateAsset, directory: File) = transferLock.withLock {
+        UpdateTransfer.partial(directory, asset.sha256).delete()
     }
 
     suspend fun download(
         asset: TvUpdateAsset,
         directory: File,
-        open: (String) -> PublicResponse = { PublicNetwork.openPublic(it, connectTimeoutMs = 8000, readTimeoutMs = 15000) },
-    ): File {
+        preferred: Int = -1,
+        progress: (TransferProgress) -> Unit = {},
+        open: ((String) -> PublicResponse)? = null,
+    ): File = transferLock.withLock {
         val cancellation = currentCoroutineContext()
         if (!directory.isDirectory && !directory.mkdirs()) throw IOException("无法创建更新缓存")
-        cleanupCache(directory, keepName = asset.name)
-        val destination = File(directory, asset.name)
-        if (verifyFile(destination, asset)) return destination
-        val temporary = File.createTempFile("panda-update-", ".part", directory)
-        try {
-            for (prefix in downloadPrefixes) {
-                cancellation.ensureActive()
-                try {
-                    writeVerified(open(prefix + asset.url), asset, temporary) { cancellation.ensureActive() }
-                } catch (_: IOException) {
-                    continue
-                }
-                cancellation.ensureActive()
-                if (destination.exists()) destination.delete()
-                if (!temporary.renameTo(destination)) throw IOException("无法保存更新安装包")
-                return destination
-            }
-            throw IOException("安装包下载或校验失败")
-        } finally {
-            temporary.delete()
-        }
-    }
-
-    private fun writeVerified(response: PublicResponse, asset: TvUpdateAsset, file: File, ensureActive: () -> Unit) {
-        try {
-            if (!response.finalUrl.startsWith("https://") || response.statusCode != 200 ||
-                (response.contentLength >= 0L && response.contentLength != asset.size)) {
-                throw IOException("更新响应无效")
-            }
-            val hash = MessageDigest.getInstance("SHA-256")
-            val buffer = ByteArray(64 * 1024)
-            var size = 0L
-            file.outputStream().use { output ->
-                while (true) {
-                    ensureActive()
-                    val read = response.stream.read(buffer)
-                    if (read < 0) break
-                    size += read
-                    if (size > asset.size) throw IOException("更新安装包长度无效")
-                    hash.update(buffer, 0, read)
-                    output.write(buffer, 0, read)
-                }
-            }
-            val sha256 = hash.digest().joinToString("") { "%02x".format(it) }
-            if (size != asset.size || sha256 != asset.sha256) throw IOException("更新 SHA-256 校验失败")
-        } finally {
-            response.close()
-        }
+        cleanupCache(directory, asset.name, UpdateTransfer.partial(directory, asset.sha256).name)
+        UpdateTransfer.download(
+            asset.url, asset.size, asset.sha256, File(directory, asset.name), downloadPrefixes, preferred,
+            open = { url, range, probe ->
+                val headers = if (range == null) emptyMap() else mapOf("Range" to range)
+                val response = open?.invoke(url) ?: PublicNetwork.openPublic(url, headers = headers,
+                    connectTimeoutMs = if (probe) 2000 else 5500, readTimeoutMs = if (probe) 2400 else 8500)
+                UpdateStream(response.statusCode, response.finalUrl, response.contentLength, response.stream,
+                    response::close, response.contentRange)
+            },
+            checkActive = { cancellation.ensureActive() }, progress = progress,
+        )
     }
 }

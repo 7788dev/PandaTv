@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createTempRun } from '../scripts/temp-manager.cjs'
+import { checkUpdateLayout } from './update-fixture'
 import { initialUserState } from '../src/shared/user-state'
 import { checkChannelSearch, dragReplayBack, liveFixture, mobileFixture, primary } from './mobile-fixture'
 import { recordPerformance } from './quality-performance'
@@ -383,6 +384,10 @@ async function runDevice(info: TestInfo, check: (orientations: Orientations, vid
 if (tv) {
   test('TV remote focus wraps between Home and Settings', async ({}, info) => runDevice(info, checkTvFocus))
 } else {
+  test('Android update layout supports pause and resume', async ({}, info) =>
+    runDevice(info, () => checkWebView(info, page => checkUpdateLayout(page, new URL(page.url()).origin, profile, async path => {
+      writeFileSync(path, adb('exec-out', 'screencap', '-p'))
+    }))))
   test('Android IPTV opens HLS and handles replay, fullscreen and native Back', async ({}, info) =>
     runDevice(info, () => checkWebView(info, checkLive)))
   test('Android playback handles fullscreen lock, rotation and native Back', async ({}, info) =>

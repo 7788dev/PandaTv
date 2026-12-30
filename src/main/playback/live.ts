@@ -15,6 +15,6 @@ export function desktopLive(directory: string, proxy: MediaProxy) {
     const headers = apiHeaders({ 'user-agent': line.agent, referer: line.referer })
     const source: CustomSource = { key: 'iptv', name: '直播', api: line.url, priority: 0, enabled: true,
       adPaths: [], fingerprints: [], custom: { type: 0, headers } }
-    return proxy.registerMedia(line.url, source, { fresh: true, preserveTimeline: true, live: format === 'hls' ? 'manifest' : 'media' })
+    return proxy.registerMedia(line.url, source, { fresh: true, preserveTimeline: true, mp4: format === 'mp4', live: format === 'hls' ? 'manifest' : 'media' })
   })
 }

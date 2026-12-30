@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { PassThrough } from 'node:stream'
+import { PassThrough, Readable } from 'node:stream'
 import type { IncomingMessage } from 'node:http'
 import type { MediaItem } from '../src/contract/types'
 import { extra } from '../src/copy.extra'
@@ -83,6 +83,88 @@ afterEach(async () => {
   await Promise.all(proxies.splice(0).map(proxy => proxy.close()))
   await Promise.all(healthStores.splice(0).map(store => store.close()))
   for (const dir of healthDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
+describe('desktop media proxy seeks', () => {
+  it('streams a verified MP4 past the segment limit after an extensionless CDN redirect', async () => {
+    const address = 'https://cdn.example.org/download?id=42'
+    transport.openPublic.mockResolvedValueOnce(response(address, mp4, 'application/octet-stream'))
+    const movieFile = await (await service(['a'])).resolve(movie, 1)
+    const block = Buffer.alloc(1024 * 1024)
+    const stream = Readable.from((function* () {
+      yield mp4
+      for (let i = 0; i < 64; i++) yield block
+    })())
+    const length = mp4.length + 64 * block.length
+    Object.assign(stream, { statusCode: 200, headers: { 'content-type': 'application/octet-stream', 'content-length': String(length) } })
+    transport.openPublic.mockResolvedValueOnce({ url: new URL(address), response: stream })
+    const result = await fetch(movieFile.url, { headers: { Range: 'bytes=0-' } })
+    let received = 0
+    const reader = result.body!.getReader()
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      received += value.byteLength
+    }
+    expect(received).toBe(length)
+    expect(result.headers.get('content-type')).toBe('video/mp4')
+    expect(result.status).toBe(206)
+  })
+
+  it.each([
+    ['bytes=6-', 206, 'bytes 6-9/10', '6789'],
+    ['bytes=-3', 206, 'bytes 7-9/10', '789'],
+    ['bytes=8-999', 206, 'bytes 8-9/10', '89'],
+    ['bytes=10-', 416, 'bytes */10', ''],
+    ['bytes=11-15', 416, 'bytes */10', ''],
+  ] as const)('serves %s locally when the origin ignores Range', async (range, status, contentRange, body) => {
+    const proxy = new MediaProxy()
+    await proxy.start(); proxies.push(proxy)
+    const url = proxy.registerMedia('https://media.example.org/video.mp4', rules().sources[0]!)
+    transport.openPublic.mockImplementation(async raw => response(raw, Buffer.from('0123456789')))
+    for (const method of ['GET', 'HEAD']) {
+      const result = await fetch(url, { method, headers: { Range: range } })
+      expect(result.status).toBe(status)
+      expect(result.headers.get('Content-Range')).toBe(contentRange)
+      expect(result.headers.get('Accept-Ranges')).toBe('bytes')
+      expect(result.headers.get('Content-Length')).toBe(String(body.length))
+      expect(await result.text()).toBe(method === 'GET' ? body : '')
+    }
+  })
+
+  it('describes a verified MP4 on GET-only origins without exposing the one-byte probe', async () => {
+    const proxy = new MediaProxy()
+    await proxy.start(); proxies.push(proxy)
+    const url = proxy.registerMedia('https://media.example.org/movie', rules().sources[0]!, { mp4: true })
+    transport.openPublic.mockImplementation(async (raw, options) => {
+      if (options.method !== 'GET' || options.headers.Range !== 'bytes=0-0') return response(raw, Buffer.alloc(0), 'text/plain', 405)
+      const probe = response(raw, Buffer.from('0'), 'application/octet-stream', 206)
+      probe.response.headers['content-range'] = 'bytes 0-0/5043210987'
+      return probe
+    })
+    const result = await fetch(url, { method: 'HEAD' })
+    expect(result.status).toBe(200)
+    expect(result.headers.get('Content-Length')).toBe('5043210987')
+    expect(result.headers.get('Content-Range')).toBeNull()
+    expect(result.headers.get('Accept-Ranges')).toBe('bytes')
+    expect(result.headers.get('Content-Type')).toBe('video/mp4')
+    expect(await result.text()).toBe('')
+  })
+
+  it('does not skip twice when the origin already sent a partial response', async () => {
+    const proxy = new MediaProxy()
+    await proxy.start(); proxies.push(proxy)
+    const url = proxy.registerMedia('https://media.example.org/video.mp4', rules().sources[0]!)
+    const partial = response(url, Buffer.from('789'), 'video/mp4', 206)
+    partial.response.headers['content-range'] = 'bytes 7-9/10'
+    delete partial.response.headers['content-length']
+    transport.openPublic.mockResolvedValueOnce(partial)
+    const result = await fetch(url, { headers: { Range: 'bytes=7-' } })
+    expect(result.status).toBe(206)
+    expect(result.headers.get('Content-Length')).toBe('3')
+    expect(result.headers.get('Content-Range')).toBe('bytes 7-9/10')
+    expect(await result.text()).toBe('789')
+  })
 })
 
 describe('desktop live manifest reloads', () => {
@@ -994,7 +1076,8 @@ describe('source admission and selection ownership', () => {
       const entry = 'ep' + (index + 1)
       if (format === 'mp4') {
         const fetched = await fetch(playback.url, { headers: { Range: 'bytes=0-16383' } })
-        expect(fetched.status).toBe(200)
+        expect(fetched.status).toBe(206)
+        expect(fetched.headers.get('Content-Range')).toBe(`bytes 0-${mp4.length - 1}/${mp4.length}`)
         expect(Buffer.from(await fetched.arrayBuffer())).toEqual(mp4)
       } else {
         const manifest = await (await fetch(playback.url)).text()
@@ -1003,7 +1086,7 @@ describe('source admission and selection ownership', () => {
         const segments = manifest.split('\n').filter(line => line.startsWith('http'))
         for (const address of [key, ...segments]) {
           const fetched = await fetch(address, { headers: { Range: 'bytes=0-' } })
-          expect(fetched.status).toBe(200)
+          expect(fetched.status).toBe(206)
           await fetched.arrayBuffer()
           expect(transport.openPublic.mock.lastCall![1].headers).toMatchObject(headersFor(entry))
         }
@@ -1234,6 +1317,30 @@ describe('source admission and selection ownership', () => {
     expect(archive.snapshot().globals[0]).toMatchObject({ success: 0, cooled: true, failure: { probe: 0, firstSegment: 1 }, lastFailureKind: 'first-segment' })
   })
 
+  it('keeps a slow cancelled probe as a last resort if the confirmed line fails next episode', async () => {
+    catalogue(serial)
+    const archive = health()
+    const client = await service(['a', 'b'], { health: archive, turnMs: 5 })
+    const attempts: string[] = []
+    transport.openPublic.mockImplementation(async (url: string, options) => {
+      const name = new URL(url).hostname[0]
+      if (url.endsWith('/episode-1.mp4')) {
+        if (name === 'a') return new Promise((_resolve, reject) =>
+          options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true }))
+        await delay(30)
+        return response(url)
+      }
+      attempts.push(name)
+      return response(url, name === 'b' ? Buffer.alloc(0) : mp4)
+    })
+    const first = await client.resolve(serial, 1)
+    expect(first.sourceKey).toBe('b')
+    client.confirmPlayback(serial.id, 1, first.lineKey!)
+    expect(archive.rankFor('a', serial.id).cooled).toBe(true)
+    expect((await client.resolve(serial, 2)).sourceKey).toBe('a')
+    expect(attempts).toEqual(['b', 'a'])
+  })
+
   it('records a slow first-byte probe once when a winner cancels it after its turn', async () => {
     const archive = health()
     let release!: () => void
@@ -1322,6 +1429,28 @@ describe('source admission and selection ownership', () => {
     await client.resolve(serial, 2)
     expect((await client.sources(serial, 2)).current).toBe('a')
     expect(transport.openPublic.mock.calls.slice(callsBefore).every(([url]) => String(url).includes('a.media'))).toBe(true)
+  })
+
+  it.each(['1080P', '4K'] as const)('starts a healthy 1080P line immediately without waiting for a slower UHD alternative (%s)', async quality => {
+    catalogue(movie, 'm3u8')
+    const read = transport.getText.getMockImplementation()!
+    transport.getText.mockImplementation(async (raw: string) => {
+      const url = new URL(raw)
+      if (url.pathname === '/episode-1.m3u8') {
+        const resolution = url.hostname.startsWith('a.') ? '1920x1080' : '3840x2160'
+        return { url, text: `#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=${resolution}\nmain.m3u8\n` }
+      }
+      return read(raw)
+    })
+    transport.openPublic.mockImplementation(async (raw: string | URL) => {
+      const url = String(raw)
+      if (url.includes('b.media')) await delay(15)
+      return response(url, Buffer.alloc(188, 1), 'video/mp2t')
+    })
+    const client = await service(['a', 'b'], { betterPictureMs: 200 })
+    const picked = await client.resolve(movie, 1, quality)
+    expect(picked.quality).toBe('1080P')
+    expect((await client.sources(movie, 1)).current).toBe('a')
   })
 
   it('selects the actual better HLS picture rather than the first low-quality response', async () => {

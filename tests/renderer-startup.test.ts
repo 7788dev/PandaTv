@@ -105,6 +105,33 @@ it('stops a stalled silent decode and does not retry a rejected autoplay request
   expect(vi.getTimerCount()).toBe(0)
 })
 
+it('suspends paused-frame decoding in the background and discards late errors from the old attempt', async () => {
+  const { video, loader, fail } = pausedFrame()
+  let reject!: (reason: Error) => void
+  video.play.mockImplementationOnce(() => new Promise<void>((_, no) => { reject = no }))
+  loader.setVisible(false)
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(video.play).not.toHaveBeenCalled()
+  loader.setVisible(true)
+  await vi.advanceTimersByTimeAsync(600)
+  expect(loader.active).toBe(true)
+  loader.setVisible(false)
+  expect(video.muted).toBe(false)
+  expect(video.paused).toBe(true)
+  await vi.advanceTimersByTimeAsync(60_000)
+  loader.setVisible(true)
+  await vi.advanceTimersByTimeAsync(600)
+  reject(new Error('old resource'))
+  await vi.advanceTimersByTimeAsync(0)
+  expect(video.play).toHaveBeenCalledTimes(2)
+  expect(loader.active).toBe(true)
+  expect(fail).not.toHaveBeenCalled()
+  loader.setVisible(false)
+  loader.cancel()
+  loader.setVisible(true)
+  expect(vi.getTimerCount()).toBe(0)
+})
+
 it('lets the paused WebKit clock settle even when seeked momentarily reports the target', () => {
   const seek = new StartupSeekCheck()
   let position = 150
@@ -133,6 +160,34 @@ it('excludes a long pause from startup and resumes with the remaining active dea
   expect(fail).not.toHaveBeenCalled()
   await vi.advanceTimersByTimeAsync(1)
   expect(fail).toHaveBeenCalledTimes(1)
+})
+
+it('keeps the remaining first-frame budget through background playback and a pause while hidden', () => {
+  const fail = vi.fn(), watch = new StartupWatchdog(15_000, fail)
+  watch.setEnabled(true)
+  vi.advanceTimersByTime(4_000)
+  watch.setVisible(false)
+  watch.setEnabled(true)
+  vi.advanceTimersByTime(120_000)
+  watch.setEnabled(false)
+  watch.setVisible(true)
+  vi.advanceTimersByTime(30_000)
+  expect(fail).not.toHaveBeenCalled()
+  watch.setEnabled(true)
+  vi.advanceTimersByTime(10_999)
+  expect(fail).not.toHaveBeenCalled()
+  vi.advanceTimersByTime(1)
+  expect(fail).toHaveBeenCalledTimes(1)
+})
+
+it('never starts a hidden load timer or re-arms a discarded one on return', () => {
+  const fail = vi.fn(), watch = new StartupWatchdog(15_000, fail)
+  watch.setVisible(false)
+  watch.setEnabled(true)
+  expect(vi.getTimerCount()).toBe(0)
+  watch.finish()
+  watch.setVisible(true)
+  expect(vi.getTimerCount()).toBe(0)
 })
 
 it('does not reset or duplicate the deadline on repeated play signals', async () => {
@@ -168,6 +223,17 @@ it('times out a hung seek after playback starts, excluding pauses, startup and f
   expect(playbackWatch({ ...video, paused: true }, true, 60_000, 20_000)).toBe('idle')
   expect(playbackWatch({ ...video, ended: true }, true, 60_000, 20_000)).toBe('idle')
   expect(playbackWatch({ ...video, seeking: false }, true, 60_000, 20_000)).toBe('sample')
+})
+
+it('does not mistake repeated clock corrections for continued playback', () => {
+  let position = 30
+  for (const clock of [29.9, 30, 29.89, 30.02, 29.9, 30]) {
+    const movement = playbackProgress(position, clock, false)
+    expect(movement).toBeUndefined()
+    position = movement ?? position
+  }
+  expect(playbackProgress(position, 30.1, false)).toBe(30.1)
+  expect(playbackProgress(position, 5, false)).toBe(5)
 })
 
 it('keeps the current episode and resume position when playback exits before the end', () => {

@@ -1,5 +1,6 @@
 package app.panda.mobile
 
+import com.sun.net.httpserver.HttpServer
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -14,11 +15,14 @@ import java.io.IOException
 import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.util.Base64
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class LocalProxyServerTest {
     @Test fun liveReloadPreservesSignedQueryAndForwardsOnlyDeliveryDirectives() {
@@ -285,6 +289,144 @@ class LocalProxyServerTest {
         val out = LocalProxyServer.decompressBrotli(sampleBr)
         assertNotNull(out)
         assertEquals("Hello Panda!", String(out!!, StandardCharsets.UTF_8))
+    }
+
+    private fun segment(upstream: HttpServer, path: String = "video.mp4", format: String = ""): HttpURLConnection {
+        val url = "http://127.0.0.1:${upstream.address.port}/$path"
+        val encoded = Base64.getUrlEncoder().withoutPadding().encodeToString(url.toByteArray())
+        return (URL("${server.origin}/__panda/seg/$testKey?u=$encoded$format").openConnection() as HttpURLConnection).apply {
+            readTimeout = 3000
+        }
+    }
+
+    @Test
+    fun correctsMislabelledMp4WithoutRelabellingSegmentsOrErrors() {
+        val upstream = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        upstream.createContext("/") { exchange ->
+            exchange.use {
+                val path = it.requestURI.path
+                it.responseHeaders.set("Content-Type", if (path == "/file") "application/octet-stream" else "image/jpeg; charset=utf-8")
+                it.sendResponseHeaders(if (path == "/missing") 404 else 200, 10)
+                it.responseBody.write("0123456789".toByteArray())
+            }
+        }
+        upstream.start()
+        try {
+            for (path in listOf("file", "clip", "missing", "segment")) {
+                val client = segment(upstream, path, if (path == "segment") "" else "&format=mp4")
+                try {
+                    client.setRequestProperty("Range", "bytes=4-7")
+                    assertEquals(if (path == "missing") 404 else 206, client.responseCode)
+                    assertEquals(if (path == "clip" || path == "file") "video/mp4" else "image/jpeg",
+                        client.contentType.substringBefore(';'))
+                    if (path != "missing") assertEquals("4567", client.inputStream.bufferedReader().use { it.readText() })
+                } finally { client.disconnect() }
+            }
+        } finally { upstream.stop(0) }
+    }
+
+    @Test
+    fun mp4HeadUsesGetOnlyMediaAndReportsFileOrRangeLength() {
+        val upstream = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        upstream.createContext("/") { exchange ->
+            exchange.use {
+                val range = it.requestHeaders.getFirst("Range")
+                if (it.requestMethod != "GET" || range !in listOf("bytes=0-0", "bytes=7-9")) {
+                    it.sendResponseHeaders(405, -1)
+                    return@use
+                }
+                it.responseHeaders.set("Content-Type", "application/octet-stream")
+                it.responseHeaders.set("Content-Range", "bytes ${range.substringAfter('=')}/5043210987")
+                it.sendResponseHeaders(206, 0)
+                it.responseBody.write(if (range == "bytes=0-0") byteArrayOf(0) else "789".toByteArray())
+            }
+        }
+        upstream.start()
+        try {
+            for (range in listOf(null, "bytes=7-9")) {
+                val client = segment(upstream, format = "&format=mp4")
+                try {
+                    client.requestMethod = "HEAD"
+                    if (range != null) client.setRequestProperty("Range", range)
+                    assertEquals(if (range == null) 200 else 206, client.responseCode)
+                    assertEquals(if (range == null) "5043210987" else "3", client.getHeaderField("Content-Length"))
+                    assertEquals(if (range == null) null else "bytes 7-9/5043210987", client.getHeaderField("Content-Range"))
+                    assertEquals("video/mp4", client.contentType)
+                    assertEquals(-1, client.inputStream.use { it.read() })
+                } finally { client.disconnect() }
+            }
+        } finally { upstream.stop(0) }
+    }
+
+    @Test
+    fun servesOpenSuffixClippedAndUnsatisfiableRangesWhenOriginIgnoresSeek() {
+        val upstream = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        upstream.createContext("/") { exchange ->
+            exchange.use {
+                it.responseHeaders.set("Content-Type", "video/mp4")
+                it.responseHeaders.set("Content-Length", "10")
+                if (it.requestMethod == "HEAD") it.sendResponseHeaders(200, -1)
+                else {
+                    it.sendResponseHeaders(200, 10)
+                    it.responseBody.write("0123456789".toByteArray())
+                }
+            }
+        }
+        upstream.start()
+        try {
+            for ((range, expected, bytes) in listOf(
+                Triple("6-", "6-9", "6789"), Triple("-3", "7-9", "789"),
+                Triple("8-999", "8-9", "89"), Triple("-100", "0-9", "0123456789"),
+                Triple("10-", "*", ""), Triple("11-15", "*", ""),
+            )) {
+                for (method in listOf("GET", "HEAD")) {
+                    val client = segment(upstream)
+                    try {
+                        client.requestMethod = method
+                        client.setRequestProperty("Range", "bytes=$range")
+                        assertEquals(range, if (bytes.isEmpty()) 416 else 206, client.responseCode)
+                        assertEquals("bytes $expected/10", client.getHeaderField("Content-Range"))
+                        assertEquals(bytes.length, client.contentLength)
+                        if (method == "GET" && bytes.isNotEmpty()) {
+                            assertEquals(bytes, client.inputStream.bufferedReader().use { it.readText() })
+                        }
+                    } finally {
+                        client.disconnect()
+                    }
+                }
+            }
+        } finally {
+            upstream.stop(0)
+        }
+    }
+
+    @Test
+    fun chunkedMediaStartsBeforeTheOriginFinishes() {
+        val upstream = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val finish = CountDownLatch(1)
+        upstream.createContext("/") { exchange ->
+            exchange.use {
+                it.sendResponseHeaders(200, 0)
+                it.responseBody.write(42)
+                it.responseBody.flush()
+                finish.await(10, TimeUnit.SECONDS)
+                it.responseBody.write(43)
+            }
+        }
+        upstream.start()
+        val client = segment(upstream)
+        try {
+            client.inputStream.use {
+                assertEquals(42, it.read())
+                finish.countDown()
+                assertEquals(43, it.read())
+                assertEquals(-1, it.read())
+            }
+        } finally {
+            finish.countDown()
+            client.disconnect()
+            upstream.stop(0)
+        }
     }
 
     /** A player that seeks or switches sources closes its socket mid-response. Writing must never escape as an exception. */

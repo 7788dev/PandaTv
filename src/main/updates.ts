@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { createReadStream, createWriteStream, existsSync } from 'node:fs'
-import { chmod, copyFile, mkdir, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { createReadStream, existsSync } from 'node:fs'
+import { chmod, copyFile, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -9,17 +9,11 @@ import type { UpdateDownloadProgress, UpdateResult } from '../shared/api'
 import { extra } from '../copy.extra'
 import { list, row } from './data/normalize'
 import { getText, openPublic, validatePublicUrl } from './playback/network'
+import { DOWNLOAD_PREFIXES, RELEASE_PAGE, releaseNotes, signedRelease } from '../shared/update-manifest'
+import { transferUpdate, type OpenUpdate } from '../shared/update-transfer'
+export { DOWNLOAD_PREFIXES, RELEASE_PAGE }
 
-export const RELEASE_PAGE = 'https://github.com/7788dev/PandaTv/releases'
 const RELEASES_API = 'https://api.github.com/repos/7788dev/PandaTv/releases'
-export const DOWNLOAD_PREFIXES = [
-  'https://gh-proxy.org/',
-  'https://hk.gh-proxy.com/',
-  'https://edgeone.gh-proxy.com/',
-  'https://ghfast.top/',
-  'https://gh-proxy.com/',
-  '',
-] as const
 const PAGE_SIZE = 30
 const releaseTag = /^[a-z0-9][a-z0-9._-]{0,127}$/i
 
@@ -106,12 +100,21 @@ export async function checkUpdate(
       const { text } = await getText(url, { signal }, 16384)
       return updateResult(current, row(JSON.parse(text)).version)
     }
-    let latest: { version: string; priority: number; asset?: UpdateAsset } | undefined
+    const manifest = endpoint === '' ? undefined : await signedRelease(async (source, signal) => {
+      const result = await getText(source, { signal, handshakeMs: 2200 }, 32768)
+      if (result.url.protocol !== 'https:') throw new Error()
+      return result.text
+    })
+    const signed = manifest?.assets.some(asset => matchDesktopAssetVersion(asset.name, platform, arch, preferDeb)) ? manifest : undefined
+    let latest: { version: string; priority: number; asset?: UpdateAsset; notes?: string } | undefined
     for (let page = 1; ; page++) {
-      const { text, url } = await getText(`${RELEASES_API}?per_page=${PAGE_SIZE}&page=${page}`,
-        { signal, headers: { Accept: 'application/vnd.github+json' } }, 2 * 1024 * 1024)
-      if (url.origin !== 'https://api.github.com') throw new Error()
-      const releases: unknown = JSON.parse(text)
+      let releases: unknown = signed && [signed]
+      if (!signed) {
+        const { text, url } = await getText(`${RELEASES_API}?per_page=${PAGE_SIZE}&page=${page}`,
+          { signal, headers: { Accept: 'application/vnd.github+json' } }, 2 * 1024 * 1024)
+        if (url.origin !== 'https://api.github.com') throw new Error()
+        releases = JSON.parse(text)
+      }
       if (!Array.isArray(releases)) throw new Error()
       for (const value of releases) {
         const release = row(value)
@@ -133,6 +136,7 @@ export async function checkUpdate(
           latest = {
             version: matched.version,
             priority: matched.priority,
+            notes: releaseNotes(release.body),
             asset: assetUrl && assetUrl === downloadUrl && sha256 ? { name, url: assetUrl, size, sha256 } : undefined,
           }
         }
@@ -142,7 +146,7 @@ export async function checkUpdate(
     if (!latest) return { status: 'unpublished' }
     const result = updateResult(current, latest.version)
     if (result.status === 'available' && latest.asset) {
-      return { ...result, canOpenReleases: true, canDownload: true, asset: latest.asset }
+      return { ...result, canOpenReleases: true, canDownload: true, asset: latest.asset, notes: latest.notes, size: latest.asset.size, url: latest.asset.url }
     }
     return { ...result, canOpenReleases: result.status === 'available' }
   } catch { throw new Error(extra.updateFailed) }
@@ -162,87 +166,81 @@ export async function verifyUpdateFile(filePath: string, asset: UpdateAsset): Pr
   }
 }
 
-export async function cleanupUpdateCache(directory: string, keepName?: string): Promise<void> {
+export async function cleanupUpdateCache(directory: string, keepName?: string, keepHash?: string): Promise<void> {
   let entries: string[]
   try { entries = await readdir(directory) } catch { return }
   await Promise.all(entries.map(async name => {
-    if (name === keepName) return
+    if (name === keepName || (keepHash && name === `.panda-update-${keepHash}.part`)) return
+    if (!keepName && /^\.panda-update-[0-9a-f]{64}\.part$/.test(name)) return
     if (!ANY_DESKTOP_INSTALLER.test(name) && !name.startsWith('.panda-update-')) return
     await rm(join(directory, name), { force: true }).catch(() => {})
   }))
 }
 
-async function writeUpdate(
-  url: string,
-  asset: UpdateAsset,
-  temporary: string,
-  onProgress?: (progress: UpdateDownloadProgress) => void,
-): Promise<void> {
-  const signal = AbortSignal.timeout(20 * 60_000)
-  const result = await openPublic(url, { signal, timeoutMs: 15_000, handshakeMs: 7000 })
+const openUpdate: OpenUpdate = async (url, range, signal) => {
+  const result = await openPublic(url, { signal, headers: range ? { Range: range } : {}, timeoutMs: 8500, handshakeMs: 5500 })
   const { response } = result
-  try {
-    const contentLength = response.headers['content-length']
-    if (result.url.protocol !== 'https:' || response.statusCode !== 200 ||
-        (contentLength !== undefined && Number(contentLength) !== asset.size)) {
-      throw new Error(extra.updateDownloadFailed)
-    }
-    const hash = createHash('sha256')
-    let size = 0
-    let lastReport = 0
-    onProgress?.({ transferred: 0, total: asset.size })
-    const measure = new Transform({
-      transform(chunk: Buffer, _encoding, done) {
-        size += chunk.length
-        if (size > asset.size) return done(new Error(extra.updateDownloadFailed))
-        hash.update(chunk)
-        const now = Date.now()
-        if (onProgress && (size === asset.size || now - lastReport >= 100)) {
-          lastReport = now
-          onProgress({ transferred: size, total: asset.size })
-        }
-        done(null, chunk)
-      },
-    })
-    await pipeline(response, measure, createWriteStream(temporary, { flags: 'wx' }), { signal })
-    if (size !== asset.size || hash.digest('hex') !== asset.sha256) throw new Error(extra.updateDownloadFailed)
-  } finally {
+  if (result.url.protocol !== 'https:') {
     response.destroy()
+    throw new Error(extra.updateDownloadFailed)
   }
+  const length = response.headers['content-length']
+  return {
+    status: response.statusCode ?? 0, length: length === undefined ? undefined : Number(length),
+    range: response.headers['content-range'], stream: response, close: () => response.destroy(),
+  }
+}
+
+export function updatePartialPath(directory: string, asset: UpdateAsset) {
+  return join(directory, `.panda-update-${asset.sha256}.part`)
 }
 
 export async function downloadUpdate(
   asset: UpdateAsset,
   destination: string,
-  onProgress?: (progress: UpdateDownloadProgress) => void,
+  onProgress: (progress: UpdateDownloadProgress) => void = () => {},
+  signal: AbortSignal = new AbortController().signal,
+  preferred = -1,
 ): Promise<void> {
   await mkdir(dirname(destination), { recursive: true })
   if (await verifyUpdateFile(destination, asset)) {
-    onProgress?.({ transferred: asset.size, total: asset.size })
+    onProgress({ transferred: asset.size, total: asset.size })
     return
   }
-  const temporary = join(dirname(destination), `.panda-update-${randomUUID()}.part`)
+  const temporary = updatePartialPath(dirname(destination), asset)
+  const preference = join(dirname(destination), 'route.txt')
   try {
-    for (const prefix of DOWNLOAD_PREFIXES) {
-      try {
-        await writeUpdate(prefix + asset.url, asset, temporary, onProgress)
-      } catch {
-        await rm(temporary, { force: true })
-        continue
-      }
-      if (process.platform === 'win32') {
-        await writeFile(`${temporary}:Zone.Identifier`, '[ZoneTransfer]\r\nZoneId=3\r\n').catch(() => {})
-      } else if (process.platform === 'linux' && asset.name.endsWith('.AppImage')) {
-        await chmod(temporary, 0o755).catch(() => {})
-      }
-      await rename(temporary, destination)
-      return
+    const file = await open(temporary, 'r+').catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error
+      return open(temporary, 'wx+')
+    })
+    try {
+      await transferUpdate(asset, openUpdate, {
+        size: async () => (await file.stat()).size,
+        append: async (data, offset) => {
+          let written = 0
+          while (written < data.length) {
+            const result = await file.write(data, written, data.length - written, offset + written)
+            if (!result.bytesWritten) throw new Error(extra.updateDownloadFailed)
+            written += result.bytesWritten
+          }
+        },
+        reset: () => file.truncate(0),
+        verify: () => verifyUpdateFile(temporary, asset),
+        lastRoute: async () => Number(await readFile(preference, 'utf8')),
+        rememberRoute: index => writeFile(preference, String(index)),
+      }, signal, onProgress, preferred)
+    } finally { await file.close() }
+    signal.throwIfAborted()
+    if (process.platform === 'win32') {
+      await writeFile(`${temporary}:Zone.Identifier`, '[ZoneTransfer]\r\nZoneId=3\r\n').catch(() => {})
+    } else if (process.platform === 'linux' && asset.name.endsWith('.AppImage')) {
+      await chmod(temporary, 0o755)
     }
-    throw new Error()
+    await rename(temporary, destination)
   } catch {
+    if ((await stat(temporary).catch(() => undefined))?.size === 0) await rm(temporary, { force: true })
     throw new Error(extra.updateDownloadFailed)
-  } finally {
-    await rm(temporary, { force: true }).catch(() => {})
   }
 }
 

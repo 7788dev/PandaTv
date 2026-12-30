@@ -38,6 +38,7 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var updateJob: Job? = null
+    private var updateDialog: UpdateDialog? = null
     private val m = Theme.metrics(ctx)
     private val scroll = Theme.focusScrollView(ctx).apply {
         isFocusable = false
@@ -63,7 +64,6 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     private lateinit var historySwitch: SwitchView
     private lateinit var skipIntroSwitch: SwitchView
     private lateinit var homeDomesticSwitch: SwitchView
-    private lateinit var qualityValueTv: TextView
     private lateinit var speedValueTv: TextView
     private lateinit var clockValueTv: TextView
     private lateinit var liveRenderModeValueTv: TextView
@@ -84,7 +84,10 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         syncValues()
     }
 
-    override fun onDestroy() { scope.cancel() }
+    override fun onDestroy() {
+        updateDialog?.dismiss()
+        scope.cancel()
+    }
 
     private fun buildContent() {
         val s = nav.app.userStore.get().settings
@@ -155,14 +158,6 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
             nav.saveUser({ StateAction.UpdateSettings(skipIntro = !it.settings.skipIntro) }) { syncValues() }
         })
 
-        qualityValueTv = Theme.label(ctx, s.quality.label, sp = 14f, color = Theme.PAPER_70, bold = true)
-        col.addView(rowShell(Copy.SettingsCopy.QUALITY, trailing = qualityValueTv) {
-            nav.saveUser({
-                val idx = Constants.QUALITIES.indexOf(it.settings.quality)
-                StateAction.UpdateSettings(quality = Constants.QUALITIES[(idx + 1) % Constants.QUALITIES.size])
-            }) { syncValues() }
-        })
-
         speedValueTv = Theme.label(ctx, Rules.speedLabel(s.speed), sp = 14f, color = Theme.PAPER_70, bold = true)
         col.addView(rowShell(Copy.SettingsCopy.SPEED, trailing = speedValueTv) {
             nav.saveUser({
@@ -216,9 +211,16 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                             val announcement = ctx.getString(R.string.update_available, release.version)
                             updateLabel.text = announcement
                             if (scroll.isShown) {
-                                val action = if (release.asset != null) R.string.update_download else R.string.update_open_release
-                                nav.confirm(announcement, ctx.getString(action)) {
-                                    if (release.asset != null) downloadUpdate(release, updateLabel) else openRelease(release)
+                                if (release.asset == null) {
+                                    nav.confirm(announcement, ctx.getString(R.string.update_open_release)) { openRelease(release) }
+                                } else {
+                                    updateDialog = UpdateDialog(ctx, scope, verName, release,
+                                        openPage = { openRelease(release) },
+                                        install = { file ->
+                                            updateLabel.setText(R.string.update_downloaded)
+                                            installUpdate(file)
+                                        },
+                                    ).also { it.show() }
                                 }
                             }
                         }
@@ -244,38 +246,16 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         catch (_: ActivityNotFoundException) { nav.toast(ctx.getString(R.string.update_no_browser)) }
     }
 
-    private fun downloadUpdate(release: TvRelease, label: TextView) {
-        val asset = release.asset ?: return
-        if (updateJob?.isActive == true) return
-        label.setText(R.string.update_downloading)
-        updateJob = scope.launch {
-            try {
-                val archive = awaitScreenRequest(scope, 300_000L) {
-                    TvUpdates.download(asset, File(ctx.cacheDir, "updates"))
-                }
-                label.setText(R.string.update_downloaded)
-                if (scroll.isShown) {
-                    val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.updates", archive)
-                    ctx.startActivity(Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType(uri, "application/vnd.android.package-archive")
-                        clipData = ClipData.newRawUri(archive.name, uri)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                    })
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: ActivityNotFoundException) {
-                offerRelease(release, label, R.string.update_no_installer)
-            } catch (_: Exception) {
-                offerRelease(release, label, R.string.update_download_failed)
-            }
-        }
-    }
-
-    private fun offerRelease(release: TvRelease, label: TextView, message: Int) {
-        label.setText(message)
-        if (scroll.isShown) nav.confirm(ctx.getString(message), ctx.getString(R.string.update_open_release)) {
-            openRelease(release)
+    private fun installUpdate(archive: File) {
+        try {
+            val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.updates", archive)
+            ctx.startActivity(Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                clipData = ClipData.newRawUri(archive.name, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+        } catch (_: ActivityNotFoundException) {
+            nav.toast(ctx.getString(R.string.update_no_installer))
         }
     }
 
@@ -285,7 +265,6 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         historySwitch.setChecked(s.lanHistory)
         skipIntroSwitch.setChecked(s.skipIntro)
         homeDomesticSwitch.setChecked(s.homeDomestic)
-        qualityValueTv.text = s.quality.label
         speedValueTv.text = Rules.speedLabel(s.speed)
         clockValueTv.text = s.fullscreenClock.label
         liveRenderModeValueTv.text = s.liveRenderMode.label

@@ -1,4 +1,5 @@
 import Compression
+import CryptoKit
 import Darwin
 import Foundation
 import Network
@@ -89,6 +90,7 @@ final class LocalProxyServer {
   private var listener: NWListener?
   private let queue = DispatchQueue(label: "app.panda.ios.proxy", qos: .userInitiated, attributes: .concurrent)
   private let stateLock = NSLock()
+  private let updateLock = NSLock()
   private let airPlayLock = NSLock()
   private var airPlay: AirPlayRelay?
   private var playlists: [String: String] = [:]
@@ -413,6 +415,14 @@ final class LocalProxyServer {
       handleSegmentProxy(req, on: connection, streaming: isMP4 || req.method == "HEAD", mediaType: isMP4 ? "video/mp4" : nil)
       return
     }
+    if req.path == "/__panda/update/ipa" && req.method == "POST" {
+      guard isAuthorizedHeader(req) else {
+        sendResponse(connection, status: 401, headers: [:], body: Data())
+        return
+      }
+      handleIpa(req, on: connection)
+      return
+    }
     if req.path.hasPrefix("/__panda/storage/") {
       guard isAuthorizedHeader(req) else {
         sendResponse(connection, status: 401, headers: ["Content-Type": "text/plain"], body: Data("Unauthorized".utf8))
@@ -486,6 +496,7 @@ final class LocalProxyServer {
     let obj: [String: Any] = [
       "token": sessionSecret,
       "platform": platformName,
+      "ipaTransfer": true,
       "version": appVersion,
       "arch": "arm64",
       "origin": origin,
@@ -1014,7 +1025,7 @@ final class LocalProxyServer {
         handlePublicFetch(upstream, followRedirects: true, on: connection, liveQuery: query, headOnly: req.method == "HEAD")
         return
       }
-      streamSegment(upstream, publicOnly: true, mediaType: mediaType, on: connection)
+      streamSegment(upstream, publicOnly: true, mediaType: mediaType, on: connection, update: req.queryItems["update"] == "1")
       return
     }
     if streaming || req.headers["range"] != nil || req.queryItems["h"] != nil {
@@ -1050,7 +1061,7 @@ final class LocalProxyServer {
       (1...limit).contains(value.utf8.count) && value.utf8.allSatisfy { (32...126).contains($0) }
   }
 
-  private func streamSegment(_ request: URLRequest, publicOnly: Bool, mediaType: String?, on connection: NWConnection) {
+  private func streamSegment(_ request: URLRequest, publicOnly: Bool, mediaType: String?, on connection: NWConnection, update: Bool = false) {
     Task {
       var started = false
       do {
@@ -1072,7 +1083,13 @@ final class LocalProxyServer {
         guard !publicOnly || (!type.lowercased().contains("mpegurl") && !(300...399).contains(response.statusCode)) else {
           throw URLError(.badServerResponse)
         }
-        let transfer = MediaTransfer(request: request, response: response, mediaType: mediaType)
+        var forwarded = request
+        if update {
+          guard response.url?.scheme?.lowercased() == "https" else { throw URLError(.badServerResponse) }
+          // Let the updater see a real 200 from a mirror ignoring Range.
+          forwarded.setValue(nil, forHTTPHeaderField: "Range")
+        }
+        let transfer = MediaTransfer(request: forwarded, response: response, mediaType: mediaType)
         let headers = corsHeaders().merging(transfer.headers) { _, value in value }
         started = true
         try await sendChunk(Self.responseHeader(status: transfer.status, headers: headers), on: connection)
@@ -1119,6 +1136,62 @@ final class LocalProxyServer {
         }
       })
     }
+  }
+
+  private func handleIpa(_ req: ParsedHTTPRequest, on connection: NWConnection) {
+    func reply(_ status: Int, _ body: String = "") {
+      sendResponse(connection, status: status, headers: ["Cache-Control": "no-store"], body: Data(body.utf8))
+    }
+    guard let name = req.queryItems["name"],
+          name.range(of: #"^Panda-iOS-\d{1,6}\.\d{1,6}\.\d{1,6}-unsigned\.ipa$"#, options: .regularExpression) != nil,
+          let hash = req.queryItems["sha"], hash.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
+          let size = Int(req.queryItems["size"] ?? ""), (1...268435456).contains(size),
+          let operation = req.queryItems["op"] else { reply(400); return }
+    updateLock.lock()
+    defer { updateLock.unlock() }
+    do {
+      let manager = FileManager.default
+      let cache = try manager.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        .appendingPathComponent("PandaUpdates", isDirectory: true)
+      try manager.createDirectory(at: cache, withIntermediateDirectories: true)
+      let file = cache.appendingPathComponent(hash + ".part")
+      switch operation {
+      case "size":
+        for other in try manager.contentsOfDirectory(at: cache, includingPropertiesForKeys: nil)
+          where other.pathExtension == "part" && other.lastPathComponent != file.lastPathComponent {
+          try? manager.removeItem(at: other)
+        }
+        let length = manager.fileExists(atPath: file.path) ? try file.resourceValues(forKeys: [.fileSizeKey]).fileSize : 0
+        reply(200, String(length ?? 0))
+      case "reset":
+        if manager.fileExists(atPath: file.path) { try manager.removeItem(at: file) }
+        reply(204)
+      case "append":
+        guard let offset = Int(req.queryItems["offset"] ?? ""), offset >= 0, offset <= size,
+              req.body.count <= min(524288, size - offset) else { reply(400); return }
+        if offset == 0 { try req.body.write(to: file, options: .atomic) }
+        else {
+          let handle = try FileHandle(forWritingTo: file)
+          defer { try? handle.close() }
+          guard try handle.seekToEnd() == UInt64(offset) else { reply(409); return }
+          try handle.write(contentsOf: req.body)
+        }
+        reply(204)
+      case "verify", "share":
+        let data = try Data(contentsOf: file, options: .mappedIfSafe)
+        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        guard data.count == size, digest == hash else { reply(operation == "verify" ? 204 : 409); return }
+        if operation == "share" {
+          let package = cache.appendingPathComponent(name)
+          try data.write(to: package, options: .atomic)
+          DispatchQueue.main.async { [weak self] in
+            self?.onNativeAction?(NativeActionEvent(name: "share-ipa", payload: ["file": package]))
+          }
+        }
+        reply(200)
+      default: reply(400)
+      }
+    } catch { reply(500) }
   }
 
   private func handleStorage(_ req: ParsedHTTPRequest, on connection: NWConnection) {

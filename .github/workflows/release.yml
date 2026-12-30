@@ -177,6 +177,8 @@ jobs:
           filter: blob:none
           sparse-checkout: |
             scripts/ci-release.mjs
+            scripts/SignUpdate.java
+            src/shared/update-key.json
             scripts/versions.mjs
             versions.json
             package.json
@@ -260,7 +262,7 @@ jobs:
         run: node scripts/ci-release.mjs checksums
         env:
           PANDA_RELEASE_TAG: ${{ github.ref_name }}
-      - name: Publish complete release
+      - name: Upload verified packages to draft
         shell: bash
         run: |
           if gh release view "$RELEASE_TAG" --json isDraft > .tmp/release.json 2>/dev/null; then
@@ -269,4 +271,16 @@ jobs:
             gh release create "$RELEASE_TAG" --verify-tag --draft --title "Panda $RELEASE_TAG" --generate-notes
           fi
           gh release upload "$RELEASE_TAG" .tmp/ci-dist/* --clobber
+          gh release view "$RELEASE_TAG" --json body --jq '.body' > .tmp/release-notes.txt
+      - name: Sign and verify the update manifest
+        run: node scripts/ci-release.mjs sign-updates
+        env:
+          PANDA_RELEASE_TAG: ${{ github.ref_name }}
+          TV_KEYSTORE_BASE64: ${{ secrets.TV_KEYSTORE_BASE64 }}
+          TV_STORE_PASSWORD: ${{ secrets.TV_STORE_PASSWORD }}
+          TV_KEY_ALIAS: ${{ secrets.TV_KEY_ALIAS }}
+          TV_KEY_PASSWORD: ${{ secrets.TV_KEY_PASSWORD }}
+      - name: Publish complete release
+        run: |
+          gh release upload "$RELEASE_TAG" .tmp/ci-dist/latest.json --clobber
           gh release edit "$RELEASE_TAG" --draft=false

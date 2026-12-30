@@ -9,7 +9,9 @@
     <string name="update_available">发现新版本 %1$s</string>
     <string name="update_open_release">查看发布页</string>
     <string name="update_download">下载更新</string>
-    <string name="update_downloading">正在下载更新…</string>
+    <string name="update_downloading">正在下载 · %1$s</string>
+    <string name="update_percent">%1$d%%</string>
+    <string name="update_amount">%1$s / %2$s</string>
     <string name="update_downloaded">安装包已下载</string>
     <string name="update_download_failed">安装包下载或校验失败</string>
     <string name="update_no_installer">无法打开系统安装器</string>

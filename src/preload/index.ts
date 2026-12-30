@@ -82,7 +82,8 @@ const bridge: PandaBridge = {
   window: { minimize: () => call('window.minimize'), maximize: () => call('window.maximize'), close: () => call('window.close'), fullscreen: value => call('window.fullscreen', value), getState: () => call('window.state'), subscribe: callback => subscribe('panda:window', callback) },
   app: {
     platform: desktopPlatform,
-    info: () => call('app.info'), checkUpdate: () => call('app.checkUpdate'), downloadUpdate: () => call('app.downloadUpdate'),
+    info: () => call('app.info'), checkUpdate: () => call('app.checkUpdate'), downloadUpdate: route => call('app.downloadUpdate', route),
+    stopUpdate: discard => call('app.stopUpdate', discard),
     installUpdate: () => call('app.installUpdate'), onUpdateProgress: callback => subscribe('panda:update-progress', callback),
     openReleases: () => call('app.openReleases'),
     subscribe: callback => subscribe('panda:notice', callback),

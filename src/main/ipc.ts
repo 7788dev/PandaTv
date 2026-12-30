@@ -382,7 +382,7 @@ async function invokeDataImpl(method: string, args: unknown[], services: Service
         originalTitle: item.originalTitle,
         aliases: meta?.aliases,
         year: item.year,
-        type: item.type,
+        type: meta?.kind === 'movie' && item.type === 'anime' ? 'movie' : item.type,
         episode,
         episodeTitle,
         keyword,

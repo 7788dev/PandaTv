@@ -125,6 +125,29 @@ export function mapMediaTypeToChinese(type?: MediaType): string | undefined {
   }
 }
 
+// A series name is a weak prefix shared by all its films. Normalize only
+// edition labels; keep subtitles, sequel numbers and the rest of the title.
+function movieTitle(value: string): string {
+  return stripNonTitleChars(value)
+    .replace(/剧场版|劇場版|电影版|電影版/g, '')
+    .replace(/(?:普通话|普通話|国语|國語|日语|日語|原声|原聲|粤语|粵語|英语|英語)(?:配音)?版?$/, '')
+}
+
+function movieScore(candidate: DanmuCandidate, title: string, aliases: string[]): number {
+  if (/电视剧|剧集|综艺|连续剧/.test(candidate.type ?? '')) return -1
+  // Movie catalogs can count trailers and extras alongside the main feature.
+  if ((candidate.episodeCount ?? 0) > 1 && !candidate.type?.includes('电影')) return -1
+  const main = movieTitle(title)
+  const actual = movieTitle(candidate.title)
+  if (!main || !actual) return -1
+  if (actual === main) return 100
+  if (main.startsWith(actual) || actual.startsWith(main)) return -1
+  const titles = aliases.map(movieTitle).filter(alias => alias && !main.startsWith(alias))
+  if (titles.includes(actual)) return 95
+  if (candidate.aliases?.some(alias => movieTitle(alias) === main)) return 90
+  return -1
+}
+
 export function scoreCandidate(
   candidate: DanmuCandidate,
   queryTitle: string,
@@ -137,7 +160,11 @@ export function scoreCandidate(
   const normQuery = stripNonTitleChars(queryTitle)
   let score = 0
 
-  if (normCand === normQuery) score += 100
+  if (!normCand || !normQuery) return -1
+  if (type === 'movie') {
+    score = movieScore(candidate, queryTitle, aliases)
+    if (score < 0) return -1
+  } else if (normCand === normQuery) score += 100
   else if (normCand.startsWith(normQuery) || normQuery.startsWith(normCand)) score += 75
   else if (titleMatches(candidate.title, queryTitle)) score += 55
   else if (aliases.some(a => titleMatches(candidate.title, a))) score += 45
@@ -167,7 +194,7 @@ export function scoreCandidate(
   const wantedType = mapMediaTypeToChinese(type)
   if (wantedType && candidate.type) {
     if (candidate.type.includes(wantedType)) score += 20
-    else if (type === 'movie' && !candidate.type.includes('电影')) score -= 35
+    else if (type === 'movie' && !candidate.type.includes('动漫')) score -= 35
     else if (type !== 'movie' && candidate.type.includes('电影')) score -= 35
   }
 
@@ -237,6 +264,14 @@ function matchIssue(links: DanmuEpisodeLink[], episode: number, wanted: ReturnTy
   return best
 }
 
+function movieFeature(links: DanmuEpisodeLink[]): DanmuEpisodeLink | undefined {
+  const features = links.filter(link => !/预告片?|花絮|特辑|片花|幕后制作|彩蛋|片段|非正片|\b(?:trailer|teaser)\b/i.test(link.title))
+  if (features.length === 1) return features[0]
+  if (features.some(link => extractEpisodeNumberFromTitle(link.title) !== null)) return
+  const main = features.filter(link => link.title.includes('正片'))
+  return main.length === 1 ? main[0] : undefined
+}
+
 export function pickEpisodeLink(
   links: DanmuEpisodeLink[],
   episode: number,
@@ -245,7 +280,7 @@ export function pickEpisodeLink(
   isVariety?: boolean,
 ): DanmuEpisodeLink | undefined {
   if (!links.length) return undefined
-  if (isMovie) return links[0]
+  if (isMovie) return movieFeature(links)
 
   if (isVariety !== false) {
     const wanted = issueLabel(episodeTitle ?? '')

@@ -126,6 +126,7 @@ function EpisodeJump({ item, onSelect, onClose }: Pick<EpisodeProps, 'item' | 'o
 export function EpisodePicker({ item, current, onSelect, title, close }: EpisodeProps & { title: ReactNode; close: ReactNode }) {
   const [from, setFrom] = useState<number>()
   const [jump, setJump] = useState(false)
+  const jumpButton = useRef<HTMLButtonElement>(null)
   const body = useRef<HTMLDivElement>(null)
   const size = pageSize(item)
   const ranges = useMemo(() => pagedEpisodeRanges(item.episodes ?? 0, size, item.episodeNumbers), [item.episodes, item.episodeNumbers, size])
@@ -146,12 +147,15 @@ export function EpisodePicker({ item, current, onSelect, title, close }: Episode
     <header className="episode-picker__head">
       {title}
       <span className="watch-eps__count">{episodeCount(item)}</span>
-      {(item.episodes ?? 0) > 40 && <button className="text-btn" type="button" aria-expanded={jump} onClick={() => setJump(value => !value)}>
+      {(item.episodes ?? 0) > 40 && <button ref={jumpButton} className="text-btn" type="button" aria-expanded={jump} onClick={() => setJump(value => !value)}>
         {jump ? t.action.cancel : <><Icon name="search" size="sm" />{fmt(extra.jumpEpisode, { unit: item.unit ?? extra.episodeUnit })}</>}
       </button>}
       {close}
     </header>
-    {jump && <EpisodeJump item={item} onSelect={onSelect} onClose={() => setJump(false)} />}
+    {jump && <EpisodeJump item={item} onSelect={onSelect} onClose={() => {
+      setJump(false)
+      jumpButton.current?.focus({ preventScroll: true })
+    }} />}
     {range && <EpisodeRangeBar ranges={ranges} activeFrom={range.from} onSelect={next => { setJump(false); setFrom(next) }} />}
     <div className="episode-picker__body" ref={body}>
       {range && <div className={`${item.episodeTitles?.length ? 'eplist' : 'eps'} fade-in`} key={range.from}>

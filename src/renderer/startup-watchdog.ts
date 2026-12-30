@@ -21,27 +21,45 @@ export class StartupSeekCheck {
  * decode silently only if ordinary preloading has not delivered a frame. */
 export class PausedFrameLoader {
   private timer: ReturnType<typeof setTimeout> | undefined
+  private visible = true
+  private pending: (() => void) | undefined
   active = false
 
   constructor(private readonly video: HTMLVideoElement, private readonly muted: () => boolean) {}
 
   schedule(wanted: () => boolean, timeout: number, fail: () => void) {
-    clearTimeout(this.timer)
-    this.timer = setTimeout(() => {
+    this.cancel()
+    this.pending = () => {
       if (!wanted() || !this.video.paused || this.video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) return
       this.active = true
       this.video.muted = true
-      this.timer = setTimeout(() => { this.cancel(); fail() }, timeout)
+      const deadline = this.timer = setTimeout(() => { this.cancel(); fail() }, timeout)
       void this.video.play().catch(error => {
-        if (!this.active) return
+        if (this.timer !== deadline) return
         this.cancel()
         if (error.name !== 'AbortError' && error.name !== 'NotAllowedError') fail()
       })
-    }, 600)
+    }
+    if (this.visible) this.timer = setTimeout(this.pending, 600)
+  }
+
+  // A silent play request is just for a still frame. Stop it offscreen and
+  // recheck whether the frame is still missing when the app returns.
+  setVisible(visible: boolean) {
+    if (visible === this.visible) return
+    this.visible = visible
+    if (!visible) this.stop(false)
+    else if (this.pending) this.timer = setTimeout(this.pending, 600)
   }
 
   cancel(resume = false) {
+    this.pending = undefined
+    this.stop(resume)
+  }
+
+  private stop(resume: boolean) {
     clearTimeout(this.timer)
+    this.timer = undefined
     if (!this.active) return
     this.active = false
     if (!resume) this.video.pause()
@@ -52,6 +70,8 @@ export class PausedFrameLoader {
 /** Count only time during which startup is wanted; a paused load keeps its remaining budget. */
 export class StartupWatchdog {
   private remaining: number
+  private wanted = false
+  private visible = true
   private enabled = false
   private finished = false
   private startedAt = 0
@@ -62,6 +82,19 @@ export class StartupWatchdog {
   }
 
   setEnabled(enabled: boolean) {
+    this.wanted = enabled
+    this.update()
+  }
+
+  // A play event can arrive after the app was hidden, and a pause can
+  // arrive before it returns. Keep intent independent of page visibility.
+  setVisible(visible: boolean) {
+    this.visible = visible
+    this.update()
+  }
+
+  private update() {
+    const enabled = this.wanted && this.visible
     if (this.finished || this.enabled === enabled) return
     if (this.enabled) {
       this.remaining = Math.max(0, this.remaining - Math.max(0, this.now() - this.startedAt))

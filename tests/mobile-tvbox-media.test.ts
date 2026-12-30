@@ -21,7 +21,9 @@ test.each(['ios', 'ipados', 'android'])('keeps the %s playlist endpoint specific
   expect(Buffer.from(live.searchParams.get('u')!, 'base64url').toString('utf8')).toBe(source)
   expect(vod.searchParams.has('live')).toBe(false)
   expect(mp4.pathname).toBe(vod.pathname)
-  expect(mp4.searchParams.get('format')).toBe(platform === 'android' ? null : 'mp4')
+  expect(mp4.searchParams.get('format')).toBe('mp4')
+  expect(vod.searchParams.has('format')).toBe(false)
+  expect(live.searchParams.has('format')).toBe(false)
 })
 
 test('carries source credentials and custom headers to the native media transport', () => {
