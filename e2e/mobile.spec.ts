@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { checkUpdateLayout } from './update-fixture'
-import { fmt } from '../src/contract/copy'
+import { fmt, t } from '../src/contract/copy'
 import { extra } from '../src/copy.extra'
 import { initialUserState } from '../src/shared/user-state'
 import { sha256Hex } from '../src/shared/hash'
@@ -2577,7 +2577,7 @@ test('mobile settings defer reading route lists until the manager opens', async 
     if (key && request.method() === 'GET') reads.push(key)
   })
   await openSettings(page)
-  await page.locator('.settings .select').first().tap()
+  await page.getByRole('button', { name: t.settings.speed, exact: true }).tap()
   await expect(page.getByRole('menu')).toBeVisible()
   await page.evaluate(() => window.__pandaHandleBack?.())
   await expect(page.getByRole('menu')).toBeHidden()
@@ -2613,8 +2613,8 @@ test('focused settings controls and nested Back work on WebViews without WeakRef
     await back()
     await expect(page.locator('.route-settings__dialog')).toHaveCount(0)
   }
-  const quality = page.locator('.settings .select').first()
-  await quality.tap()
+  const speed = page.getByRole('button', { name: t.settings.speed, exact: true })
+  await speed.tap()
   const menu = page.getByRole('menu')
   await expect(menu).toBeVisible()
   await expect(menu.getByRole('menuitemradio', { checked: true })).toBeFocused()
@@ -2622,13 +2622,13 @@ test('focused settings controls and nested Back work on WebViews without WeakRef
   await expect(menu).toBeInViewport({ ratio: 0.99 })
   await page.keyboard.press('End')
   await page.keyboard.press('Enter')
-  await expect(quality).toHaveText('480P')
+  await expect(speed).toHaveText('2.0×')
   await page.setViewportSize({ width: 320, height: 685 })
-  await quality.tap()
-  await expect(menu.getByRole('menuitemradio', { name: '480P' })).toHaveAttribute('aria-checked', 'true')
+  await speed.tap()
+  await expect(menu.getByRole('menuitemradio', { name: '2.0×', exact: true })).toHaveAttribute('aria-checked', 'true')
   await back()
   await expect(menu).toBeHidden()
-  await expect(quality).toBeFocused()
+  await expect(speed).toBeFocused()
   const clear = page.getByRole('button', { name: '清空观看历史' })
   await clear.focus()
   await clear.press('Enter')
