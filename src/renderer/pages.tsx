@@ -292,19 +292,18 @@ function FilterRow({ name, values, selected, onChange, formFactor }: {
   const chips = useRef<HTMLDivElement>(null)
   const tablet = formFactor === 'tablet'
   const limit = name === 'region' ? 9 : 12
-  // Some channels have over 100 horizontally scrolling choices. Keep the
-  // selected button in its final position when opening a filtered link.
-  const count = usePhoneBatch(values.length, formFactor === 'phone' ? Math.max(12, values.indexOf(selected ?? '') + 4) : 0)
+  // A filtered link can arrive while this row is still rendering its first batch.
+  // Render through the selection before measuring so later batches only append.
+  const batch = formFactor === 'phone' ? Math.max(12, values.indexOf(selected ?? '') + 4) : 0
+  const count = Math.max(batch, usePhoneBatch(values.length, batch))
   const shown = formFactor === 'desktop' && !expanded ? values.slice(0, limit)
     : count < values.length ? values.slice(0, count) : values
   const visible = selected && !shown.includes(selected) ? [...shown, selected] : shown
   useLayoutEffect(() => {
     const row = chips.current
     if (!row || formFactor === 'desktop') return
-    if (formFactor === 'tablet') {
-      revealFilter(row)
-      return
-    }
+    revealFilter(row)
+    if (formFactor === 'tablet') return
     const observer = new ResizeObserver(() => revealFilter(row))
     observer.observe(row)
     return () => observer.disconnect()
