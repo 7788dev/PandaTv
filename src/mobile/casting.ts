@@ -1,22 +1,19 @@
-import { localRequest } from './cancellation'
 import type { CastDevice, CastSession, MobileCast } from '../shared/api'
 import type { NativeHostConfig } from './native-bridge'
-
-class CastRejected extends Error {}
 
 export function mobileCast(cfg: NativeHostConfig): MobileCast | undefined {
   if (!cfg.token) return undefined
 
-  const request = <T>(action: string, payload: object, keepalive = false) => localRequest<T>(async signal => {
+  const request = async <T>(action: string, payload: object, keepalive = false): Promise<T> => {
     const response = await fetch(`${cfg.origin}/__panda/cast/${action}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Panda-Token': cfg.token },
       body: JSON.stringify(payload),
-      keepalive, signal,
+      keepalive,
     })
-    if (!response.ok) throw new CastRejected('Cast request failed')
+    if (!response.ok) throw new Error('Cast request failed')
     return await response.json() as T
-  }, undefined, action === 'start' ? 45_000 : 15_000)
+  }
 
   if (cfg.platform === 'android') return {
     kind: 'dlna',
@@ -37,10 +34,6 @@ export function mobileCast(cfg: NativeHostConfig): MobileCast | undefined {
           await request('stop', { id: session.id }, true).catch(() => {})
         }
         return session
-      } catch (error) {
-        // The receiver may already be playing if the start response was lost.
-        if (!stopping && !(error instanceof CastRejected)) cancel()
-        throw error
       } finally {
         signal?.removeEventListener('abort', cancel)
       }

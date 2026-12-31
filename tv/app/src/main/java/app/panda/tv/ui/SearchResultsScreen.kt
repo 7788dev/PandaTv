@@ -254,7 +254,7 @@ internal class SearchResultsScreen(
         feature = null
         if (items.isEmpty()) {
             visibleItems = emptyList()
-            body.addView(Theme.emptyOrErrorBox(ctx, Copy.Search.EMPTY, symbol = TvIcon.SEARCH))
+            body.addView(Theme.emptyOrErrorBox(ctx, Copy.Search.EMPTY))
             back.requestFocus()
             return
         }

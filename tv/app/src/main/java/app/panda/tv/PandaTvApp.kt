@@ -108,19 +108,19 @@ class PandaTvApp : Application() {
             val titles = assets.open("search-titles.tsv").bufferedReader(Charsets.UTF_8).use { it.readText() }
             TitleSearchIndex(dictionary, titles)
         }, onSearchDiagnostic = { event -> Log.i("PandaTV", "[search] $event") }) { w ->
-            Log.w("PandaTV", "[douban] ${w.operation.substringBefore(':')}: ${w.code}")
+            Log.w("PandaTV", "[douban] ${w.operation}: ${w.code} (${w.message})")
         }
         appScope.launch(Dispatchers.IO) {
-            runCatching { userStore.restoreFavoriteListings() }.onFailure { Log.w("PandaTV", "无法恢复收藏信息") }
+            runCatching { userStore.restoreFavoriteListings() }.onFailure { Log.w("PandaTV", "无法恢复收藏信息", it) }
         }
         val sourceRules = RemoteSourceRules(appScope, File(filesDir, "default-sources-v1.json"),
-            report = { Log.i("PandaTV", "[rules] source update unavailable") },
+            report = { Log.i("PandaTV", "[rules] $it") },
             bundled = { assets.open("play-sources.json").bufferedReader(Charsets.UTF_8).use { it.readText() } },
             overrideFile = File(filesDir, "play-sources.json"),
             updated = { if (::playback.isInitialized) playback.invalidateCaches() })
-        warmCache = WarmMediaCache { _, res ->
+        warmCache = WarmMediaCache { src, res ->
             if (res.removedSegments > 0 || res.reason !in setOf("clean-or-unverified")) {
-                Log.i("PandaTV", "[ad] ${res.reason} (-${res.removedSegments} segs, ${res.removedSeconds}s)")
+                Log.i("PandaTV", "[ad] $src: ${res.reason} (-${res.removedSegments} segs, ${res.removedSeconds}s, ${res.evidence})")
             }
         }
         ruleCalibration = RuleCalibrationLoader.load(assets)
@@ -129,7 +129,7 @@ class PandaTvApp : Application() {
                 File(filesDir, "source-health-v1.json"),
                 calibration.health,
                 calibration.budget,
-                onWriteFailure = { Log.w("PandaTV", "[health] save failed") },
+                onWriteFailure = { message -> Log.w("PandaTV", "[health] $message") },
             )
         }
         tvBox = TvBoxManager(this, filesDir, appScope) {
@@ -142,8 +142,8 @@ class PandaTvApp : Application() {
             alignment = ruleCalibration?.alignment,
             customRoutes = tvBox,
             loadSuggestionRules = sourceRules::loadForSuggestions,
-        ) { _, _, ms ->
-            Log.i("PandaTV", "[source] failed after ${ms}ms")
+        ) { src, reason, ms ->
+            Log.i("PandaTV", "[source] $src (${ms}ms): $reason")
         }
         tvBox.onActiveRouteChanged = { playback.invalidateCaches() }
         images = ImageLoader(this)
@@ -163,7 +163,7 @@ class PandaTvApp : Application() {
                 override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) = refresh()
                 override fun onLost(network: Network) = refresh()
             })
-        }.onFailure { Log.w("PandaTV", "无法监听局域网变化") }
+        }.onFailure { Log.w("PandaTV", "无法监听局域网变化", it) }
         refresh()
     }
 

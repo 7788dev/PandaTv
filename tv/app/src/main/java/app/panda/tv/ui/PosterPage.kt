@@ -9,6 +9,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.leanback.widget.VerticalGridView
 import app.panda.tv.model.Copy
 
@@ -21,8 +22,10 @@ internal class PosterPageFooter(
     private val metrics = Theme.metrics(ctx)
     private val message = Theme.label(ctx, sp = 13f, color = Theme.PAPER_70, maxLines = 1)
     val retry = Theme.pillButton(ctx, Copy.Action.RETRY, padH = 14, padV = 6)
+    private val remove = Theme.pillButton(ctx, Copy.Action.REMOVE_FAVORITE, padH = 14, padV = 6)
     private val more = Theme.pillButton(ctx, Copy.Extra.LOAD_MORE, padH = 14, padV = 6)
     private var onMore: (() -> Unit)? = null
+    private var onRemove: (() -> Unit)? = null
     val failed: Boolean get() = retry.visibility == VISIBLE
     private var departure: Int? = null
 
@@ -39,9 +42,10 @@ internal class PosterPageFooter(
         addView(retry, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             marginStart = Theme.dp(ctx, 14)
         })
-        addView(more, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            marginStart = Theme.dp(ctx, 14)
-        })
+        for (button in listOf(remove, more)) {
+            addView(button, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = Theme.dp(ctx, 14) })
+            button.visibility = GONE
+        }
         more.visibility = GONE
         message.accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
         retry.setOnKeyListener { _, code, event ->
@@ -49,7 +53,7 @@ internal class PosterPageFooter(
                 restoreCard()
                 true
             } else if (event.action == KeyEvent.ACTION_DOWN && code == KeyEvent.KEYCODE_DPAD_RIGHT) {
-                if (more.visibility == VISIBLE) more.requestFocus()
+                listOf(remove, more).firstOrNull { it.visibility == VISIBLE }?.requestFocus()
                 true
             } else {
                 code == KeyEvent.KEYCODE_DPAD_DOWN || code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT
@@ -62,12 +66,21 @@ internal class PosterPageFooter(
         more.setOnKeyListener { _, code, event ->
             if (event.action == KeyEvent.ACTION_DOWN && code == KeyEvent.KEYCODE_DPAD_UP) { restoreCard(); true }
             else if (event.action == KeyEvent.ACTION_DOWN && code == KeyEvent.KEYCODE_DPAD_LEFT && retry.visibility == VISIBLE) {
-                retry.requestFocus()
+                (if (remove.visibility == VISIBLE) remove else retry).requestFocus()
                 true
             }
             else code in setOf(KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT)
         }
         more.setOnClickListener { restoreCard(); onMore?.invoke() }
+        remove.setOnKeyListener { _, code, event ->
+            if (event.action == KeyEvent.ACTION_DOWN) when (code) {
+                KeyEvent.KEYCODE_DPAD_UP -> restoreCard()
+                KeyEvent.KEYCODE_DPAD_LEFT -> retry.requestFocus()
+                KeyEvent.KEYCODE_DPAD_RIGHT -> if (more.visibility == VISIBLE) more.requestFocus() else Unit
+            }
+            code in setOf(KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT)
+        }
+        remove.setOnClickListener { restoreCard(); onRemove?.invoke() }
         show()
     }
 
@@ -78,6 +91,11 @@ internal class PosterPageFooter(
     }
 
     fun showMore(action: (() -> Unit)?) { onMore = action; more.visibility = if (action == null) GONE else VISIBLE }
+    fun showRemove(label: String, action: (() -> Unit)?) {
+        onRemove = action
+        for (i in 0 until remove.childCount) (remove.getChildAt(i) as? TextView)?.text = label
+        remove.visibility = if (action == null) GONE else VISIBLE
+    }
 
     fun onGridEnd(position: Int, isNewPress: Boolean, loadMore: () -> Unit) {
         if (failed) {

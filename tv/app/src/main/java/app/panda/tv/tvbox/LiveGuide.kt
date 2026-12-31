@@ -194,27 +194,13 @@ internal object LiveGuide {
         return byStation
     }
 
-    // The cache stores append templates already joined to the original stream URL.
-    private fun replayTemplate(line: LiveStreamLine): String {
-        val source = line.catchupSource
-        if (!source.startsWith(line.url)) return source
-        val suffix = source.substring(line.url.length)
-        if (!suffix.startsWith("?") && !suffix.startsWith("&")) return source
-        val separator = when {
-            '?' !in line.url -> "?"
-            line.url.endsWith('?') || line.url.endsWith('&') -> ""
-            else -> "&"
-        }
-        return line.url + separator + suffix.drop(1)
-    }
-
     fun catchup(channel: LiveChannel, programme: LiveProgramme, now: Long): List<LiveStreamLine> {
-        if (programme.end > now || programme.end <= programme.start) return emptyList()
+        if (programme.end > now) return emptyList()
         return channel.lines.mapNotNull { line ->
             if (line.catchupSource.isBlank() || now - programme.start > line.catchupDays * DAY) return@mapNotNull null
             val start = programme.start
             val end = programme.end
-            val url = replayTemplate(line).replace("\u0024{", "{")
+            val url = line.catchupSource.replace("\u0024{", "{")
                 .replace("{utc}", "$start").replace("{start}", "$start")
                 .replace("{utcend}", "$end").replace("{end}", "$end")
                 .replace("{duration}", "${end - start}").replace("{lutc}", "$now")

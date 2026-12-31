@@ -167,24 +167,6 @@ describe('MobilePlaybackService regressions', () => {
     vi.restoreAllMocks()
   })
 
-  it('shares stalled calibration reads and retries after the local body deadline', async () => {
-    vi.useFakeTimers()
-    try {
-      const service = makeService()
-      const fetcher = vi.fn()
-        .mockResolvedValueOnce({ ok: true, json: () => new Promise(() => {}) })
-        .mockResolvedValueOnce(new Response(calibration))
-      vi.stubGlobal('fetch', fetcher)
-      const pending = Promise.allSettled([service.playbackRules(), service.playbackRules()])
-      await vi.advanceTimersByTimeAsync(16_000)
-      expect(fetcher).toHaveBeenCalledTimes(1)
-      expect((await pending).map(result => result.status)).toEqual(['rejected', 'rejected'])
-      await expect(service.playbackRules()).resolves.toHaveProperty('buffer')
-      expect(fetcher).toHaveBeenCalledTimes(2)
-      expect(vi.getTimerCount()).toBe(0)
-    } finally { vi.useRealTimers() }
-  })
-
   it.each(['search', 'detail'])('keeps the official HTTP 403 during %s when other sources are empty and retries after recovery', async stage => {
     const source = officialDrpySource('ikanpp-official', 512)
     const read = mockOfficialSources()
@@ -203,54 +185,6 @@ describe('MobilePlaybackService regressions', () => {
     await expect(service.availability(show.id, 2, undefined, true)).resolves.toEqual({ episodes: 2 })
     stubFetch(async () => new Response(mp4Bytes))
     expect((await service.playback(show.id, 2)).url).toContain('2.mp4')
-  })
-
-  it('finds an inline record on the next advertised page after a detail fails and stops there', async () => {
-    const pages: string[] = []
-    mocks.proxyFetch.mockImplementation(async (url: string) => {
-      if (url === SOURCE_RULES_URL) return { status: 200, url, text: rulesManifest }
-      const { hostname, searchParams } = new URL(url)
-      if (hostname !== 'mixed.example.org') return vodResponse(url, [])
-      if (searchParams.has('ids')) return { status: 503, url, text: 'unavailable' }
-      const pg = searchParams.get('pg') ?? '1'
-      pages.push(pg)
-      const row = { vod_id: 1, vod_name: show.title, type_name: '电视剧', vod_year: show.year }
-      const list = pg === '1' ? [row] : [{ ...row, vod_play_url: '第2集$https://media.example.org/2.mp4' }]
-      return { status: 200, url, text: JSON.stringify({ list, pagecount: 3 }) }
-    })
-    const client = makeService()
-    expect(await client.availability(show.id, 2)).toEqual({ episodes: 2, episodeNumbers: [2] })
-    expect(pages).toEqual(['1', '2'])
-  })
-
-  it('keeps valid inline and detailed built-in episodes among malformed rows', async () => {
-    const row = { vod_id: 'one', vod_name: show.title, vod_year: show.year, type_name: '电视剧' }
-    mocks.proxyFetch.mockImplementation(async (url: string) => {
-      if (url === SOURCE_RULES_URL) return { status: 200, url, text: rulesManifest }
-      const list = new URL(url).searchParams.has('ids')
-        ? [null, { ...row, vod_play_url: '第1集$https://media.example.org/1.mp4' }]
-        : [null, { vod_id: 'bad', vod_name: 42 }, { ...row, vod_play_url: '  ' },
-          { ...row, vod_id: 'two', vod_play_url: '第2集$https://media.example.org/2.mp4' }]
-      return { status: 200, url, text: JSON.stringify({ list }) }
-    })
-    const client = makeService()
-    expect(await client.availability(show.id, 2)).toEqual({ episodes: 2 })
-    expect((await client.sources(show.id, 1)).list).toHaveLength(2)
-  })
-
-  it('limits a same-title listing to the confirmed serial run when the source includes the next season', async () => {
-    mocks.proxyFetch.mockImplementation(async (url: string) => {
-      if (url === SOURCE_RULES_URL) return { status: 200, url, text: rulesManifest }
-      const serial = url.includes('mixed.example.org')
-      const episodes = (serial ? [101, 103] : [1, 3, 4]).map(n => '第' + n + '集$https://media.example.org/' + n + '.mp4')
-      return { status: 200, url, text: JSON.stringify({ list: [{
-        vod_id: '1', vod_name: serial ? '合辑' : show.title, vod_year: show.year, type_name: '电视剧', vod_play_url: episodes.join('#'),
-      }] }) }
-    })
-    const client = makeService(['合辑 第101-103集'])
-    expect(await client.availability(show.id, 3)).toEqual({ episodes: 3, episodeNumbers: [1, 3] })
-    expect((await client.sources(show.id, 3)).list).toHaveLength(2)
-    expect((await client.sources(show.id, 4)).list).toHaveLength(0)
   })
 
   it.each([false, true])('plays a partial catalogue when a failed detail appears before the valid record: %s', async failedFirst => {
@@ -1433,7 +1367,7 @@ describe('MobilePlaybackService regressions', () => {
     }
   })
 
-  it.each(['android', 'ios', 'ipados'])('selects the exact official series before slow namesakes on %s', async platform => {
+  it.each(['ios', 'ipados'])('selects the exact official series before slow namesakes on %s', async platform => {
     vi.useFakeTimers()
     try {
       const official = officialDrpySource('ikanpp-official', 512)
@@ -1469,29 +1403,6 @@ describe('MobilePlaybackService regressions', () => {
       mocks.platform = 'android'
       vi.useRealTimers()
     }
-  })
-
-  it('fills an official episode gap from a listing with missing metadata on Android', async () => {
-    const official = officialDrpySource('ikanpp-official', 512)
-    const details: string[] = []
-    const run: LocalSpiders['run'] = async (source, call, signal) => {
-      if (call.action === 'search') {
-        const list = [
-          ...[1996, 2007, 2012].map(year => ({ vod_id: String(year), vod_name: show.title, vod_year: year, type_name: '剧集' })),
-          { vod_id: 'backup', vod_name: show.title },
-          { vod_id: 'series', vod_name: show.title, vod_year: show.year, type_name: '剧集' },
-        ]
-        return { url: new URL('https://ikan.example.org/'), text: JSON.stringify({ list }) }
-      }
-      if (call.action === 'detail') details.push(call.id)
-      const episodes = call.action === 'detail' && call.id === 'backup' ? [1, 2, 3] : [1, 3]
-      return mockOfficialSources({ episodes: () => episodes })(source, call, signal)
-    }
-    mocks.proxyFetch.mockImplementation(async (url: string) => url === SOURCE_RULES_URL
-      ? { status: 200, url, text: rulesManifest } : vodResponse(url, []))
-    const service = makeOfficialService([official], run, 3)
-    expect((await service.sources(show.id, 2)).list.map(entry => entry.key)).toEqual([official.key])
-    expect(details).toEqual(['series', 'backup'])
   })
 
   it('checks alternate editions when the exact result has an episode gap on iPad', async () => {

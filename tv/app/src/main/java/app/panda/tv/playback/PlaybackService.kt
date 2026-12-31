@@ -164,7 +164,8 @@ object PlaybackMatchers {
     private val ISSUE_BARE_RE = Regex("[\\s()（）\\[\\]【】\\-_.·:：]")
     private val ISSUE_DATE_RE = Regex("(?:^|\\D)(20\\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01]))(?!\\d)")
     private val ISSUE_PREFIX_RE = Regex("^第?期")
-    private val VARIANT_RES_RE = Regex("(\\d+)x(\\d+)")
+    private val VARIANT_RES_RE = Regex("RESOLUTION=(\\d+)x(\\d+)")
+    private val VARIANT_BW_RE = Regex("(?:^|[,:])BANDWIDTH=(\\d+)")
     private val COUNTRY_NAMES = Taxonomy.REGIONS.getValue(MediaType.TV).filter { it !in Taxonomy.REGION_GROUPS }.toSet()
     private val COUNTRY_ALIASES = mapOf("大陆" to "中国大陆", "内地" to "中国大陆", "中国" to "中国大陆", "香港" to "中国香港", "台湾" to "中国台湾")
 
@@ -241,8 +242,10 @@ object PlaybackMatchers {
     }
 
     fun runOf(line: Line, range: EpisodeRange): Line? {
-        val numbered = line.episodes.filter { hasEpisodeNumber(it, line.episodes.size) }
+        val numbered = line.episodes.filter { it.number != null && it.number >= 1 }
         if (numbered.isEmpty() || numbered.size < line.episodes.size * 0.9) return null
+        val maxNum = numbered.maxOf { it.number!! }
+        if (maxNum > line.episodes.size * 3 + 10) return null
         val times = HashMap<Int, Int>()
         for (ep in numbered) {
             val n = ep.number!!
@@ -647,13 +650,12 @@ object PlaybackMatchers {
     }
 
     fun manifestVariants(text: String, baseUrl: String): List<ManifestVariant> {
-        val lines = text.lineSequence().map(String::trim)
-            .filter { it.isNotEmpty() && (!it.startsWith("#") || it.startsWith("#EXT")) }.toList()
+        val lines = text.split(Regex("\\r?\\n")).map { it.trim() }
         val out = ArrayList<ManifestVariant>()
         for (i in 0 until lines.size - 1) {
             val line = lines[i]
             val next = lines[i + 1]
-            if (!line.startsWith("#EXT-X-STREAM-INF:") || next.startsWith("#")) continue
+            if (!line.startsWith("#EXT-X-STREAM-INF:") || next.isEmpty() || next.startsWith("#")) continue
             val resolved = try {
                 PublicNetwork.resolveUrl(baseUrl, next)
             } catch (_: Exception) {
@@ -665,15 +667,14 @@ object PlaybackMatchers {
                 null
             }
             if (scheme != "http" && scheme != "https") continue
-            val attributes = hlsAttributes(line)
-            val size = VARIANT_RES_RE.matchEntire(attributes["RESOLUTION"].orEmpty())
+            val size = VARIANT_RES_RE.find(line)
             val quality = size?.let {
                 val w = it.groupValues[1].toIntOrNull() ?: 0
                 val h = it.groupValues[2].toIntOrNull() ?: 0
                 Quality.forPicture(w, h)
             }
-            val bw = attributes["BANDWIDTH"]?.toIntOrNull()?.coerceAtLeast(0) ?: 0
-            out.add(ManifestVariant(resolved, quality, bw, attributes["AUDIO"]))
+            val bw = VARIANT_BW_RE.find(line)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            out.add(ManifestVariant(resolved, quality, bw, hlsAttributes(line)["AUDIO"]))
         }
         return out
     }
@@ -2267,7 +2268,7 @@ class PlaybackService(
     private fun parseVod(raw: Any?): RawVod {
         val m = Json.row(raw)
         return RawVod(
-            vodId = m["vod_id"]?.takeIf { it is Number || it is String }?.toString()?.takeIf { it.isNotBlank() },
+            vodId = m["vod_id"]?.toString(),
             vodName = m["vod_name"] as? String,
             vodYear = m["vod_year"]?.toString(),
             typeName = m["type_name"] as? String,
@@ -2511,35 +2512,12 @@ class PlaybackService(
             tags = vod.vodClass + "," + vod.tag,
         )
 
-        fun exactEdition(vod: TvBoxVod): Boolean {
-            val year = LEADING_YEAR_RE.find(vod.year.trim())?.value?.toIntOrNull()
-            if (item.year == null || year != item.year || PlaybackMatchers.classifySourceType(vod.typeName) != item.type) return false
-            val match = PlaybackMatchers.matchRecord(item, toRawVod(vod), hints) ?: return false
-            return !match.weak && match.range == null
-        }
-
-        fun conflictingEdition(vod: TvBoxVod): Boolean {
-            val year = LEADING_YEAR_RE.find(vod.year.trim())?.value?.toIntOrNull()
-            val type = PlaybackMatchers.classifySourceType(vod.typeName)
-            if ((year == null || year == item.year) && (type == null || type == item.type)) return false
-            val match = PlaybackMatchers.matchRecord(item, toRawVod(vod), hints) ?: return true
-            return match.weak && !match.requiresEpisodes
-        }
-
-        fun completeLine(line: Line): Boolean {
-            if (hints.single ?: (item.type == MediaType.MOVIE)) return line.episodes.size == 1
-            val total = hints.totalEpisodes ?: item.totalEpisodes ?: return false
-            val info = PlaybackMatchers.numbering(line)
-            return info.numeric && info.count == total && info.byNumber.size == total
-        }
-
         suspend fun querySite(site: TvBoxSite, priority: Int): List<Candidate> {
             val mediaHeaders = if (site.type == 0 || site.type == 1) {
                 site.headers.mapKeys { it.key.lowercase(Locale.US) }
                     .filterKeys { it == "referer" || it == "user-agent" || it == "accept" }
             } else null
             val sourceKey = "tvbox:${site.key}"
-            val official = routeIdOf(sourceKey) == BUILTIN_DRPY_ID
             customSearchLimiter.acquire()
             val permitReleased = AtomicBoolean(false)
             val permitTransferred = AtomicBoolean(false)
@@ -2589,41 +2567,22 @@ class PlaybackService(
             return try {
                 val found = ArrayList<Candidate>()
                 val seen = HashSet<String>()
-                val requested = HashSet<String>()
-                var detailError: Exception? = null
                 searchLoop@ for ((termIndex, term) in terms.withIndex()) {
                     if (suggestionConfig != null && termIndex > 0) break
-                    if (permitTransferred.get()) break
                     val remainingForSearch = deadline - catalogueClock()
                     if (termIndex > 0 && remainingForSearch < 1_000L) break@searchLoop
                     val list = runCustomCall(remainingForSearch) { resolver.search(site, term, quick = true) }
                     synchronized(lock) { successes++ }
-                    val matches = list.asSequence()
+                    val matching = list.asSequence()
                         .filter { PlaybackMatchers.matchTvBoxTitleLoose(item, toRawVod(it), hints) != null }
-                    val ordered = if (official && item.year != null) {
-                        val (preferred, others) = matches.partition(::exactEdition)
-                        val (deferred, alternatives) = others.partition(::conflictingEdition)
-                        (preferred + alternatives + deferred).asSequence()
-                    } else matches
-                    var completeEdition = false
-                    var detailRequests = 0
-                    for (vod in ordered) {
-                        if (completeEdition && conflictingEdition(vod)) continue
-                        if (vod.id.isBlank() || vod.id in seen) continue
+                        .take(3)
+                        .toList()
+                    for (vod in matching) {
+                        if (vod.id.isBlank() || !seen.add(vod.id)) continue
                         val detailed = if (vod.playUrl.isNotBlank()) vod else {
-                            if (detailRequests >= 3 || permitTransferred.get() || !requested.add(vod.id)) continue
                             val remainingForDetail = deadline - catalogueClock()
-                            if (remainingForDetail <= 0L) continue
-                            detailRequests++
-                            try {
-                                runCustomCall(remainingForDetail) { resolver.detail(site, vod.id) } ?: continue
-                            } catch (error: Exception) {
-                                if (error is CancellationException && error !is TimeoutCancellationException) throw error
-                                currentCoroutineContext().ensureActive()
-                                // A broken mirror must not discard the other editions from this site.
-                                if (detailError == null) detailError = error
-                                continue
-                            }
+                            if (remainingForDetail <= 0L) break@searchLoop
+                            runCustomCall(remainingForDetail) { resolver.detail(site, vod.id) } ?: continue
                         }
                         val fullVod = if (detailed === vod) vod else detailed.copy(
                             name = detailed.name.takeIf { it.isNotBlank() && it != detailed.id } ?: vod.name,
@@ -2648,8 +2607,6 @@ class PlaybackService(
                         }
                         val lines = PlaybackMatchers.matchedLines(match, parsedLines, hints.totalEpisodes)
                         if (lines.isNotEmpty()) {
-                            seen.add(vod.id)
-                            if (official && exactEdition(fullVod) && lines.any(::completeLine)) completeEdition = true
                             val bestLineScore = lines.maxOf { PlaybackMatchers.tvBoxPlayLineScore(it, loggedInDrives, cloudOnly) }
                             val syntheticSource = PlaySource(
                                 key = sourceKey,
@@ -2678,7 +2635,6 @@ class PlaybackService(
                     }
                     if (found.isNotEmpty()) break@searchLoop
                 }
-                if (found.isEmpty() && detailError != null) throw detailError
                 if (suggestionConfig == null) synchronized(lock) { failures.remove(sourceKey) }
                 found
             } catch (t: Throwable) {
@@ -2838,40 +2794,26 @@ class PlaybackService(
         source: PlaySource,
         rules: SourceRules,
         records: Sequence<RawVod>,
-        requested: MutableSet<String>,
-        deadline: Long = catalogueClock() + catalogueTimeoutMs,
-        onDetailFailure: (Exception) -> Unit = {},
+        seen: MutableSet<String>,
     ): List<Candidate> {
         val found = ArrayList<Candidate>()
-        val seen = HashSet<String>()
         val matchingRows = records
-            .filter { it.vodId !in source.excludedRecordIds && PlaybackMatchers.matchRecord(item, it, hints) != null }
-        var detailRequests = 0
+            .filter { it.vodId !in source.excludedRecordIds && PlaybackMatchers.matchRecord(item, it, hints) != null }.take(4)
         for (raw in matchingRows) {
             val id = raw.vodId ?: continue
-            if (id in seen) continue
-            val exact = if (!raw.vodPlayUrl.isNullOrBlank()) {
+            if (!seen.add(id)) continue
+            val exact = if (!raw.vodPlayUrl.isNullOrEmpty()) {
                 raw
             } else {
-                if (detailRequests >= 4 || !requested.add(id)) continue
-                detailRequests++
                 val detailUrl = apiUrl(source.api, mapOf("ac" to "videolist", "ids" to id))
-                try {
-                    val detailPayload = withTimeout(deadline - catalogueClock()) { getCatalogueJson(detailUrl, catalogueTimeoutMs) }
-                    Json.list(detailPayload["list"]).asSequence().map(::parseVod).firstOrNull { it.vodId == id }
-                } catch (error: Exception) {
-                    if (error is CancellationException && error !is TimeoutCancellationException) throw error
-                    currentCoroutineContext().ensureActive()
-                    onDetailFailure(error)
-                    continue
-                }
+                val detailPayload = getCatalogueJson(detailUrl, catalogueTimeoutMs)
+                Json.list(detailPayload["list"]).map { parseVod(it) }.firstOrNull { it.vodId == id }
             } ?: continue
             val match = PlaybackMatchers.matchRecord(item, exact, hints) ?: continue
             val range = match.range
             val parsed = PlaybackMatchers.parseLines(exact.vodPlayFrom ?: "", exact.vodPlayUrl ?: "")
             val lines = PlaybackMatchers.matchedLines(match, parsed, hints.totalEpisodes)
             if (lines.isNotEmpty()) {
-                seen.add(id)
                 found.add(
                     Candidate(
                         source = source,
@@ -2908,26 +2850,21 @@ class PlaybackService(
             }
             try {
                 val found = ArrayList<Candidate>()
-                val requested = HashSet<String>()
-                var detailError: Exception? = null
-                // Bound each read by the same site deadline so a stalled detail cannot cancel inline matches.
-                val deadline = asked + catalogueTimeoutMs
-                searchLoop@ for (term in PlaybackMatchers.workTerms(item.title, hints.aliases ?: emptyList())) {
-                    for (page in 1..2) {
-                        val url = apiUrl(source.api, mapOf("ac" to "videolist", "wd" to term, "pg" to page.toString()))
-                        val payload = withTimeout(deadline - catalogueClock()) { getCatalogueJson(url, catalogueTimeoutMs) }
-                        val listRaw = payload["list"] as? List<*> ?: throw IllegalStateException("片源数据格式无效")
-                        synchronized(lock) { successes++ }
-                        val rows = listRaw.asSequence().map(::parseVod)
-                        found.addAll(matchingBuiltInRecords(item, hints, source, rules, rows, requested, deadline) {
-                            if (detailError == null) detailError = it
-                        })
-                        if (found.isNotEmpty()) break@searchLoop
-                        val pagecount = (payload["pagecount"] as? Number)?.toInt() ?: payload["pagecount"]?.toString()?.toIntOrNull() ?: 1
-                        if (page >= pagecount) break
+                val seen = HashSet<String>()
+                withTimeout(catalogueTimeoutMs.toLong()) {
+                    searchLoop@ for (term in PlaybackMatchers.workTerms(item.title, hints.aliases ?: emptyList())) {
+                        for (page in 1..2) {
+                            val url = apiUrl(source.api, mapOf("ac" to "videolist", "wd" to term, "pg" to page.toString()))
+                            val payload = getCatalogueJson(url, catalogueTimeoutMs)
+                            val listRaw = payload["list"] as? List<*> ?: throw IllegalStateException("片源数据格式无效")
+                            synchronized(lock) { successes++ }
+                            found.addAll(matchingBuiltInRecords(item, hints, source, rules, listRaw.asSequence().map(::parseVod), seen))
+                            if (found.isNotEmpty()) break@searchLoop
+                            val pagecount = (payload["pagecount"] as? Number)?.toInt() ?: payload["pagecount"]?.toString()?.toIntOrNull() ?: 1
+                            if (page >= pagecount) break
+                        }
                     }
                 }
-                if (found.isEmpty()) detailError?.let { throw it }
                 synchronized(lock) { failures.remove(source.key) }
                 return found
             } catch (t: Throwable) {

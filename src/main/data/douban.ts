@@ -116,7 +116,7 @@ export class DoubanDataSource implements Omit<DataSource, 'playback'> {
   private warn(value: DataWarning) {
     this.warnings = [...this.warnings.slice(-49), value];
     if (this.options.onWarning) this.options.onWarning(value);
-    else console.warn('[douban]', value.operation.split(':', 1)[0], value.code);
+    else console.warn(`[douban] ${value.operation}: ${value.code} (${value.message})`);
   }
   private diagnostic(operation: string, error: unknown) {
     this.warn({ operation, code: error instanceof DataError ? error.code : 'UPSTREAM', message: error instanceof DataError ? error.message : 'Optional metadata unavailable', at: Date.now() });

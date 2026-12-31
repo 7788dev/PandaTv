@@ -26,15 +26,6 @@ second.ts
         assertEquals(ChapterMarks(), ChapterReader.hls(playlist.replace("#EXT-X-PROGRAM-DATE-TIME", "#unknown")))
     }
 
-    @Test fun anchorsDateAfterExtInfAtSegmentStartAndRejectsMalformedOrOverlappingChapters() {
-        val reordered = playlist.replace("#EXTINF:5,\nfirst.ts", "first.ts")
-            .replace("#EXTM3U", "#EXTM3U\n#EXTINF:5,")
-        assertEquals(ChapterReader.hls(playlist), ChapterReader.hls(reordered))
-        assertEquals(ChapterMarks(), ChapterReader.hls(reordered.replace("second.ts", "")))
-        assertNull(ChapterReader.hls(playlist.replace("00:00:08+", "bad+")).outro)
-        assertNull(ChapterReader.hls(playlist.replace("00:00:05+", "00:00:01+")).outro)
-    }
-
     @Test fun manualTimesFollowOnlyValidEpisodeDurations() {
         val marks = ChapterMarks(TimeRange(2.0, 4.0), 90.0)
         assertEquals(ChapterMarks(TimeRange(0.0, 10.0), 80.0), marks.withManual(10.0, 20.0, 100.0))

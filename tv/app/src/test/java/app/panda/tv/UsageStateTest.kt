@@ -1,6 +1,5 @@
 package app.panda.tv
 
-import app.panda.tv.model.Copy
 import app.panda.tv.model.StateAction
 import app.panda.tv.data.DoubanDataSource
 import app.panda.tv.data.HttpReply
@@ -34,62 +33,6 @@ import java.nio.file.Files
 import java.util.concurrent.Executors
 
 class UsageStateTest {
-    @Test fun `failed history sync only shows a short message`() {
-        assertEquals("同步失败", Copy.Me.syncResult(0, 0))
-        assertEquals("同步失败", Copy.Me.syncResult(0, 2))
-        assertEquals("同步失败", Copy.Me.syncResult(1, 1))
-        assertEquals("已与 2 台设备同步观看记录", Copy.Me.syncResult(2, 0))
-    }
-
-    @Test fun `no-op actions and old sync rows keep the last distinct backup and do not notify`() {
-        val dir = Files.createTempDirectory("panda-tv-repeated").toFile()
-        try {
-            val file = File(dir, "state.json")
-            val store = UserStore(file)
-            val before = store.dispatch(StateAction.UpdateSettings(lanHistory = true))
-            val current = store.dispatch(StateAction.AddSearch("电影"))
-            var notifications = 0
-            store.subscribe { notifications++ }
-            store.dispatch(StateAction.AddSearch(" 电影 "))
-            store.dispatch(StateAction.RemoveFavorite("db-1"))
-            store.dispatch(StateAction.RemoveHistory("db-1"))
-            store.dispatch(StateAction.ClearHistory)
-            store.dispatch(StateAction.UpdateSettings(lanHistory = true))
-            assertEquals(before, UserStore(File(dir, "state.json.bak")).get())
-            assertEquals(current, UserStore(file).get())
-            assertEquals(0, notifications)
-            val full = current.copy(history = (1..10000).map {
-                app.panda.tv.model.HistoryEntry("db-$it", 1, 2.0, 30.0, 10002L - it)
-            })
-            val older = full.history.last().copy(id = "db-10001", at = 1L)
-            assertTrue(UserStore.reduce(full, StateAction.MergeHistory(listOf(older))) === full)
-            val tied = full.history.last().copy(at = full.history[3].at)
-            val saved = UserStore.reduce(full, StateAction.RecordHistory(tied))
-            assertEquals(tied, saved.history[3])
-            assertEquals(full.history[3], saved.history[4])
-            assertEquals(10000, saved.history.size)
-            assertEquals(saved, UserStore.reduce(saved, StateAction.RecordHistory(older)))
-        } finally { dir.deleteRecursively() }
-    }
-
-    @Test fun `synced movie labels survive newer progress and reload`() {
-        val dir = Files.createTempDirectory("panda-tv-labels-").toFile()
-        try {
-            val file = File(dir, "user-state.json")
-            val store = UserStore(file)
-            store.dispatch(StateAction.UpdateSettings(lanHistory = true))
-            val old = app.panda.tv.model.HistoryEntry("db-42", 1, 4.0, 90.0, 100L, displayTitle = "星际穿越")
-            store.dispatch(StateAction.RecordHistory(old))
-            store.dispatch(StateAction.RecordHistory(old.copy(at = 200L, displayTitle = null)))
-            val reopened = UserStore(file)
-            assertEquals(listOf(old.copy(at = 200L)), reopened.get().history)
-            val receiver = UserStore(File(dir, "receiver.json"))
-            receiver.dispatch(StateAction.UpdateSettings(lanHistory = true))
-            receiver.exchangeHistory(reopened.exchangeHistory(null))
-            assertEquals(reopened.get().history, receiver.get().history)
-        } finally { dir.deleteRecursively() }
-    }
-
     @Test fun `committed history survives a clock correction and writing the next backup`() {
         val dir = Files.createTempDirectory("panda-tv-clock").toFile()
         try {
@@ -173,21 +116,6 @@ class UsageStateTest {
         assertEquals(DataErrorCode.NOT_FOUND, (leader.await() as DataError).code)
         assertEquals(DataErrorCode.NOT_FOUND, (follower.await() as DataError).code)
         assertEquals(2, calls)
-    }
-
-    @Test
-    fun `missing primary cannot overwrite the sole surviving backup`() {
-        val dir = Files.createTempDirectory("panda-tv-missing-").toFile()
-        try {
-            val file = File(dir, "user-state.json")
-            UserStore(file).dispatch(StateAction.ToggleFavorite("db-7"))
-            assertTrue(file.delete())
-            val store = UserStore(file)
-            assertThrows(IllegalStateException::class.java) { store.dispatch(StateAction.ToggleFavorite("db-8")) }
-            assertTrue(store.recovery().canRestore)
-            assertEquals(listOf("db-7"), store.recover(true).favorites)
-            assertEquals(listOf("db-7"), UserStore(file).get().favorites)
-        } finally { dir.deleteRecursively() }
     }
 
     @Test

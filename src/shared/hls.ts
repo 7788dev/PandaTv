@@ -1,27 +1,3 @@
-// A duration is usable for alignment only when every segment has a duration and a URI.
-// An intervening program date still refers to the start of the pending segment.
-export function hlsVodDuration(text: string, onTag?: (line: string, position: number) => void, onSegment?: (seconds: number) => void) {
-  if (!text.includes('#EXT-X-ENDLIST')) return
-  let ended = false, duration = 0, pending = 0
-  for (const raw of text.split(/\r?\n/)) {
-    const line = raw.trim()
-    if (!line) continue
-    if (line === '#EXT-X-ENDLIST') ended = true
-    else if (line.startsWith('#EXTINF:')) {
-      if (pending) return
-      pending = Number(line.slice(8).split(',')[0])
-      if (!Number.isFinite(pending) || pending <= 0) return
-    } else if (line.startsWith('#')) onTag?.(line, duration)
-    else {
-      if (!pending) return
-      onSegment?.(pending)
-      duration += pending
-      pending = 0
-    }
-  }
-  if (ended && !pending && duration > 0 && Number.isFinite(duration)) return duration
-}
-
 export function hlsAttributes(line: string): Map<string, string> {
   const list = line.slice(line.indexOf(':') + 1)
   return new Map(Array.from(list.matchAll(/(?:^|,)\s*([A-Z0-9-]+)=("[^"]*"|[^,]*)/g), match => [match[1]!, match[2]!.trim()]))

@@ -1,4 +1,4 @@
-import type { ChannelQuery, MediaType, Quality, UserState } from '../contract/types'
+import type { ChannelQuery, MediaType, Quality } from '../contract/types'
 import { QUALITIES, SEARCH_QUERY_MAX } from '../contract/constants'
 import { t } from '../contract/copy'
 import type { RpcResult } from '../shared/rpc'
@@ -7,7 +7,6 @@ import { extra } from '../copy.extra'
 import { CLOUD_DRIVE_PROVIDERS, type CloudDriveProvider } from '../shared/cloud-drives'
 import type { SpiderReview } from '../shared/local-spiders'
 import { DataError } from './data/http'
-import { diagnosticCode } from './diagnostic'
 import type { DoubanDataSource } from './data/douban'
 import type { PlaybackService, WorkHints } from './playback/service'
 import { UserStore, validId } from './state'
@@ -37,7 +36,7 @@ export interface Services {
   buffer?: ResolvedBufferConfig
   budget?: ResolvedBudgetConfig
   user: () => UserStore
-  changed: (state: UserState) => void
+  changed: () => void
   libraryRequests?: Map<string, AbortController>
   searchPreview?: (request: string, results: SearchResults) => void
   danmuStarts?: Map<string, AbortController>
@@ -403,10 +402,14 @@ async function invokeDataImpl(method: string, args: unknown[], services: Service
     case 'user.recover': {
       if (typeof args[0] !== 'boolean' || !services.recover) return invalid()
       const next = services.recover(args[0])
-      services.changed(next)
+      services.changed()
       return next
     }
-    case 'user.dispatch': return services.user().dispatch(args[0] as StateAction)
+    case 'user.dispatch': {
+      const next = await services.user().dispatch(args[0] as StateAction)
+      services.changed()
+      return next
+    }
     default: return invalid()
   }
 }
@@ -414,7 +417,8 @@ export async function rpc<T>(action: () => Promise<T> | T, isPlayback = false): 
   try { return { ok: true, value: await action() } }
   catch (error) {
     const safe = safeError(error, isPlayback)
-    if (safe.code !== 'INVALID_INPUT') console.info('[failure]', safe.code, diagnosticCode(error))
+    // The window only gets the generic text; the reason stays in the main-process log.
+    if (safe.code !== 'INVALID_INPUT') console.info('[failure]', safe.code, error instanceof Error ? error.message : String(error))
     return { ok: false, error: safe }
   }
 }

@@ -79,18 +79,6 @@ function SearchBox({ currentQuery, routeKey, searchHome, phoneSearchLanding, onO
   const input = useRef<HTMLInputElement>(null)
   const root = useRef<HTMLDivElement>(null)
   const panel = useRef<HTMLDivElement>(null)
-  const placeholder = mobile ? extra.mobileSearchPlaceholder : extra.searchInitialsPlaceholder
-  useLayoutEffect(() => {
-    const field = input.current!
-    // The shortcut, window buttons and tablet rail all affect the space left for the hint.
-    const observer = new ResizeObserver(([entry]) => {
-      const em = parseFloat(getComputedStyle(field).fontSize)
-      const hint = entry.contentRect.width >= placeholder.length * em ? placeholder : t.search.label
-      if (field.placeholder !== hint) field.placeholder = hint
-    })
-    observer.observe(field)
-    return () => observer.disconnect()
-  }, [placeholder])
   const { dispatch } = useUser()
   const notify = useNotify()
   const query = value.trim()
@@ -153,7 +141,7 @@ function SearchBox({ currentQuery, routeKey, searchHome, phoneSearchLanding, onO
       ? <a className="topbar__logo" href="#/" aria-label={t.nav.home}><img src={logo} alt="" /></a>
       : <IconButton name="arrow-left" label={t.action.back} className="topbar__back" onClick={open ? dismiss : () => back('/', { searchLanding: phoneSearchLanding })} />)}
     <label className="field" data-filled={dataAttr(value)}><Icon name="search" size="sm" className="field__icon" />
-      <input className="field__input" type={mobile ? 'text' : 'search'} enterKeyHint="search" ref={input} value={value} maxLength={SEARCH_QUERY_MAX} placeholder={placeholder} aria-label={t.search.label} autoComplete="off" spellCheck={false}
+      <input className="field__input" type={phoneRootTab === undefined ? 'search' : 'text'} enterKeyHint="search" ref={input} value={value} maxLength={SEARCH_QUERY_MAX} placeholder={mobile ? extra.mobileSearchPlaceholder : extra.searchInitialsPlaceholder} aria-label={t.search.label} autoComplete="off" spellCheck={false}
         role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded={showPanel} aria-controls="search-suggestions" aria-activedescendant={active >= 0 && active < optionCount ? `search-item-${active}` : undefined}
         onChange={event => { setActive(-1); setValue(event.target.value); setOpen(true) }} onFocus={() => setOpen(true)} onClick={() => setOpen(true)} onKeyDown={event => {
           if (event.nativeEvent.isComposing) return
@@ -202,7 +190,7 @@ function isPersonalTab(path: string) {
 
 function Topbar({ path, query, routeKey, scrolled, hidden, formFactor, onSearchOpenChange }: { path: string; query: string; routeKey: string; scrolled: boolean; hidden: boolean; formFactor: FormFactor; onSearchOpenChange(open: boolean): void }) {
   const isPhone = formFactor === 'phone'
-  const searchProps = { currentQuery: query, routeKey, searchHome: isPhone && path === '/search' && !query, phoneSearchLanding: isPhone }
+  const searchProps = { currentQuery: query, routeKey, searchHome: path === '/search' && !query, phoneSearchLanding: isPhone }
   const showCategories = formFactor !== 'desktop' && isBrowseTab(path)
   const isRootTab = isBrowseTab(path) || path === '/live' || (formFactor !== 'desktop' && isPersonalTab(path))
   const nav = useRef<HTMLElement>(null)
@@ -413,10 +401,6 @@ function AppContent() {
   const fullscreenView = useFullscreenLayout(windowState.fullscreen, mobileWatch && !rotatePlayerInPage ? undefined : windowState.fullscreen)
   const appFullscreen = windowState.fullscreen && fullscreenView && !rotatePlayerInPage
   const searchQuery = route.path === '/search' ? searchTerm(route.query.get('q') ?? '') : ''
-  const skipSearchHome = !isPhone && route.path === '/search' && !searchQuery
-  useLayoutEffect(() => {
-    if (skipSearchHome) back()
-  }, [skipSearchHome, route.key])
   const [phoneSearchOpen, setPhoneSearchOpen] = useState(false)
   const phoneSearchActive = isPhone && (phoneSearchOpen || route.path === '/search')
   const showTabs = mobile && isBrowseTab(route.path)
@@ -480,7 +464,7 @@ function AppContent() {
     return () => { delete root.dataset.bottomNav }
   }, [showBottomNav])
   useEffect(() => {
-    if (platform !== 'android') return
+    if (platform !== 'android' || formFactor !== 'tablet') return
     // Edge-to-edge WebViews can keep the same viewport when the keyboard opens.
     // Observe only the panel being edited, including dialogs rendered in a portal.
     const observer = new ResizeObserver(([{ target }]) => {
@@ -505,9 +489,7 @@ function AppContent() {
       document.removeEventListener('focusin', track)
       document.removeEventListener('focusout', stop)
     }
-  }, [platform])
-  // A direct link or a layout change can reach the phone-only search landing page.
-  if (skipSearchHome) return null
+  }, [platform, formFactor])
   let page: ReactNode
   if (user.error) page = <RecoveryPage error={user.error} />
   else if (!user.ready) page = <main className="page"><Spinner /></main>

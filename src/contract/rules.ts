@@ -113,7 +113,7 @@ export const avatarText = (name: string): string => [...name][0] ?? ''
 export const isFinished = (h: Progress): boolean => h.duration > 0 && h.position / h.duration > FINISHED_RATIO
 
 /** 「继续观看」里出现的条目：历史里还没看完的 */
-export const continuing = (history: readonly HistoryEntry[]): HistoryEntry[] => history.filter((h) => !h.ignored && !isFinished(h))
+export const continuing = (history: readonly HistoryEntry[]): HistoryEntry[] => history.filter((h) => !isFinished(h))
 
 /** 进度条的百分比（0–100 的整数） */
 export const progressPercent = (h: Progress): number =>

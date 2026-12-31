@@ -158,7 +158,7 @@ class PersonScreen(
                         nextCursor = page.next
                         bodyBox.removeAllViews()
                         if (works.isEmpty()) {
-                            bodyBox.addView(Theme.emptyOrErrorBox(ctx, Copy.Extra.PERSON_NOT_FOUND, symbol = TvIcon.SEARCH))
+                            bodyBox.addView(Theme.emptyOrErrorBox(ctx, Copy.Extra.PERSON_NOT_FOUND))
                         } else {
                             grid.scrollToPosition(0)
                             bodyBox.addView(grid, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -168,7 +168,7 @@ class PersonScreen(
                         }
                     }
                 }, onInfoFailure = { error ->
-                    android.util.Log.w("PandaTV", "[person] optional info: ${error.javaClass.simpleName}")
+                    android.util.Log.w("PandaTV", "[person] optional info: ${error.message}")
                 })
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -209,7 +209,7 @@ class PersonScreen(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
-                android.util.Log.w("PandaTV", "[person] pagination: ${error.javaClass.simpleName}")
+                android.util.Log.w("PandaTV", "[person] pagination: ${error.message}")
                 if (!destroyed) pageFooter.show(Copy.Channel.LOAD_MORE_FAILED, retryable = true)
             } finally {
                 loading = false

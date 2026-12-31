@@ -1,4 +1,3 @@
-import { localRequest } from './cancellation'
 import type { PandaBridge } from '../shared/api'
 import { historyExchange, type SyncResult } from '../shared/lan-history'
 import type { NativeHostConfig } from './native-bridge'
@@ -12,15 +11,17 @@ declare global {
 export function mobileHistorySync(cfg: NativeHostConfig, user: PandaBridge['user'], cachedListing?: (id: string) => Promise<unknown>) {
   const exchange = historyExchange(user.get, user.dispatch, cachedListing)
   const call = async (action: string, fields: { id?: string; data?: string } = {}) => {
-    return localRequest(async signal => {
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), action === 'sync' ? 45_000 : 8000)
+    try {
       const response = await fetch(cfg.origin + '/__panda/history-sync', {
-        method: 'POST', signal,
+        method: 'POST', signal: controller.signal,
         headers: { 'Content-Type': 'application/json', 'X-Panda-Token': cfg.token },
         body: JSON.stringify({ action, ...fields }),
       })
       if (!response.ok) throw new Error('SYNC_FAILED')
       return await response.json()
-    }, undefined, action === 'sync' ? 45_000 : 8000)
+    } finally { clearTimeout(timeout) }
   }
 
   window.__pandaHistory = async id => {

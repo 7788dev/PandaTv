@@ -613,7 +613,6 @@ function PlayerMedia({
     if (!entry) return
     if (episodeKey && entry.episode === current.episode) entry.episodeKey = episodeKey
     entry.catalogue = catalogueHint(item)
-    if (!entry.catalogue) entry.displayTitle = item.title
     savingAt.current = performance.now()
     try { await dispatch({ type: 'history:record', entry }) }
     catch (error) { if (mounted.current) notify(errorText(error)) }
@@ -1538,16 +1537,14 @@ function PlayerMedia({
         else if (v.error.code === v.error.MEDIA_ERR_DECODE) recoverHls()
       })
       if (Hls?.isSupported()) {
-        // A fast connection can download a whole episode while the user samples a line.
-        // Keep enough for startup and a brief outage, then grow the same buffer in place.
-        const previewSeconds = 16
+        // Fill the forward buffer during playback and cap retained media behind the playhead.
         // Failed fragments retry briefly, then the player watchdog can move to another source.
         const instance = new Hls({
           enableWorker: true,
           capLevelToPlayerSize: quality !== '4K',
           startFragPrefetch: true,
           maxBufferLength: mobile ? 45 : 90,
-          maxMaxBufferLength: previewSeconds,
+          maxMaxBufferLength: mobile ? 90 : 180,
           maxBufferSize: (mobile ? 48 : 96) * 1000 * 1000,
           maxBufferHole: 0.2,
           backBufferLength: mobile ? 15 : 30,
@@ -1578,15 +1575,6 @@ function PlayerMedia({
           startPosition: position !== null || startAt > 0 ? startAt : -1,
         })
         hls.current = instance
-        const expandBuffer = () => {
-          if (!sourceStarted || v.paused || v.seeking || Math.abs(v.currentTime - startAt) < 3) return
-          v.removeEventListener('timeupdate', expandBuffer)
-          // Respect any smaller limit chosen by hls.js after a buffer quota error.
-          if (instance.config.maxMaxBufferLength === previewSeconds) {
-            instance.config.maxMaxBufferLength = mobile ? 90 : 180
-          }
-        }
-        on('timeupdate', expandBuffer)
         instance.on(Hls.Events.MANIFEST_PARSED, (_event, manifest) => {
           const actual = manifest.levels.flatMap((level, index) => { const quality = resolutionQuality(level.width, level.height); return quality ? [{ quality, index, bitrate: level.bitrate }] : [] })
           setLevels(actual)

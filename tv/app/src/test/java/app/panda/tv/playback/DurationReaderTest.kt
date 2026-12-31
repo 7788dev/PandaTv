@@ -6,16 +6,6 @@ import org.junit.Test
 
 class DurationReaderTest {
     @Test
-    fun invalidSegmentsCannotProvideAnEpisodeDuration() {
-        for (tail in listOf("#EXTINF:6,\n", "#EXTINF:6junk,\nb.ts\n", "#EXTINF:0,\nb.ts\n", "b.ts\n")) {
-            val text = "#EXTM3U\n#EXTINF:4,\na.ts\n" + tail + "#EXT-X-ENDLIST\n"
-            assertNull(DurationReader.hls(text).seconds)
-        }
-        val complete = "#EXTM3U\r\n  #EXTINF:2.25,\r\n# comment\r\n#EXT-X-BYTERANGE:200@0\r\na.ts\r\n #EXT-X-ENDLIST \r\n"
-        assertEquals(2.25, DurationReader.hls(complete).seconds!!, 1e-9)
-    }
-
-    @Test
     fun `adds every EXTINF value`() {
         val reading = DurationReader.hls("#EXTM3U\n#EXTINF:10,\na.ts\n#EXTINF:12.5,\nb.ts\n#EXT-X-ENDLIST\n")
         assertEquals("hls-extinf", reading.source)

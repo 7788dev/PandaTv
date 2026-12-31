@@ -1,7 +1,6 @@
 import { signedRelease, releaseNotes } from '../shared/update-manifest'
 import { downloadIpa, ipaCache } from './ipa-update'
 import { extra } from '../copy.extra'
-import { localRequest } from './cancellation'
 import type { AppNotice, MobilePlatform, UpdateDownloadProgress, UpdateResult } from '../shared/api'
 import { getNativeConfigSync, nativeAction, proxyFetch, type NativeHostConfig, type ProxyFetchOptions, type ProxyFetchResult } from './native-bridge'
 
@@ -101,10 +100,7 @@ function releasePageUrl(release: GitHubRelease, tag: string): string {
   return `${prefix}${encodeURIComponent(tag)}`
 }
 
-function selectHighestAsset(releases: readonly GitHubRelease[], cfg: NativeHostConfig, current?: MobileUpdateAsset): MobileUpdateAsset | undefined {
-  const platform = cfg.platform
-  const client = platform === 'android' ? (cfg.tablet ? 'androidTablet' : 'androidPhone')
-    : platform === 'ipados' ? 'ipad' : 'iphone'
+function selectHighestAsset(releases: readonly GitHubRelease[], platform: MobilePlatform, current?: MobileUpdateAsset): MobileUpdateAsset | undefined {
   let best = current
   for (const release of releases) {
     if (release.draft !== false || release.prerelease !== false) continue
@@ -127,7 +123,7 @@ function selectHighestAsset(releases: readonly GitHubRelease[], cfg: NativeHostC
         url: expectedUrl,
         size: asset.size,
         sha256,
-        notes: releaseNotes(release.body, client),
+        notes: releaseNotes(release.body),
         releaseUrl: releasePageUrl(release, tag),
       }
     }
@@ -147,7 +143,7 @@ export function createMobileUpdater(deps: MobileUpdaterDeps = {}): MobileUpdater
 
   let active: AbortController | undefined
   let ipaFlight: Promise<void> | undefined
-  let startRequest: Promise<NativeUpdateStatus> | undefined
+  let startRequest: Promise<Response> | undefined
   let pendingAsset: MobileUpdateAsset | undefined
   let latestReleaseUrl: string | undefined
 
@@ -174,9 +170,7 @@ export function createMobileUpdater(deps: MobileUpdaterDeps = {}): MobileUpdater
     throw lastError instanceof Error ? lastError : new Error(extra.updateFailed)
   }
 
-  let checking: Promise<UpdateResult> | undefined
-  const checkUpdate = () => checking ??= findUpdate().finally(() => { checking = undefined })
-  const findUpdate = async (): Promise<UpdateResult> => {
+  const checkUpdate = async (): Promise<UpdateResult> => {
     const cfg = getConfig()
     if (active) throw new Error(extra.updateFailed)
     pendingAsset = undefined
@@ -187,11 +181,11 @@ export function createMobileUpdater(deps: MobileUpdaterDeps = {}): MobileUpdater
         if (response.status !== 200 || !response.url.startsWith('https://')) throw new Error()
         return response.text
       })
-      const signedAsset = signed && selectHighestAsset([signed], cfg)
+      const signedAsset = signed && selectHighestAsset([signed], cfg.platform)
       if (signedAsset?.sha256) latest = signedAsset
       for (let page = 1; !signedAsset?.sha256 && page <= MAX_PAGES; page++) {
         const releases = await fetchReleasesPage(page, cfg.version)
-        latest = selectHighestAsset(releases, cfg, latest)
+        latest = selectHighestAsset(releases, cfg.platform, latest)
         if (releases.length < PAGE_SIZE) break
       }
     } catch {
@@ -238,17 +232,7 @@ export function createMobileUpdater(deps: MobileUpdaterDeps = {}): MobileUpdater
       throw new Error(extra.updateDownloadFailed)
     }
 
-    const readStatus = async (path: 'download' | 'status', init: RequestInit) => {
-      const snapshot = await localRequest(async request => {
-        const res = await localFetch(`${cfg.origin}/__panda/update/${path}`, { ...init, signal: request })
-        if (!res.ok) throw new Error(extra.updateDownloadFailed)
-        return await res.json() as NativeUpdateStatus
-      }, signal).catch(() => { throw new Error(extra.updateDownloadFailed) })
-      if (!snapshot || !['downloading', 'ready', 'error', 'idle'].includes(snapshot.status ?? '') ||
-          (snapshot.name !== undefined && snapshot.name !== asset.name)) throw new Error(extra.updateDownloadFailed)
-      return snapshot
-    }
-    startRequest = readStatus('download', {
+    startRequest = localFetch(`${cfg.origin}/__panda/update/download`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json; charset=utf-8',
@@ -262,8 +246,11 @@ export function createMobileUpdater(deps: MobileUpdaterDeps = {}): MobileUpdater
         route,
       }),
     })
-    const initial = await startRequest
+    const startRes = await startRequest
     if (signal.aborted) return false
+    if (!startRes.ok) throw new Error(extra.updateDownloadFailed)
+
+    const initial = (await startRes.json()) as NativeUpdateStatus
     const emitProgress = (snapshot: NativeUpdateStatus) => {
       const total = typeof snapshot.total === 'number' && snapshot.total > 0 ? snapshot.total : asset.size
       const transferred = typeof snapshot.transferred === 'number' && snapshot.transferred >= 0 ? Math.min(snapshot.transferred, total) : 0
@@ -274,7 +261,7 @@ export function createMobileUpdater(deps: MobileUpdaterDeps = {}): MobileUpdater
       emitProgress({ transferred: asset.size, total: asset.size })
       return true
     }
-    if (initial.status === 'error' || initial.status === 'idle') {
+    if (initial.status === 'error') {
       throw new Error(extra.updateDownloadFailed)
     }
     emitProgress(initial)
@@ -289,19 +276,21 @@ export function createMobileUpdater(deps: MobileUpdaterDeps = {}): MobileUpdater
       if (signal.aborted) return false
       let snapshot: NativeUpdateStatus
       try {
-        snapshot = await readStatus('status', {
+        const res = await localFetch(`${cfg.origin}/__panda/update/status`, {
           headers: { 'X-Panda-Token': cfg.token },
           cache: 'no-store',
         })
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        snapshot = (await res.json()) as NativeUpdateStatus
         consecutiveErrors = 0
       } catch {
-        if (signal.aborted) return false
         consecutiveErrors += 1
         if (consecutiveErrors >= MAX_POLL_ERRORS) throw new Error(extra.updateDownloadFailed)
         continue
       }
 
       if (signal.aborted) return false
+      if (snapshot.name && snapshot.name !== asset.name) throw new Error(extra.updateDownloadFailed)
       if (snapshot.status === 'ready') {
         emitProgress({ transferred: asset.size, total: asset.size })
         return true
@@ -344,9 +333,9 @@ export function createMobileUpdater(deps: MobileUpdaterDeps = {}): MobileUpdater
     if (!asset || !cfg.token) return
     if (cfg.platform === 'android') {
       await startRequest?.catch(() => {})
-      const response = await localRequest(signal => localFetch(`${cfg.origin}/__panda/update/${discard ? 'cancel' : 'pause'}`, {
-        method: 'POST', headers: { 'X-Panda-Token': cfg.token }, signal,
-      }))
+      const response = await localFetch(`${cfg.origin}/__panda/update/${discard ? 'cancel' : 'pause'}`, {
+        method: 'POST', headers: { 'X-Panda-Token': cfg.token },
+      })
       if (!response.ok) throw new Error(extra.updateDownloadFailed)
     }
     active?.abort()
@@ -365,14 +354,20 @@ export function createMobileUpdater(deps: MobileUpdaterDeps = {}): MobileUpdater
     }
     if (!cfg.token) throw new Error(extra.updateInstallFailed)
 
-    const status = await localRequest(async signal => {
-      const res = await localFetch(`${cfg.origin}/__panda/update/install`, {
-        method: 'POST', headers: { 'X-Panda-Token': cfg.token }, signal,
-      })
-      if (res.ok) return (await res.json())?.status
-    }).catch(() => undefined)
-    if (status === 'launched') return
-    if (status === 'permission') {
+    const res = await localFetch(`${cfg.origin}/__panda/update/install`, {
+      method: 'POST',
+      headers: {
+        'X-Panda-Token': cfg.token,
+      },
+    })
+    let body: { status?: string } = {}
+    try {
+      body = (await res.json()) as { status?: string }
+    } catch {
+      /* ignore */
+    }
+    if (res.ok && body.status === 'launched') return
+    if (res.ok && body.status === 'permission') {
       emitNotice?.({ code: 'UPDATE_INSTALL_PERMISSION', message: extra.updateInstallPermissionHint })
       return
     }

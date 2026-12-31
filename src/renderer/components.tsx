@@ -131,9 +131,7 @@ export const MediaCard = memo(function MediaCard({ item, wide = false }: { item:
   </div>
 })
 
-export function HistoryRemoveButton({ history, label, compact = false, text = t.action.remove, menuItem = false }: {
-  history: HistoryEntry; label: string; compact?: boolean; text?: string; menuItem?: boolean
-}) {
+export function HistoryRemoveButton({ history, label, compact = false }: { history: HistoryEntry; label: string; compact?: boolean }) {
   const { dispatch } = useUser()
   const notify = useNotify()
   const [removing, setRemoving] = useState(false)
@@ -144,11 +142,8 @@ export function HistoryRemoveButton({ history, label, compact = false, text = t.
       notify(t.toast.removed, { label: t.action.undo, onClick: () => { void dispatch({ type: 'history:restore', entry: history }).catch(error => notify(errorText(error))) } })
     } catch (error) { notify(errorText(error)); setRemoving(false) }
   }
-  if (menuItem) return <Menu.Item className="menu__item menu__item--danger" aria-label={label} disabled={removing} onClick={() => void remove()}>
-    <Icon name="trash" size="sm" />{text}
-  </Menu.Item>
   const button = <button type="button" className={compact ? 'card__remove' : 'btn btn--sm'} aria-label={label} disabled={removing} onClick={() => void remove()}>
-    {compact ? <Icon name="close" size="sm" /> : text}
+    {compact ? <Icon name="close" size="sm" /> : t.action.remove}
   </button>
   return compact ? <Tip label={t.action.remove}>{button}</Tip> : button
 }

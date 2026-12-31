@@ -38,11 +38,9 @@ export type WindowState = { maximized: boolean; fullscreen: boolean; fullscreenL
 export type StateAction =
   | { type: 'favorite'; id: string; catalogue?: CatalogueIdentity }
   | { type: 'favorite:remove'; id: string }
-  | { type: 'favorite:ignore'; ids: string[]; missingListings?: string[] }
   | { type: 'favorite:restore'; listings: Record<string, CatalogueIdentity> }
   | { type: 'history:record'; entry: HistoryEntry }
   | { type: 'history:remove'; id: string }
-  | { type: 'history:ignore'; entries: HistoryEntry[] }
   | { type: 'history:restore'; entry: HistoryEntry }
   | { type: 'history:clear' }
   | { type: 'history:merge'; entries: HistoryEntry[] }

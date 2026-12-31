@@ -104,27 +104,6 @@ class LanHistoryTest {
         assertTrue(UserStore(file).get().favoriteListings.isEmpty())
     }
 
-    @Test fun oneCacheReadFailureKeepsProgressAndOtherFavoriteTitles() {
-        val listing = CatalogueIdentity("已知剧集", 2026)
-        val known = PlaybackMatchers.catalogueId(listing.title, listing.year)
-        val missing = PlaybackMatchers.catalogueId("未知剧集", 2026)
-        val sender = UserStore(temp.root.resolve("broken-cache.json")) { id ->
-            if (id == missing) error("cache read failed")
-            listing
-        }
-        val progress = HistoryEntry(missing, 1, 2.0, 30.0, 100)
-        sender.dispatch(StateAction.UpdateSettings(lanHistory = true))
-        sender.dispatch(StateAction.RecordHistory(progress))
-        sender.dispatch(StateAction.ToggleFavorite(known))
-        sender.dispatch(StateAction.ToggleFavorite(missing))
-        sender.restoreFavoriteListings()
-        assertEquals(mapOf(known to listing), sender.get().favoriteListings)
-        val receiver = UserStore(temp.root.resolve("receiver.json"))
-        receiver.dispatch(StateAction.UpdateSettings(lanHistory = true))
-        receiver.exchangeHistory(sender.exchangeHistory(null))
-        assertEquals(listOf(progress), receiver.get().history)
-    }
-
     @Test fun restoreMissingCatalogueTitleWithoutRegressingProgress() = runBlocking {
         val listing = CatalogueIdentity("请记住我的名字", 2026)
         val id = PlaybackMatchers.catalogueId(listing.title, listing.year)

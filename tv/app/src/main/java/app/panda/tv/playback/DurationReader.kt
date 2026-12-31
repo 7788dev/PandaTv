@@ -3,32 +3,19 @@ package app.panda.tv.playback
 data class DurationReading(val seconds: Double?, val source: String)
 
 object DurationReader {
-    fun hls(text: String, onTag: ((String, Double) -> Unit)? = null): DurationReading {
-        val missing = DurationReading(null, "missing")
-        if ("#EXT-X-ENDLIST" !in text) return missing
+    fun hls(text: String): DurationReading {
+        val lines = text.lineSequence().toList()
+        if ("#EXT-X-ENDLIST" !in lines) return DurationReading(null, "missing")
         var total = 0.0
-        var pending = 0.0
-        var ended = false
-        for (raw in text.lineSequence()) {
-            val line = raw.trim()
-            when {
-                line.isEmpty() -> continue
-                line == "#EXT-X-ENDLIST" -> ended = true
-                line.startsWith("#EXTINF:") -> {
-                    if (pending > 0.0) return missing
-                    pending = line.substring(8).substringBefore(',').trim().toDoubleOrNull()
-                        ?.takeIf { it.isFinite() && it > 0.0 } ?: return missing
-                }
-                line.startsWith("#") -> onTag?.invoke(line, total)
-                else -> {
-                    if (pending == 0.0) return missing
-                    total += pending
-                    pending = 0.0
-                }
-            }
+        var seen = false
+        for (line in lines) {
+            if (!line.startsWith("#EXTINF:")) continue
+            val value = line.substring(8).substringBefore(',').trim().toDoubleOrNull() ?: continue
+            if (!value.isFinite() || value <= 0.0) continue
+            total += value
+            seen = true
         }
-        if (!ended || pending > 0.0 || !total.isFinite() || total <= 0.0) return missing
-        return DurationReading(total, "hls-extinf")
+        return if (seen) DurationReading(total, "hls-extinf") else DurationReading(null, "missing")
     }
 
     fun mp4(head: ByteArray): DurationReading {

@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto'
-import { hlsVodDuration } from '../../shared/hls'
 
 export interface DurationReading {
   seconds: number | null
@@ -14,8 +13,18 @@ export function manifestFingerprint(text: string): string {
 }
 
 export function hlsDuration(text: string): DurationReading {
-  const total = hlsVodDuration(text)
-  return total !== undefined
+  const lines = text.split(/\r?\n/)
+  if (!lines.includes('#EXT-X-ENDLIST')) return missing()
+  let total = 0
+  let seen = false
+  for (const line of lines) {
+    if (!line.startsWith('#EXTINF:')) continue
+    const value = Number(line.slice(8).split(',')[0])
+    if (!Number.isFinite(value) || value <= 0) continue
+    total += value
+    seen = true
+  }
+  return seen
     ? { seconds: total, source: 'hls-extinf', fingerprint: manifestFingerprint(text) }
     : missing()
 }

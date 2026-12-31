@@ -1,43 +1,11 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { UserStore } from '../src/main/state'
 import { DoubanDataSource } from '../src/main/data/douban'
 import { sha256Hex } from '../src/shared/hash'
-import { initialUserState, reduceUser, restoreFavoriteListings } from '../src/shared/user-state'
-
-
-it('requires explicit recovery when only the previous desktop commit survives', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'panda-missing-'))
-  const path = join(dir, 'user.json')
-  try {
-    const saved = { ...initialUserState(), favorites: ['db-7'] }
-    writeFileSync(path + '.bak', JSON.stringify(saved))
-    expect(() => new UserStore(path)).toThrow('STATE_CORRUPT')
-    expect(UserStore.recovery(path)).toEqual({ needed: true, canRestore: true })
-    const exported = JSON.parse(UserStore.recoveryExport(path))
-    expect(JSON.parse(Buffer.from(exported.backup, 'base64').toString())).toEqual(saved)
-    expect(UserStore.recover(path, true).get()).toEqual(saved)
-    expect(new UserStore(path).get()).toEqual(saved)
-  } finally { rmSync(dir, { recursive: true, force: true }) }
-})
-
-it('preserves stable time ordering, input snapshots and the history limit during repeated saves', () => {
-  let state = initialUserState()
-  state.history = Array.from({ length: 10000 }, (_, i) => ({
-    id: 'db-' + i, episode: 1, position: 1, duration: 90, at: 10000 - i,
-  }))
-  for (const [id, at] of [['db-1', 10001], ['db-4321', 8500], ['db-12345', 8500], ['db-12346', 0]] as const) {
-    const entry = { id, episode: 1, position: 4, duration: 90, at }
-    const expected = [entry, ...state.history.filter(row => row.id !== id)].sort((a, b) => b.at - a.at).slice(0, 10000)
-    Object.freeze(state.history)
-    const next = reduceUser(state, { type: 'history:record', entry })
-    expect(next.history).toEqual(expected)
-    if (!at) expect(next).toBe(state)
-    state = next
-  }
-})
+import { initialUserState, restoreFavoriteListings } from '../src/shared/user-state'
 
 it('keeps the last distinct backup when repeating a search, settings or removal', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'panda-backup-'))

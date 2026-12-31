@@ -25,7 +25,6 @@ export function metadata(directory, tag = '') {
     return value;
   };
   const values = {
-    release_version: versions.releaseVersion,
     desktop_version: versions.desktop.version,
     electron_version: cleanVersion(pkg.devDependencies?.electron, 'electron version'),
     electron_builder_version: cleanVersion(pkg.devDependencies?.['electron-builder'], 'electron-builder version'),
@@ -45,7 +44,7 @@ export function metadata(directory, tag = '') {
     throw new Error('Expected stable x.y.z desktop, TV, Android and iOS versions');
   }
   if (lock.version !== pkg.version || lock.packages?.['']?.version !== pkg.version) throw new Error('package.json and package-lock.json versions differ');
-  if (tag && tag !== `v${versions.releaseVersion}`) throw new Error(`Release tag must be v${versions.releaseVersion}; received ${tag}`);
+  if (tag && tag !== `v${pkg.version}`) throw new Error(`Release tag must be v${pkg.version}; received ${tag}`);
   return values;
 }
 
@@ -130,17 +129,9 @@ export function checksums(directory, values) {
   return lines;
 }
 
-// GitHub's releases API and the signed mirror must carry identical targeting.
-export function releaseBody(notes, summaries) {
-  const body = notes.replace(/<!-- panda-updates-v1 [^\r\n]*? -->/g, '').trimEnd();
-  if (!summaries) return body;
-  const json = JSON.stringify(summaries).replaceAll('<', '\\u003c').replaceAll('>', '\\u003e').replaceAll('--', '\\u002d\\u002d');
-  return `${body}\n\n<!-- panda-updates-v1 ${json} -->`;
-}
-
-export function updateManifest(directory, values, notes, sign, spki, summaries) {
+export function updateManifest(directory, values, notes, sign, spki) {
   const base = 'https://github.com/7788dev/PandaTv/releases';
-  const tag = `v${values.release_version ?? values.desktop_version}`;
+  const tag = `v${values.desktop_version}`;
   const assets = packageNames(values).map(name => {
     const data = readFileSync(join(directory, name));
     const sha = createHash('sha256').update(data).digest('hex');
@@ -153,7 +144,7 @@ export function updateManifest(directory, values, notes, sign, spki, summaries) 
   if (sums !== readFileSync(join(directory, 'SHA256SUMS.txt'), 'utf8')) throw new Error('Release packages changed after verification');
   const payload = JSON.stringify({
     tag_name: tag, html_url: `${base}/tag/${tag}`, draft: false, prerelease: false,
-    body: releaseBody(notes.slice(0, 1800), summaries), assets,
+    body: notes.slice(0, 1800), assets,
   });
   const signature = sign(payload);
   const key = { key: Buffer.from(spki, 'base64'), type: 'spki', format: 'der' };
@@ -275,14 +266,10 @@ function main(command) {
     }
     case 'sign-updates': {
       const { spki } = JSON.parse(readFileSync(join(root, 'src/shared/update-key.json'), 'utf8'));
-      const notesPath = join(root, '.tmp/release-notes.txt');
-      const summaries = readVersions(root).summaries;
-      if (!summaries) throw new Error('Missing versions.json summaries');
-      const notes = releaseBody(readFileSync(notesPath, 'utf8'));
+      const notes = readFileSync(join(root, '.tmp/release-notes.txt'), 'utf8');
       updateManifest(output, values, notes, payload => execFileSync('java', [join(root, 'scripts/SignUpdate.java')], {
         input: Buffer.from(payload), encoding: 'utf8',
-      }), spki, summaries);
-      writeFileSync(notesPath, releaseBody(notes, summaries));
+      }), spki);
       break;
     }
     case 'checksums':

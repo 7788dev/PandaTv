@@ -2,7 +2,6 @@ import type { CatalogueIdentity, MediaItem, MediaType, Quality } from '../contra
 import { adultShelf } from '../main/adult'
 import { REGIONS, REGION_GROUPS } from '../main/data/taxonomy'
 import { sha256Hex } from './hash'
-import { hlsAttributes, hlsVodDuration } from './hls'
 import { deadline } from './request-deadline'
 import { tvBoxEpisodeNumber } from './tvbox-episodes'
 
@@ -224,25 +223,15 @@ export function episodeRange(alias: string): EpisodeRange | undefined {
 }
 
 export function runOf(line: Line, range: EpisodeRange): Line | undefined {
-  const numbered = line.episodes.filter(episode => hasEpisodeNumber(episode, line.episodes.length))
+  const numbered = line.episodes.filter(episode => episode.number != null && episode.number >= 1)
   if (numbered.length < line.episodes.length * 0.9 || !numbered.length) return undefined
+  if (Math.max(...numbered.map(episode => episode.number!)) > line.episodes.length * 3 + 10) return undefined
   const times = new Map<number, number>()
   for (const episode of numbered) times.set(episode.number!, (times.get(episode.number!) ?? 0) + 1)
   const episodes = numbered
     .filter(episode => times.get(episode.number!) === 1 && episode.number! >= range.first && episode.number! <= range.last)
     .map(episode => ({ ...episode, number: episode.number! - range.first + 1 }))
   return episodes.length ? { name: line.name, episodes } : undefined
-}
-
-// A serial alias identifies the season boundary. Same-title mirrors can include the next season.
-export function alignEpisodeRuns<T extends { run?: number; lines: Line[] }>(found: T[]): T[] {
-  const run = found.reduce((max, candidate) => Math.max(max, candidate.run ?? 0), 0)
-  if (!run) return found
-  return found.flatMap(candidate => {
-    if (candidate.run) return candidate
-    const lines = candidate.lines.flatMap(line => runOf(line, { name: '', first: 1, last: run }) ?? [])
-    return lines.length ? { ...candidate, lines } : []
-  })
 }
 
 const NOT_FEATURE = /预告|解说|花絮|幕后|速看|精彩片段/
@@ -515,9 +504,8 @@ export const qualityFor = (width: number, height: number): Quality | undefined =
 
 export const qualityRank: Record<Quality, number> = { '4K': 4, '1080P': 3, '720P': 2, '480P': 1 }
 
-export function hlsStreams(text: string, base: URL) {
+export function manifestVariants(text: string, base: URL): Array<{ url: string; quality?: Quality; bandwidth: number }> {
   const lines = text.split(/\r?\n/).map(l => l.trim())
-    .filter(line => line && (!line.startsWith('#') || line.startsWith('#EXT')))
   return lines.flatMap((line, index) => {
     if (!line.startsWith('#EXT-X-STREAM-INF:') || !lines[index + 1] || lines[index + 1]!.startsWith('#')) return []
     let url: URL
@@ -527,22 +515,15 @@ export function hlsStreams(text: string, base: URL) {
       return []
     }
     if (!['http:', 'https:'].includes(url.protocol)) return []
-    const stream = hlsAttributes(line)
-    const size = /^(\d+)x(\d+)$/.exec(stream.get('RESOLUTION') ?? '')
-    const bandwidth = Number(stream.get('BANDWIDTH'))
+    const size = /RESOLUTION=(\d+)x(\d+)/.exec(line)
     return [
       {
-        stream,
         url: url.href,
         quality: size ? qualityFor(Number(size[1]), Number(size[2])) : undefined,
-        bandwidth: Number.isSafeInteger(bandwidth) && bandwidth > 0 ? bandwidth : 0,
+        bandwidth: Number(/(?:^|[,:])BANDWIDTH=(\d+)/.exec(line)?.[1] ?? 0),
       },
     ]
   })
-}
-
-export function manifestVariants(text: string, base: URL) {
-  return hlsStreams(text, base).map(({ stream, ...variant }) => ({ ...variant, audioGroup: stream.get('AUDIO') }))
 }
 
 export function referenceLine(lines: Line[]): Line | undefined {
@@ -553,12 +534,22 @@ export function referenceLine(lines: Line[]): Line | undefined {
   )
 }
 
-export function hlsPlaylistDuration(text: string): { duration?: number; fingerprint?: string } {
+export function hlsPlaylistDuration(text: string): { duration?: number; fingerprint: string } {
+  const lines = text.split(/\r?\n/).map(l => l.trim())
+  let total = 0
+  let count = 0
   const sig: string[] = []
-  const total = hlsVodDuration(text, undefined, seconds => sig.push(seconds.toFixed(2)))
-  if (total === undefined) return {}
+  for (const line of lines) {
+    if (!line.startsWith('#EXTINF:')) continue
+    const sec = Number.parseFloat(line.slice(8).split(',')[0] ?? '')
+    if (Number.isFinite(sec) && sec > 0) {
+      total += sec
+      count++
+      sig.push(sec.toFixed(2))
+    }
+  }
   return {
-    duration: Math.round(total * 100) / 100,
+    duration: count > 0 ? Math.round(total * 100) / 100 : undefined,
     fingerprint: sha256Hex(sig.join(',')),
   }
 }

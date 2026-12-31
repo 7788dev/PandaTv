@@ -7,48 +7,8 @@ import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createPackage } from '@electron/asar';
 import { metadata, propertyValue, prepareSigning, cleanSigning, packageNames, checksums, updateManifest } from './ci-release.mjs';
-import { changedTargets, validateRelease, releaseImpact } from './changed-targets.mjs';
-import { syncVersions, checkVersions, parseVersions } from './versions.mjs';
-
-test('release checks cover shared consumers and allow an independent native release', () => {
-  const base = JSON.parse(readFileSync('versions.json', 'utf8'));
-  const head = structuredClone(base);
-  head.releaseVersion = '9.0.0';
-  const read = revision => JSON.stringify(revision === 'base' ? base : head);
-  const shared = ['src/renderer/Player.tsx'];
-  assert.throws(() => validateRelease(shared, read), /desktop.version[\s\S]*android.version[\s\S]*ios.version/);
-  assert.deepEqual(releaseImpact(shared).tv, []);
-  assert.deepEqual(releaseImpact(['src/mobile/updates.ts']).desktop, []);
-  assert.equal(releaseImpact(['src/shared/playback-rules.ts']).tv.length, 1);
-  assert.equal(releaseImpact(['android/app/src/test/java/AppTest.kt']).android.length, 0);
-  head.android.version = '2.0.0';
-  assert.throws(() => validateRelease(['android/app/src/main/MainActivity.kt'], read), /android.versionCode/);
-  head.android.versionCode++;
-  validateRelease(['android/app/src/main/MainActivity.kt'], read);
-  head.summaries = { common: '🐼'.repeat(40), ipad: '平板更新' };
-  assert.equal(parseVersions(read('head')).summaries.ipad, '平板更新');
-  for (const value of ['🐼'.repeat(41), 'a\nb', '', null]) {
-    head.summaries.common = value;
-    assert.throws(() => parseVersions(read('head')), /summaries.common/);
-  }
-});
-
-test('TV runtime releases are independent, but the shared spider implementation ships to all clients', () => {
-  const base = JSON.parse(readFileSync('versions.json', 'utf8'));
-  const next = structuredClone(base);
-  const bump = version => version.replace(/\d+$/, patch => String(Number(patch) + 1));
-  next.releaseVersion = bump(base.releaseVersion);
-  next.tv.version = bump(base.tv.version);
-  next.tv.versionCode++;
-  const readVersionFile = revision => JSON.stringify(revision === 'base' ? base : next);
-  const tvOnly = ['src/tvbox-runtime/runtime.ts', 'versions.json'];
-  validateRelease(tvOnly, readVersionFile);
-  assert.deepEqual(changedTargets(tvOnly, { readVersionFile }), { desktop: false, tv: true, android: false, ios: false });
-  next.tv = base.tv;
-  const shared = ['src/shared/local-spiders.ts', 'versions.json'];
-  assert.throws(() => validateRelease(shared, readVersionFile), /tv\.version[\s\S]*tv\.versionCode/);
-  assert.deepEqual(changedTargets(shared, { readVersionFile }), { desktop: true, tv: true, android: true, ios: true });
-});
+import { changedTargets } from './changed-targets.mjs';
+import { syncVersions, checkVersions } from './versions.mjs';
 
 test('CI and release classification rebuild consumers of shared files', () => {
   const all = { desktop: true, tv: true, android: true, ios: true };
@@ -167,7 +127,7 @@ test('metadata matches independent desktop, TV, Android and iOS versions and the
   assert.match(values.electron_builder_version, /^\d+\.\d+\.\d+/);
   assert.match(values.android_version, /^\d+\.\d+\.\d+$/);
   assert.match(values.ios_version, /^\d+\.\d+\.\d+$/);
-  assert.deepEqual(metadata(resolve('.'), `v${values.release_version}`), values);
+  assert.deepEqual(metadata(resolve('.'), `v${values.desktop_version}`), values);
   assert.throws(() => metadata(resolve('.'), 'v0.0.0'), /Release tag must be/);
   assert.throws(() => metadata(resolve('.'), 'v1.2.3; echo unsafe'), /Release tag must be/);
 });
@@ -234,11 +194,6 @@ test('only publishes a manifest signed for the exact verified platform files', t
   assert.equal(release.assets.length, 8);
   assert.equal(release.body, '支持断点续传');
   assert.equal(release.assets[5].browser_download_url, 'https://github.com/7788dev/PandaTv/releases/download/v1.10.1/Panda-TV-1.9.0.apk');
-  updateManifest(directory, { ...values, release_version: '2.0.0' }, '详细说明'.repeat(800), signer, spki, { common: '通用', tv: '电视' });
-  const scoped = JSON.parse(JSON.parse(readFileSync(join(directory, 'latest.json'), 'utf8')).payload);
-  assert.equal(scoped.tag_name, 'v2.0.0');
-  assert.match(scoped.body, /<!-- panda-updates-v1 {"common":"通用","tv":"电视"} -->$/);
-  assert.match(scoped.assets[0].browser_download_url, /v2\.0\.0\/Panda-1\.10\.1-Setup\.exe$/);
   writeFileSync(join(directory, release.assets[5].name), 'other bytes');
   assert.throws(() => updateManifest(directory, values, '', signer, spki), /packages changed/);
   const pin = JSON.parse(readFileSync('src/shared/update-key.json', 'utf8')).spki;

@@ -31,26 +31,14 @@ class UserStore(private val file: File, private val cachedListing: ((String) -> 
         if (file.exists()) {
             try { state = parse(file.readText(Charsets.UTF_8)) }
             catch (error: Exception) { loadError = error }
-        } else if (backup.exists()) {
-            loadError = IOException("STATE_CORRUPT")
         }
     }
 
     fun get(): UserState = synchronized(lock) { requireHealthy(); state }
 
-    private fun cachedTitle(id: String): CatalogueIdentity? {
-        if (!id.startsWith("vod-")) return null
-        return try {
-            cachedListing?.invoke(id)?.validated(id)
-        } catch (_: Exception) {
-            // The title cache is optional. Progress and other titles remain usable.
-            null
-        }
-    }
-
     fun restoreFavoriteListings() {
-        if (cachedListing == null) return
-        val listings = get().missingFavoriteListings(::cachedTitle)
+        val cached = cachedListing ?: return
+        val listings = get().missingFavoriteListings { id -> if (id.startsWith("vod-")) cached(id) else null }
         if (listings.isNotEmpty()) dispatch(StateAction.RestoreFavoriteListings(listings))
     }
 
@@ -87,7 +75,7 @@ class UserStore(private val file: File, private val cachedListing: ((String) -> 
         synchronized(lock) {
             requireHealthy()
             val next = reduce(state, action)
-            if (next == state) return state
+            if (next === state) return state
             saveAtomic(next, if (file.exists()) state else next)
             state = next
             snapshot = next
@@ -109,7 +97,7 @@ class UserStore(private val file: File, private val cachedListing: ((String) -> 
                 require((row["episode"] as Number).toDouble() == entry.episode.toDouble())
                 require((row["at"] as Number).toDouble() == entry.at.toDouble())
                 require("episodeKey" !in row || row["episodeKey"] is String)
-                if (entry.catalogue != null || entry.displayTitle != null) known.add(entry.id)
+                if (entry.catalogue != null) known.add(entry.id)
                 entry
             }
             dispatch(StateAction.MergeHistory(entries))
@@ -119,15 +107,15 @@ class UserStore(private val file: File, private val cachedListing: ((String) -> 
         val latest = latestHistoryTime()
         val rows = snapshot.history.filter { it.at <= latest }
         // Reserve every progress row and the array delimiters. Progress contains only ASCII.
-        val encoded = rows.map { Json.stringify(it.toRow(null, null)) }.toMutableList()
+        val encoded = rows.map { Json.stringify(it.toRow(null)) }.toMutableList()
         var remaining = HistoryChannel.MAX_PAYLOAD_BYTES - 2 - (rows.size - 1).coerceAtLeast(0) - encoded.sumOf { it.length }
         check(remaining >= 0) { "SYNC_SIZE" }
         // Prefer recent titles the other device didn't supply. Never trim the stored history.
         for (echo in listOf(false, true)) {
             for ((index, entry) in rows.withIndex()) {
                 if ((entry.id in known) != echo) continue
-                val identity = entry.catalogue ?: snapshot.favoriteListings[entry.id] ?: cachedTitle(entry.id)
-                if (identity == null && entry.displayTitle == null) continue
+                val identity = entry.catalogue ?: snapshot.favoriteListings[entry.id]
+                    ?: (if (entry.id.startsWith("vod-")) cachedListing?.invoke(entry.id) else null) ?: continue
                 val full = Json.stringify(entry.toRow(identity))
                 val cost = full.toByteArray(Charsets.UTF_8).size - encoded[index].length
                 if (cost <= remaining) {
@@ -173,10 +161,6 @@ class UserStore(private val file: File, private val cachedListing: ((String) -> 
             val replace = local && old.at > latestHistoryTime()
             val winner = if (replace || progressOrder.compare(incoming, old) > 0) incoming else old
             val catalogue = old.catalogue ?: incoming.catalogue
-            if (catalogue == null && winner.displayTitle == null) {
-                val title = old.displayTitle ?: incoming.displayTitle
-                if (title != null) return winner.copy(displayTitle = title)
-            }
             return if (winner.catalogue == null && catalogue != null) winner.copy(catalogue = catalogue) else winner
         }
 
@@ -208,17 +192,12 @@ class UserStore(private val file: File, private val cachedListing: ((String) -> 
             }
             is StateAction.RecordHistory -> {
                 val e = validateHistory(action.entry)
-                val oldIndex = state.history.indexOfFirst { it.id == e.id }
-                val old = state.history.getOrNull(oldIndex)
+                val old = state.history.firstOrNull { it.id == e.id }
                 val merged = mergeProgress(old, e, local = true)
                 if (merged === old) state
                 else {
-                    val rows = state.history.toMutableList()
-                    if (oldIndex >= 0) rows.removeAt(oldIndex)
-                    val index = rows.indexOfFirst { it.at <= merged.at }
-                    rows.add(if (index < 0) rows.size else index, merged)
-                    if (rows.size > 10000) rows.removeAt(rows.lastIndex)
-                    val next = state.copy(history = rows)
+                    val next = state.copy(history = (listOf(merged) + state.history.filter { it.id != e.id })
+                        .sortedByDescending { it.at }.take(10000))
                     if (merged.catalogue != null && merged.id !in state.favoriteListings && merged.id in state.favorites) {
                         next.copy(favoriteListings = state.favoriteListings + (merged.id to merged.catalogue))
                     } else next
@@ -243,11 +222,9 @@ class UserStore(private val file: File, private val cachedListing: ((String) -> 
                         changed = true
                     }
                 }
-                if (!changed) state else {
-                    val history = byId.values.sortedWith(compareByDescending<HistoryEntry> { it.at }.thenBy { it.id }).take(10000)
-                    val retained = if (history == state.history) state else state.copy(history = history)
-                    retained.withFavoriteListings { id -> byId[id]?.catalogue }
-                }
+                if (!changed) state else state.copy(history = byId.values
+                    .sortedWith(compareByDescending<HistoryEntry> { it.at }.thenBy { it.id }).take(10000))
+                    .withFavoriteListings { id -> byId[id]?.catalogue }
             }
             is StateAction.AddSearch -> {
                 require(action.query.length <= 200) { "INVALID_INPUT" }
@@ -328,10 +305,8 @@ class UserStore(private val file: File, private val cachedListing: ((String) -> 
             val dur = (m["duration"] as? Number)?.toDouble() ?: return null
             val at = (m["at"] as? Number)?.toLong() ?: return null
             val identity = parseListing(id, m["catalogue"])
-            val title = (m["displayTitle"] as? String)?.takeIf { it.length <= 300 }
-                ?.filterNot(Char::isISOControl)?.trim()?.takeIf { it.isNotEmpty() }
             return try {
-                validateHistory(HistoryEntry(id, ep, pos, dur, at, m["episodeKey"] as? String, identity, title), Long.MAX_VALUE)
+                validateHistory(HistoryEntry(id, ep, pos, dur, at, m["episodeKey"] as? String, identity), Long.MAX_VALUE)
             } catch (_: Exception) {
                 null
             }
@@ -359,7 +334,7 @@ class UserStore(private val file: File, private val cachedListing: ((String) -> 
             if (hideFromRecommendations) put("hideFromRecommendations", true)
         }
 
-        private fun HistoryEntry.toRow(identity: CatalogueIdentity? = catalogue, title: String? = displayTitle) =
+        private fun HistoryEntry.toRow(identity: CatalogueIdentity? = catalogue) =
             linkedMapOf<String, Any>(
                 "id" to id,
                 "episode" to episode,
@@ -369,7 +344,6 @@ class UserStore(private val file: File, private val cachedListing: ((String) -> 
             ).apply {
                 if (episodeKey != null) put("episodeKey", episodeKey)
                 if (identity != null) put("catalogue", identity.toRow())
-                else if (title != null) put("displayTitle", title)
             }
 
         fun serialize(state: UserState): String {

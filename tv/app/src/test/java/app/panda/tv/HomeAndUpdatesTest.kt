@@ -322,14 +322,6 @@ class HomeAndUpdatesTest {
         assertTrue(filteredErr is DataError && filteredErr.code == DataErrorCode.TIMEOUT)
     }
 
-    @Test fun updateSummaryUsesTvOverrideAndCountsUnicodeCharacters() {
-        assertEquals("电视优化", TvUpdates.updateSummary("""完整说明
-            <!-- panda-updates-v1 {"common":"通用","tv":"电视优化"} -->"""))
-        assertEquals("通用", TvUpdates.updateSummary("""<!-- panda-updates-v1 {"common":"通用"} -->"""))
-        assertEquals("🐼".repeat(39) + "…", TvUpdates.updateSummary("🐼".repeat(41)))
-        assertNull(TvUpdates.updateSummary("<!-- panda-updates-v1 bad -->"))
-    }
-
     @Test fun updateUsesTheSignedTvAssetFromPublishedStableReleases() {
         val origin = "https://github.com/7788dev/PandaTv/releases/download/v3.0.1/"
         val digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"

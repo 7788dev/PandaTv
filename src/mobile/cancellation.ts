@@ -1,14 +1,4 @@
-import { deadline } from '../shared/request-deadline'
-export { deadline }
-
-// Keep the deadline active through body consumption even on WebViews whose
-// fetch implementation only handles cancellation before the headers arrive.
-export async function localRequest<T>(request: (signal: AbortSignal) => Promise<T>, parent?: AbortSignal, ms = 15_000): Promise<T> {
-  checkAbort(parent)
-  const budget = deadline(parent, ms)
-  try { return await consume(request(budget.signal), budget.signal) }
-  finally { budget.dispose() }
-}
+export { deadline } from '../shared/request-deadline'
 
 export function checkAbort(signal?: AbortSignal): void {
   if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError')

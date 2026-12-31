@@ -543,7 +543,7 @@
     font-size: var(--fs-32);
     font-weight: var(--fw-bold);
     letter-spacing: 0.02em;
-    color: var(--c-text-3);
+    color: var(--c-text-4);
   }
 
   .tabs--title .tabs__tab:hover {

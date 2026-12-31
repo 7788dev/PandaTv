@@ -171,7 +171,6 @@ data class HistoryEntry(
     val at: Long,
     val episodeKey: String? = null,
     val catalogue: CatalogueIdentity? = null,
-    val displayTitle: String? = null,
 )
 
 enum class FullscreenClock(val wire: String, val label: String) {

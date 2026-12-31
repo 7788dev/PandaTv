@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 import { hlsDuration, manifestFingerprint, mp4Duration } from '../src/main/playback/duration'
-import { hlsPlaylistDuration } from '../src/shared/playback-rules'
 
 describe('source duration', () => {
   it('adds every filtered EXTINF value', () => {
@@ -17,24 +16,8 @@ describe('source duration', () => {
   })
 
   it('does not treat a rolling live playlist window as the episode duration', () => {
-    const text = '#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:6,\na.ts\n#EXTINF:6,\nb.ts\n'
-    const reading = hlsDuration(text)
+    const reading = hlsDuration('#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:6,\na.ts\n#EXTINF:6,\nb.ts\n')
     expect(reading).toEqual({ seconds: null, source: 'missing', fingerprint: null })
-    expect(hlsPlaylistDuration(text)).toEqual({})
-  })
-
-  it.each(['#EXTINF:6,\n', '#EXTINF:6junk,\nb.ts\n', '#EXTINF:0,\nb.ts\n', 'b.ts\n'])(
-    'does not report a partial VOD duration or fingerprint for a broken segment %s', tail => {
-      const text = '#EXTM3U\n#EXTINF:4,\na.ts\n' + tail + '#EXT-X-ENDLIST\n'
-      expect(hlsDuration(text)).toEqual({ seconds: null, source: 'missing', fingerprint: null })
-      expect(hlsPlaylistDuration(text)).toEqual({})
-    },
-  )
-
-  it('keeps complete segment durations with whitespace, comments and byte ranges', () => {
-    const text = '#EXTM3U\r\n  #EXTINF:2.25,\r\n# comment\r\n#EXT-X-BYTERANGE:200@0\r\na.ts\r\n #EXT-X-ENDLIST \r\n'
-    expect(hlsDuration(text).seconds).toBe(2.25)
-    expect(hlsPlaylistDuration(text).duration).toBe(2.25)
   })
 
   it('reads a version 0 mvhd box', () => {

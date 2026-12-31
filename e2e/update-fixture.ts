@@ -41,8 +41,7 @@ export async function checkUpdateLayout(page: Page, base: string, profile: strin
     const { url } = route.request().postDataJSON()
     if (!url.startsWith('https://api.github.com/repos/7788dev/PandaTv/releases?')) return route.fallback()
     return route.fulfill({ json: [{
-      tag_name: 'v1.3.0', draft: false, prerelease: false,
-      body: '完整更新记录'.repeat(80) + '\n<!-- panda-updates-v1 {"common":"优化播放流畅度，支持自动选择下载线路和断点续传。","ipad":"优化平板播放体验，支持更新断点续传。"} -->',
+      tag_name: 'v1.3.0', draft: false, prerelease: false, body: '优化播放流畅度，支持自动选择下载线路和断点续传。',
       assets: [{ name, state: 'uploaded', size: total, digest: 'sha256:' + sha,
         browser_download_url: 'https://github.com/7788dev/PandaTv/releases/download/v1.3.0/' + name }],
     }] })
@@ -75,9 +74,6 @@ export async function checkUpdateLayout(page: Page, base: string, profile: strin
   await page.getByRole('button', { name: t.settings.checkUpdate }).click()
   const popup = page.getByRole('dialog')
   await expect(popup).toContainText('断点续传')
-  const summary = popup.locator('.update-notes')
-  await expect(summary).toHaveText(platform === 'ipados' ? '优化平板播放体验，支持更新断点续传。' : '优化播放流畅度，支持自动选择下载线路和断点续传。')
-  expect(await summary.evaluate(node => node.scrollHeight <= node.clientHeight && node.scrollWidth <= node.clientWidth)).toBe(true)
   await expect(popup).toBeInViewport({ ratio: 0.99 })
   await snap('-available')
   await popup.getByRole('button', { name: apple ? extra.updateDownloadIpa : extra.updateDownload }).click()

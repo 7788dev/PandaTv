@@ -714,7 +714,6 @@ object Theme {
         message: String,
         retryLabel: String? = null,
         focusRetry: Boolean = false,
-        symbol: TvIcon = TvIcon.ALERT,
         onRetry: (() -> Unit)? = null,
     ): LinearLayout {
         return LinearLayout(ctx).apply {
@@ -722,7 +721,7 @@ object Theme {
             gravity = Gravity.CENTER
             setPadding(dp(ctx, 32), dp(ctx, 32), dp(ctx, 32), dp(ctx, 32))
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER)
-            val icon = TvIconView(ctx, symbol, PAPER_52).apply {
+            val icon = TvIconView(ctx, TvIcon.ALERT, PAPER_52).apply {
                 val sz = dp(ctx, 38)
                 layoutParams = LinearLayout.LayoutParams(sz, sz).apply {
                     gravity = Gravity.CENTER_HORIZONTAL

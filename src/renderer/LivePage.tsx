@@ -118,7 +118,7 @@ function Guide({ view, update, fullscreen, rotate, mobile, detail }: Layout & { 
     catch (error) { notify(errorText(error)) }
     finally { setSwitching(false) }
   }
-  return <main className="live" data-full={dataAttr(fullscreen)} data-rotate={dataAttr(rotate)} data-watching={dataAttr(watching)} data-searching={dataAttr(searching)}>
+  return <main className="live" data-full={dataAttr(fullscreen)} data-rotate={dataAttr(rotate)} data-watching={dataAttr(watching)}>
     {watching && <section className="live-stage" aria-label="电视直播">
       <LivePlayer key={channel.id} source={active} channel={channel} fullscreen={fullscreen}
         leave={mobile ? () => back('/live') : undefined} toggle={() => setFullscreen(!fullscreen)}

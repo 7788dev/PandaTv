@@ -109,11 +109,8 @@ if (typeof document !== 'undefined') {
 
 export function back(fallback = '/', { searchLanding = false }: BackOptions = {}) {
   const { path, query } = parseRoute(location.hash)
-  // A hash replacement can advance pandaIndex without adding a history entry.
-  // Forward entries also count towards history.length.
-  const navigation = (globalThis as { navigation?: { canGoBack: boolean } }).navigation
   if (searchLanding && path === '/search' && query.get('q')?.trim()) go('/search', { replace: true })
-  else if (index > 0 && history.length > 1 && navigation?.canGoBack !== false) history.back()
+  else if (index > 0) history.back()
   else go(fallback, { replace: true })
 }
 

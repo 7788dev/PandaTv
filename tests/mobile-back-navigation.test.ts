@@ -8,7 +8,6 @@ function installBrowserGlobals(initialHash = '#/') {
   const listeners = new Map<string, Set<() => void>>()
   let state: Record<string, unknown> | null = null
   const historyMock = {
-    length: 1,
     get state() {
       return state
     },
@@ -19,7 +18,6 @@ function installBrowserGlobals(initialHash = '#/') {
       }
     },
     pushState(nextState: Record<string, unknown>, _title: string, url?: string) {
-      this.length++
       state = nextState
       if (typeof url === 'string' && url.startsWith('#')) {
         hash = url
@@ -33,7 +31,6 @@ function installBrowserGlobals(initialHash = '#/') {
       return hash
     },
     set hash(value: string) {
-      historyMock.length++
       hash = value
       state = null
       listeners.get('hashchange')?.forEach(fn => fn())
@@ -48,7 +45,6 @@ function installBrowserGlobals(initialHash = '#/') {
   vi.stubGlobal('location', locationMock)
   vi.stubGlobal('addEventListener', addEventListenerMock)
   const restoreSource = () => {
-    historyMock.length = 1
     hash = initialHash
     state = { pandaIndex: 0 }
     listeners.get('popstate')?.forEach(fn => fn())
@@ -178,15 +174,6 @@ describe('mobile back navigation handler', () => {
     expect(historyMock.back).toHaveBeenCalledTimes(1)
     expect(replaceState).toHaveBeenCalledTimes(replaced)
     expect(location.hash).toBe('#/search?q=' + encodeURIComponent('功夫'))
-  })
-
-  it('replaces a stale search entry in a WebView with no previous page', async () => {
-    const { historyMock } = installBrowserGlobals('#/search')
-    historyMock.replaceState({ pandaIndex: 1 }, '')
-    const router = await import('../src/renderer/router')
-    router.back()
-    expect(historyMock.back).not.toHaveBeenCalled()
-    expect(location.hash).toBe('#/')
   })
 
   it('falls back home when a desktop search result is the first history entry', async () => {

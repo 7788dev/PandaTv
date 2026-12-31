@@ -1,5 +1,4 @@
 import type { Playback } from '../contract/types'
-import { hlsVodDuration } from './hls'
 
 type Marks = Pick<Playback, 'intro' | 'outro'>
 const introNames = new Set(['intro', 'opening', 'opening credits', '片头', '片头曲', 'op'])
@@ -21,10 +20,16 @@ export function hlsChapters(playlist: string): Marks {
   if (!playlist.includes('#EXT-X-DATERANGE:') || !playlist.includes('#EXT-X-ENDLIST')) return {}
   const anchors: { date: number; position: number }[] = []
   const ranges: Map<string, string>[] = []
-  const duration = hlsVodDuration(playlist, (line, position) => {
+  let duration = 0
+  for (const raw of playlist.split(/\r?\n/)) {
+    const line = raw.trim()
     if (line.startsWith('#EXT-X-PROGRAM-DATE-TIME:')) {
       const date = dateSeconds(line.slice(line.indexOf(':') + 1))
-      if (Number.isFinite(date)) anchors.push({ date, position })
+      if (Number.isFinite(date)) anchors.push({ date, position: duration })
+    } else if (line.startsWith('#EXTINF:')) {
+      const seconds = Number(line.slice(8).split(',')[0])
+      if (!Number.isFinite(seconds) || seconds <= 0) return {}
+      duration += seconds
     } else if (line.startsWith('#EXT-X-DATERANGE:')) {
       const attributes = new Map<string, string>()
       for (const field of line.slice(line.indexOf(':') + 1).matchAll(/(?:^|,)([A-Z0-9-]+)=(?:"([^"]*)"|([^,]+))/g)) {
@@ -32,8 +37,7 @@ export function hlsChapters(playlist: string): Marks {
       }
       ranges.push(attributes)
     }
-  })
-  if (duration === undefined) return {}
+  }
   const marks: Marks = {}
   for (const range of ranges) {
     const type = chapterKind(range.get('X-TITLE')) ?? chapterKind(range.get('CLASS')?.split('.').pop())

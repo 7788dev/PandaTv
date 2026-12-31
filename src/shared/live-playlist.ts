@@ -83,17 +83,9 @@ class Stations {
         this.byName.set(key, channel)
       }
       this.validLines++
-      // A later copy can supply catch-up for a plain stream. Keep distinct archive routes.
-      const replay = defaults.replay
-      const duplicate = channel.lines.find(line => line.url === url && line.agent === agent && line.referer === referer &&
-        (!line.replay || !replay || (line.replay.template === replay.template && line.replay.append === replay.append &&
-          line.replay.base === replay.base && line.replay.days === replay.days)))
-      if (duplicate) {
-        duplicate.replay ??= replay
-        continue
-      }
+      if (channel.lines.some(line => line.url === url && line.agent === agent && line.referer === referer)) continue
       if (channel.lines.length >= 32) throw new Error(extra.liveSize)
-      channel.lines.push({ url, label: text(label).slice(0, 40) || '线路 ' + (channel.lines.length + 1), agent, referer, replay })
+      channel.lines.push({ url, label: text(label).slice(0, 40) || '线路 ' + (channel.lines.length + 1), agent, referer, replay: defaults.replay })
     }
   }
 

@@ -1,4 +1,3 @@
-import { diagnosticCode } from '../diagnostic'
 import { readFileSync } from 'node:fs'
 import type {
   AlignmentConfig,
@@ -46,7 +45,7 @@ export function loadRuleCalibration(path: string): RuleCalibration | null {
   try {
     return parseRuleCalibration(JSON.parse(readFileSync(path, 'utf8')))
   } catch (error) {
-    console.info('[health]', 'calibration unavailable', diagnosticCode(error))
+    console.info('[health]', 'calibration unavailable', error instanceof Error ? error.message : String(error))
     return null
   }
 }

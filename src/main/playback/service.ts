@@ -9,8 +9,7 @@ import { isMp4Head } from './media-head'
 import { filterPlaylist } from './filter'
 import { hlsDuration, mp4Duration } from './duration'
 import {
-  alignEpisodeRuns, catalogueCredits, classifySourceType, manifestVariants, matchedLines, matchRecord, numbering, parseLines,
-  qualityFor, qualityRank, titleKey, uniqueNumberedEpisode, workTerms,
+  catalogueCredits, classifySourceType, matchedLines, matchRecord, numbering, parseLines, runOf, titleKey, uniqueNumberedEpisode, workTerms,
   type Episode, type Line, type PlaySource, type RawVod, type SourceRules, type WorkHints,
 } from '../../shared/playback-rules'
 import { EMPTY_SOURCE_RULES } from '../../shared/source-rules'
@@ -18,10 +17,10 @@ import { extra } from '../../copy.extra'
 import { compareDelivery, compareSourceOrder, playbackMargin, PLAYBACK_HEADROOM, type DeliveryScore, type SourceOrderScore } from './delivery'
 import { compareHealthRank } from '../health/rank'
 import { hlsChapters } from '../../shared/playback-chapters'
-import { hlsRangeOffset, requiredAudioPlaylist } from '../../shared/hls'
+import { hlsAttributes, hlsRangeOffset, requiredAudioPlaylist } from '../../shared/hls'
 import { mp4Chapters } from './chapters'
 import type { SourceHealthStore } from '../health/store'
-import { customLines, needsCustomDetail, officialEditions, parseBuiltinCatalogue, readCustomCatalogue, readCustomDetail, resolveCustomEpisode } from '../../shared/custom-catalogue'
+import { customLines, needsCustomDetail, readCustomCatalogue, readCustomDetail, resolveCustomEpisode } from '../../shared/custom-catalogue'
 import { headersForTarget } from '../../shared/custom-route-address'
 import { checkRoutePool, customMediaScope, enabledSources, isCustomSource, type RoutePool } from '../../shared/custom-routes'
 import { isBuiltinDrpy, isDrpy } from '../../shared/drpy-manifest'
@@ -33,7 +32,7 @@ import { episodeCatalogueNumbers, episodeCatalogueReference } from '../../shared
 import { matchesPlaybackLine, playbackLineKey, playbackSourceChoices, playbackSourceKey } from '../../shared/playback-sources'
 
 export {
-  classifySourceType, episodeRange, manifestVariants, matchesItem, matchRecord, normalizedTitle, numbering, parseLines, runOf, searchTerms, titleKey, workTerms,
+  classifySourceType, episodeRange, matchesItem, matchRecord, normalizedTitle, numbering, parseLines, runOf, searchTerms, titleKey, workTerms,
   type Episode, type EpisodeRange, type Line, type RecordMatch, type TitleKey, type WorkHints,
 } from '../../shared/playback-rules'
 
@@ -177,6 +176,23 @@ export function sameIssue(wanted: Episode, reference: Line, other: Line): Episod
     if (hit !== undefined && theirs[hit]!.date && key.date) hit = undefined
   }
   return hit === undefined ? undefined : other.episodes[hit]
+}
+
+const qualityFor = (width: number, height: number): Quality | undefined => width >= 3800 || height >= 2100 ? '4K' : width >= 1900 || height >= 1000 ? '1080P' : width >= 1200 || height >= 700 ? '720P' : width >= 600 || height >= 400 ? '480P' : undefined
+const qualityRank: Record<Quality, number> = { '4K': 4, '1080P': 3, '720P': 2, '480P': 1 }
+
+export function manifestVariants(text: string, base: URL): Array<{ url: string; quality?: Quality; bandwidth: number; audioGroup?: string }> {
+  const lines = text.split(/\r?\n/).map(l => l.trim())
+  return lines.flatMap((line, index) => {
+    if (!line.startsWith('#EXT-X-STREAM-INF:') || !lines[index + 1] || lines[index + 1]!.startsWith('#')) return []
+    let url: URL
+    try { url = new URL(lines[index + 1]!, base) } catch { return [] }
+    if (!['http:', 'https:'].includes(url.protocol)) return []
+    const size = /RESOLUTION=(\d+)x(\d+)/.exec(line)
+    const audioGroup = hlsAttributes(line).get('AUDIO')
+    return [{ url: url.href, quality: size ? qualityFor(Number(size[1]), Number(size[2])) : undefined,
+      bandwidth: Number(/(?:^|[,:])BANDWIDTH=(\d+)/.exec(line)?.[1] ?? 0), audioGroup }]
+  })
 }
 
 /**
@@ -1071,56 +1087,40 @@ export class PlaybackService {
         const found: Candidate[] = []
         let detailFailure: unknown
         const seen = new Set<string>()
-        const requested = new Set<string>()
-        const readBuiltin = async (params: Record<string, string>) => {
-          const url = new URL(source.api)
-          url.searchParams.set('ac', 'videolist')
-          for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value)
-          return parseBuiltinCatalogue((await getText(url, { signal })).text)
-        }
         search: for (const term of workTerms(item.title, hints.aliases)) {
           for (let page = 1; page <= 2; page++) {
-            const params = { wd: term, pg: String(page) }
-            const payload = isCustomSource(source)
-              ? await readCustomCatalogue(source, readRoute, params, signal, this.options.spiders ?? this.options.routes?.spiders)
-              : await readBuiltin(params)
+            const payload = isCustomSource(source) ? await readCustomCatalogue(source, readRoute, { wd: term, pg: String(page) }, signal, this.options.spiders ?? this.options.routes?.spiders)
+              : await (async () => {
+                const url = new URL(source.api); url.searchParams.set('ac', 'videolist'); url.searchParams.set('wd', term); url.searchParams.set('pg', String(page))
+                return JSON.parse((await getText(url, { signal })).text) as { list?: RawVod[]; pagecount?: number }
+              })()
+            if (!Array.isArray(payload.list)) throw new Error('片源数据格式无效')
             successes++
             const matches = payload.list.filter(row => !source.excludedRecordIds?.includes(String(row.vod_id)) &&
               (matchRecord(item, row, hints) || (isCustomSource(source) && needsCustomDetail(item, row, hints.aliases))))
-            const editions = isBuiltinDrpy(source) ? officialEditions(matches, item, hints) : undefined
-            let completeEdition = false
-            let detailRequests = 0
-            for (const raw of editions?.rows ?? matches) {
-              if (completeEdition && editions?.conflicts.has(raw)) continue
+            for (const raw of matches.slice(0, 4)) {
               if (raw.vod_id == null || seen.has(String(raw.vod_id))) continue
-              const id = String(raw.vod_id)
-              const custom = isCustomSource(source)
-              const needsDetail = !raw.vod_play_url?.trim() || (custom && needsCustomDetail(item, raw, hints.aliases))
-              let exact: RawVod | undefined = raw
-              if (needsDetail) {
-                if (detailRequests >= 4 || requested.has(id) || signal.aborted) continue
-                requested.add(id)
-                detailRequests++
-                try {
-                  exact = custom
-                    ? await readCustomDetail(source, readRoute, raw, signal, this.options.spiders ?? this.options.routes?.spiders)
-                    : (await readBuiltin({ ids: id })).list.find(row => String(row.vod_id) === id)
-                } catch (error) {
-                  checkRoutePool(pool)
-                  if (isDrpy(source) && drpyCatalogueError(error)) detailFailure = error
-                  else detailFailure ??= error
-                  continue
+              const id = String(raw.vod_id); seen.add(id)
+              // List rows of some sources omit play URLs; the record itself is authoritative.
+              let exact: RawVod | undefined = raw.vod_play_url ? raw : undefined
+              if (isCustomSource(source)) {
+                if (!exact || needsCustomDetail(item, raw, hints.aliases)) {
+                  exact = await readCustomDetail(source, readRoute, raw, signal, this.options.spiders ?? this.options.routes?.spiders).catch(error => {
+                    if (isDrpy(source) && (drpyCatalogueError(error) || TRANSIENT.test(reason(error)))) detailFailure = error
+                    return undefined
+                  })
                 }
+              } else if (!exact) {
+                const detailUrl = new URL(source.api); detailUrl.searchParams.set('ac', 'videolist'); detailUrl.searchParams.set('ids', id)
+                const detail = JSON.parse((await getText(detailUrl, { signal })).text) as { list?: RawVod[] }
+                exact = detail.list?.find(row => String(row.vod_id) === id)
               }
               const match = exact && matchRecord(item, exact, hints)
               if (!exact || !match) continue
               const { range } = match
               const parsed = isCustomSource(source) ? customLines(source, exact) : parseLines(String(exact.vod_play_from ?? ''), String(exact.vod_play_url ?? ''))
               const lines = matchedLines(match, parsed, hints.totalEpisodes)
-              if (!lines.length) continue
-              seen.add(id)
-              if (editions?.exact(exact) && lines.some(editions.complete)) completeEdition = true
-              found.push({ source, rules, vodId: id, lines, dubbed: titleKey(String(exact.vod_name)).dubbed,
+              if (lines.length) found.push({ source, rules, vodId: id, lines, dubbed: titleKey(String(exact.vod_name)).dubbed,
                 categoryFallback: match.requiresEpisodes,
                 weak: Boolean(match.weak) || isCustomSource(source) && !Number.parseInt(String(exact.vod_year ?? ''), 10),
                 metadataMissing: isCustomSource(source) && (!Number.parseInt(String(exact.vod_year ?? ''), 10) || !classifySourceType(exact.type_name ?? '')),
@@ -1282,7 +1282,15 @@ export class PlaybackService {
  * Exported for tests.
  */
 export function rank<T extends { lines: Line[]; dubbed: boolean; weak: boolean; categoryFallback?: boolean; run?: number; source: { priority: number } }>(found: T[]): T[] {
-  const aligned = alignEpisodeRuns(found)
+  // Where the work was found as a run of its serial, the metadata source has said which
+  // episodes it is. A record under the work's own title can list more (catalogues file the
+  // next run with it), so it is cut to the same extent; a list without numbers cannot be compared.
+  const run = Math.max(0, ...found.map(candidate => candidate.run ?? 0))
+  const aligned = !run ? found : found.flatMap(candidate => {
+    if (candidate.run) return candidate
+    const lines = candidate.lines.flatMap(line => runOf(line, { name: '', first: 1, last: run }) ?? [])
+    return lines.length ? { ...candidate, lines } : []
+  })
   // A weakly identified record can be another cut of the work (an arc of the run under an alias)
   // or, rarely, another work of the same name, so it only stands in when nothing else was found.
   const candidates = aligned.some(candidate => !candidate.weak) ? aligned.filter(candidate => !candidate.weak || candidate.categoryFallback) : aligned

@@ -5,10 +5,7 @@ import type { CustomSource, RouteRead } from './custom-routes'
 import type { LocalSpiders } from './local-spiders'
 import { nativeMediaUrl } from './tvbox-service'
 import { tvBoxMediaFormat } from './tvbox-media-format'
-import {
-  classifySourceType, matchRecord, numbering, parseLines, titleKey,
-  type Episode, type Line, type PlayEntry, type RawVod, type WorkHints,
-} from './playback-rules'
+import { parseLines, titleKey, type Episode, type PlayEntry, type RawVod } from './playback-rules'
 import { cloudLineAllowed, cloudOnlySource } from './cloud-drives'
 
 type CustomVod = RawVod & { playbackBase?: string }
@@ -17,7 +14,7 @@ interface CataloguePayload { type: 0 | 1; list: CustomVod[]; pagecount: number; 
 const fields = ['vod_name', 'vod_play_from', 'vod_play_url', 'type_name', 'vod_area', 'vod_class', 'vod_tag'] as const
 
 function rows(values: unknown[]): RawVod[] {
-  return values.flatMap(value => {
+  return values.slice(0, 250).flatMap(value => {
     const row = configRow(value)
     const id = row.vod_id
     const year = row.vod_year
@@ -27,16 +24,9 @@ function rows(values: unknown[]): RawVod[] {
     const subject = row.vod_douban_id
     if (typeof subject === 'number') result.vod_douban_id = subject
     if (typeof subject === 'string' && subject.trim()) result.vod_douban_id = subject.trim()
-    for (const field of fields) if (typeof row[field] === 'string' && row[field].trim()) result[field] = row[field]
+    for (const field of fields) if (typeof row[field] === 'string') result[field] = row[field]
     return [result]
   })
-}
-
-// The built-in feeds can mix malformed records into otherwise usable search and detail pages.
-export function parseBuiltinCatalogue(text: string) {
-  const payload = configRow(JSON.parse(text))
-  if (!Array.isArray(payload.list)) throw new Error(extra.sourceUnavailable)
-  return { list: rows(payload.list), pagecount: Number(payload.pagecount) || 1 }
 }
 
 async function xmlCatalogue(input: string): Promise<CataloguePayload> {
@@ -69,7 +59,7 @@ export async function parseCustomCatalogue(text: string): Promise<CataloguePaylo
   if (/^(?:<\?xml\b|<rss\b)/i.test(input)) return xmlCatalogue(input)
   const raw = configRow(JSON.parse(input))
   if (!Array.isArray(raw.list)) throw new Error(extra.customRouteFormat)
-  const list = rows(raw.list.slice(0, 250))
+  const list = rows(raw.list)
   const identified = raw.list.length ? list.some(row => Boolean(row.vod_name?.trim()))
     : raw.pagecount === 0 || raw.pagecount === '0' ||
       ((raw.total === 0 || raw.total === '0') && (raw.page != null || Array.isArray(raw.class)))
@@ -98,44 +88,6 @@ export async function readCustomCatalogue(
     ...catalogue,
     list: catalogue.list.map(row => row.vod_play_url?.trim() ? { ...row, playbackBase: response.url.href } : row),
   }
-}
-
-// Resolve accurate listings first. Missing fields can be filled in by the detail
-// response, and an apparent conflict may still pass the catalogue identity rules.
-export function officialEditions(rows: RawVod[], item: MediaItem, hints: WorkHints) {
-  const preferred: RawVod[] = []
-  const alternatives: RawVod[] = []
-  const conflicts = new Set<RawVod>()
-  const exact = (row: RawVod) => {
-    if (!item.year || Number.parseInt(String(row.vod_year), 10) !== item.year || classifySourceType(row.type_name ?? '') !== item.type) return false
-    const hit = matchRecord(item, row, hints)
-    return Boolean(hit && !hit.weak && !hit.range)
-  }
-  for (const row of rows) {
-    if (exact(row)) {
-      preferred.push(row)
-      continue
-    }
-    const year = Number.parseInt(String(row.vod_year), 10)
-    const type = classifySourceType(row.type_name ?? '')
-    if (item.year && ((year > 0 && year !== item.year) || (type && type !== item.type))) {
-      const hit = matchRecord(item, row, hints)
-      // A verified subject ID can override a year, and a shelf mismatch needs
-      // the actual episodes to be checked by matchedLines.
-      if (!hit || (hit.weak && !hit.requiresEpisodes)) {
-        conflicts.add(row)
-        continue
-      }
-    }
-    alternatives.push(row)
-  }
-  const complete = (line: Line) => {
-    if (hints.single ?? item.type === 'movie') return line.episodes.length === 1
-    const total = hints.totalEpisodes ?? item.totalEpisodes
-    const info = numbering(line)
-    return info.numeric && info.count === total && info.byNumber.size === total
-  }
-  return { rows: [...preferred, ...alternatives, ...conflicts], exact, conflicts, complete }
 }
 
 export function needsCustomDetail(item: MediaItem, row: RawVod, aliases: string[] = []) {

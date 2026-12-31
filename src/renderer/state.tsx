@@ -37,14 +37,13 @@ export function UserProvider({ children }: { children: ReactNode }) {
     })
     window.panda.user.get().then(next => {
       if (active) { if (!changed) setState(next); setReady(true); setError(null) }
-    }, problem => { if (active && !changed) setError(problem) })
+    }, problem => { if (active) setError(problem) })
     return () => { active = false; unsubscribe() }
   }, [revision])
   const dispatch = useCallback(async (action: StateAction) => {
     const next = await window.panda.user.dispatch(action)
     if (action.type === 'settings') playbackPreferences.defaultsSaved(action.patch)
-    // Both bridges publish committed state through subscribe. A delayed reply
-    // can arrive after a newer commit and must not overwrite that notification.
+    setState(next)
     return next
   }, [])
   const reload = useCallback(() => { setError(null); setRevision(value => value + 1) }, [])

@@ -46,7 +46,7 @@ export async function qualityNetwork() {
     updateBody: undefined as Buffer | undefined,
     metadataOffline: false, metadataDelayMs: 0, searchUnavailable: false, sources: { a: 'json', b: 'normal', c: 'normal' } as Record<Source, Behaviour>,
     holdPlayback: false, shortPlaylist: '', segmentDelayMs: 0, extendedCatalogue: '', emptyCatalogue: false, chapters: false, masterWithAudio: false,
-    episodeNumbers: undefined as number[] | undefined, partialCatalogue: false, totalEpisodes: 3, undecodableSources: 0,
+    episodeNumbers: undefined as number[] | undefined, totalEpisodes: 3, undecodableSources: 0,
     damagedSegment: undefined as { file: string; persistent: boolean; source?: Source; hits: number } | undefined,
     drpyHost: 'https://a.catalog.qa.example.org', failNextPlayback: false, taggedTvDetail: false, iptvErrorPage: false,
   }
@@ -79,7 +79,7 @@ export async function qualityNetwork() {
       const installer = state.updateBody ?? defaultInstaller
       const digest = `sha256:${createHash('sha256').update(installer).digest('hex')}`
       json(res, [{ draft: false, prerelease: false, tag_name: `v${installerVersion}`,
-        body: state.updateBody ? '完整更新记录'.repeat(80) + '\n<!-- panda-updates-v1 {"common":"优化播放流畅度，支持自动选择下载线路和断点续传。","windows":"改进 Windows 播放体验和更新下载，支持断点续传。"} -->' : undefined, assets: [
+        body: state.updateBody ? '优化播放流畅度，支持自动选择下载线路和断点续传。' : undefined, assets: [
         { name: 'Panda-TV-8.0.0.apk', state: 'uploaded', size: 100 },
         ...installerNames.map(name => ({
           name,
@@ -230,11 +230,6 @@ export async function qualityNetwork() {
       await catalogueGates.get(source)
       if (res.destroyed) return
       if (state.emptyCatalogue) { json(res, { list: [] }); return }
-      if (state.partialCatalogue && url.searchParams.has('ids')) {
-        record.status = 503
-        json(res, { error: 'Detail unavailable' }, 503)
-        return
-      }
       const title = url.searchParams.get('wd') || '回归影片'
       const tv = title.includes('剧集')
       const format = tv ? 'm3u8' : 'mp4'
@@ -248,8 +243,7 @@ export async function qualityNetwork() {
       if (tv && !titled) episodes.unshift(`彩蛋$https://${source}.media.qa.example.org/bonus.mp4`, episodes[0])
       const remake = { vod_id: 2, vod_name: title, vod_year: '2023', vod_area: '美国', type_name: '欧美剧', vod_play_from: format,
         vod_play_url: Array.from({ length: 8 }, (_, i) => `第${i + 1}集$https://${source}.media.qa.example.org/episode-9.${format}`).join('#') }
-      const partial = state.partialCatalogue ? [null, { vod_id: 3, vod_name: title, vod_year: '2023', type_name: '电视剧' }] : []
-      json(res, { list: [...partial, ...(tv ? [remake] : []), { vod_id: 1, vod_name: title, vod_year: '2023', vod_area: '中国大陆', type_name: tv ? '电视剧' : '电影', vod_play_from: format,
+      json(res, { list: [...(tv ? [remake] : []), { vod_id: 1, vod_name: title, vod_year: '2023', vod_area: '中国大陆', type_name: tv ? '电视剧' : '电影', vod_play_from: format,
         ...(title === '失联剧集' ? { vod_douban_id: '2991', vod_actor: '测试演员' } : {}),
         vod_play_url: episodes.join('#') }], pagecount: 1 })
       return
@@ -280,10 +274,9 @@ export async function qualityNetwork() {
       if (/episode-\d+\.m3u8$/.test(url.pathname)) {
         const body = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=854x480\n480/index.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1600000,RESOLUTION=1280x720\n720/index.m3u8\n' + (source === 'c' ? '#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1920x1080\n1080/index.m3u8\n' : '')
         // Declaring the multiplexed audio group keeps the master in the real proxy.
-        let playlist = state.masterWithAudio ? body
+        const playlist = state.masterWithAudio ? body
           .replace('#EXTM3U', '#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="mix",NAME="Main",DEFAULT=YES,AUTOSELECT=YES')
           .replaceAll('#EXT-X-STREAM-INF:', '#EXT-X-STREAM-INF:AUDIO="mix",') : body
-        if (state.partialCatalogue) playlist = playlist.replace(/^(?=\d+\/index\.m3u8)/gm, '# video rendition\n\n')
         res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' }); res.end(playlist); return
       }
       const relative = url.pathname.endsWith('.mp4') ? `${quality}/playback.mp4` : url.pathname.replace(/^\//, '')
@@ -318,11 +311,11 @@ export async function qualityNetwork() {
         damage.hits++
       }
       if (relative.endsWith('.m3u8')) {
-        if (state.chapters) body = Buffer.from(body.toString().replace(/^#EXTINF:[^\r\n]+/m, [
-          '$&',
+        if (state.chapters) body = Buffer.from(body.toString().replace('#EXTINF:', [
           '#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z',
           '#EXT-X-DATERANGE:ID="op",CLASS="opening",START-DATE="2026-01-01T00:00:00Z",DURATION=4',
           '#EXT-X-DATERANGE:ID="ed",CLASS="credits",START-DATE="2026-01-01T00:00:08Z"',
+          '#EXTINF:',
         ].join('\n')))
         if (source === state.shortPlaylist) body = Buffer.from('#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\nsegment-000.ts\n#EXT-X-ENDLIST\n')
         res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' }); res.end(body); return
