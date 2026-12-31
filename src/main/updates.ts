@@ -106,6 +106,7 @@ export async function checkUpdate(
       return result.text
     })
     const signed = manifest?.assets.some(asset => matchDesktopAssetVersion(asset.name, platform, arch, preferDeb)) ? manifest : undefined
+    const client = platform === 'win32' ? 'windows' : platform === 'darwin' ? 'macos' : 'linux'
     let latest: { version: string; priority: number; asset?: UpdateAsset; notes?: string } | undefined
     for (let page = 1; ; page++) {
       let releases: unknown = signed && [signed]
@@ -136,7 +137,7 @@ export async function checkUpdate(
           latest = {
             version: matched.version,
             priority: matched.priority,
-            notes: releaseNotes(release.body),
+            notes: releaseNotes(release.body, client),
             asset: assetUrl && assetUrl === downloadUrl && sha256 ? { name, url: assetUrl, size, sha256 } : undefined,
           }
         }

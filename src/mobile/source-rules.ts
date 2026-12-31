@@ -1,3 +1,4 @@
+import { localRequest } from './cancellation'
 import { RemoteSourceRules, SOURCE_RULES_CACHE, SOURCE_RULES_TIMEOUT_MS, SOURCE_RULES_URL } from '../shared/source-rules'
 import { proxyFetch, storageRead, storageWrite } from './native-bridge'
 
@@ -23,11 +24,11 @@ export function mobileSourceRules(updated: () => void) {
   return new RemoteSourceRules({
     download: () => downloadManifest(SOURCE_RULES_URL),
     read: () => storageRead(SOURCE_RULES_CACHE),
-    bundled: async () => {
-      const response = await fetch('./resources/play-sources.json')
+    bundled: () => localRequest(async signal => {
+      const response = await fetch('./resources/play-sources.json', { signal })
       if (!response.ok) throw new Error('Default sources asset HTTP ' + response.status)
       return response.text()
-    },
+    }),
     write: text => storageWrite(SOURCE_RULES_CACHE, text),
     updated,
   })

@@ -28,6 +28,7 @@ export class LiveStore implements LiveApi {
     enabled: true, revision: 0, channels: standardStations() }
   private saved?: Promise<Saved>
   private last: Record<string, string> = {}
+  private savedPositions = ''
   private updates = Promise.resolve()
   private positions = Promise.resolve()
 
@@ -61,6 +62,7 @@ export class LiveStore implements LiveApi {
         if (typeof positions[source.id] === 'string') this.last[source.id] = positions[source.id]
       }
     } catch { /* A missing viewing position does not invalidate the subscriptions. */ }
+    this.savedPositions = JSON.stringify(this.last)
     return saved
   }
 
@@ -139,11 +141,13 @@ export class LiveStore implements LiveApi {
     const target = start === undefined ? stream : replayStream(stream, start, Math.floor(Date.now() / 1000))
     const format = /\.mp4$/i.test(liveUrl(target.url).pathname) ? 'mp4' as const : 'hls' as const
     const url = this.wrap(target, format)
-    if (this.last[source] !== channel) {
-      this.last[source] = channel
-      this.positions = this.positions.then(() => this.storage.write(positionKey, JSON.stringify(this.last)))
-        .catch(() => { /* Continue playback if only the last-channel bookmark cannot be saved. */ })
-    }
+    this.last[source] = channel
+    this.positions = this.positions.then(async () => {
+      const positions = JSON.stringify(this.last)
+      if (positions === this.savedPositions) return
+      await this.storage.write(positionKey, positions)
+      this.savedPositions = positions
+    }).catch(() => { /* Keep playing and retry the bookmark on the next tune. */ })
     return { url, format }
   }
 }

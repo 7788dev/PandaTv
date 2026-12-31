@@ -1,0 +1,54 @@
+[
+  {
+    "title": "Android update layout supports pause and resume",
+    "status": "passed",
+    "project": "android-mobile",
+    "durationMs": 10685,
+    "launchMs": 1437,
+    "pssKB": 179066,
+    "janky": 38,
+    "frames": 219,
+    "fcp": 487.19999999925494,
+    "inputP95": 78.30000000074506,
+    "worst": 116.6590000000001
+  },
+  {
+    "title": "Android IPTV opens HLS and handles replay, fullscreen and native Back",
+    "status": "passed",
+    "project": "android-mobile",
+    "durationMs": 14325,
+    "launchMs": 1323,
+    "pssKB": 227718,
+    "janky": 197,
+    "frames": 340,
+    "fcp": 336.1000000014901,
+    "inputP95": 42.30000000074506,
+    "worst": 433.326
+  },
+  {
+    "title": "Android playback handles fullscreen lock, rotation and native Back",
+    "status": "passed",
+    "project": "android-mobile",
+    "durationMs": 15760,
+    "launchMs": 1277,
+    "pssKB": 206528,
+    "janky": 253,
+    "frames": 449,
+    "fcp": 378.79999999701977,
+    "inputP95": 53.19999999925494,
+    "worst": 83.32999999999993
+  },
+  {
+    "title": "Android phone scrolls through a large history in pages",
+    "status": "passed",
+    "project": "android-mobile",
+    "durationMs": 9182,
+    "launchMs": 1284,
+    "pssKB": 217842,
+    "janky": 57,
+    "frames": 230,
+    "fcp": 378.5,
+    "inputP95": 56.899999998509884,
+    "worst": 99.98000000000047
+  }
+]

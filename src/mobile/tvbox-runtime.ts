@@ -1,7 +1,7 @@
 import type { LocalSpiders } from '../shared/local-spiders'
 import { matchesBundledIkan, runBundledIkan } from './ios-ikan'
 import { CombinedSpiders, RemoteSpiders, type SpiderEndpoint } from '../shared/remote-spiders'
-import { deadline } from '../shared/request-deadline'
+import { checkAbort, consume, deadline, localRequest } from './cancellation'
 import { readRoute, readSpiderRoute } from './custom-routes'
 import { getNativeConfigSync, loadNativeConfig, type NativeHostConfig } from './native-bridge'
 
@@ -9,23 +9,25 @@ let nextSniffRequest = 0
 
 function nativeEndpoint(config: NativeHostConfig): SpiderEndpoint {
   return { origin: config.origin, request: async (operation, payload, signal) => {
+    checkAbort(signal)
     const bounds = deadline(signal, 30_000)
     const requestId = operation === 'sniff' && config.platform !== 'android'
       ? `${Date.now().toString(36)}-${(++nextSniffRequest).toString(36)}` : undefined
     const cancel = () => {
       if (!requestId) return
-      void fetch(config.origin + '/__panda/spider/cancel', {
+      void localRequest(request => fetch(config.origin + '/__panda/spider/cancel', {
+        signal: request,
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Panda-Token': config.token },
         body: JSON.stringify({ requestId }),
-      }).catch(() => undefined)
+      })).catch(() => undefined)
     }
     bounds.signal.addEventListener('abort', cancel, { once: true })
     try {
-      const response = await fetch(config.origin + '/__panda/spider/' + operation, {
+      const response = await consume(fetch(config.origin + '/__panda/spider/' + operation, {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Panda-Token': config.token },
         body: JSON.stringify(requestId ? { ...(payload as Record<string, unknown>), requestId } : payload), signal: bounds.signal,
-      })
-      const result = await response.json() as Record<string, unknown>
+      }), bounds.signal)
+      const result = await consume(response.json(), bounds.signal) as Record<string, unknown>
       if (!response.ok || result.error) throw new Error(typeof result.error === 'string' ? result.error : 'TVBox 原生插件运行失败')
       return result
     } finally {

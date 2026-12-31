@@ -207,6 +207,10 @@ export type CatalogueIdentity = { title: string; year: number; catalogueFallback
 
 /** 一部片子只有一条历史：记录看到第几集的第几秒 */
 export interface HistoryEntry {
+  /** Local to this saved progress. Never accepted from or sent to a peer. */
+  ignored?: true
+  /** Display only. Never used to resolve or match a playback source. */
+  displayTitle?: string
   catalogue?: CatalogueIdentity
   episodeKey?: string
   id: string
@@ -253,6 +257,7 @@ export interface Settings {
 }
 
 export interface UserState {
+  ignoredFavorites?: string[]
   /** 收藏的片子 id，新的在前 */
   favorites: string[]
   favoriteListings: Record<string, CatalogueIdentity>

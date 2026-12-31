@@ -74,6 +74,8 @@
     --c-glass: rgb(24 23 20 / 0.74); /* 顶栏、浮层的玻璃底 */
     --c-glass-strong: rgb(20 19 17 / 0.9);
     --c-media-dim: rgb(var(--ink-rgb) / 0.42); /* 图片上的小控件底 */
+    --topbar-shade: linear-gradient(to bottom, rgb(var(--ink-rgb) / 0.76),
+      rgb(var(--ink-rgb) / 0.58) calc(var(--bar-h) * 0.75), transparent calc(var(--bar-h) * 2));
     --blur-glass: blur(24px) saturate(1.5);
     --blur-soft: blur(12px) saturate(1.3);
 

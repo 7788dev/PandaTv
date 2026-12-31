@@ -196,13 +196,13 @@
   }
 
   .app[data-mobile] .live {
-    inset: var(--sat) var(--sar) var(--sab) var(--sal);
+    inset: var(--sat) var(--sar) var(--panel-bottom) var(--sal);
     grid-template-columns: minmax(0, 1fr) clamp(242px, 34vw, 380px);
     gap: 12px;
   }
   .app[data-mobile] .live:not([data-watching]) {
     display: flex;
-    bottom: max(var(--bottom-nav-h), var(--sab));
+    bottom: max(var(--bottom-nav-h), var(--panel-bottom));
     padding-inline: var(--gutter);
   }
   .app[data-mobile][data-form-factor="tablet"] .live:not([data-watching]) { left: var(--tablet-rail-w); }
@@ -213,6 +213,8 @@
   .app[data-mobile] .live-guide h2 { font-size: 17px; }
   .app[data-mobile] .live-guide .live-choice { max-width: 52%; font-size: 14px; color: var(--c-text-2); }
   .app[data-mobile] .live-guide header > .icon-btn { background: none; margin-right: -6px; }
+  .app[data-mobile] .live-search, .app[data-mobile] .live-search .icon-btn { height: 44px; }
+  .app[data-mobile] .live-search .icon-btn { width: 44px; flex: none; }
   .app[data-mobile] .live-groups { padding: 6px 0 12px; gap: 8px; }
   .app[data-mobile] .live-groups button { height: 36px; font-size: 14px; }
   .app[data-mobile] .live-groups::-webkit-scrollbar, .app[data-mobile] .live-list::-webkit-scrollbar { display: none; }
@@ -433,6 +435,11 @@
   .app[data-mobile][data-form-factor="tablet"] .live[data-watching] .live-mark { width: 82px; }
   .app[data-mobile][data-form-factor="tablet"] .live[data-watching] .live-cctv { font-size: 15px; }
   @media (orientation: portrait), (max-width: 840px) and (min-height: 620px) {
+    .app[data-mobile] .live[data-searching]:not([data-full]) .live-now { display: none; }
+    /* Keep three rows of phone results above the IME, including their gaps. */
+    .app[data-mobile] .live[data-searching]:not([data-full]) .live-video {
+      max-height: max(96px, 100vh - var(--sat) - var(--panel-bottom) - 232px);
+    }
     .app[data-mobile][data-form-factor="tablet"] .live[data-watching] {
       padding: 18px var(--live-inset) 0;
       grid-template-columns: minmax(0, 1fr);

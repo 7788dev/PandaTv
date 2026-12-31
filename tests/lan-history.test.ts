@@ -24,6 +24,90 @@ function device(...history: HistoryEntry[]) {
 }
 
 describe('LAN viewing history', () => {
+  it('keeps ignore local across restarts and only restores an ignored row for a new viewing', async () => {
+    const first = episode('db-42', 100)
+    const other = episode('db-43', 99)
+    const original = device(first, other).get()
+    let state = reduceUser(original, { type: 'history:ignore', entries: [first] })
+    expect(original.history[0]).toEqual(first)
+    expect(state.history[0]).toEqual({ ...first, ignored: true })
+    state = parseUserState(JSON.stringify(state))
+    const exchange = historyExchange(() => state, async action => state = reduceUser(state, action))
+    expect(JSON.parse(await exchange())).toEqual([other])
+    const saved = state
+    const repeated = [{ ...first, position: 6 }, { ...first, at: 1, displayTitle: '旧进度' }]
+    expect(JSON.parse(await exchange(JSON.stringify(repeated)))).toEqual([other])
+    expect(state).toBe(saved)
+    const newer = { ...first, at: 101, position: 9 }
+    expect(JSON.parse(await exchange(JSON.stringify([{ ...newer, ignored: true }])))).toEqual([newer, other])
+    expect(reduceUser(state, { type: 'history:ignore', entries: [first] })).toBe(state)
+    expect(reduceUser(saved, { type: 'history:record', entry: newer }).history).toEqual([newer, other])
+    expect(reduceUser(saved, { type: 'history:clear' }).history).toEqual([])
+  })
+
+  it('rejects stale ignore requests after a same-time progress change or catalogue repair', () => {
+    const title = '测试影片'
+    const entry = episode('vod-' + sha256Hex(title + '\n2026').slice(0, 24), 300)
+    const state = device(entry).get()
+    for (const incoming of [{ ...entry, position: 12 }, { ...entry, at: 100, catalogue: { title, year: 2026 } }]) {
+      const repaired = reduceUser(state, { type: 'history:merge', entries: [incoming] })
+      expect(repaired).not.toBe(state)
+      expect(reduceUser(repaired, { type: 'history:ignore', entries: [entry] })).toBe(repaired)
+    }
+  })
+
+  it('keeps favorite dismissal separate from progress and resets it on re-adding a favorite', () => {
+    const original = device(episode('db-1', 100)).get()
+    const favorite = { type: 'favorite', id: 'db-1' } as const
+    const state = reduceUser(reduceUser(original, favorite), { type: 'favorite:ignore', ids: ['db-1', 'db-2'] })
+    const restored = parseUserState(JSON.stringify(state))
+    expect(restored.ignoredFavorites).toEqual(['db-1'])
+    expect(restored.history).toEqual(original.history)
+    expect(restored.favorites).toEqual(['db-1'])
+    const added = reduceUser(reduceUser(restored, favorite), favorite)
+    expect(added.favorites).toEqual(['db-1'])
+    expect(added.ignoredFavorites ?? []).toEqual([])
+  })
+
+  it('retains a display title across progress-only peers and treats it as a label', async () => {
+    const original = { ...episode('db-42', 100), displayTitle: '星际穿越' }
+    const receiver = device(episode('db-42', 200))
+    await receiver.exchange(await device(original).exchange())
+    const newer = episode('db-42', 300)
+    await receiver.exchange(JSON.stringify([newer]))
+    const reopened = parseUserState(JSON.stringify(receiver.get()))
+    expect(reopened.history).toEqual([{ ...newer, displayTitle: '星际穿越' }])
+    expect(JSON.parse(await receiver.exchange())).toEqual(reopened.history)
+  })
+
+  it('does not rotate a full history backup for entries that fall outside the retained window', () => {
+    const state = initialUserState()
+    state.settings.lanHistory = true
+    state.history = Array.from({ length: 10000 }, (_, i) => episode('db-' + (i + 1), 10001 - i))
+    const older = episode('db-10001', 1)
+    const next = reduceUser(state, { type: 'history:merge', entries: [older] })
+    expect(next === state).toBe(true)
+    expect(reduceUser(state, { type: 'history:record', entry: older }) === state).toBe(true)
+    const newest = { ...older, at: 11000 }
+    const updated = reduceUser(state, { type: 'history:merge', entries: [newest] })
+    expect(updated.history[0]).toEqual(newest)
+    expect(updated.history).toHaveLength(10000)
+  })
+
+  it('bounds legacy cache reads and sends progress even if title lookup fails', async () => {
+    const rows = Array.from({ length: 160 }, (_, i) => episode('vod-' + i.toString(16).padStart(24, '0'), 200 - i))
+    const local = device(...rows)
+    let active = 0, peak = 0
+    const send = historyExchange(local.get, async () => local.get(), async () => {
+      peak = Math.max(peak, ++active)
+      await Promise.resolve()
+      active--
+      throw new Error('unreadable cache')
+    })
+    expect(JSON.parse(await send())).toEqual(rows)
+    expect(peak).toBeLessThanOrEqual(32)
+  })
+
   it('sends the valid rows from a clock-corrected snapshot in requests and replies', async () => {
     const valid = episode('db-1', Date.now())
     const future = episode('db-2', valid.at + 7_200_000)

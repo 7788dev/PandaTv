@@ -97,6 +97,48 @@ describe('live subscriptions', () => {
     expect(c.replay).toBeUndefined()
     expect(replayStream(d, now - replaySlot, now).url).toBe('https://archive.example.org/' + (now - replaySlot))
   })
+  it.each([
+    ['?channel=a%2Bb&lang=zh', '?from={utc}', '?channel=a%2Bb&lang=zh&from=1799998200'],
+    ['', '&from={utc}', '?from=1799998200'],
+    ['?a=1&', '?from={utc}', '?a=1&from=1799998200'],
+    ['', '/past/{utc}.m3u8', '/past/1799998200.m3u8'],
+  ])('appends replay parameters to the original stream %s and template %s', async (suffix, template, expected) => {
+    const input = '#EXTM3U\n#EXTINF:-1 catchup="append" catchup-source="' + template + '",新闻\n' + stream + suffix
+    const { channels } = await loadStations(input, '', offline)
+    expect(replayStream(channels[0].lines[0], 1799998200, 1800000000).url).toBe(stream + expected)
+  })
+
+  it.each([true, false])('keeps the replay route when merging plain and replay lines (plain first: %s)', async plainFirst => {
+    const plain = '#EXTINF:-1,新闻'
+    const replay = '#EXTINF:-1 catchup="append" catchup-source="?from={utc}" catchup-days="2",新闻'
+    const lines = [plainFirst ? plain : replay, plainFirst ? replay : plain, replay, replay.replace('from=', 'start=')]
+    const input = ['#EXTM3U', ...lines.flatMap(value => [value, stream]), plain, stream + '|User-Agent=other'].join('\n')
+    const { channels } = await loadStations(input, '', offline)
+    expect(channels[0].lines.map(line => line.replay?.days)).toEqual([2, 2, undefined])
+    expect(replayStream(channels[0].lines[0], 1799998200, 1800000000).url).toBe(stream + '?from=1799998200')
+    expect(channels[0].lines[2].agent).toBe('other')
+  })
+
+  it('retries a failed last-channel save on the next tune even when the user stays on the same channel', async () => {
+    const { store, storage, open } = fixture()
+    const view = await store.change({ type: 'save', name: '测试', input: '甲,' + stream + '\n乙,' + stream + '/b' })
+    const second = view.channels[1].id
+    const write = storage.write
+    let writes = 0
+    let finish!: () => void
+    const failed = new Promise<void>(resolve => { finish = resolve })
+    storage.write = async (key, data) => {
+      if (++writes === 1) { finish(); throw new Error('storage busy') }
+      await write(key, data)
+    }
+    expect((await store.tune(view.active, second, 0)).url).toBe(stream + '/b')
+    await failed
+    expect((await store.get()).selected).toBe(second)
+    await store.tune(view.active, second, 0)
+    expect((await open().get()).selected).toBe(second)
+    expect(writes).toBe(2)
+  })
+
   it('resolves replay paths against the redirected playlist even after reopening the store', async () => {
     const { store, open } = fixture(async () => ({
       url: new URL('https://guide.example.org/s/list.m3u?v=2'),

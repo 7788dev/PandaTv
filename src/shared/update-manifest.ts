@@ -77,9 +77,28 @@ export async function signedRelease(
   return latest
 }
 
-export function releaseNotes(body: unknown): string | undefined {
+type UpdateClient = 'windows' | 'macos' | 'linux' | 'androidPhone' | 'androidTablet' | 'iphone' | 'ipad'
+
+// Only package versions determine availability. An invalid note cannot hide an update.
+export function releaseNotes(body: unknown, client: UpdateClient): string | undefined {
   if (typeof body !== 'string') return
-  return body.split(/\r?\n/).map(line => line.replace(/^[#*\s-]+/, '').trim())
-    .filter(line => line && !/^(what's changed|full changelog|new contributors|https?:)/i.test(line))
-    .slice(0, 3).join('\n').slice(0, 300) || undefined
+  const marker = '<!-- panda-updates-v1 '
+  const start = body.lastIndexOf(marker)
+  let summary: string | undefined
+  if (start >= 0) {
+    const end = body.indexOf(' -->', start)
+    if (end < 0) return
+    try {
+      const summaries = JSON.parse(body.slice(start + marker.length, end))
+      const value = summaries?.[client] ?? summaries?.common
+      if (typeof value !== 'string' || !value.trim()) return
+      summary = value.trim().replace(/\s+/g, ' ')
+    } catch { return }
+  } else {
+    summary = body.split(/\r?\n/).map(line => line.replace(/^[#*\s-]+/, '').trim())
+      .find(line => line && !/^(what's changed|full changelog|new contributors|https?:|<!--)/i.test(line))
+  }
+  if (!summary) return
+  const chars = [...summary]
+  return chars.length > 40 ? chars.slice(0, 39).join('') + '…' : summary
 }

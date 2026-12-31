@@ -1,0 +1,185 @@
+{
+  "baseline": {
+    "first": {
+      "cycle": 42,
+      "ms": 90029,
+      "errors": 0,
+      "tabKB": 584416,
+      "privateKB": 500176,
+      "gpuKB": 252888,
+      "cpu": 2.1497551623165885,
+      "js": 15396788,
+      "external": 54908310,
+      "dom": 6442,
+      "events": 706
+    },
+    "last": {
+      "cycle": 903,
+      "ms": 2190809,
+      "errors": 0,
+      "tabKB": 884220,
+      "privateKB": 1075724,
+      "gpuKB": 145012,
+      "cpu": 3.5611875575310385,
+      "js": 19066796,
+      "external": 66668133,
+      "dom": 10734,
+      "events": 890
+    },
+    "end": {
+      "cycle": 928,
+      "ms": 2250745,
+      "errors": 0,
+      "tabKB": 907240,
+      "privateKB": 1054804,
+      "gpuKB": 145012,
+      "cpu": 3.57198081989545,
+      "js": 22981300,
+      "external": 66668133,
+      "dom": 10734,
+      "events": 886
+    },
+    "os": {
+      "first": {
+        "cycle": 42,
+        "elapsed": 90029,
+        "count": 5,
+        "handles": 3542,
+        "threads": 271,
+        "connections": 6,
+        "userDataBytes": 16065149,
+        "read": 768295984,
+        "write": 489782914
+      },
+      "last": {
+        "cycle": 916,
+        "elapsed": 2220744,
+        "count": 5,
+        "handles": 3584,
+        "threads": 268,
+        "connections": 5,
+        "userDataBytes": 16067984,
+        "read": 11386601550,
+        "write": 10533590215
+      }
+    }
+  },
+  "after": {
+    "first": {
+      "cycle": 41,
+      "ms": 90029,
+      "errors": 0,
+      "tabKB": 596796,
+      "privateKB": 489432,
+      "gpuKB": 289472,
+      "cpu": 2.664249652162059,
+      "js": 14996784,
+      "external": 43024563,
+      "dom": 6442,
+      "events": 685
+    },
+    "last": {
+      "cycle": 718,
+      "ms": 1620531,
+      "errors": 0,
+      "tabKB": 1014672,
+      "privateKB": 984060,
+      "gpuKB": 270764,
+      "cpu": 3.4893720077827495,
+      "js": 18349292,
+      "external": 85097586,
+      "dom": 10940,
+      "events": 962
+    },
+    "end": {
+      "cycle": 743,
+      "ms": 1680598,
+      "errors": 0,
+      "tabKB": 995104,
+      "privateKB": 973736,
+      "gpuKB": 237076,
+      "cpu": 3.562783309965244,
+      "js": 16557980,
+      "external": 62692961,
+      "dom": 10940,
+      "events": 986
+    },
+    "os": {
+      "first": {
+        "cycle": 19,
+        "elapsed": 45013,
+        "count": 5,
+        "handles": 3466,
+        "threads": 269,
+        "connections": 8,
+        "userDataBytes": 16064647,
+        "read": 533033704,
+        "write": 258629300
+      },
+      "last": {
+        "cycle": 725,
+        "elapsed": 1635531,
+        "count": 5,
+        "handles": 3493,
+        "threads": 260,
+        "connections": 5,
+        "userDataBytes": 16068243,
+        "read": 8335764340,
+        "write": 7560310718
+      }
+    }
+  },
+  "memory": {
+    "first": {
+      "cycle": 29,
+      "ms": 61423,
+      "errors": 0,
+      "tabKB": 474028,
+      "privateKB": 368424,
+      "gpuKB": 296836,
+      "cpu": 3.012810915617266,
+      "js": 12767580,
+      "external": 13884771,
+      "dom": 9158,
+      "events": 871,
+      "buffer": 201929008,
+      "malloc": 49103356,
+      "cc": 182077440,
+      "v8": 11244476
+    },
+    "last": {
+      "cycle": 29,
+      "ms": 61423,
+      "errors": 0,
+      "tabKB": 474028,
+      "privateKB": 368424,
+      "gpuKB": 296836,
+      "cpu": 3.012810915617266,
+      "js": 12767580,
+      "external": 13884771,
+      "dom": 9158,
+      "events": 871,
+      "buffer": 201929008,
+      "malloc": 49103356,
+      "cc": 182077440,
+      "v8": 11244476
+    },
+    "end": {
+      "cycle": 57,
+      "ms": 121678,
+      "errors": 0,
+      "tabKB": 497748,
+      "privateKB": 390772,
+      "gpuKB": 329728,
+      "cpu": 4.17239753782152,
+      "js": 12767580,
+      "external": 28272582,
+      "dom": 9158,
+      "events": 874,
+      "buffer": 201932720,
+      "malloc": 176288715,
+      "cc": 184930816,
+      "v8": 13879256
+    }
+  }
+}

@@ -1,0 +1,98 @@
+[
+  {
+    "title": "Android update layout supports pause and resume",
+    "project": "android-hd",
+    "status": "passed",
+    "durationMs": 6698,
+    "fcp": 500.7000000000007,
+    "inputP95": 17.299999999999272,
+    "frameP95": 16.66700000000037,
+    "maxFrame": 16.66700000000037,
+    "longTasks": 0,
+    "flags": [],
+    "launchMs": 1125,
+    "pssKB": 112716,
+    "frames": 211,
+    "jankyFrames": 7
+  },
+  {
+    "title": "Android IPTV opens HLS and handles replay, fullscreen and native Back",
+    "project": "android-hd",
+    "status": "passed",
+    "durationMs": 8723,
+    "fcp": 417.2999999999993,
+    "inputP95": 29.399999999997817,
+    "frameP95": 16.66700000000037,
+    "maxFrame": 33.33399999999983,
+    "longTasks": 0,
+    "flags": [],
+    "launchMs": 730,
+    "pssKB": 118951,
+    "frames": 231,
+    "jankyFrames": 14
+  },
+  {
+    "title": "Android playback handles fullscreen lock, rotation and native Back",
+    "project": "android-hd",
+    "status": "passed",
+    "durationMs": 9487,
+    "fcp": 164,
+    "inputP95": 34.39999999999418,
+    "frameP95": 16.66700000000037,
+    "maxFrame": 16.66700000000037,
+    "longTasks": 0,
+    "flags": [],
+    "launchMs": 557,
+    "pssKB": 126545,
+    "frames": 428,
+    "jankyFrames": 7,
+    "videoFrames": {
+      "inline": {
+        "seconds": 0.1313430000000002,
+        "total": 3,
+        "dropped": 0
+      },
+      "enterFullscreen": {
+        "seconds": 0.17719999999999958,
+        "total": 5,
+        "dropped": 0
+      },
+      "lock": {
+        "seconds": 0.14238000000000017,
+        "total": 3,
+        "dropped": 0
+      },
+      "lockedPlayback": {
+        "seconds": 3.006374,
+        "total": 72,
+        "dropped": 0
+      },
+      "unlock": {
+        "seconds": 0.4665879999999998,
+        "total": 12,
+        "dropped": 0
+      },
+      "exitFullscreen": {
+        "seconds": 0.33327600000000057,
+        "total": 7,
+        "dropped": 0
+      }
+    }
+  },
+  {
+    "title": "Android tablet channels repeatedly collapse and restore the filter panel",
+    "project": "android-hd",
+    "status": "passed",
+    "durationMs": 3587,
+    "fcp": 280.09999999999854,
+    "inputP95": 33.30000000000291,
+    "frameP95": 16.66700000000003,
+    "maxFrame": 16.667000000000144,
+    "longTasks": 0,
+    "flags": [],
+    "launchMs": 613,
+    "pssKB": 114388,
+    "frames": 86,
+    "jankyFrames": 5
+  }
+]

@@ -44,6 +44,8 @@ data class ScoredSample(val offsetSeconds: Double, val similarity: Double, val v
 data class WindowSearchResult(val offset: Double?, val used: Int, val reason: String?)
 
 object AlignmentRules {
+    private val frameHash = Regex("[0-9a-fA-F]+")
+
     fun durationVerdict(
         input: DurationInput,
         history: DurationHistory,
@@ -111,6 +113,7 @@ object AlignmentRules {
     fun similarity(a: FrameSample, b: FrameSample): Double {
         if (!a.valid || !b.valid) return 0.0
         if (a.hash.isEmpty() || a.hash.length != b.hash.length || a.hash.length % 2 != 0) return 0.0
+        if (!frameHash.matches(a.hash) || !frameHash.matches(b.hash)) return 0.0
         var distance = 0
         var index = 0
         while (index < a.hash.length) {
@@ -135,7 +138,7 @@ object AlignmentRules {
         val candidates = samples.filter { sample ->
             sample.valid &&
                 sample.offsetSeconds.isFinite() &&
-                sample.similarity.isFinite() &&
+                sample.similarity in 0.0..1.0 &&
                 anchors.any { abs(sample.offsetSeconds - it) <= cfg.windowSeconds }
         }
         if (candidates.size > cfg.sampleLimit) {

@@ -1199,7 +1199,7 @@ class PlayerScreen(
         val p = exoPlayer
         if (p != null && p.duration > 0L) resumeAtSec = p.currentPosition.coerceAtLeast(0L) / 1000.0
         if (!retainCurrent) p?.pause()
-        Log.i("PandaTV", "[recovery] episode=$episode source=${playbackData?.sourceKey} reason=${cause.message?.take(100)} preventive=$retainCurrent")
+        Log.i("PandaTV", "[recovery] failure=${cause.javaClass.simpleName} preventive=$retainCurrent")
         loadAndStart(
             retry = true,
             fromSource = null,
@@ -1689,7 +1689,8 @@ class PlayerScreen(
         val posSec = p.currentPosition.coerceAtLeast(0L) / 1000.0
         val durSec = p.duration / 1000.0
         val entry = Rules.historyRecord(item.id, recordedEpisode, posSec, durSec, Rules.nextEpisode(item, recordedEpisode), item.episodeKeys)
-            .copy(at = progressAt, catalogue = PlaybackMatchers.catalogueIdentity(item))
+            .copy(at = progressAt, catalogue = PlaybackMatchers.catalogueIdentity(item),
+                displayTitle = item.title.takeIf { it.length <= 300 })
         lastSavedAt = android.os.SystemClock.elapsedRealtime()
         nav.saveUser(StateAction.RecordHistory(entry))
     }

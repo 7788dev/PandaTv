@@ -22,6 +22,13 @@ export function replayStream(stream: LiveStream, start: number, now: number): Li
     if (!Object.prototype.hasOwnProperty.call(values, key)) throw new Error('此回放格式暂不支持')
     return String(values[key])
   })
-  const url = spec.append ? liveUrl(stream.url + template) : liveUrl(template, spec.base ?? stream.url)
+  const url = spec.append ? liveUrl(appendReplay(stream.url, template)) : liveUrl(template, spec.base ?? stream.url)
   return { ...stream, url: url.href }
+}
+
+// Preserve the original query bytes, including escaped channel identifiers.
+function appendReplay(url: string, template: string) {
+  if (!/^[?&]/.test(template)) return url + template
+  const separator = !url.includes('?') ? '?' : /[?&]$/.test(url) ? '' : '&'
+  return url + separator + template.slice(1)
 }

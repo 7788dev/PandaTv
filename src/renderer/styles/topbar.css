@@ -128,7 +128,7 @@
   .search {
     position: relative;
     flex: none;
-    width: 240px;
+    width: 284px;
     transition: width var(--dur-3) var(--ease-out);
   }
 
@@ -141,12 +141,16 @@
     text-overflow: ellipsis;
   }
 
+  .app:not([data-mobile]) .search {
+    flex-shrink: 1;
+    min-width: 0;
+  }
+
   /* The desktop navigation also needs to fit the 720px Windows minimum. */
   @media (max-width: 1120px) {
     .app:not([data-mobile]) .nav { margin-left: 6px; }
     .app:not([data-mobile]) .nav__item { padding-inline: clamp(5px, 1vw, 12px); font-size: 14px; }
     .app:not([data-mobile]) .topbar__spacer { min-width: 10px; }
-    .app:not([data-mobile]) .search { flex-shrink: 1; min-width: 0; }
   }
 
   @media (max-width: 900px) {
@@ -266,7 +270,7 @@
     font-size: var(--fs-13);
     font-weight: var(--fw-semibold);
     font-variant-numeric: tabular-nums;
-    color: var(--c-text-4);
+    color: var(--c-text-3);
     text-align: center;
   }
 

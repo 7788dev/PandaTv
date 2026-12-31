@@ -1,4 +1,5 @@
 import './console-pipes'
+import { diagnosticCode } from './diagnostic'
 import { app, BrowserWindow, dialog, ipcMain, Menu, screen, session, shell, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron'
 import { rm } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
@@ -48,6 +49,7 @@ let closeTimer: ReturnType<typeof setTimeout> | undefined
 let boundsTimer: ReturnType<typeof setTimeout> | undefined
 let savedWindowBounds: Electron.Rectangle | undefined
 let canClose = false
+let checkingUpdate: ReturnType<typeof checkUpdate> | undefined
 let checkedUpdateAsset: UpdateAsset | undefined
 let downloadedUpdate: { asset: UpdateAsset; filePath: string } | undefined
 let downloadingUpdate: AbortController | undefined
@@ -202,7 +204,8 @@ async function createWindow() {
     onHome: feed => mainWindow?.webContents.send('panda:home', feed),
     onWarning: warning => {
       const now = Date.now(), key = warning.code
-      console.info('[metadata]', warning.operation, warning.code)
+      console.info('[metadata]', warning.operation.split(':', 1)[0], warning.code)
+      if (warning.operation === 'library' || warning.operation.startsWith('byIds:')) return
       if (now - (noticeTimes.get(key) ?? 0) < 60000) return
       noticeTimes.set(key, now)
       mainWindow?.webContents.send('panda:notice', { code: key, message: key === 'CACHED' ? extra.cachedMetadata : key === 'STORAGE' ? extra.saveError : extra.partialMetadata })
@@ -211,16 +214,19 @@ async function createWindow() {
   // The home page is what the window opens on: read it while the window is still being built.
   void data.home().catch(() => { /* The page's own request reports the failure. */ })
   const userPath = join(app.getPath('userData'), 'user-v1.json')
+  const publishUser: Services['changed'] = state => {
+    updateSharing(state.settings.lanHistory)
+    mainWindow?.webContents.send('panda:user', state)
+  }
   const openUser = (store: UserStore) => {
+    store.onCommitted = publishUser
     void restoreFavoriteListings(store, id => data!.cachedListing(id)).catch(() => console.info('[metadata] Could not restore favorites'))
     return store
   }
   const getUser = () => user ??= openUser(new UserStore(userPath))
-  const historyLan = new LanHistory(historyExchange(() => getUser().get(), async action => {
-    const next = await getUser().dispatch(action)
-    mainWindow?.webContents.send('panda:user', next)
-    return next
-  }, id => data!.cachedListing(id)))
+  const historyLan = new LanHistory(historyExchange(
+    () => getUser().get(), action => getUser().dispatch(action), id => data!.cachedListing(id),
+  ))
   let sharing = false
   const updateSharing = (enabled = false) => {
     if (sharing === enabled) return
@@ -246,7 +252,7 @@ async function createWindow() {
     drpy,
     playback: new PlaybackService({ proxy, loadDefaultRules: () => sourceRules.load(), health, routes,
       loadSuggestionRules: () => sourceRules.loadForSuggestions(),
-      onSourceFailure: (source, reason, ms) => console.info('[source]', source, reason, ms + 'ms'),
+      onSourceFailure: (source, reason, ms) => console.info('[source]', source, reason.startsWith('probe:') ? 'probe:' : 'search:', ms + 'ms'),
       onCatalogueUpdate: id => mainWindow?.webContents.send('panda:catalogue', id),
     }),
     danmu,
@@ -257,11 +263,7 @@ async function createWindow() {
     budget: calibration?.budget,
     user: getUser,
     searchPreview: (request, results) => mainWindow?.webContents.send('panda:search-preview', { request, results }),
-    changed: () => {
-      const state = getUser().get()
-      updateSharing(state.settings.lanHistory)
-      mainWindow?.webContents.send('panda:user', state)
-    },
+    changed: publishUser,
     recovery: () => UserStore.recovery(userPath),
     recover: restoreBackup => { user = openUser(UserStore.recover(userPath, restoreBackup)); return user.get() }
   }
@@ -318,7 +320,8 @@ async function createWindow() {
         case 'app.checkUpdate': {
           if (downloadingUpdate || installingUpdate) throw new Error(extra.updateFailed)
           checkedUpdateAsset = undefined
-          const { asset, ...result } = await checkUpdate(app.getVersion())
+          checkingUpdate ??= checkUpdate(app.getVersion()).finally(() => { checkingUpdate = undefined })
+          const { asset, ...result } = await checkingUpdate
           checkedUpdateAsset = asset
           if (!asset || downloadedUpdate?.asset.sha256 !== asset.sha256 || downloadedUpdate.asset.name !== asset.name) {
             downloadedUpdate = undefined
@@ -440,7 +443,7 @@ else {
   })
   app.whenReady().then(createWindow).catch(async error => {
     if (closingNonce || canClose) { await proxy?.close(); return }
-    const failure = { at: new Date().toISOString(), version: app.getVersion(), code: error?.code, errno: error?.errno, message: error instanceof Error ? error.message.slice(0, 1000) : 'Unknown startup error' }
+    const failure = { at: new Date().toISOString(), version: app.getVersion(), code: diagnosticCode(error) }
     console.error('[startup]', JSON.stringify(failure))
     try { mkdirSync(app.getPath('userData'), { recursive: true }); writeFileSync(join(app.getPath('userData'), 'startup-error.json'), JSON.stringify(failure, null, 2)) } catch { /* Keep the visible startup failure when diagnostic storage is unavailable. */ }
     if (!keepWindowHidden) dialog.showErrorBox(t.app.name, extra.startFailed)

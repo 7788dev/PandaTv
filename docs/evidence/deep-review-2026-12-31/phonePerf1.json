@@ -1,0 +1,110 @@
+[
+  {
+    "title": "Android update layout supports pause and resume",
+    "project": "android-mobile",
+    "status": "failed",
+    "durationMs": 12002,
+    "fcp": 513.1999999992549,
+    "inputP95": 54.400000002235174,
+    "frameP95": 16.66700000000037,
+    "maxFrame": 99.99699999999984,
+    "longTasks": 1,
+    "flags": [
+      "交互后最长帧间隔 100.0ms",
+      "交互后 1 个长任务，累计 53.0ms"
+    ],
+    "launchMs": 1502,
+    "pssKB": 207430,
+    "frames": 234,
+    "jankyFrames": 64
+  },
+  {
+    "title": "Android IPTV opens HLS and handles replay, fullscreen and native Back",
+    "project": "android-mobile",
+    "status": "failed",
+    "durationMs": 18439,
+    "fcp": 386.1000000014901,
+    "inputP95": 57.099999997764826,
+    "frameP95": 18.661000000000058,
+    "maxFrame": 399.9949999999999,
+    "longTasks": 5,
+    "flags": [
+      "交互后最长帧间隔 400.0ms",
+      "交互后 5 个长任务，累计 338.0ms"
+    ],
+    "launchMs": 1334,
+    "pssKB": 184452,
+    "frames": 392,
+    "jankyFrames": 284
+  },
+  {
+    "title": "Android playback handles fullscreen lock, rotation and native Back",
+    "project": "android-mobile",
+    "status": "failed",
+    "durationMs": 23921,
+    "fcp": 368.1000000014901,
+    "inputP95": 50.29999999701977,
+    "frameP95": 16.66699999999946,
+    "maxFrame": 99.97700000000077,
+    "longTasks": 2,
+    "flags": [
+      "交互后最长帧间隔 100.0ms",
+      "交互后 2 个长任务，累计 125.0ms"
+    ],
+    "launchMs": 1272,
+    "pssKB": 197419,
+    "frames": 891,
+    "jankyFrames": 425,
+    "videoFrames": {
+      "inline": {
+        "seconds": 0.43601500000000026,
+        "total": 11,
+        "dropped": 0
+      },
+      "enterFullscreen": {
+        "seconds": 0.512499,
+        "total": 12,
+        "dropped": 3
+      },
+      "lock": {
+        "seconds": 0.3674419999999996,
+        "total": 8,
+        "dropped": 0
+      },
+      "lockedPlayback": {
+        "seconds": 3.0925260000000003,
+        "total": 74,
+        "dropped": 0
+      },
+      "unlock": {
+        "seconds": 4.871741,
+        "total": 118,
+        "dropped": 1
+      },
+      "exitFullscreen": {
+        "seconds": 1.0464000000000002,
+        "total": 25,
+        "dropped": 0
+      }
+    }
+  },
+  {
+    "title": "Android phone scrolls through a large history in pages",
+    "project": "android-mobile",
+    "status": "failed",
+    "durationMs": 11268,
+    "fcp": 437.69999999925494,
+    "inputP95": 64.60000000149012,
+    "frameP95": 33.32600000000002,
+    "maxFrame": 116.64199999999983,
+    "longTasks": 0,
+    "flags": [
+      "交互后帧间隔 p95 33.3ms 超过 25ms",
+      "交互后最长帧间隔 116.6ms"
+    ],
+    "launchMs": 1284,
+    "pssKB": 181284,
+    "frames": 305,
+    "jankyFrames": 27
+  }
+]

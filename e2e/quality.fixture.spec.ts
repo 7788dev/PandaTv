@@ -322,6 +322,8 @@ test('update dialog resumes the same verified package after pause', async () => 
   await page.getByRole('button', { name: t.settings.checkUpdate }).click()
   const popup = page.getByRole('dialog')
   await expect(popup).toContainText('断点续传')
+  if (process.platform === 'win32') await expect(popup.locator('.update-notes')).toHaveText('改进 Windows 播放体验和更新下载，支持断点续传。')
+  expect(await popup.locator('.update-notes').evaluate(node => node.scrollHeight <= node.clientHeight)).toBe(true)
   if (preview) await screenshot(page, join(preview, 'desktop-available.png'), app)
   await popup.getByRole('button', { name: extra.updateDownload }).click()
   const percent = async () => Number(await popup.getByRole('progressbar').getAttribute('aria-valuenow'))
@@ -523,6 +525,105 @@ test('macOS traffic lights keep clear of the desktop topbar and player back cont
   expect(await macInset('.player__top')).toBeGreaterThanOrEqual(88)
 })
 
+test('desktop keeps a persistent library manager for partial failures and can ignore only one row', async () => {
+  const { page } = desktop
+  await page.evaluate(async () => {
+    for (const [id, displayTitle] of [['db-1001', '回归影片'], ['vod-' + '1'.repeat(24), '失联一'], ['vod-' + '2'.repeat(24), '失联二']]) {
+      await window.panda.user.dispatch({ type: 'history:record', entry: { id, displayTitle, at: Date.now(), episode: 1, position: 17, duration: 120 } })
+    }
+    location.hash = '#/me/history'
+  })
+  const trigger = page.locator('.library-trigger')
+  await expect(trigger).toContainText('2 部待重试')
+  await expect(page.locator('main .card__title')).toHaveText('回归影片')
+  await trigger.click()
+  const panel = page.locator('.library-manager')
+  const search = panel.getByRole('textbox')
+  await expect(search).toBeFocused()
+  const list = panel.locator('.library-failures')
+  await expect(panel).toHaveCSS('opacity', '1')
+  const initialTop = await search.evaluate(node => node.getBoundingClientRect().top)
+  const height = await list.evaluate(node => node.clientHeight)
+  await search.fill('失联二')
+  await expect(panel.locator('.library-failure-row')).toHaveCount(1)
+  expect(await list.evaluate(node => node.clientHeight)).toBeLessThan(height)
+  expect(await search.evaluate(node => node.getBoundingClientRect().top)).toBeCloseTo(initialTop, 0)
+  await page.keyboard.press('Escape')
+  await expect(search).toHaveValue('')
+  await expect(panel.locator('.library-failure-row')).toHaveCount(2)
+  await panel.getByRole('button', { name: '关闭' }).focus()
+  await page.keyboard.press('Control+f')
+  await expect(search).toBeFocused()
+  await search.fill('失联二')
+  await expect(panel.locator('.library-failure-row')).toHaveCount(1)
+  await expect(panel.getByRole('button', { name: '全部忽略' })).toHaveCount(0)
+  const more = panel.getByRole('button', { name: '更多操作：失联二' })
+  await more.click()
+  await expect(page.getByRole('menuitem', { name: '忽略《失联二》' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(more).toBeFocused()
+  await expect(search).toHaveValue('失联二')
+  await more.press('Enter')
+  await page.getByRole('menuitem', { name: '忽略《失联二》' }).click()
+  await page.getByRole('button', { name: '确认忽略' }).click()
+  await expect(panel).toContainText('没有匹配的影片')
+  await panel.getByRole('button', { name: '关闭' }).click()
+  await expect(trigger).toContainText('1 部待重试')
+  await page.reload()
+  await expect(trigger).toContainText('1 部待重试')
+  await trigger.click()
+  await expect(panel).toContainText('失联一')
+  await expect(panel).not.toContainText('失联二')
+  await expect(search).toHaveCount(0)
+  await panel.getByRole('button', { name: '更多操作：失联一' }).click()
+  await page.getByRole('menuitem', { name: '移除《失联一》' }).click()
+  await expect(trigger).toHaveCount(0)
+})
+
+test('desktop publishes one user snapshot per committed change, including batched progress', async () => {
+  const { page } = desktop
+  const result = await page.evaluate(async () => {
+    const user = window.panda.user
+    const events: number[] = []
+    const unsubscribe = user.subscribe(state => events.push(state.history[0]?.position ?? 0))
+    try {
+      await user.dispatch({ type: 'search:clear' })
+      const at = Date.now()
+      const progress = (position: number) => user.dispatch({
+        type: 'history:record', entry: { id: 'db-2001', episode: 1, duration: 100, position, at },
+      })
+      const replies = await Promise.all([progress(10), progress(20), progress(15)])
+      await progress(20)
+      await user.dispatch({ type: 'search:add', query: '回归' })
+      await user.dispatch({ type: 'search:add', query: '回归' })
+      const final = await user.get()
+      return { events, positions: replies.map(reply => reply.history[0].position), searches: final.searches }
+    } finally { unsubscribe() }
+  })
+  expect(result.positions).toEqual([20, 20, 20])
+  expect(result.searches).toEqual(['回归'])
+  expect(result.events).toEqual([20, 20])
+})
+
+test('HLS limits preview downloads, then refills on the same playing source', async () => {
+  const { page, network } = desktop
+  await openFixturePlayer(page)
+  const video = page.locator('.player__video')
+  const snapshot = () => video.evaluate((v: HTMLVideoElement) => ({
+    url: v.currentSrc, position: v.currentTime, paused: v.paused,
+    ahead: v.buffered.length ? v.buffered.end(v.buffered.length - 1) - v.currentTime : 0,
+  }))
+  const preview = await snapshot()
+  expect(preview.position).toBeLessThan(3)
+  expect(preview.ahead).toBeLessThan(22)
+  expect(network.calls.filter(call => call.path.endsWith('.ts')).length).toBeLessThanOrEqual(12)
+  await expect.poll(async () => (await snapshot()).ahead, { timeout: 15000 }).toBeGreaterThan(35)
+  const steady = await snapshot()
+  expect(steady.url).toBe(preview.url)
+  expect(steady.position).toBeGreaterThan(preview.position)
+  expect(steady.paused).toBe(false)
+})
+
 test('an advancing HLS playhead with a short buffer keeps its original source', async () => {
   const { page, network } = desktop
   // Each segment supplies two seconds of moving AV. Keep the forward buffer small.
@@ -543,6 +644,7 @@ test('HLS fills the forward buffer during playback after a seek and rides out a 
     const video = page.locator('.player__video')
     const original = await video.evaluate(v => (v as HTMLVideoElement).currentSrc)
     await expect(page.locator('.player__top').getByText('预缓冲', { exact: true })).toHaveCount(0)
+    await hoverPlayerLocator(page, page.locator('.seek'))
     await page.locator('.seek').press('PageUp')
     await expect.poll(() => video.evaluate(v => (v as HTMLVideoElement).currentTime)).toBeGreaterThan(55)
     await expect(video).toHaveJSProperty('paused', false)
@@ -600,6 +702,24 @@ test('chapter metadata crosses the bridge and only skips the HLS credits when en
   await clickPlayerLocator(page, page.locator('.player__bar').getByRole('button', { name: t.player.play, exact: true }))
   await playing(page, 8.5, 18000)
   expect(await page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).ended)).toBe(false)
+})
+
+test('a partial catalogue with a broken detail still plays the selected episode at the requested resolution', async () => {
+  const { page, network } = desktop
+  network.state.partialCatalogue = true
+  network.state.episodeNumbers = [1, 3]
+  await page.evaluate(() => { location.hash = '#/detail/db-2001' })
+  const third = page.locator('a.ep[href="#/play/db-2001/3"]')
+  await expect(third).toBeVisible()
+  await expect(page.locator('a.ep[href="#/play/db-2001/2"]')).toHaveCount(0)
+  await third.click()
+  await playing(page)
+  expect(network.calls.some(c => c.host.includes('.catalog.qa.') && c.status === 503)).toBe(true)
+  expect(network.calls.some(c => c.path === '/episode-3.m3u8')).toBe(true)
+  expect(network.calls.some(c => c.path === '/episode-2.m3u8')).toBe(false)
+  await expect.poll(() => page.locator('.player__video').evaluate((v: HTMLVideoElement) => v.videoHeight)).toBeGreaterThanOrEqual(720)
+  await clickPlayerControl(page, '返回')
+  await expect.poll(() => page.evaluate(async () => (await window.panda.user.get()).history[0]?.episode)).toBe(3)
 })
 
 test('desktop counts time spent loading episodes towards the detail playback warmup', async () => {
@@ -931,6 +1051,7 @@ test('HLS recovery resumes at the requested position and can reuse a repaired li
   if (original !== 'b' && original !== 'c') throw new Error('Expected a playable fixture source')
   const alternate = original === 'b' ? 'c' : 'b'
   const seek = page.locator('.seek')
+  await hoverPlayerLocator(page, seek)
   network.state.sources[original] = 'offline'
   await seek.press('PageUp')
   await expect.poll(current, { timeout: 65000 }).toBe(alternate)
@@ -1003,6 +1124,20 @@ test('actual settings, channel layout and modal controls remain readable at supp
   expect(cards.length).toBe(6)
   for (let i = 1; i < cards.length; i++) expect(cards[i].x - cards[i - 1].x - cards[i - 1].width).toBeGreaterThanOrEqual(8)
   await screenshot(page, join(dir, 'channel-small.png'))
+  if (process.platform === 'win32') {
+    await resize(app, 720, 480)
+    await expect.poll(() => page.evaluate(() => innerWidth)).toBe(720)
+    const rows = page.locator('.filters__row')
+    await expect(rows).toHaveCount(3)
+    for (const row of await rows.all()) {
+      const expand = row.locator('.filters__expand')
+      await expect(expand).toBeVisible()
+      await expect.poll(() => row.evaluate(el => el.clientHeight - el.querySelector('button')!.clientHeight)).toBeLessThanOrEqual(1)
+      await expand.click()
+      await expect(expand).toHaveAttribute('aria-expanded', 'true')
+      await expand.click()
+    }
+  }
   writeFileSync(join(dir, 'layout.json'), JSON.stringify({ measurements, cards }, null, 2))
 })
 
@@ -1094,8 +1229,8 @@ test('a switch preserves the seek made while its probe is pending', async () => 
   try {
     await choose(page, '线路', target.name)
     await expect(page.locator('.osd[data-open]')).toHaveText(extra.switchingLine)
-    await page.locator('.seek').focus()
-    await page.keyboard.press('PageUp')
+    await hoverPlayerLocator(page, page.locator('.seek'))
+    await page.locator('.seek').press('PageUp')
     await playing(page, 60)
     await expect(page.locator('.osd[data-open]')).toHaveText(extra.switchingLine)
   } finally { release() }
@@ -1197,7 +1332,8 @@ test('loading icon controls have native disabled state and become usable after m
 test('failed manual source falls back while preserving playback position and correct source selection', async () => {
   const { page, network, dir } = desktop
   await openFixturePlayer(page, 'db-1001')
-  await page.locator('.seek').focus(); await page.keyboard.press('PageUp')
+  await hoverPlayerLocator(page, page.locator('.seek'))
+  await page.locator('.seek').press('PageUp')
   await playing(page, 60)
   const before = await page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).currentTime)
   await choose(page, '线路', '线路甲')
@@ -1222,7 +1358,8 @@ test('real HLS decoding completes episode source seek exit and resume transition
   await choose(page, '线路', '线路乙')
   await playing(page)
   await expect.poll(() => page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).videoWidth)).toBe(1280)
-  await page.locator('.seek').focus(); await page.keyboard.press('PageUp')
+  await hoverPlayerLocator(page, page.locator('.seek'))
+  await page.locator('.seek').press('PageUp')
   await playing(page, 60)
   if (process.env.PANDA_E2E_HIDE_WINDOW !== '1') {
     await page.keyboard.press('f')
@@ -1421,6 +1558,51 @@ test('search dismissal restores the submitted query and one back returns to the 
   await expect(page.locator('.page__title')).toHaveText('电影')
   await expect(page.locator('main.search-home')).toHaveCount(0)
   await expect(input).toHaveValue('')
+})
+
+test('desktop replaces an empty search at the first history entry with home', async () => {
+  const { page } = desktop
+  await page.evaluate(() => location.replace('#/search'))
+  await expect(page).toHaveURL(/#\/$/)
+  await expect(page.locator('.topbar__logo')).toBeVisible()
+  await expect(page.locator('.hero__title')).toBeVisible()
+  await page.reload()
+  await expect(page.locator('.topbar__logo')).toBeVisible()
+  await expect(page.locator('main.search-home')).toHaveCount(0)
+
+  // There is still no previous entry after going back from a channel.
+  await page.locator('nav.nav a[href="#/channel/movie"]').click()
+  await expect(page.locator('.page__title')).toHaveText('电影')
+  await page.evaluate(() => history.back())
+  await expect(page).toHaveURL(/#\/$/)
+  await page.evaluate(() => location.replace('#/search?q=%20'))
+  await expect(page).toHaveURL(/#\/$/)
+  await expect(page.locator('.topbar__logo')).toBeVisible()
+})
+
+test('desktop skips empty search routes and keeps discovery in the search box', async () => {
+  const { page } = desktop
+  await page.locator('nav.nav a[href="#/channel/movie"]').click()
+  await expect(page.locator('.page__title')).toHaveText('电影')
+  const input = page.getByRole('combobox')
+  await input.fill('回归')
+  await input.press('Enter')
+  await expect(page.locator('.feature__title')).toHaveText('回归剧集')
+  await page.locator('.topbar__back').click()
+  await expect(page).toHaveURL(/#\/channel\/movie$/)
+
+  for (const hash of ['#/search', '#/search?q=%20']) {
+    await page.evaluate(value => { location.hash = value }, hash)
+    await expect(page).toHaveURL(/#\/channel\/movie$/)
+    await expect(page.locator('main.search-home')).toHaveCount(0)
+  }
+  await input.click()
+  const panel = page.locator('.search__panel')
+  await expect(panel.locator('.search__chips a')).toHaveText(['回归'])
+  await input.fill('回归剧集')
+  await expect(panel.locator('.suggest__item').first()).toBeVisible()
+  await expect(page.locator('.page__title')).toHaveText('电影')
+  await expect(page.locator('main .search__group')).toHaveCount(0)
 })
 
 test('search suggestions modal cancellation and favorite state use real IPC and persist across reload', async () => {

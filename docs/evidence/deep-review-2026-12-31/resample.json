@@ -1,0 +1,1352 @@
+{
+  "summary": {
+    "status": "stopped by user",
+    "cycles": 2166,
+    "elapsedMs": 5811305,
+    "delayed": 0,
+    "retained": 0,
+    "errors": 0,
+    "first50": {
+      "ms": 2231,
+      "heap": 10831584,
+      "tabKB": 463668,
+      "gpuKB": 324008
+    },
+    "last50": {
+      "ms": 3047,
+      "heap": 24856508,
+      "tabKB": 1515936,
+      "gpuKB": 340144
+    },
+    "handles": [
+      3358,
+      3511
+    ],
+    "threads": [
+      260,
+      266
+    ],
+    "connections": [
+      5,
+      8
+    ],
+    "listeners": [
+      549,
+      549
+    ],
+    "requests": 97903
+  },
+  "os": [
+    {
+      "cycle": 401,
+      "elapsed": 955439,
+      "count": 5,
+      "handles": 3509,
+      "threads": 262,
+      "connections": 5,
+      "userDataBytes": 16068020,
+      "read": 5320182142,
+      "write": 4536833234
+    },
+    {
+      "cycle": 419,
+      "elapsed": 1000264,
+      "count": 5,
+      "handles": 3442,
+      "threads": 265,
+      "connections": 5,
+      "userDataBytes": 16068020,
+      "read": 5553082254,
+      "write": 4749782992
+    },
+    {
+      "cycle": 438,
+      "elapsed": 1047320,
+      "count": 5,
+      "handles": 3399,
+      "threads": 260,
+      "connections": 5,
+      "userDataBytes": 16068020,
+      "read": 5782746331,
+      "write": 4958389256
+    },
+    {
+      "cycle": 456,
+      "elapsed": 1091423,
+      "count": 5,
+      "handles": 3436,
+      "threads": 264,
+      "connections": 5,
+      "userDataBytes": 16068020,
+      "read": 6011136638,
+      "write": 5166878922
+    },
+    {
+      "cycle": 474,
+      "elapsed": 1136561,
+      "count": 5,
+      "handles": 3448,
+      "threads": 266,
+      "connections": 5,
+      "userDataBytes": 16068020,
+      "read": 6238612056,
+      "write": 5374438338
+    },
+    {
+      "cycle": 492,
+      "elapsed": 1183570,
+      "count": 5,
+      "handles": 3472,
+      "threads": 266,
+      "connections": 5,
+      "userDataBytes": 16068020,
+      "read": 6466454117,
+      "write": 5582260871
+    },
+    {
+      "cycle": 510,
+      "elapsed": 1229431,
+      "count": 5,
+      "handles": 3416,
+      "threads": 262,
+      "connections": 5,
+      "userDataBytes": 16068028,
+      "read": 6693680499,
+      "write": 5789430344
+    },
+    {
+      "cycle": 528,
+      "elapsed": 1273876,
+      "count": 5,
+      "handles": 3432,
+      "threads": 265,
+      "connections": 5,
+      "userDataBytes": 16068028,
+      "read": 6919563359,
+      "write": 5995562490
+    },
+    {
+      "cycle": 547,
+      "elapsed": 1320590,
+      "count": 5,
+      "handles": 3469,
+      "threads": 265,
+      "connections": 5,
+      "userDataBytes": 16068028,
+      "read": 7147825584,
+      "write": 6202584882
+    },
+    {
+      "cycle": 565,
+      "elapsed": 1365146,
+      "count": 5,
+      "handles": 3432,
+      "threads": 265,
+      "connections": 5,
+      "userDataBytes": 16068028,
+      "read": 7374140439,
+      "write": 6409180972
+    },
+    {
+      "cycle": 584,
+      "elapsed": 1411800,
+      "count": 5,
+      "handles": 3415,
+      "threads": 261,
+      "connections": 5,
+      "userDataBytes": 16068028,
+      "read": 7600796424,
+      "write": 6614639848
+    },
+    {
+      "cycle": 601,
+      "elapsed": 1455165,
+      "count": 5,
+      "handles": 3465,
+      "threads": 262,
+      "connections": 5,
+      "userDataBytes": 16068028,
+      "read": 7826045732,
+      "write": 6820112722
+    },
+    {
+      "cycle": 620,
+      "elapsed": 1502859,
+      "count": 5,
+      "handles": 3416,
+      "threads": 265,
+      "connections": 7,
+      "userDataBytes": 16068028,
+      "read": 8050626263,
+      "write": 7024723080
+    },
+    {
+      "cycle": 638,
+      "elapsed": 1547749,
+      "count": 5,
+      "handles": 3431,
+      "threads": 264,
+      "connections": 5,
+      "userDataBytes": 16068027,
+      "read": 8275901086,
+      "write": 7230200649
+    },
+    {
+      "cycle": 657,
+      "elapsed": 1594973,
+      "count": 5,
+      "handles": 3492,
+      "threads": 261,
+      "connections": 5,
+      "userDataBytes": 16068027,
+      "read": 8502325837,
+      "write": 7435699697
+    },
+    {
+      "cycle": 674,
+      "elapsed": 1638639,
+      "count": 5,
+      "handles": 3431,
+      "threads": 264,
+      "connections": 5,
+      "userDataBytes": 16068027,
+      "read": 8722900620,
+      "write": 7637391522
+    },
+    {
+      "cycle": 693,
+      "elapsed": 1685887,
+      "count": 5,
+      "handles": 3364,
+      "threads": 262,
+      "connections": 5,
+      "userDataBytes": 16068027,
+      "read": 8946965927,
+      "write": 7840422814
+    },
+    {
+      "cycle": 710,
+      "elapsed": 1729565,
+      "count": 5,
+      "handles": 3492,
+      "threads": 262,
+      "connections": 5,
+      "userDataBytes": 16068027,
+      "read": 9169995730,
+      "write": 8043525547
+    },
+    {
+      "cycle": 728,
+      "elapsed": 1775507,
+      "count": 5,
+      "handles": 3472,
+      "threads": 262,
+      "connections": 5,
+      "userDataBytes": 16068027,
+      "read": 9389621092,
+      "write": 8243764071
+    },
+    {
+      "cycle": 746,
+      "elapsed": 1821930,
+      "count": 5,
+      "handles": 3431,
+      "threads": 265,
+      "connections": 5,
+      "userDataBytes": 16068009,
+      "read": 9611857910,
+      "write": 8446613544
+    },
+    {
+      "cycle": 764,
+      "elapsed": 1867401,
+      "count": 5,
+      "handles": 3432,
+      "threads": 265,
+      "connections": 5,
+      "userDataBytes": 16068009,
+      "read": 9831998407,
+      "write": 8646915539
+    },
+    {
+      "cycle": 782,
+      "elapsed": 1914311,
+      "count": 5,
+      "handles": 3359,
+      "threads": 261,
+      "connections": 5,
+      "userDataBytes": 16068009,
+      "read": 10051256383,
+      "write": 8846214334
+    },
+    {
+      "cycle": 799,
+      "elapsed": 1958232,
+      "count": 5,
+      "handles": 3431,
+      "threads": 264,
+      "connections": 5,
+      "userDataBytes": 16068009,
+      "read": 10270011157,
+      "write": 9046182883
+    },
+    {
+      "cycle": 816,
+      "elapsed": 2004198,
+      "count": 5,
+      "handles": 3430,
+      "threads": 264,
+      "connections": 5,
+      "userDataBytes": 16068009,
+      "read": 10488054717,
+      "write": 9245413107
+    },
+    {
+      "cycle": 834,
+      "elapsed": 2050597,
+      "count": 5,
+      "handles": 3458,
+      "threads": 264,
+      "connections": 5,
+      "userDataBytes": 16068009,
+      "read": 10706690147,
+      "write": 9444034288
+    },
+    {
+      "cycle": 851,
+      "elapsed": 2096009,
+      "count": 5,
+      "handles": 3436,
+      "threads": 264,
+      "connections": 5,
+      "userDataBytes": 16068009,
+      "read": 10924361435,
+      "write": 9642907068
+    },
+    {
+      "cycle": 868,
+      "elapsed": 2140335,
+      "count": 5,
+      "handles": 3498,
+      "threads": 261,
+      "connections": 5,
+      "userDataBytes": 16067992,
+      "read": 11142699231,
+      "write": 9841353707
+    },
+    {
+      "cycle": 886,
+      "elapsed": 2187491,
+      "count": 5,
+      "handles": 3460,
+      "threads": 264,
+      "connections": 5,
+      "userDataBytes": 16067992,
+      "read": 11358727103,
+      "write": 10038405721
+    },
+    {
+      "cycle": 903,
+      "elapsed": 2232230,
+      "count": 5,
+      "handles": 3437,
+      "threads": 265,
+      "connections": 5,
+      "userDataBytes": 16067992,
+      "read": 11575252986,
+      "write": 10236342586
+    },
+    {
+      "cycle": 920,
+      "elapsed": 2277642,
+      "count": 5,
+      "handles": 3438,
+      "threads": 264,
+      "connections": 5,
+      "userDataBytes": 16067992,
+      "read": 11789905445,
+      "write": 10432123061
+    },
+    {
+      "cycle": 938,
+      "elapsed": 2323694,
+      "count": 5,
+      "handles": 3437,
+      "threads": 264,
+      "connections": 5,
+      "userDataBytes": 16067992,
+      "read": 12009554555,
+      "write": 10631735543
+    },
+    {
+      "cycle": 956,
+      "elapsed": 2368949,
+      "count": 5,
+      "handles": 3437,
+      "threads": 263,
+      "connections": 5,
+      "userDataBytes": 16067992,
+      "read": 12230960111,
+      "write": 10833201587
+    },
+    {
+      "cycle": 974,
+      "elapsed": 2414676,
+      "count": 5,
+      "handles": 3437,
+      "threads": 265,
+      "connections": 5,
+      "userDataBytes": 16067994,
+      "read": 12452048816,
+      "write": 11034389181
+    },
+    {
+      "cycle": 991,
+      "elapsed": 2459012,
+      "count": 5,
+      "handles": 3504,
+      "threads": 262,
+      "connections": 5,
+      "userDataBytes": 16067994,
+      "read": 12672127359,
+      "write": 11234563071
+    },
+    {
+      "cycle": 1009,
+      "elapsed": 2505473,
+      "count": 5,
+      "handles": 3437,
+      "threads": 265,
+      "connections": 5,
+      "userDataBytes": 16067994,
+      "read": 12890805554,
+      "write": 11436106311
+    },
+    {
+      "cycle": 1027,
+      "elapsed": 2551401,
+      "count": 5,
+      "handles": 3436,
+      "threads": 265,
+      "connections": 5,
+      "userDataBytes": 16067994,
+      "read": 13110826507,
+      "write": 11636140260
+    },
+    {
+      "cycle": 1044,
+      "elapsed": 2595819,
+      "count": 5,
+      "handles": 3451,
+      "threads": 262,
+      "connections": 5,
+      "userDataBytes": 16067994,
+      "read": 13329110476,
+      "write": 11834532522
+    },
+    {
+      "cycle": 1061,
+      "elapsed": 2641240,
+      "count": 5,
+      "handles": 3507,
+      "threads": 262,
+      "connections": 5,
+      "userDataBytes": 16067994,
+      "read": 13545350390,
+      "write": 12031864798
+    },
+    {
+      "cycle": 1079,
+      "elapsed": 2687262,
+      "count": 5,
+      "handles": 3437,
+      "threads": 264,
+      "connections": 5,
+      "userDataBytes": 16067994,
+      "read": 13763658957,
+      "write": 12233956532
+    },
+    {
+      "cycle": 1097,
+      "elapsed": 2734322,
+      "count": 5,
+      "handles": 3445,
+      "threads": 261,
+      "connections": 5,
+      "userDataBytes": 16067994,
+      "read": 13981639248,
+      "write": 12431960674
+    },
+    {
+      "cycle": 1114,
+      "elapsed": 2778575,
+      "count": 5,
+      "handles": 3439,
+      "threads": 264,
+      "connections": 5,
+      "userDataBytes": 16067994,
+      "read": 14198492231,
+      "write": 12629918872
+    },
+    {
+      "cycle": 1131,
+      "elapsed": 2823517,
+      "count": 5,
+      "handles": 3437,
+      "threads": 263,
+      "connections": 5,
+      "userDataBytes": 16067994,
+      "read": 14413995520,
+      "write": 12827538850
+    },
+    {
+      "cycle": 1148,
+      "elapsed": 2869870,
+      "count": 5,
+      "handles": 3440,
+      "threads": 265,
+      "connections": 5,
+      "userDataBytes": 16067994,
+      "read": 14629103685,
+      "write": 13023714254
+    },
+    {
+      "cycle": 1165,
+      "elapsed": 2915464,
+      "count": 5,
+      "handles": 3440,
+      "threads": 265,
+      "connections": 5,
+      "userDataBytes": 16067994,
+      "read": 14844453740,
+      "write": 13220192314
+    },
+    {
+      "cycle": 1182,
+      "elapsed": 2960404,
+      "count": 5,
+      "handles": 3441,
+      "threads": 265,
+      "connections": 5,
+      "userDataBytes": 16067994,
+      "read": 15060303660,
+      "write": 13418205363
+    },
+    {
+      "cycle": 1200,
+      "elapsed": 3007562,
+      "count": 5,
+      "handles": 3447,
+      "threads": 262,
+      "connections": 7,
+      "userDataBytes": 16067994,
+      "read": 15276994495,
+      "write": 13614896202
+    },
+    {
+      "cycle": 1217,
+      "elapsed": 3052731,
+      "count": 5,
+      "handles": 3425,
+      "threads": 262,
+      "connections": 5,
+      "userDataBytes": 16067993,
+      "read": 15489973484,
+      "write": 13808851057
+    },
+    {
+      "cycle": 1234,
+      "elapsed": 3097854,
+      "count": 5,
+      "handles": 3440,
+      "threads": 265,
+      "connections": 5,
+      "userDataBytes": 16067993,
+      "read": 15705359771,
+      "write": 14005529768
+    },
+    {
+      "cycle": 1251,
+      "elapsed": 3143417,
+      "count": 5,
+      "handles": 3444,
+      "threads": 265,
+      "connections": 5,
+      "userDataBytes": 16067993,
+      "read": 15919711938,
+      "write": 14201021263
+    },
+    {
+      "cycle": 1268,
+      "elapsed": 3189535,
+      "count": 5,
+      "handles": 3419,
+      "threads": 261,
+      "connections": 5,
+      "userDataBytes": 16152352,
+      "read": 16131244523,
+      "write": 14393623608
+    },
+    {
+      "cycle": 1285,
+      "elapsed": 3234389,
+      "count": 5,
+      "handles": 3442,
+      "threads": 265,
+      "connections": 5,
+      "userDataBytes": 16067993,
+      "read": 16344384993,
+      "write": 14589793604
+    },
+    {
+      "cycle": 1302,
+      "elapsed": 3280673,
+      "count": 5,
+      "handles": 3361,
+      "threads": 262,
+      "connections": 5,
+      "userDataBytes": 16067993,
+      "read": 16553482036,
+      "write": 14780136893
+    },
+    {
+      "cycle": 1317,
+      "elapsed": 3323889,
+      "count": 5,
+      "handles": 3511,
+      "threads": 262,
+      "connections": 5,
+      "userDataBytes": 16067993,
+      "read": 16763474279,
+      "write": 14972374374
+    },
+    {
+      "cycle": 1334,
+      "elapsed": 3371056,
+      "count": 5,
+      "handles": 3443,
+      "threads": 263,
+      "connections": 5,
+      "userDataBytes": 16067993,
+      "read": 16971529550,
+      "write": 15162590324
+    },
+    {
+      "cycle": 1350,
+      "elapsed": 3416128,
+      "count": 5,
+      "handles": 3442,
+      "threads": 264,
+      "connections": 5,
+      "userDataBytes": 16067993,
+      "read": 17179354307,
+      "write": 15352728493
+    },
+    {
+      "cycle": 1366,
+      "elapsed": 3461123,
+      "count": 5,
+      "handles": 3509,
+      "threads": 262,
+      "connections": 5,
+      "userDataBytes": 16067993,
+      "read": 17383216693,
+      "write": 15538556538
+    },
+    {
+      "cycle": 1382,
+      "elapsed": 3506590,
+      "count": 5,
+      "handles": 3510,
+      "threads": 261,
+      "connections": 5,
+      "userDataBytes": 16067993,
+      "read": 17591915237,
+      "write": 15729532660
+    },
+    {
+      "cycle": 1399,
+      "elapsed": 3554238,
+      "count": 5,
+      "handles": 3376,
+      "threads": 262,
+      "connections": 5,
+      "userDataBytes": 16067993,
+      "read": 17795724861,
+      "write": 15915631309
+    },
+    {
+      "cycle": 1415,
+      "elapsed": 3598173,
+      "count": 5,
+      "handles": 3458,
+      "threads": 262,
+      "connections": 5,
+      "userDataBytes": 16067993,
+      "read": 18006300632,
+      "write": 16107461102
+    },
+    {
+      "cycle": 1431,
+      "elapsed": 3643731,
+      "count": 5,
+      "handles": 3503,
+      "threads": 262,
+      "connections": 5,
+      "userDataBytes": 16067993,
+      "read": 18213535214,
+      "write": 16296905097
+    },
+    {
+      "cycle": 1447,
+      "elapsed": 3689158,
+      "count": 5,
+      "handles": 3443,
+      "threads": 265,
+      "connections": 5,
+      "userDataBytes": 16067993,
+      "read": 18417784477,
+      "write": 16485453546
+    },
+    {
+      "cycle": 1463,
+      "elapsed": 3735276,
+      "count": 5,
+      "handles": 3447,
+      "threads": 263,
+      "connections": 5,
+      "userDataBytes": 16067993,
+      "read": 18623689713,
+      "write": 16673578885
+    },
+    {
+      "cycle": 1479,
+      "elapsed": 3780364,
+      "count": 5,
+      "handles": 3481,
+      "threads": 262,
+      "connections": 5,
+      "userDataBytes": 16067993,
+      "read": 18830667127,
+      "write": 16861761702
+    },
+    {
+      "cycle": 1495,
+      "elapsed": 3826559,
+      "count": 5,
+      "handles": 3443,
+      "threads": 265,
+      "connections": 5,
+      "userDataBytes": 16067993,
+      "read": 19033554031,
+      "write": 17048091478
+    },
+    {
+      "cycle": 1511,
+      "elapsed": 3872657,
+      "count": 5,
+      "handles": 3444,
+      "threads": 265,
+      "connections": 5,
+      "userDataBytes": 16067993,
+      "read": 19238517179,
+      "write": 17235320580
+    },
+    {
+      "cycle": 1527,
+      "elapsed": 3917921,
+      "count": 5,
+      "handles": 3443,
+      "threads": 264,
+      "connections": 5,
+      "userDataBytes": 16067992,
+      "read": 19442562370,
+      "write": 17421647134
+    },
+    {
+      "cycle": 1543,
+      "elapsed": 3963297,
+      "count": 5,
+      "handles": 3434,
+      "threads": 263,
+      "connections": 5,
+      "userDataBytes": 16067992,
+      "read": 19646461673,
+      "write": 17607753762
+    },
+    {
+      "cycle": 1559,
+      "elapsed": 4009345,
+      "count": 5,
+      "handles": 3442,
+      "threads": 265,
+      "connections": 5,
+      "userDataBytes": 16067992,
+      "read": 19850814728,
+      "write": 17794454251
+    },
+    {
+      "cycle": 1575,
+      "elapsed": 4055367,
+      "count": 5,
+      "handles": 3443,
+      "threads": 265,
+      "connections": 5,
+      "userDataBytes": 16067992,
+      "read": 20054510778,
+      "write": 17980365562
+    },
+    {
+      "cycle": 1590,
+      "elapsed": 4098671,
+      "count": 5,
+      "handles": 3510,
+      "threads": 262,
+      "connections": 5,
+      "userDataBytes": 16067992,
+      "read": 20257997556,
+      "write": 18166273954
+    },
+    {
+      "cycle": 1607,
+      "elapsed": 4147349,
+      "count": 5,
+      "handles": 3394,
+      "threads": 262,
+      "connections": 5,
+      "userDataBytes": 16067992,
+      "read": 20460598378,
+      "write": 18351056004
+    },
+    {
+      "cycle": 1622,
+      "elapsed": 4190383,
+      "count": 5,
+      "handles": 3503,
+      "threads": 262,
+      "connections": 5,
+      "userDataBytes": 16067992,
+      "read": 20666740163,
+      "write": 18539405753
+    },
+    {
+      "cycle": 1638,
+      "elapsed": 4236250,
+      "count": 5,
+      "handles": 3443,
+      "threads": 265,
+      "connections": 5,
+      "userDataBytes": 16067993,
+      "read": 20867261996,
+      "write": 18723349399
+    },
+    {
+      "cycle": 1654,
+      "elapsed": 4282008,
+      "count": 5,
+      "handles": 3445,
+      "threads": 265,
+      "connections": 5,
+      "userDataBytes": 16067993,
+      "read": 21071343478,
+      "write": 18910565500
+    },
+    {
+      "cycle": 1670,
+      "elapsed": 4328545,
+      "count": 5,
+      "handles": 3446,
+      "threads": 265,
+      "connections": 5,
+      "userDataBytes": 16067993,
+      "read": 21272016024,
+      "write": 19093401124
+    },
+    {
+      "cycle": 1686,
+      "elapsed": 4373733,
+      "count": 5,
+      "handles": 3444,
+      "threads": 265,
+      "connections": 5,
+      "userDataBytes": 16067993,
+      "read": 21474578233,
+      "write": 19278320565
+    },
+    {
+      "cycle": 1702,
+      "elapsed": 4420330,
+      "count": 5,
+      "handles": 3479,
+      "threads": 265,
+      "connections": 5,
+      "userDataBytes": 16067993,
+      "read": 21674054102,
+      "write": 19459831513
+    },
+    {
+      "cycle": 1717,
+      "elapsed": 4463645,
+      "count": 5,
+      "handles": 3455,
+      "threads": 261,
+      "connections": 5,
+      "userDataBytes": 16067993,
+      "read": 21876774705,
+      "write": 19644951888
+    },
+    {
+      "cycle": 1733,
+      "elapsed": 4510690,
+      "count": 5,
+      "handles": 3442,
+      "threads": 264,
+      "connections": 8,
+      "userDataBytes": 16067993,
+      "read": 22075786323,
+      "write": 19827348076
+    },
+    {
+      "cycle": 1749,
+      "elapsed": 4557463,
+      "count": 5,
+      "handles": 3409,
+      "threads": 262,
+      "connections": 5,
+      "userDataBytes": 16067994,
+      "read": 22277076495,
+      "write": 20010867050
+    },
+    {
+      "cycle": 1764,
+      "elapsed": 4600560,
+      "count": 5,
+      "handles": 3439,
+      "threads": 265,
+      "connections": 5,
+      "userDataBytes": 16067994,
+      "read": 22475669915,
+      "write": 20192856256
+    },
+    {
+      "cycle": 1780,
+      "elapsed": 4647903,
+      "count": 5,
+      "handles": 3474,
+      "threads": 264,
+      "connections": 5,
+      "userDataBytes": 16067994,
+      "read": 22675063482,
+      "write": 20374312725
+    },
+    {
+      "cycle": 1795,
+      "elapsed": 4692751,
+      "count": 5,
+      "handles": 3439,
+      "threads": 264,
+      "connections": 5,
+      "userDataBytes": 16067994,
+      "read": 22874577390,
+      "write": 20557363588
+    },
+    {
+      "cycle": 1810,
+      "elapsed": 4736982,
+      "count": 5,
+      "handles": 3506,
+      "threads": 261,
+      "connections": 5,
+      "userDataBytes": 16067994,
+      "read": 23074523716,
+      "write": 20739657141
+    },
+    {
+      "cycle": 1826,
+      "elapsed": 4784779,
+      "count": 5,
+      "handles": 3358,
+      "threads": 261,
+      "connections": 5,
+      "userDataBytes": 16067994,
+      "read": 23269711278,
+      "write": 20918151990
+    },
+    {
+      "cycle": 1841,
+      "elapsed": 4830062,
+      "count": 5,
+      "handles": 3420,
+      "threads": 260,
+      "connections": 5,
+      "userDataBytes": 16067992,
+      "read": 23465729171,
+      "write": 21097398315
+    },
+    {
+      "cycle": 1856,
+      "elapsed": 4875218,
+      "count": 5,
+      "handles": 3445,
+      "threads": 265,
+      "connections": 5,
+      "userDataBytes": 16067992,
+      "read": 23663979857,
+      "write": 21279123260
+    },
+    {
+      "cycle": 1871,
+      "elapsed": 4919913,
+      "count": 5,
+      "handles": 3438,
+      "threads": 265,
+      "connections": 5,
+      "userDataBytes": 16067992,
+      "read": 23861156701,
+      "write": 21459792692
+    },
+    {
+      "cycle": 1887,
+      "elapsed": 4966778,
+      "count": 5,
+      "handles": 3362,
+      "threads": 261,
+      "connections": 5,
+      "userDataBytes": 16067992,
+      "read": 24057154033,
+      "write": 21638052385
+    },
+    {
+      "cycle": 1902,
+      "elapsed": 5011444,
+      "count": 5,
+      "handles": 3440,
+      "threads": 264,
+      "connections": 5,
+      "userDataBytes": 16067992,
+      "read": 24255583384,
+      "write": 21819786001
+    },
+    {
+      "cycle": 1917,
+      "elapsed": 5056089,
+      "count": 5,
+      "handles": 3439,
+      "threads": 264,
+      "connections": 5,
+      "userDataBytes": 16067992,
+      "read": 24452147042,
+      "write": 21999751442
+    },
+    {
+      "cycle": 1932,
+      "elapsed": 5101309,
+      "count": 5,
+      "handles": 3502,
+      "threads": 261,
+      "connections": 5,
+      "userDataBytes": 16067992,
+      "read": 24650522239,
+      "write": 22180332711
+    },
+    {
+      "cycle": 1947,
+      "elapsed": 5146637,
+      "count": 5,
+      "handles": 3506,
+      "threads": 262,
+      "connections": 5,
+      "userDataBytes": 16067993,
+      "read": 24846939803,
+      "write": 22360085237
+    },
+    {
+      "cycle": 1963,
+      "elapsed": 5194253,
+      "count": 5,
+      "handles": 3363,
+      "threads": 261,
+      "connections": 5,
+      "userDataBytes": 16067993,
+      "read": 25040772703,
+      "write": 22537286561
+    },
+    {
+      "cycle": 1978,
+      "elapsed": 5239105,
+      "count": 5,
+      "handles": 3439,
+      "threads": 263,
+      "connections": 5,
+      "userDataBytes": 16067993,
+      "read": 25237726191,
+      "write": 22718446437
+    },
+    {
+      "cycle": 1993,
+      "elapsed": 5284184,
+      "count": 5,
+      "handles": 3440,
+      "threads": 265,
+      "connections": 5,
+      "userDataBytes": 16067993,
+      "read": 25433290609,
+      "write": 22897461105
+    },
+    {
+      "cycle": 2008,
+      "elapsed": 5329443,
+      "count": 5,
+      "handles": 3439,
+      "threads": 265,
+      "connections": 5,
+      "userDataBytes": 16067993,
+      "read": 25629214949,
+      "write": 23076730919
+    },
+    {
+      "cycle": 2023,
+      "elapsed": 5375097,
+      "count": 5,
+      "handles": 3441,
+      "threads": 265,
+      "connections": 5,
+      "userDataBytes": 16067993,
+      "read": 25825154059,
+      "write": 23256038532
+    },
+    {
+      "cycle": 2038,
+      "elapsed": 5420632,
+      "count": 5,
+      "handles": 3440,
+      "threads": 265,
+      "connections": 5,
+      "userDataBytes": 16067994,
+      "read": 26020198019,
+      "write": 23435345201
+    },
+    {
+      "cycle": 2053,
+      "elapsed": 5466736,
+      "count": 5,
+      "handles": 3441,
+      "threads": 265,
+      "connections": 5,
+      "userDataBytes": 16067994,
+      "read": 26214302248,
+      "write": 23612806650
+    },
+    {
+      "cycle": 2068,
+      "elapsed": 5512226,
+      "count": 5,
+      "handles": 3441,
+      "threads": 265,
+      "connections": 5,
+      "userDataBytes": 16067994,
+      "read": 26409042733,
+      "write": 23790903972
+    },
+    {
+      "cycle": 2083,
+      "elapsed": 5557747,
+      "count": 5,
+      "handles": 3442,
+      "threads": 265,
+      "connections": 5,
+      "userDataBytes": 16067994,
+      "read": 26605489010,
+      "write": 23970707469
+    },
+    {
+      "cycle": 2098,
+      "elapsed": 5602643,
+      "count": 5,
+      "handles": 3441,
+      "threads": 265,
+      "connections": 5,
+      "userDataBytes": 16067994,
+      "read": 26800276933,
+      "write": 24148875807
+    },
+    {
+      "cycle": 2113,
+      "elapsed": 5649622,
+      "count": 5,
+      "handles": 3464,
+      "threads": 263,
+      "connections": 5,
+      "userDataBytes": 16067994,
+      "read": 26991024217,
+      "write": 24323769533
+    },
+    {
+      "cycle": 2127,
+      "elapsed": 5693102,
+      "count": 5,
+      "handles": 3508,
+      "threads": 261,
+      "connections": 5,
+      "userDataBytes": 16067994,
+      "read": 27185707047,
+      "write": 24501992396
+    },
+    {
+      "cycle": 2142,
+      "elapsed": 5738598,
+      "count": 5,
+      "handles": 3501,
+      "threads": 261,
+      "connections": 5,
+      "userDataBytes": 16067993,
+      "read": 27378277928,
+      "write": 24678045381
+    },
+    {
+      "cycle": 2157,
+      "elapsed": 5785255,
+      "count": 5,
+      "handles": 3441,
+      "threads": 263,
+      "connections": 5,
+      "userDataBytes": 16067993,
+      "read": 27564744112,
+      "write": 24848928123
+    }
+  ],
+  "blocks": [
+    {
+      "ms": 2235,
+      "heap": 11281224,
+      "tabKB": 476512,
+      "gpuKB": 327016
+    },
+    {
+      "ms": 2281,
+      "heap": 12163404,
+      "tabKB": 547020,
+      "gpuKB": 339140
+    },
+    {
+      "ms": 2321,
+      "heap": 13253116,
+      "tabKB": 609372,
+      "gpuKB": 343760
+    },
+    {
+      "ms": 2381,
+      "heap": 14256508,
+      "tabKB": 661572,
+      "gpuKB": 343020
+    },
+    {
+      "ms": 2425,
+      "heap": 14433160,
+      "tabKB": 610184,
+      "gpuKB": 194904
+    },
+    {
+      "ms": 2446,
+      "heap": 15704560,
+      "tabKB": 650496,
+      "gpuKB": 192204
+    },
+    {
+      "ms": 2465,
+      "heap": 15848264,
+      "tabKB": 714576,
+      "gpuKB": 281324
+    },
+    {
+      "ms": 2518,
+      "heap": 15981028,
+      "tabKB": 777416,
+      "gpuKB": 373004
+    },
+    {
+      "ms": 2567,
+      "heap": 17580088,
+      "tabKB": 845220,
+      "gpuKB": 410352
+    },
+    {
+      "ms": 2526,
+      "heap": 17665916,
+      "tabKB": 902056,
+      "gpuKB": 390180
+    },
+    {
+      "ms": 2545,
+      "heap": 17808600,
+      "tabKB": 958748,
+      "gpuKB": 360732
+    },
+    {
+      "ms": 2588,
+      "heap": 20226760,
+      "tabKB": 1012300,
+      "gpuKB": 331548
+    },
+    {
+      "ms": 2626,
+      "heap": 20346696,
+      "tabKB": 1062220,
+      "gpuKB": 329848
+    },
+    {
+      "ms": 2755,
+      "heap": 20468396,
+      "tabKB": 1115304,
+      "gpuKB": 354208
+    },
+    {
+      "ms": 2765,
+      "heap": 20550620,
+      "tabKB": 1165516,
+      "gpuKB": 415984
+    },
+    {
+      "ms": 2786,
+      "heap": 20703416,
+      "tabKB": 1217004,
+      "gpuKB": 437040
+    },
+    {
+      "ms": 2824,
+      "heap": 24301952,
+      "tabKB": 1265012,
+      "gpuKB": 433364
+    },
+    {
+      "ms": 2856,
+      "heap": 24395516,
+      "tabKB": 1308976,
+      "gpuKB": 441108
+    },
+    {
+      "ms": 2909,
+      "heap": 24549448,
+      "tabKB": 1356056,
+      "gpuKB": 398632
+    },
+    {
+      "ms": 2950,
+      "heap": 24651156,
+      "tabKB": 1411116,
+      "gpuKB": 358992
+    },
+    {
+      "ms": 2972,
+      "heap": 24749100,
+      "tabKB": 1465784,
+      "gpuKB": 383464
+    },
+    {
+      "ms": 3049,
+      "heap": 24843632,
+      "tabKB": 1509124,
+      "gpuKB": 338336
+    }
+  ]
+}

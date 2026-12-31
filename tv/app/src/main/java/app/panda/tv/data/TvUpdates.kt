@@ -103,6 +103,24 @@ object TvUpdates {
         return result ?: throw (lastErr ?: IOException("检查更新失败"))
     }
 
+    internal fun updateSummary(body: String?): String? {
+        if (body == null) return null
+        val marker = "<!-- panda-updates-v1 "
+        val start = body.lastIndexOf(marker)
+        val text = if (start >= 0) {
+            val end = body.indexOf(" -->", start)
+            if (end < 0) return null
+            val notes = runCatching { Json.parseObject(body.substring(start + marker.length, end)) }.getOrNull()
+            (notes?.get("tv") ?: notes?.get("common")) as? String
+        } else {
+            body.lineSequence().map { it.trimStart(' ', '#', '*', '-').trim() }
+                .firstOrNull { it.isNotEmpty() && !it.startsWith("What's Changed", true) &&
+                    !it.startsWith("Full Changelog", true) && !it.startsWith("New Contributors", true) &&
+                    !it.startsWith("https:", true) && !it.startsWith("http:", true) && !it.startsWith("<!--") }
+        }?.trim()?.replace(Regex("\\s+"), " ")?.takeIf { it.isNotEmpty() } ?: return null
+        return if (text.codePointCount(0, text.length) <= 40) text else text.substring(0, text.offsetByCodePoints(0, 39)) + "…"
+    }
+
     fun latest(readPage: (Int) -> String): TvRelease? {
         var page = 1
         var latest: TvRelease? = null
@@ -124,9 +142,7 @@ object TvUpdates {
                     val download = if (downloadUrl != null && sha256 != null && downloadUrl == asset["browser_download_url"]) {
                         TvUpdateAsset(name, downloadUrl, size, sha256)
                     } else null
-                    val notes = (release["body"] as? String)?.lineSequence()?.map { it.trim(' ', '#', '*', '-') }
-                        ?.firstOrNull { it.isNotEmpty() && !it.startsWith("What's Changed", true) && !it.startsWith("Full Changelog", true) }
-                    latest = TvRelease(version, url, download, notes?.take(150))
+                    latest = TvRelease(version, url, download, updateSummary(release["body"] as? String))
                 }
             }
             page++

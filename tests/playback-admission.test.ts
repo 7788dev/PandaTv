@@ -502,6 +502,87 @@ describe('source admission and selection ownership', () => {
     }
   })
 
+  it('finds the full official edition beyond the detail limit and skips conflicting namesakes', async () => {
+    const item = { ...serial, title: '西游记', year: 1986, totalEpisodes: 25 }
+    const routes = new DrpyRoutes({ read: () => null, write: () => {} }, async () => { throw Error('Unexpected import') })
+    const details: string[] = []
+    const spiders: LocalSpiders = { run: async (_source, call) => {
+      const url = new URL('https://official.example.org/')
+      if (call.action === 'search') {
+        const list = [1996, 2007, 1996, 2012, 1986].map((year, index) => ({
+          vod_id: String(index), vod_name: index === 2 ? '西游记(粤语)' : item.title, vod_year: year,
+          type_name: year === 2007 ? '电影' : '剧集',
+        }))
+        return { url, text: JSON.stringify({ list }) }
+      }
+      if (call.action !== 'detail') throw Error('Unexpected player request')
+      details.push(call.id)
+      const list = call.id === '4' ? [{
+        vod_id: call.id, vod_name: item.title, vod_year: item.year, type_name: '电视剧', vod_play_from: '蓝光专线',
+        vod_play_url: Array.from({ length: 25 }, (_, i) => '第' + (i + 1) + '集$ep-' + (i + 1)).join('#'),
+      }] : []
+      return { url, text: JSON.stringify({ list }) }
+    } }
+    const client = await service([], { routes, spiders })
+    expect((await client.sources(item, 25)).list.map(line => line.name)).toEqual(['爱看（官方）'])
+    expect(details).toEqual(['4'])
+  })
+
+  it('fills an official episode gap from an incomplete listing before conflicting namesakes', async () => {
+    const routes = new DrpyRoutes({ read: () => null, write: () => {} }, async () => { throw Error('Unexpected import') })
+    const details: string[] = []
+    const series = { vod_name: serial.title, vod_year: serial.year, type_name: '剧集' }
+    const spiders: LocalSpiders = { run: async (_source, call) => {
+      const url = new URL('https://official.example.org/')
+      if (call.action === 'search') {
+        const list = [
+          ...[1996, 2007, 2012].map(year => ({ ...series, vod_id: String(year), vod_year: year })),
+          { vod_id: 'backup', vod_name: serial.title },
+          { ...series, vod_id: 'exact' },
+        ]
+        return { url, text: JSON.stringify({ list }) }
+      }
+      if (call.action !== 'detail') throw Error('Unexpected player request')
+      details.push(call.id)
+      if (call.id !== 'exact' && call.id !== 'backup') return { url, text: '{"list":[]}' }
+      const entries = call.id === 'exact' ? '第1集$first#第3集$third' : '第1集$one#第2集$two#第3集$three'
+      const list = [{ ...series, vod_id: call.id, vod_play_from: call.id, vod_play_url: entries }]
+      return { url, text: JSON.stringify({ list }) }
+    } }
+    const client = await service([], { routes, spiders })
+    expect((await client.sources(serial, 2, { totalEpisodes: 3 })).list).toHaveLength(1)
+    expect(details).toEqual(['exact', 'backup'])
+  })
+
+  it('keeps verified official mirrors when the first edition is complete and only budgets detail requests', async () => {
+    const routes = new DrpyRoutes({ read: () => null, write: () => {} }, async () => { throw Error('Unexpected import') })
+    const details: string[] = []
+    const series = { vod_name: serial.title, vod_year: serial.year, type_name: '电视剧' }
+    const spiders: LocalSpiders = { run: async (_source, call) => {
+      const url = new URL('https://official.example.org/')
+      if (call.action === 'search') {
+        const list = [
+          { ...series, vod_id: 'original' },
+          { ...series, vod_id: 'same-id', vod_year: 2025, vod_douban_id: 42 },
+          { ...series, vod_id: 'numbered', type_name: '动漫' },
+          { ...series, vod_id: 'film', type_name: '电影' },
+          { vod_id: 'limit', vod_name: serial.title },
+          { ...series, vod_id: 'inline', vod_play_from: 'inline', vod_play_url: '第2集$direct' },
+        ]
+        return { url, text: JSON.stringify({ list }) }
+      }
+      if (call.action !== 'detail') throw Error('Unexpected player request')
+      details.push(call.id)
+      const entries = call.id === 'film' ? '正片$feature' : '第1集$first#第2集$second'
+      const list = [{ vod_id: call.id, vod_name: serial.title, vod_play_from: call.id, vod_play_url: entries }]
+      return { url, text: JSON.stringify({ list }) }
+    } }
+    const client = await service([], { routes, spiders })
+    const choices = await client.sources(serial, 2, { totalEpisodes: 2 })
+    expect(choices.list.map(line => line.name.split(' / ').pop()).sort()).toEqual(['inline', 'numbered', 'original', 'same-id'])
+    expect(details).toEqual(['original', 'same-id', 'numbered', 'film'])
+  })
+
   it('publishes a strong official match immediately without waiting for the default grace or third-party catalogues', async () => {
     let releaseSlow!: () => void
     const slowGate = new Promise<void>(resolve => { releaseSlow = resolve })
@@ -1161,6 +1242,34 @@ describe('source admission and selection ownership', () => {
     expect(selected.sourceKey).toBe('a')
     expect(mediaAttempts).toBeGreaterThan(attemptsAfterFailure)
     expect(client.acceptSwitch(serial.id, 2, selected.selectionId!)).toBe(true)
+  })
+
+  it.each([false, true])('keeps a playable built-in record across a failed detail, failed first: %s', async failedFirst => {
+    const row = { vod_id: 'missing', vod_name: serial.title, vod_year: '2023', type_name: '电视剧' }
+    const playable = { ...row, vod_id: 'good', vod_play_url: '第2集$https://cdn.example.org/2.mp4' }
+    transport.getText.mockImplementation(async raw => {
+      const url = new URL(raw)
+      if (url.searchParams.has('ids')) throw new Error('HTTP 503')
+      return { url, text: JSON.stringify({ list: failedFirst ? [row, playable] : [playable, row] }) }
+    })
+    transport.openPublic.mockImplementation(async url => response(url))
+    const client = await service(['a'], { requeryDelayMs: 1 })
+    expect((await client.resolve(serial, 2)).sourceKey).toBe('a')
+    expect(transport.getText).toHaveBeenCalledTimes(2)
+    expect(failures).toEqual([])
+  })
+
+  it('skips malformed rows and still uses inline episodes after the detail budget', async () => {
+    const row = { vod_name: serial.title, vod_year: '2023', type_name: '电视剧' }
+    const list = [null, { vod_id: 0, vod_name: 42 }, ...[1, 2, 3, 4, 5].map(vod_id => ({ ...row, vod_id })),
+      { ...row, vod_id: 6, vod_play_url: '第2集$https://cdn.example.org/2.mp4' }]
+    transport.getText.mockImplementation(async raw => {
+      const url = new URL(raw)
+      return { url, text: JSON.stringify({ list: url.searchParams.has('ids') ? [] : list }) }
+    })
+    const client = await service(['a'], { requeryDelayMs: 1 })
+    expect(await client.availability(serial)).toMatchObject({ episodes: 2, episodeNumbers: [2] })
+    expect(transport.getText).toHaveBeenCalledTimes(5)
   })
 
   it('excludes only the recorded ad-bearing catalogue edition before taking four candidates', async () => {

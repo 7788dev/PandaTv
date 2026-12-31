@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import type { ChildProcess } from 'node:child_process'
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
-import { signedRelease, verifyManifest, RELEASE_PAGE } from '../src/shared/update-manifest'
+import { releaseNotes, signedRelease, verifyManifest, RELEASE_PAGE } from '../src/shared/update-manifest'
 import { transferUpdate, type OpenUpdate } from '../src/shared/update-transfer'
 import { EventEmitter } from 'node:events'
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -26,6 +26,12 @@ const stream = (url: string, data: Buffer) => {
   return { url: new URL(url), response: response as unknown as IncomingMessage }
 }
 afterEach(() => { vi.restoreAllMocks() })
+
+it('keeps update summaries within 40 code points and ignores damaged metadata', () => {
+  expect(releaseNotes('## What\'s Changed\n- ' + '🐼'.repeat(41) + '\nother', 'windows')).toBe('🐼'.repeat(39) + '…')
+  expect(releaseNotes('<!-- panda-updates-v1 bad -->', 'windows')).toBeUndefined()
+  expect(releaseNotes('<!-- panda-updates-v1 {"common":"通用","windows":"桌面"} -->', 'windows')).toBe('桌面')
+})
 
 it('looks across pages for the highest uploaded stable Windows installer', async () => {
   const irrelevant = release(asset('Panda-TV-50.0.0.apk'), asset('Panda-7.0.0-Setup.exe', 'open'), asset('Panda-6.0.0-Setup.exe', 'uploaded', 0))
@@ -152,14 +158,15 @@ it('selects platform-specific macOS and Linux release assets', async () => {
     draft: false,
     prerelease: false,
     tag_name: 'v1.3.0',
+    body: '完整说明\n<!-- panda-updates-v1 {"common":"通用","macos":"苹果桌面"} -->',
     assets: [
       { ...asset(macName, 'uploaded', content.length), browser_download_url: macUrl, digest: `sha256:${sha256}` },
       { ...asset(linuxName, 'uploaded', content.length), browser_download_url: linuxUrl, digest: `sha256:${sha256}` },
     ],
   }
   vi.spyOn(network, 'getText').mockResolvedValue(reply([releaseEntry]))
-  await expect(checkUpdate('1.2.0', '', 'darwin', 'arm64')).resolves.toMatchObject({ status: 'available', version: '1.3.0', canDownload: true, asset: { name: macName } })
-  await expect(checkUpdate('1.2.0', '', 'linux', 'x64', false)).resolves.toMatchObject({ status: 'available', version: '1.3.0', canDownload: true, asset: { name: linuxName } })
+  await expect(checkUpdate('1.2.0', '', 'darwin', 'arm64')).resolves.toMatchObject({ status: 'available', version: '1.3.0', notes: '苹果桌面', canDownload: true, asset: { name: macName } })
+  await expect(checkUpdate('1.2.0', '', 'linux', 'x64', false)).resolves.toMatchObject({ status: 'available', version: '1.3.0', notes: '通用', canDownload: true, asset: { name: linuxName } })
 
   const debName = 'Panda-1.3.0-linux-amd64.deb'
   const debUrl = `https://github.com/7788dev/PandaTv/releases/download/v1.3.0/${debName}`

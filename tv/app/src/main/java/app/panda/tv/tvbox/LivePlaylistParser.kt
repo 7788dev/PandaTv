@@ -55,7 +55,7 @@ object LivePlaylistParser {
             val template = attributes["catchup-source"].orEmpty()
             val catchup = when {
                 template.isBlank() -> ""
-                attributes["catchup"] == "append" -> resolved + template
+                attributes["catchup"].equals("append", ignoreCase = true) -> resolved + template
                 else -> resolveUrl(baseUrl, template)
             }
             val lines = listOf(
@@ -96,6 +96,7 @@ object LivePlaylistParser {
                     attributes = defaults
                 }
                 line.startsWith("#EXTINF:", ignoreCase = true) -> {
+                    headerLines.clear()
                     val info = parseExtInf(line.substringAfter(':'))
                     attributes = defaults + info.attributes
                     name = info.name
@@ -364,13 +365,24 @@ object LivePlaylistParser {
             return
         }
         val existing = output[existingIndex]
-        val known = existing.lines.map { it.url }.toHashSet()
-        val extra = incoming.lines.filter { it.url !in known }
+        val lines = existing.lines.toMutableList()
+        for (line in incoming.lines) {
+            val index = lines.indexOfFirst { saved ->
+                saved.url == line.url && saved.userAgent == line.userAgent && saved.referer == line.referer &&
+                    saved.headers == line.headers && saved.forceHls == line.forceHls &&
+                    (saved.catchupSource.isBlank() || line.catchupSource.isBlank() ||
+                        (saved.catchupSource == line.catchupSource && saved.catchupDays == line.catchupDays))
+            }
+            if (index < 0) lines.add(line)
+            else if (lines[index].catchupSource.isBlank() && line.catchupSource.isNotBlank()) {
+                lines[index] = lines[index].copy(catchupSource = line.catchupSource, catchupDays = line.catchupDays)
+            }
+        }
         output[existingIndex] = existing.copy(
             logo = existing.logo.ifBlank { incoming.logo },
             tvgId = existing.tvgId.ifBlank { incoming.tvgId },
             epg = existing.epg.ifBlank { incoming.epg },
-            lines = existing.lines + extra,
+            lines = lines,
         )
     }
 

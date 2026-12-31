@@ -28,7 +28,7 @@ import { GENRES, LANES, REGIONS, yearChoices } from '../main/data/taxonomy'
 import { CHANNEL_FALLBACK_COLLECTIONS, PAGE_SIZE, channelCursor, channelRows, fallbackItems, nextChannelCursor } from '../main/data/channel'
 import { proxyFetch, proxyImageUrl, storageRead, storageWrite } from './native-bridge'
 import { jsonBytes, MemoryCache } from './memory-cache'
-import { checkAbort, consume } from './cancellation'
+import { checkAbort, consume, localRequest } from './cancellation'
 
 const BASE = 'https://m.douban.com/rexxar/api/v2'
 const LIST_TTL = 10 * 60_000
@@ -645,15 +645,15 @@ export class MobileDoubanService {
 
   private async loadTitleIndex(): Promise<TitleSearchIndex> {
     if (!this.titleIndexFlight) {
-      this.titleIndexFlight = (async () => {
+      this.titleIndexFlight = localRequest(async signal => {
         const [dictRes, titlesRes] = await Promise.all([
-          fetch('./resources/search-initials.json'),
-          fetch('./resources/search-titles.tsv'),
+          fetch('./resources/search-initials.json', { signal }),
+          fetch('./resources/search-titles.tsv', { signal }),
         ])
         if (!dictRes.ok || !titlesRes.ok) throw new Error('Title search resources unavailable')
         const [dict, titles] = await Promise.all([dictRes.json() as Promise<InitialsDictionary>, titlesRes.text()])
         return new TitleSearchIndex(dict, titles)
-      })().catch(err => {
+      }).catch(err => {
         this.titleIndexFlight = undefined
         throw err
       })

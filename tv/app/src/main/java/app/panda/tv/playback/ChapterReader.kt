@@ -35,18 +35,14 @@ object ChapterReader {
         if ("#EXT-X-DATERANGE:" !in text || "#EXT-X-ENDLIST" !in text) return ChapterMarks()
         val anchors = ArrayList<Pair<Double, Double>>()
         val ranges = ArrayList<Map<String, String>>()
-        var duration = 0.0
-        for (raw in text.lineSequence()) {
-            val line = raw.trim()
+        val duration = DurationReader.hls(text) { line, position ->
             when {
-                line.startsWith("#EXT-X-PROGRAM-DATE-TIME:") -> epoch(line.substringAfter(':'))?.let { anchors.add(it to duration) }
-                line.startsWith("#EXTINF:") -> duration += line.substringAfter(':').substringBefore(',').toDoubleOrNull()
-                    ?.takeIf { it.isFinite() && it > 0.0 } ?: return ChapterMarks()
+                line.startsWith("#EXT-X-PROGRAM-DATE-TIME:") -> epoch(line.substringAfter(':'))?.let { anchors.add(it to position) }
                 line.startsWith("#EXT-X-DATERANGE:") -> ranges.add(titles.findAll(line.substringAfter(':')).associate {
                     it.groupValues[1] to it.groupValues[2].removeSurrounding("\"")
                 })
             }
-        }
+        }.seconds ?: return ChapterMarks()
         var intro: TimeRange? = null
         var outro: Double? = null
         for (range in ranges) {
@@ -55,12 +51,16 @@ object ChapterReader {
             val anchor = anchors.lastOrNull { it.first <= date } ?: continue
             val start = date - anchor.first + anchor.second
             if (start < 0 || start >= duration) continue
-            val length = epoch(range["END-DATE"])?.let { it - date } ?: range["DURATION"]?.toDoubleOrNull()
+            val length = when {
+                "END-DATE" in range -> (epoch(range["END-DATE"]) ?: continue) - date
+                "DURATION" in range -> range["DURATION"]?.toDoubleOrNull() ?: continue
+                else -> null
+            }
             if (length != null && (!length.isFinite() || length <= 0 || start + length > duration + 0.1)) continue
             if (type == "intro" && length != null && start + length < duration) intro = TimeRange(start, start + length)
             if (type == "outro" && start > 0 && (length == null || start + length >= duration - 0.1)) outro = start
         }
-        return ChapterMarks(intro, outro)
+        return ChapterMarks(intro, outro?.takeIf { it >= (intro?.end ?: 0.0) })
     }
 
     /** Follow MP4 box sizes, including an mdat before moov. Only read atom headers and chapter metadata. */

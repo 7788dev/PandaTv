@@ -88,7 +88,7 @@ jobs:
           echo "android_asset=${ANDROID_NAME}" >> "$GITHUB_OUTPUT"
           echo "ios_asset=${IPA_NAME}" >> "$GITHUB_OUTPUT"
 
-          RELEASE_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" 2>/dev/null || true)
+          RELEASE_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest")
           PREV_TAG=$(printf '%s' "$RELEASE_JSON" | jq -r '.tag_name // empty')
           HAS_SUMS=$(printf '%s' "$RELEASE_JSON" | jq -r '[.assets[]?.name] | index("SHA256SUMS.txt") != null')
           HAS_TV=$(printf '%s' "$RELEASE_JSON" | jq -r --arg name "$TV_NAME" '[.assets[]?.name] | index($name) != null')
@@ -98,12 +98,12 @@ jobs:
 
           CAN_DIFF=false
           TARGETS=''
-          if [[ -n "$PREV_TAG" && "$PREV_TAG" != "$GITHUB_REF_NAME" && "$HAS_SUMS" == "true" ]] &&
-             CHANGED=$(git diff --name-only "refs/tags/$PREV_TAG..HEAD"); then
-            CAN_DIFF=true
+          if [[ -n "$PREV_TAG" && "$PREV_TAG" != "$GITHUB_REF_NAME" ]]; then
+            CHANGED=$(git diff --no-renames --name-only "refs/tags/$PREV_TAG..HEAD")
+            CAN_DIFF="$HAS_SUMS"
             echo "Files changed since $PREV_TAG:"
             echo "$CHANGED"
-            TARGETS=$(printf '%s\n' "$CHANGED" | node scripts/changed-targets.mjs --allow-empty --base "refs/tags/$PREV_TAG")
+            TARGETS=$(printf '%s\n' "$CHANGED" | node scripts/changed-targets.mjs --validate-release --allow-empty --base "refs/tags/$PREV_TAG")
           fi
 
           run_tv=true
@@ -283,4 +283,4 @@ jobs:
       - name: Publish complete release
         run: |
           gh release upload "$RELEASE_TAG" .tmp/ci-dist/latest.json --clobber
-          gh release edit "$RELEASE_TAG" --draft=false
+          gh release edit "$RELEASE_TAG" --notes-file .tmp/release-notes.txt --draft=false

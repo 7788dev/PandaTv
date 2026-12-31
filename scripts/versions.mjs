@@ -6,6 +6,20 @@ import { fileURLToPath } from 'node:url'
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const versionPattern = /^\d+\.\d+\.\d+$/
 const configName = 'versions.json'
+const clients = ['windows', 'macos', 'linux', 'androidPhone', 'androidTablet', 'tv', 'iphone', 'ipad']
+
+function parseSummaries(raw) {
+  const summaries = requiredObject(raw, 'summaries')
+  if (!Object.hasOwn(summaries, 'common')) throw new Error('Missing summaries.common')
+  for (const [key, value] of Object.entries(summaries)) {
+    if (key !== 'common' && !clients.includes(key)) throw new Error(`Unknown summaries.${key}`)
+    if (typeof value !== 'string' || !value.trim() || value !== value.trim() ||
+        /[\r\n\u2028\u2029]/.test(value) || [...value].length > 40) {
+      throw new Error(`summaries.${key} must be a single line of 1–40 characters`)
+    }
+  }
+  return summaries
+}
 
 function requiredObject(value, label) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${configName}: ${label} must be an object`)
@@ -32,8 +46,11 @@ export function parseVersions(text) {
   const android = requiredObject(raw.android, 'android')
   const tv = requiredObject(raw.tv, 'tv')
   const ios = requiredObject(raw.ios, 'ios')
+  const desktopVersion = requiredVersion(desktop.version, 'desktop.version')
   return {
-    desktop: { version: requiredVersion(desktop.version, 'desktop.version') },
+    releaseVersion: raw.releaseVersion === undefined ? desktopVersion : requiredVersion(raw.releaseVersion, 'releaseVersion'),
+    ...(raw.summaries === undefined ? {} : { summaries: parseSummaries(raw.summaries) }),
+    desktop: { version: desktopVersion },
     android: {
       version: requiredVersion(android.version, 'android.version'),
       versionCode: requiredPositiveInteger(android.versionCode, 'android.versionCode'),

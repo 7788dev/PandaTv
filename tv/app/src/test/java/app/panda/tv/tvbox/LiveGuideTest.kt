@@ -46,6 +46,21 @@ class LiveGuideTest {
         assertEquals(listOf(early), LiveGuide.dailySchedule(day + 60) { if (it == day) listOf(early) else error("offline") })
     }
 
+    @Test fun `append replay preserves query values on import and when reading an older cache`() {
+        val playlist = LivePlaylistParser.parseM3u("""
+            #EXTM3U catchup="append" catchup-source="?from={utc}"
+            #EXTINF:-1,电影
+            https://example.org/s/live.m3u8?channel=a%2Bb&lang=zh
+        """.trimIndent())
+        val channel = playlist.channels.single()
+        val line = channel.lines.single()
+        val old = line.copy(catchupSource = line.url + "?from={utc}")
+        for (item in listOf(channel, channel.copy(lines = listOf(old)))) {
+            val replay = LiveGuide.catchup(item, LiveProgramme("电影", 18000, 21600), 21600).single()
+            assertEquals(line.url + "&from=18000", replay.url)
+        }
+    }
+
     @Test fun `M3U guide and replay templates survive TVBox defaults and disk cache`() {
         val playlist = LivePlaylistParser.parseM3u("""
             #EXTM3U x-tvg-url="guide.xml.gz" catchup-days="2"

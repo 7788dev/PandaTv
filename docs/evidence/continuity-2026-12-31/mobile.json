@@ -1,0 +1,2436 @@
+[
+  {
+    "title": "update layout supports pause and resume on phone",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 3286,
+    "fcp": 260,
+    "inputP95": 14.5,
+    "worst": 16.800000000000182
+  },
+  {
+    "title": "IPTV phone manages sources, plays, rotates and restores the selected channel",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 9558,
+    "fcp": 56,
+    "inputP95": 36.20000000298023,
+    "worst": 66.59999999999991
+  },
+  {
+    "title": "update layout supports pause and resume on tablet",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 3987,
+    "fcp": 68,
+    "inputP95": 18.100000008940697,
+    "worst": 16.800000000000182
+  },
+  {
+    "title": "IPTV tablet manages sources, plays, rotates and restores the selected channel",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 9006,
+    "fcp": 104,
+    "inputP95": 45.29999999701977,
+    "worst": 66.70000000000027
+  },
+  {
+    "title": "IPTV touch controls disappear after a tap and remain available to the keyboard",
+    "status": "failed",
+    "project": "mobile-chromium",
+    "durationMs": 598,
+    "fcp": 48,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "IPTV touch controls disappear after a tap and remain available to the keyboard on legacy Android",
+    "status": "failed",
+    "project": "mobile-chromium",
+    "durationMs": 416,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "IPTV Android phone drags a live replay along the rotated fullscreen track",
+    "status": "failed",
+    "project": "mobile-chromium",
+    "durationMs": 60236
+  },
+  {
+    "title": "IPTV restores a distant channel without mounting every cover and keeps long names inside",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 2321,
+    "fcp": 96,
+    "inputP95": 31.200000002980232,
+    "worst": 16.700000000000045
+  },
+  {
+    "title": "android history sync prompts once, merges progress and stops on opt-out",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 2070,
+    "fcp": 48,
+    "inputP95": 15.900000005960464,
+    "worst": 16.799999999999955
+  },
+  {
+    "title": "ipados history sync prompts once, merges progress and stops on opt-out",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 2069,
+    "fcp": 48,
+    "inputP95": 15.200000002980232,
+    "worst": 16.800000000000182
+  },
+  {
+    "title": "leaving a paused video preserves newer progress received over LAN",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 1449,
+    "fcp": 52,
+    "inputP95": 18.299999997019768,
+    "worst": 16.59999999999991
+  },
+  {
+    "title": "legacy Android WebView bundle opens the tablet player, seeks and switches lines",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 2788,
+    "fcp": 52,
+    "inputP95": 30.5,
+    "worst": 16.800000000000182
+  },
+  {
+    "title": "idle mobile playback stops updating the timeline and catches up on tap",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 5405,
+    "fcp": 40,
+    "inputP95": 30.900000005960464,
+    "worst": 16.700000000000728
+  },
+  {
+    "title": "mobile startup preserves a user seek before its first frame (playing)",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 612,
+    "fcp": 56,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile startup preserves a user seek before its first frame (paused)",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 606,
+    "fcp": 52,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "a sparse serial resumes the right season episode despite a malformed catalogue row",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 865,
+    "fcp": 52,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile playback keeps a valid catalogue record when another detail fails",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 552,
+    "fcp": 52,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile home defers playback and spider capabilities until a work is opened",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 822,
+    "fcp": 60,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile health and verified offsets survive reload and an explicit retry can bypass cooldown",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 884,
+    "fcp": 100,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile counts only final alignment failures and still cools incompatible manual choices",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 373,
+    "fcp": 56,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile frame alignment allows bounded metadata preparation beyond the sampling budget",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 6119,
+    "fcp": 60,
+    "inputP95": 29.5,
+    "worst": 16.800000000000182
+  },
+  {
+    "title": "mobile resamples a replacement MP4 when a cached zero offset fails the frame check",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 4102,
+    "fcp": 96,
+    "inputP95": 31.19999998807907,
+    "worst": 16.799999999999727
+  },
+  {
+    "title": "a matching introduction cannot switch a short episode to a full length MP4",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 5001,
+    "fcp": 56,
+    "inputP95": 25.200000002980232,
+    "worst": 16.800000000000182
+  },
+  {
+    "title": "mobile details auto-start inline playback and can resume a paused clip near its end",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 3629,
+    "fcp": 96,
+    "inputP95": 36.6000000089407,
+    "worst": 66.69999999999993
+  },
+  {
+    "title": "mobile continue-watching cards open inline and auto-play without fullscreen",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 1172,
+    "fcp": 80,
+    "inputP95": 44.3999999910593,
+    "worst": 66.70000000000005
+  },
+  {
+    "title": "mobile loading stays animated while the player waits for media",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 906,
+    "fcp": 96,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "long mobile series keep the current episode in view and support swiping, jumping and the fullscreen picker",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 6839,
+    "fcp": 108,
+    "inputP95": 34.20000000298023,
+    "worst": 16.800000000000182
+  },
+  {
+    "title": "long mobile series keep the current episode in view and support swiping, jumping and the fullscreen picker without WeakRef",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 6092,
+    "fcp": 80,
+    "inputP95": 36.29999999701977,
+    "worst": 16.800000000000182
+  },
+  {
+    "title": "fullscreen clock respects the saved setting and lock state · 跟随控件",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 964,
+    "fcp": 60,
+    "inputP95": 49.70000000298023,
+    "worst": 16.800000000000068
+  },
+  {
+    "title": "fullscreen clock respects the saved setting and lock state · 常驻显示",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 1248,
+    "fcp": 112,
+    "inputP95": 31.299999997019768,
+    "worst": 66.70000000000005
+  },
+  {
+    "title": "fullscreen clock respects the saved setting and lock state · 关闭",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 1172,
+    "fcp": 64,
+    "inputP95": 45.70000000298023,
+    "worst": 50
+  },
+  {
+    "title": "mobile video gestures only operate in fullscreen and restore the chosen rate on exit",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 9516,
+    "fcp": 56,
+    "inputP95": 32.70000000298023,
+    "worst": 16.80000000000109
+  },
+  {
+    "title": "the DLNA player stays local on rejection and hands playback back at the TV position",
+    "status": "failed",
+    "project": "mobile-chromium",
+    "durationMs": 1170,
+    "fcp": 60,
+    "inputP95": 14.900000005960464,
+    "worst": 16.800000000000068
+  },
+  {
+    "title": "cancelling a pending Android cast releases the late session and permits a retry",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 5981,
+    "fcp": 88,
+    "inputP95": 39.20000000298023,
+    "worst": 16.800000000000182
+  },
+  {
+    "title": "a rejected native fullscreen request rolls back state and allows the next request",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 373,
+    "fcp": 64,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "Android phone fullscreen lock blocks gestures and Back until explicitly unlocked",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 5275,
+    "fcp": 56,
+    "inputP95": 31.099999994039536,
+    "worst": 16.800000000000182
+  },
+  {
+    "title": "Android phone keeps playing through fullscreen rotation",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 1023,
+    "fcp": 36,
+    "inputP95": 29.900000005960464,
+    "worst": 16.799999999999955
+  },
+  {
+    "title": "Android tablet fullscreen lock blocks gestures and Back until explicitly unlocked",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 5221,
+    "fcp": 52,
+    "inputP95": 30.700000002980232,
+    "worst": 16.800000000000182
+  },
+  {
+    "title": "Android tablet keeps playing through fullscreen rotation",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 1387,
+    "fcp": 100,
+    "inputP95": 31.200000002980232,
+    "worst": 16.800000000000068
+  },
+  {
+    "title": "mobile route picker opens from the right and scrolls through every line",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 1579,
+    "fcp": 56,
+    "inputP95": 32.20000000298023,
+    "worst": 16.800000000000068
+  },
+  {
+    "title": "Android fullscreen route picker stays on the right and scrolls by touch after rotation",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 7462,
+    "fcp": 56,
+    "inputP95": 30.900000005960464,
+    "worst": 16.800000000000182
+  },
+  {
+    "title": "Android fullscreen route picker stays on the right and scrolls by touch after rotation on older Android phones",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 5125,
+    "fcp": 52,
+    "inputP95": 30.799999997019768,
+    "worst": 16.800000000000182
+  },
+  {
+    "title": "Android fullscreen danmu spans the upright player bounds after rotation",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 4726,
+    "fcp": 60,
+    "inputP95": 29,
+    "worst": 16.800000000000182
+  },
+  {
+    "title": "Android fullscreen danmu spans the upright player bounds after rotation on older Android phones",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 1604,
+    "fcp": 56,
+    "inputP95": 30.900000005960464,
+    "worst": 16.800000000000182
+  },
+  {
+    "title": "mobile danmu scrolls from the first row above fixed comments in rotated fullscreen",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 11026,
+    "fcp": 56,
+    "inputP95": 30.799999997019768,
+    "worst": 16.80000000000109
+  },
+  {
+    "title": "a narrow phone keeps the reduced-motion source warning on one line and out of the controls",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 3420,
+    "fcp": 52,
+    "inputP95": 30.600000008940697,
+    "worst": 16.700000000000273
+  },
+  {
+    "title": "mobile danmu runs through danmu.js and follows playback, pause, and seek",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 5309,
+    "fcp": 36,
+    "inputP95": 31.5,
+    "worst": 16.800000000000182
+  },
+  {
+    "title": "Android in-page rotation (instant) keeps the video and episode list on Back",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 813,
+    "fcp": 52,
+    "inputP95": 31.400000005960464,
+    "worst": 16.799999999999955
+  },
+  {
+    "title": "Android in-page rotation (animated) keeps the video and episode list on Back",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 1274,
+    "fcp": 56,
+    "inputP95": 30.700000002980232,
+    "worst": 16.800000000000068
+  },
+  {
+    "title": "Android fullscreen switches gestures to native landscape and restores portrait without reloading the video",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 5927,
+    "fcp": 52,
+    "inputP95": 46.6000000089407,
+    "worst": 16.800000000000182
+  },
+  {
+    "title": "Android tablet keeps the DLNA picker and session across rotation",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 1716,
+    "fcp": 76,
+    "inputP95": 44.099999994039536,
+    "worst": 16.800000000000068
+  },
+  {
+    "title": "mobile settings defer reading route lists until the manager opens",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 1214,
+    "fcp": 60,
+    "inputP95": 32,
+    "worst": 16.799999999999955
+  },
+  {
+    "title": "focused settings controls and nested Back work on WebViews without WeakRef",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 1810,
+    "fcp": 68,
+    "inputP95": 33.3999999910593,
+    "worst": 16.800000000000182
+  },
+  {
+    "title": "a new install reads both bundled source manifests during a CDN outage",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 326,
+    "fcp": 52,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "both cached route lists survive a restart when the CDN returns an HTML error",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 395,
+    "fcp": 56,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile can play a custom source on first launch with the default manifest unavailable",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 727,
+    "fcp": 36,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile plays an imported episode during the download and can retry an incomplete catalogue",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 7765,
+    "fcp": 64,
+    "inputP95": 13.900000005960464,
+    "worst": 16.700000000000728
+  },
+  {
+    "title": "mobile keeps imported HLS filtering independent of the default manifest",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 608,
+    "fcp": 56,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile DRPY switches from a local JS file to a remote JS address without pasting rules",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 3931,
+    "fcp": 80,
+    "inputP95": 24.69999998807907,
+    "worst": 1533.3999999999999
+  },
+  {
+    "title": "tablets import the 厂长资源 DRPY script from the file picker",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 1053,
+    "fcp": 88,
+    "inputP95": 34.900000005960464,
+    "worst": 16.80000000000001
+  },
+  {
+    "title": "mobile imports a TVBox repository together with a CMS portal and opens the XML source",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 1608,
+    "fcp": 76,
+    "inputP95": 17.900000005960464,
+    "worst": 49.900000000000006
+  },
+  {
+    "title": "mobile startup skips sources that return a catalogue and playlist but cannot deliver media",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 495,
+    "fcp": 60,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile startup keeps trying after six failed lines and reuses the successful probe",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 528,
+    "fcp": 60,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "a slow default catalogue cannot block playback or change the requested episode",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 2339,
+    "fcp": 68,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile shows verified episodes while built-in DRPY loads, starts it and switches back while paused",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 6446,
+    "fcp": 60,
+    "inputP95": 47.400000005960464,
+    "worst": 16.800000000000182
+  },
+  {
+    "title": "mobile late catalogue responses extend the line menu and preserve the inline player",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 8357,
+    "fcp": 64,
+    "inputP95": 22.80000001192093,
+    "worst": 16.699999999999818
+  },
+  {
+    "title": "Android plugin settings show a plain cloud management button and isolate provider login states",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 2676,
+    "fcp": 56,
+    "inputP95": 13.900000005960464,
+    "worst": 16.800000000000182
+  },
+  {
+    "title": "iOS shows readonly built-in DRPY, uploads self-authored JS from Add and plays while built-ins are disabled",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 3054,
+    "fcp": 56,
+    "inputP95": 17.600000008940697,
+    "worst": 50
+  },
+  {
+    "title": "mobile detail keeps verified episode counts while late file directories arrive and shows completion metadata",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 8261,
+    "fcp": 64,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile renews an expired MP4 after a mid-stream disconnect and resumes the same episode",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 7411,
+    "fcp": 48,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile reports an official HTTP 403 and plays a recovered fallback on retry",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 1111,
+    "fcp": 92,
+    "inputP95": 26.899999991059303,
+    "worst": 16.700000000000045
+  },
+  {
+    "title": "mobile explicit retry reloads a catalogue after its upstream recovers",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 1101,
+    "fcp": 60,
+    "inputP95": 28.80000001192093,
+    "worst": 16.700000000000045
+  },
+  {
+    "title": "Android recovers an imported JAR line when its first native media probe fails",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 1219,
+    "fcp": 68,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile startup gives a playable higher quality source time to match the requested quality",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 644,
+    "fcp": 64,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile startup falls back when HLS audio is unreachable",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 1425,
+    "fcp": 68,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile startup falls back when HLS audio is undeclared",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 1284,
+    "fcp": 60,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile startup falls back when HLS audio is empty",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 1307,
+    "fcp": 68,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "relative CMS media uses the redirected response that supplied its playback fields",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 577,
+    "fcp": 64,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "a rolling HLS window stays playable without persisting a false episode duration",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 486,
+    "fcp": 60,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "built-in HLS preserves the chosen variant with its separate audio playlist",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 491,
+    "fcp": 56,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "custom HLS preserves the chosen variant with its audio and subtitle playlists",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 575,
+    "fcp": 56,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile custom routes coexist with built-in sources and keep independent settings across reload",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 2826,
+    "fcp": 72,
+    "inputP95": 14.200000002980232,
+    "worst": 33.39999999999998
+  },
+  {
+    "title": "iPadOS 15.3 starts the production app without newer browser APIs",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 411,
+    "fcp": 72,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "the production mobile build opens and lays out settings without newer browser APIs",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 375,
+    "fcp": 56,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "Android WebView can start and search with Request.signal but no AbortController",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 343,
+    "fcp": 60,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "Android 7 Chrome 64-65 tablet WebView starts and runs without native AbortController or getAnimations",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 869,
+    "fcp": 64,
+    "inputP95": 14.099999994039536,
+    "worst": 16.799999999999955
+  },
+  {
+    "title": "a first mobile save can be recovered after damage to the primary file",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 1015,
+    "fcp": 60,
+    "inputP95": 11.799999997019768,
+    "worst": 16.80000000000001
+  },
+  {
+    "title": "mobile snapshot isolation covers subscribers, saved titles and nested settings",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 402,
+    "fcp": 64,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "a failed storage write preserves prior state and concurrent successful writes survive reload",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 582,
+    "fcp": 76,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "a storage read error offers retry and leaves valid persisted data untouched",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 680,
+    "fcp": 64,
+    "inputP95": 12.099999994039536,
+    "worst": 16.69999999999999
+  },
+  {
+    "title": "Android WebView retries a failed native handshake without switching profiles",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 455,
+    "fcp": 68,
+    "inputP95": 0,
+    "worst": 16.700000000000003
+  },
+  {
+    "title": "missing mobile primary offers recovery before the first new save",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 966,
+    "fcp": 56,
+    "inputP95": 11.900000005960464,
+    "worst": 16.80000000000001
+  },
+  {
+    "title": "corrupt mobile state is archived when the viewer restores a backup",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 887,
+    "fcp": 64,
+    "inputP95": 16.400000005960464,
+    "worst": 16.80000000000001
+  },
+  {
+    "title": "mobile switch alignment rejects a candidate with a suspect duration",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 392,
+    "fcp": 60,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile danmu cancellation stops a request waiting for subject metadata",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 434,
+    "fcp": 72,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "an older mobile playback response or switch proposal cannot overwrite an accepted source",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 589,
+    "fcp": 76,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "movie is visible while a same-name series is checked and filtered cards stay blocked",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 1180,
+    "fcp": 68,
+    "inputP95": 12,
+    "worst": 33.39999999999998
+  },
+  {
+    "title": "filtered recommendations keep pagination, anime filters, search, playback and personal lists",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 3930,
+    "fcp": 64,
+    "inputP95": 31,
+    "worst": 33.40000000000009
+  },
+  {
+    "title": "synced catalogue repairs an ID-only entry and plays without a local search",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 759,
+    "fcp": 48,
+    "inputP95": 14.900000005960464,
+    "worst": 49.89999999999998
+  },
+  {
+    "title": "confirmed series without a Douban ID plays from the saved catalogue listing",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 1246,
+    "fcp": 64,
+    "inputP95": 29.799999997019768,
+    "worst": 33.39999999999998
+  },
+  {
+    "title": "title and actor searches recover a listed series when its detail endpoint is unavailable",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 1703,
+    "fcp": 60,
+    "inputP95": 22.200000002980232,
+    "worst": 33.299999999999955
+  },
+  {
+    "title": "mobile actor search and direct person pages recover a false-empty celebrity listing",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 534,
+    "fcp": 56,
+    "inputP95": 30.69999998807907,
+    "worst": 16.700000000000003
+  },
+  {
+    "title": "person details can retry independently while the works list stays available",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 649,
+    "fcp": 60,
+    "inputP95": 13.399999991059303,
+    "worst": 16.69999999999999
+  },
+  {
+    "title": "mobile actor search can retry an unavailable credits page and an empty catalogue",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 1591,
+    "fcp": 40,
+    "inputP95": 14.400000005960464,
+    "worst": 33.299999999999955
+  },
+  {
+    "title": "mobile retains verified actor credits when title search and a suggested title fail",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 391,
+    "fcp": 56,
+    "inputP95": 14.900000005960464,
+    "worst": 16.700000000000017
+  },
+  {
+    "title": "animated films with an unnumbered feature keep single-film playback",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 480,
+    "fcp": 56,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile search distinguishes an outage, incomplete results and a successful empty search",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 4288,
+    "fcp": 36,
+    "inputP95": 13.5,
+    "worst": 16.800000000000182
+  },
+  {
+    "title": "mobile search recovers a missing page and clears an unavailable category after retry",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 764,
+    "fcp": 40,
+    "inputP95": 16.100000008940697,
+    "worst": 16.700000000000045
+  },
+  {
+    "title": "mobile initials search puts full titles ahead of partial matches",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 558,
+    "fcp": 56,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "cancelling the mobile library leaves a shared subject request available to the detail page",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 306,
+    "fcp": 52,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile library reads all pages in order, validates stored cards and keeps full channel types",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 297,
+    "fcp": 52,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "a full mobile library keeps its previous backup when syncing discarded history",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 508,
+    "fcp": 56,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "a bulk history merge only loads visible pages and keeps the prior records reachable",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 776,
+    "fcp": 56,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "poster fallback recovers in place when the connection returns",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 375,
+    "fcp": 56,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "poster fallback catches a reconnect during the same render",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 292,
+    "fcp": 52,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "phone history finishes rendering a page when animation frames are throttled",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 1547,
+    "fcp": 64,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "rewatching the first unloaded history entry shows it immediately on return",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 524,
+    "fcp": 52,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "history edits on page two retain earlier cards, scroll position and the next page",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 1469,
+    "fcp": 36,
+    "inputP95": 13.399999991059303,
+    "worst": 16.800000000000068
+  },
+  {
+    "title": "a missing history entry can be removed and undone on a narrow phone",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 858,
+    "fcp": 56,
+    "inputP95": 13.200000002980232,
+    "worst": 16.800000000000068
+  },
+  {
+    "title": "a missing favorite can be removed by ID and stays removed after reload",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 575,
+    "fcp": 56,
+    "inputP95": 14.200000002980232,
+    "worst": 16.700000000000003
+  },
+  {
+    "title": "phone channel paints the first rows early and restores page two without fetching it twice",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 764,
+    "fcp": 56,
+    "inputP95": 17.900000005960464,
+    "worst": 16.700000000000045
+  },
+  {
+    "title": "a false-empty channel page is retried without skipping the advertised results",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 1061,
+    "fcp": 48,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "changing channel sort loads the new query without URLSearchParams.size",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 658,
+    "fcp": 52,
+    "inputP95": 17.5,
+    "worst": 16.69999999999999
+  },
+  {
+    "title": "mobile carousel respects reduced motion and channel changes keep the selected tab in view",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 1487,
+    "fcp": 52,
+    "inputP95": 30,
+    "worst": 16.80000000000001
+  },
+  {
+    "title": "mobile channel fallback honors the sort and keeps filtered result sets separate",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 280,
+    "fcp": 36,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "phone channel filters stay within the viewport and scroll horizontally",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 356,
+    "fcp": 52,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "Android filter rows respond to swipes, select revealed chips, and retain vertical page scrolling",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 6789,
+    "fcp": 40,
+    "inputP95": 48.70000000298023,
+    "worst": 16.800000000000182
+  },
+  {
+    "title": "Android compacts the layout while preserving system bar clearance",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 707,
+    "fcp": 56,
+    "inputP95": 28.599999994039536,
+    "worst": 16.600000000000023
+  },
+  {
+    "title": "phone continue target, portraits and player Back survive a missing credits response",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 1001,
+    "fcp": 60,
+    "inputP95": 63.3999999910593,
+    "worst": 33.30000000000001
+  },
+  {
+    "title": "phone search suggestions stay above the channel tabs",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 719,
+    "fcp": 52,
+    "inputP95": 12.399999991059303,
+    "worst": 16.700000000000045
+  },
+  {
+    "title": "repeated phone tab taps keep one back step and report each real route change once",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 696,
+    "fcp": 56,
+    "inputP95": 33.1000000089407,
+    "worst": 16.80000000000001
+  },
+  {
+    "title": "phone search keeps recent terms and returns to the search home after consecutive submissions",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 1823,
+    "fcp": 60,
+    "inputP95": 47.599999994039536,
+    "worst": 16.800000000000068
+  },
+  {
+    "title": "compact tablet playback keeps the details usable and the fullscreen button reachable",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 856,
+    "fcp": 60,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "tablet search back returns to the originating page once",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 836,
+    "fcp": 40,
+    "inputP95": 46.099999994039536,
+    "worst": 16.80000000000001
+  },
+  {
+    "title": "tablet home keeps the anime ranking and its scores available across rotation",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 527,
+    "fcp": 56,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "tablet channels keep filters aligned and the selection visible across rotation",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 1107,
+    "fcp": 64,
+    "inputP95": 38.70000000298023,
+    "worst": 16.800000000000068
+  },
+  {
+    "title": "Android phone keeps search, channel results and source forms above the scaled keyboard",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 3565,
+    "fcp": 56,
+    "inputP95": 47.5,
+    "worst": 16.800000000000182
+  },
+  {
+    "title": "Android tablet keyboard leaves search and the focused route address above the IME",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 1009,
+    "fcp": 60,
+    "inputP95": 30.600000008940697,
+    "worst": 16.799999999999983
+  },
+  {
+    "title": "tablet search shares the category row and suggestions stay tappable",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 787,
+    "fcp": 64,
+    "inputP95": 29.5,
+    "worst": 16.800000000000068
+  },
+  {
+    "title": "recent search chips truncate inside the phone search panel",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 334,
+    "fcp": 56,
+    "inputP95": 10.800000011920929,
+    "worst": 0
+  },
+  {
+    "title": "phone landscape detail keeps the summary beside the player",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 310,
+    "fcp": 60,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "tablet home survives rotation without modern media query listeners",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 641,
+    "fcp": 120,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "phone can submit a full search by touch when suggestions fail",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 960,
+    "fcp": 52,
+    "inputP95": 32.099999994039536,
+    "worst": 16.700000000000045
+  },
+  {
+    "title": "repeated search preserves the previous mobile backup without writing storage again",
+    "status": "passed",
+    "project": "mobile-chromium",
+    "durationMs": 447,
+    "fcp": 80,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "update layout supports pause and resume on phone",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 14312,
+    "fcp": 140,
+    "inputP95": 38,
+    "worst": 73
+  },
+  {
+    "title": "IPTV phone manages sources, plays, rotates and restores the selected channel",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 13784,
+    "fcp": 1054,
+    "inputP95": 286,
+    "worst": 396
+  },
+  {
+    "title": "update layout supports pause and resume on tablet",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 10630,
+    "fcp": 4768,
+    "inputP95": 22,
+    "worst": 55
+  },
+  {
+    "title": "IPTV tablet manages sources, plays, rotates and restores the selected channel",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 15468,
+    "fcp": 1316,
+    "inputP95": 351,
+    "worst": 588
+  },
+  {
+    "title": "IPTV touch controls disappear after a tap and remain available to the keyboard",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 17830,
+    "fcp": 200,
+    "inputP95": 37,
+    "worst": 524
+  },
+  {
+    "title": "IPTV restores a distant channel without mounting every cover and keeps long names inside",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 5670,
+    "fcp": 3095,
+    "inputP95": 67,
+    "worst": 370
+  },
+  {
+    "title": "android history sync prompts once, merges progress and stops on opt-out",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 6564,
+    "fcp": 4093,
+    "inputP95": 27,
+    "worst": 42
+  },
+  {
+    "title": "ipados history sync prompts once, merges progress and stops on opt-out",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 6448,
+    "fcp": 113,
+    "inputP95": 37,
+    "worst": 43
+  },
+  {
+    "title": "leaving a paused video preserves newer progress received over LAN",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 4824,
+    "fcp": 114,
+    "inputP95": 133,
+    "worst": 68
+  },
+  {
+    "title": "idle mobile playback stops updating the timeline and catches up on tap",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 9905,
+    "fcp": 142,
+    "inputP95": 18,
+    "worst": 31
+  },
+  {
+    "title": "mobile startup preserves a user seek before its first frame (playing)",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 4456,
+    "fcp": 166,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile startup preserves a user seek before its first frame (paused)",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 4729,
+    "fcp": 131,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "a sparse serial resumes the right season episode despite a malformed catalogue row",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 4638,
+    "fcp": 221,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile playback keeps a valid catalogue record when another detail fails",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 4420,
+    "fcp": 162,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile home defers playback and spider capabilities until a work is opened",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 4632,
+    "fcp": 198,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile health and verified offsets survive reload and an explicit retry can bypass cooldown",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 4263,
+    "fcp": 122,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile counts only final alignment failures and still cools incompatible manual choices",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 4477,
+    "fcp": 199,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile frame alignment allows bounded metadata preparation beyond the sampling budget",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 12762,
+    "fcp": 228,
+    "inputP95": 36,
+    "worst": 391
+  },
+  {
+    "title": "mobile resamples a replacement MP4 when a cached zero offset fails the frame check",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 10998,
+    "fcp": 172,
+    "inputP95": 48,
+    "worst": 405
+  },
+  {
+    "title": "a matching introduction cannot switch a short episode to a full length MP4",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 9440,
+    "fcp": 208,
+    "inputP95": 43,
+    "worst": 111
+  },
+  {
+    "title": "mobile details auto-start inline playback and can resume a paused clip near its end",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 8566,
+    "fcp": 180,
+    "inputP95": 47,
+    "worst": 721
+  },
+  {
+    "title": "mobile continue-watching cards open inline and auto-play without fullscreen",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 6242,
+    "fcp": 124,
+    "inputP95": 35,
+    "worst": 632
+  },
+  {
+    "title": "mobile loading stays animated while the player waits for media",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 5564,
+    "fcp": 158,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "long mobile series keep the current episode in view and support swiping, jumping and the fullscreen picker",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 13824,
+    "fcp": 147,
+    "inputP95": 145,
+    "worst": 375
+  },
+  {
+    "title": "fullscreen clock respects the saved setting and lock state · 跟随控件",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 4657,
+    "fcp": 171,
+    "inputP95": 31,
+    "worst": 38
+  },
+  {
+    "title": "fullscreen clock respects the saved setting and lock state · 常驻显示",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 5857,
+    "fcp": 154,
+    "inputP95": 19,
+    "worst": 426
+  },
+  {
+    "title": "fullscreen clock respects the saved setting and lock state · 关闭",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 6343,
+    "fcp": 155,
+    "inputP95": 35,
+    "worst": 451
+  },
+  {
+    "title": "mobile video gestures only operate in fullscreen and restore the chosen rate on exit",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 14672,
+    "fcp": 189,
+    "inputP95": 110,
+    "worst": 257
+  },
+  {
+    "title": "a rejected native fullscreen request rolls back state and allows the next request",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 2097,
+    "fcp": 346,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "iPhone fullscreen lock blocks gestures and Back until explicitly unlocked",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 9800,
+    "fcp": 310,
+    "inputP95": 64,
+    "worst": 107
+  },
+  {
+    "title": "iPhone keeps playing through fullscreen rotation",
+    "status": "timedOut",
+    "project": "mobile-webkit",
+    "durationMs": 60365,
+    "fcp": 234,
+    "inputP95": 63,
+    "worst": 122
+  },
+  {
+    "title": "iPad fullscreen lock blocks gestures and Back until explicitly unlocked",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 10535,
+    "fcp": 4971,
+    "inputP95": 93,
+    "worst": 148
+  },
+  {
+    "title": "iPad keeps playing through fullscreen rotation",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 8277,
+    "fcp": 2671,
+    "inputP95": 115,
+    "worst": 175
+  },
+  {
+    "title": "mobile route picker opens from the right and scrolls through every line",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 7401,
+    "fcp": 251,
+    "inputP95": 37,
+    "worst": 135
+  },
+  {
+    "title": "a narrow phone keeps the reduced-motion source warning on one line and out of the controls",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 6718,
+    "fcp": 356,
+    "inputP95": 23,
+    "worst": 47
+  },
+  {
+    "title": "mobile danmu runs through danmu.js and follows playback, pause, and seek",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 9574,
+    "fcp": 3304,
+    "inputP95": 50,
+    "worst": 53
+  },
+  {
+    "title": "iPhone keeps local playback when AirPlay is dismissed or the relay fails",
+    "status": "failed",
+    "project": "mobile-webkit",
+    "durationMs": 7631,
+    "fcp": 221,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "iPad keeps AirPlay across rotation and returns to the local route on disconnect",
+    "status": "failed",
+    "project": "mobile-webkit",
+    "durationMs": 7059,
+    "fcp": 4394,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile settings defer reading route lists until the manager opens",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 6498,
+    "fcp": 155,
+    "inputP95": 65,
+    "worst": 65
+  },
+  {
+    "title": "focused settings controls and nested Back work on WebViews without WeakRef",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 7320,
+    "fcp": 4982,
+    "inputP95": 4581,
+    "worst": 40
+  },
+  {
+    "title": "a new install reads both bundled source manifests during a CDN outage",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 746,
+    "fcp": 136,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "both cached route lists survive a restart when the CDN returns an HTML error",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 1007,
+    "fcp": 138,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile can play a custom source on first launch with the default manifest unavailable",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 5288,
+    "fcp": 158,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile plays an imported episode during the download and can retry an incomplete catalogue",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 9040,
+    "fcp": 132,
+    "inputP95": 26,
+    "worst": 565
+  },
+  {
+    "title": "mobile keeps imported HLS filtering independent of the default manifest",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 1086,
+    "fcp": 124,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile DRPY switches from a local JS file to a remote JS address without pasting rules",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 1787,
+    "fcp": 145,
+    "inputP95": 47,
+    "worst": 39
+  },
+  {
+    "title": "tablets import the 厂长资源 DRPY script from the file picker",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 4840,
+    "fcp": 3704,
+    "inputP95": 30,
+    "worst": 94
+  },
+  {
+    "title": "mobile imports a TVBox repository together with a CMS portal and opens the XML source",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 5269,
+    "fcp": 115,
+    "inputP95": 23,
+    "worst": 42
+  },
+  {
+    "title": "mobile startup skips sources that return a catalogue and playlist but cannot deliver media",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 3726,
+    "fcp": 117,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile startup keeps trying after six failed lines and reuses the successful probe",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 3745,
+    "fcp": 115,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "a slow default catalogue cannot block playback or change the requested episode",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 3720,
+    "fcp": 103,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile shows verified episodes while built-in DRPY loads, starts it and switches back while paused",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 16348,
+    "fcp": 133,
+    "inputP95": 378,
+    "worst": 377
+  },
+  {
+    "title": "iPad switches to an extensionless DRPY MP4 and preserves the paused position",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 18189,
+    "fcp": 4858,
+    "inputP95": 345,
+    "worst": 405
+  },
+  {
+    "title": "iPadOS 15.3 opens and reselects the official MP4 with legacy browser APIs",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 17762,
+    "fcp": 4566,
+    "inputP95": 343,
+    "worst": 377
+  },
+  {
+    "title": "mobile late catalogue responses extend the line menu and preserve the inline player",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 10053,
+    "fcp": 179,
+    "inputP95": 26,
+    "worst": 28
+  },
+  {
+    "title": "iOS shows readonly built-in DRPY, uploads self-authored JS from Add and plays while built-ins are disabled",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 8404,
+    "fcp": 159,
+    "inputP95": 23,
+    "worst": 344
+  },
+  {
+    "title": "mobile detail keeps verified episode counts while late file directories arrive and shows completion metadata",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 9883,
+    "fcp": 105,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile renews an expired MP4 after a mid-stream disconnect and resumes the same episode",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 7649,
+    "fcp": 140,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile reports an official HTTP 403 and plays a recovered fallback on retry",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 5159,
+    "fcp": 121,
+    "inputP95": 19,
+    "worst": 439
+  },
+  {
+    "title": "mobile explicit retry reloads a catalogue after its upstream recovers",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 5335,
+    "fcp": 131,
+    "inputP95": 16,
+    "worst": 498
+  },
+  {
+    "title": "mobile startup gives a playable higher quality source time to match the requested quality",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 3920,
+    "fcp": 149,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile startup falls back when HLS audio is unreachable",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 4013,
+    "fcp": 118,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile startup falls back when HLS audio is undeclared",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 4146,
+    "fcp": 126,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile startup falls back when HLS audio is empty",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 3842,
+    "fcp": 113,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "relative CMS media uses the redirected response that supplied its playback fields",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 3807,
+    "fcp": 143,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "a rolling HLS window stays playable without persisting a false episode duration",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 4659,
+    "fcp": 231,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "built-in HLS preserves the chosen variant with its separate audio playlist",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 5087,
+    "fcp": 259,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "custom HLS preserves the chosen variant with its audio and subtitle playlists",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 5195,
+    "fcp": 270,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile custom routes coexist with built-in sources and keep independent settings across reload",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 12714,
+    "fcp": 191,
+    "inputP95": 59,
+    "worst": 376
+  },
+  {
+    "title": "iPadOS 15.3 starts the production app without newer browser APIs",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 5723,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "the production mobile build opens and lays out settings without newer browser APIs",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 1327,
+    "fcp": 278,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "Android WebView can start and search with Request.signal but no AbortController",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 913,
+    "fcp": 172,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "Android 7 Chrome 64-65 tablet WebView starts and runs without native AbortController or getAnimations",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 6974,
+    "fcp": 5002,
+    "inputP95": 40,
+    "worst": 152
+  },
+  {
+    "title": "a first mobile save can be recovered after damage to the primary file",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 2695,
+    "fcp": 370,
+    "inputP95": 38,
+    "worst": 48
+  },
+  {
+    "title": "mobile snapshot isolation covers subscribers, saved titles and nested settings",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 1371,
+    "fcp": 306,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "a failed storage write preserves prior state and concurrent successful writes survive reload",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 5571,
+    "fcp": 270,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "a storage read error offers retry and leaves valid persisted data untouched",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 5292,
+    "fcp": 219,
+    "inputP95": 16,
+    "worst": 46
+  },
+  {
+    "title": "Android WebView retries a failed native handshake without switching profiles",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 5935,
+    "fcp": 180,
+    "inputP95": 4,
+    "worst": 60
+  },
+  {
+    "title": "missing mobile primary offers recovery before the first new save",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 6158,
+    "fcp": 143,
+    "inputP95": 39,
+    "worst": 90
+  },
+  {
+    "title": "corrupt mobile state is archived when the viewer restores a backup",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 5621,
+    "fcp": 237,
+    "inputP95": 13,
+    "worst": 43
+  },
+  {
+    "title": "mobile switch alignment rejects a candidate with a suspect duration",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 4814,
+    "fcp": 205,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile danmu cancellation stops a request waiting for subject metadata",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 5125,
+    "fcp": 176,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "an older mobile playback response or switch proposal cannot overwrite an accepted source",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 4798,
+    "fcp": 197,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "movie is visible while a same-name series is checked and filtered cards stay blocked",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 6126,
+    "fcp": 149,
+    "inputP95": 22,
+    "worst": 427
+  },
+  {
+    "title": "filtered recommendations keep pagination, anime filters, search, playback and personal lists",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 10381,
+    "fcp": 146,
+    "inputP95": 58,
+    "worst": 597
+  },
+  {
+    "title": "synced catalogue repairs an ID-only entry and plays without a local search",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 5239,
+    "fcp": 127,
+    "inputP95": 43,
+    "worst": 377
+  },
+  {
+    "title": "confirmed series without a Douban ID plays from the saved catalogue listing",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 6378,
+    "fcp": 141,
+    "inputP95": 22,
+    "worst": 594
+  },
+  {
+    "title": "title and actor searches recover a listed series when its detail endpoint is unavailable",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 6639,
+    "fcp": 128,
+    "inputP95": 29,
+    "worst": 398
+  },
+  {
+    "title": "mobile actor search and direct person pages recover a false-empty celebrity listing",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 4381,
+    "fcp": 165,
+    "inputP95": 28,
+    "worst": 40
+  },
+  {
+    "title": "person details can retry independently while the works list stays available",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 4710,
+    "fcp": 193,
+    "inputP95": 10,
+    "worst": 17
+  },
+  {
+    "title": "mobile actor search can retry an unavailable credits page and an empty catalogue",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 7605,
+    "fcp": 164,
+    "inputP95": 35,
+    "worst": 394
+  },
+  {
+    "title": "mobile retains verified actor credits when title search and a suggested title fail",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 4103,
+    "fcp": 148,
+    "inputP95": 12,
+    "worst": 17
+  },
+  {
+    "title": "animated films with an unnumbered feature keep single-film playback",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 3994,
+    "fcp": 149,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile search distinguishes an outage, incomplete results and a successful empty search",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 6863,
+    "fcp": 126,
+    "inputP95": 13,
+    "worst": 32
+  },
+  {
+    "title": "mobile search recovers a missing page and clears an unavailable category after retry",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 3975,
+    "fcp": 117,
+    "inputP95": 21,
+    "worst": 18
+  },
+  {
+    "title": "mobile initials search puts full titles ahead of partial matches",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 3702,
+    "fcp": 120,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "cancelling the mobile library leaves a shared subject request available to the detail page",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 3737,
+    "fcp": 109,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "mobile library reads all pages in order, validates stored cards and keeps full channel types",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 3721,
+    "fcp": 107,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "a full mobile library keeps its previous backup when syncing discarded history",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 3801,
+    "fcp": 118,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "a bulk history merge only loads visible pages and keeps the prior records reachable",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 5109,
+    "fcp": 149,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "poster fallback recovers in place when the connection returns",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 3905,
+    "fcp": 104,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "poster fallback catches a reconnect during the same render",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 3858,
+    "fcp": 106,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "phone history finishes rendering a page when animation frames are throttled",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 3983,
+    "fcp": 111,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "rewatching the first unloaded history entry shows it immediately on return",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 4635,
+    "fcp": 119,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "history edits on page two retain earlier cards, scroll position and the next page",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 6308,
+    "fcp": 116,
+    "inputP95": 25,
+    "worst": 43
+  },
+  {
+    "title": "a missing history entry can be removed and undone on a narrow phone",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 4667,
+    "fcp": 3609,
+    "inputP95": 10,
+    "worst": 30
+  },
+  {
+    "title": "a missing favorite can be removed by ID and stays removed after reload",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 4291,
+    "fcp": 108,
+    "inputP95": 8,
+    "worst": 26
+  },
+  {
+    "title": "phone channel paints the first rows early and restores page two without fetching it twice",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 5407,
+    "fcp": 151,
+    "inputP95": 29,
+    "worst": 36
+  },
+  {
+    "title": "a false-empty channel page is retried without skipping the advertised results",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 4058,
+    "fcp": 146,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "changing channel sort loads the new query without URLSearchParams.size",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 4790,
+    "fcp": 220,
+    "inputP95": 27,
+    "worst": 48
+  },
+  {
+    "title": "mobile carousel respects reduced motion and channel changes keep the selected tab in view",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 6270,
+    "fcp": 4980,
+    "inputP95": 52,
+    "worst": 89
+  },
+  {
+    "title": "mobile channel fallback honors the sort and keeps filtered result sets separate",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 5512,
+    "fcp": 285,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "phone channel filters stay within the viewport and scroll horizontally",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 5551,
+    "fcp": 313,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "Android compacts the layout while preserving system bar clearance",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 4171,
+    "fcp": 257,
+    "inputP95": 49,
+    "worst": 0
+  },
+  {
+    "title": "phone continue target, portraits and player Back survive a missing credits response",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 7708,
+    "fcp": 287,
+    "inputP95": 406,
+    "worst": 3926
+  },
+  {
+    "title": "phone search suggestions stay above the channel tabs",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 6374,
+    "fcp": 208,
+    "inputP95": 29,
+    "worst": 109
+  },
+  {
+    "title": "repeated phone tab taps keep one back step and report each real route change once",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 6015,
+    "fcp": 235,
+    "inputP95": 44,
+    "worst": 109
+  },
+  {
+    "title": "phone search keeps recent terms and returns to the search home after consecutive submissions",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 7919,
+    "fcp": 325,
+    "inputP95": 51,
+    "worst": 94
+  },
+  {
+    "title": "compact tablet playback keeps the details usable and the fullscreen button reachable",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 6335,
+    "fcp": 4999,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "tablet search back returns to the originating page once",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 6914,
+    "fcp": 4992,
+    "inputP95": 77,
+    "worst": 81
+  },
+  {
+    "title": "tablet home keeps the anime ranking and its scores available across rotation",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 5592,
+    "fcp": 195,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "tablet channels keep filters aligned and the selection visible across rotation",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 6645,
+    "fcp": 4995,
+    "inputP95": 38,
+    "worst": 47
+  },
+  {
+    "title": "tablet search shares the category row and suggestions stay tappable",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 4782,
+    "fcp": 3793,
+    "inputP95": 32,
+    "worst": 34
+  },
+  {
+    "title": "recent search chips truncate inside the phone search panel",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 4201,
+    "fcp": 157,
+    "inputP95": 26,
+    "worst": 24
+  },
+  {
+    "title": "phone landscape detail keeps the summary beside the player",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 3827,
+    "fcp": 144,
+    "inputP95": 0,
+    "worst": 0
+  },
+  {
+    "title": "phone can submit a full search by touch when suggestions fail",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 4768,
+    "fcp": 145,
+    "inputP95": 24,
+    "worst": 36
+  },
+  {
+    "title": "repeated search preserves the previous mobile backup without writing storage again",
+    "status": "passed",
+    "project": "mobile-webkit",
+    "durationMs": 4804,
+    "fcp": 189,
+    "inputP95": 0,
+    "worst": 0
+  }
+]

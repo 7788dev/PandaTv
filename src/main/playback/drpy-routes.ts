@@ -1,3 +1,4 @@
+import { diagnosticCode } from '../diagnostic'
 import { dirname, join } from 'node:path'
 import { MAX_ROUTE_BYTES } from '../../shared/custom-route-constants'
 import { DRPY_RULES_CACHE, DRPY_RULES_URL } from '../../shared/drpy-manifest'
@@ -17,6 +18,6 @@ export function desktopDrpyRoutes(path: string) {
     read: () => readOptional(cache),
     override: () => readOptional(join(directory, 'official-routes.json')),
     write: text => atomicWriteAsync(cache, text),
-    report: error => console.info('[drpy]', error instanceof Error ? error.message : String(error)),
+    report: error => console.info('[drpy]', diagnosticCode(error)),
   })
 }

@@ -13,6 +13,20 @@ import type { CatalogueIdentity, HistoryEntry, Settings, UserState } from '../co
 import type { StateAction } from './api'
 import { catalogueIdentity } from './playback-rules'
 
+// State is validated at the storage boundary and by the reducer. Copy the
+// mutable fields without revalidating and sorting the entire library per reader.
+export function snapshotUser(state: UserState): UserState {
+  const favoriteListings: UserState['favoriteListings'] = {}
+  for (const id of Object.keys(state.favoriteListings)) favoriteListings[id] = { ...state.favoriteListings[id] }
+  const settings = { ...state.settings }
+  if (settings.danmuBlockWords) settings.danmuBlockWords = settings.danmuBlockWords.slice()
+  return {
+    ...(state.ignoredFavorites && { ignoredFavorites: state.ignoredFavorites.slice() }),
+    favorites: state.favorites.slice(), favoriteListings, settings, searches: state.searches.slice(),
+    history: state.history.map(entry => entry.catalogue ? { ...entry, catalogue: { ...entry.catalogue } } : { ...entry }),
+  }
+}
+
 const idPattern = /^(?:db-\d{1,16}|vod-[a-f0-9]{24})$/
 
 export function validId(value: unknown): asserts value is string {
@@ -41,7 +55,10 @@ export function validateHistory(value: unknown, maxTime = latestHistoryTime()): 
     throw new Error('INVALID_INPUT')
   }
   const catalogue = catalogueIdentity(e.id, e.catalogue)
+  const displayTitle = typeof e.displayTitle === 'string' && e.displayTitle.length <= 300
+    ? e.displayTitle.replace(/[\x00-\x1f\x7f]/g, ' ').trim() : undefined
   return {
+    ...(!catalogue && displayTitle && { displayTitle }),
     ...(catalogue && { catalogue }),
     id: e.id,
     episode: e.episode,
@@ -149,8 +166,14 @@ export async function restoreFavoriteListings(
   cachedListing: (id: string) => Promise<unknown>,
 ) {
   const state = await user.get()
-  const missing = state.favorites.filter(id => id.startsWith('vod-') && !state.favoriteListings[id])
+  const ignored = new Set(state.ignoredFavorites)
+  const missing = state.favorites.filter(id => id.startsWith('vod-') && !state.favoriteListings[id] && !ignored.has(id))
   if (!missing.length) return
+  const listings = await readCachedListings(missing, cachedListing)
+  if (Object.keys(listings).length) await user.dispatch({ type: 'favorite:restore', listings })
+}
+
+export async function readCachedListings(missing: string[], cachedListing: (id: string) => Promise<unknown>) {
   const listings: Record<string, CatalogueIdentity> = {}
   // Older profiles can contain 10,000 IDs. Bound outstanding reads and give
   // startup rendering a turn even if the cache resolves entirely in memory.
@@ -165,8 +188,8 @@ export async function restoreFavoriteListings(
       } catch { failures++ }
     }))
   }
-  if (failures) console.info('[metadata] Could not read cached favorites:', failures)
-  if (Object.keys(listings).length) await user.dispatch({ type: 'favorite:restore', listings })
+  if (failures) console.info('[metadata] Could not read cached listings:', failures)
+  return listings
 }
 
 export function parseUserState(text: string): UserState {
@@ -175,11 +198,15 @@ export function parseUserState(text: string): UserState {
     throw new Error('STATE_CORRUPT')
   }
   // An invalid legacy row must not make other favorites and progress unreadable.
-  const favorites = saved.favorites.filter(id => typeof id === 'string' && idPattern.test(id))
+  const favorites = [...new Set(saved.favorites.filter(id => typeof id === 'string' && idPattern.test(id)))].slice(0, 10000)
+  const ignored = new Set(Array.isArray(saved.ignoredFavorites) ? saved.ignoredFavorites : [])
+  const ignoredFavorites = favorites.filter(id => ignored.has(id))
   const latest = new Map<string, HistoryEntry>()
   for (const raw of saved.history) {
     try {
       const entry = validateHistory(raw, Number.MAX_SAFE_INTEGER)
+      // Only disk snapshots can carry this device's decision.
+      if (raw.ignored === true) entry.ignored = true
       latest.set(entry.id, mergeProgress(latest.get(entry.id), entry, 'sync'))
     } catch { /* Keep the other playable records. */ }
   }
@@ -187,7 +214,8 @@ export function parseUserState(text: string): UserState {
   const searches = saved.searches.filter(q => typeof q === 'string' && q.length <= 200).map(q => q.trim()).filter(Boolean)
   const settings = loadSettings(saved.settings)
   return withFavoriteListings({
-    favorites: [...new Set(favorites)].slice(0, 10000),
+    favorites,
+    ...(ignoredFavorites.length && { ignoredFavorites }),
     favoriteListings: {},
     history,
     searches: [...new Set(searches)].slice(0, 8),
@@ -195,9 +223,30 @@ export function parseUserState(text: string): UserState {
   }, id => catalogueIdentity(id, saved.favoriteListings?.[id]) ?? latest.get(id)?.catalogue)
 }
 
+// Keep a confirmation tied to the progress and metadata the user actually saw.
+export function sameHistoryRecord(a: HistoryEntry, b: HistoryEntry) {
+  return a.at === b.at && a.episode === b.episode && a.episodeKey === b.episodeKey &&
+    a.position === b.position && a.duration === b.duration && a.displayTitle === b.displayTitle &&
+    a.catalogue?.title === b.catalogue?.title && a.catalogue?.year === b.catalogue?.year &&
+    a.catalogue?.catalogueFallback === b.catalogue?.catalogueFallback &&
+    a.catalogue?.hideFromRecommendations === b.catalogue?.hideFromRecommendations
+}
+
 export function reduceUser(state: UserState, action: StateAction): UserState {
   if (!action || typeof action !== 'object') throw new Error('INVALID_INPUT')
   switch (action.type) {
+    case 'favorite:ignore': {
+      if (!Array.isArray(action.ids) || action.ids.length > 10000) throw new Error('INVALID_INPUT')
+      action.ids.forEach(validId)
+      const ignored = new Set(state.ignoredFavorites)
+      const missing = new Set(action.missingListings)
+      for (const id of action.ids) {
+        if (missing.has(id) && state.favoriteListings[id]) continue
+        ignored.add(id)
+      }
+      const ignoredFavorites = state.favorites.filter(id => ignored.has(id))
+      return ignoredFavorites.length === (state.ignoredFavorites?.length ?? 0) ? state : { ...state, ignoredFavorites }
+    }
     case 'favorite':
     case 'favorite:remove': {
       validId(action.id)
@@ -206,32 +255,59 @@ export function reduceUser(state: UserState, action: StateAction): UserState {
       const favoriteListings = { ...state.favoriteListings }
       if (action.type === 'favorite:remove' || exists) {
         delete favoriteListings[action.id]
-        return { ...state, favorites: state.favorites.filter(id => id !== action.id), favoriteListings }
+        const next = { ...state, favorites: state.favorites.filter(id => id !== action.id), favoriteListings }
+        if (next.ignoredFavorites) next.ignoredFavorites = next.ignoredFavorites.filter(id => id !== action.id)
+        return next
       }
       const favorites = [action.id, ...state.favorites]
-      if (favorites.length > 10000) delete favoriteListings[favorites.pop()!]
+      const evicted = favorites.length > 10000 ? favorites.pop() : undefined
+      if (evicted) delete favoriteListings[evicted]
       const listing = catalogueIdentity(action.id, action.catalogue) ?? savedListing(state, action.id)
       if (listing) favoriteListings[action.id] = listing
-      return { ...state, favorites, favoriteListings }
+      const next = { ...state, favorites, favoriteListings }
+      if (evicted && next.ignoredFavorites) next.ignoredFavorites = next.ignoredFavorites.filter(id => id !== evicted)
+      return next
     }
     case 'favorite:restore':
       return withFavoriteListings(state, id => catalogueIdentity(id, action.listings?.[id]))
+    case 'history:ignore': {
+      if (!Array.isArray(action.entries) || action.entries.length > 10000) throw new Error('INVALID_INPUT')
+      const selected = new Map<string, HistoryEntry>()
+      for (const row of action.entries) {
+        validId(row?.id)
+        if (!finite(row.at, 0, Number.MAX_SAFE_INTEGER)) throw new Error('INVALID_INPUT')
+        selected.set(row.id, row)
+      }
+      // A new save or LAN merge can commit while confirmation is open.
+      let changed = false
+      const history = state.history.map(entry => {
+        const expected = selected.get(entry.id)
+        if (entry.ignored || !expected || !sameHistoryRecord(expected, entry)) return entry
+        changed = true
+        return { ...entry, ignored: true as const }
+      })
+      return changed ? { ...state, history } : state
+    }
     case 'history:record':
     case 'history:restore': {
       const restore = action.type === 'history:restore'
       const incoming = validateHistory(action.entry, restore ? Number.MAX_SAFE_INTEGER : undefined)
       const old = state.history.find(h => h.id === incoming.id)
+      if (old?.ignored && incoming.at <= old.at && old.at <= latestHistoryTime()) return state
       const entry = mergeProgress(old, incoming, restore ? 'restore' : 'record')
       if (entry === old) return state
-      const next = {
-        ...state,
-        history: [entry, ...state.history.filter(h => h.id !== entry.id)]
-          .sort((a, b) => b.at - a.at)
-          .slice(0, 10000),
-      }
+      // History is already newest first. Repeated ticks usually replace its head.
+      const history = state.history.slice()
+      if (old) history.splice(history.indexOf(old), 1)
+      const index = history.findIndex(row => row.at <= entry.at)
+      history.splice(index < 0 ? history.length : index, 0, entry)
+      if (history.length > 10000) history.pop()
+      const next = { ...state, history }
       if (entry.catalogue && !state.favoriteListings[entry.id] && state.favorites.includes(entry.id)) {
         next.favoriteListings = { ...state.favoriteListings, [entry.id]: entry.catalogue }
       }
+      if (!old && next.history.length === state.history.length && next.favoriteListings === state.favoriteListings &&
+          !next.history.includes(entry)) return state
       return next
     }
     case 'history:remove': {
@@ -250,6 +326,7 @@ export function reduceUser(state: UserState, action: StateAction): UserState {
         const entry = validateHistory(raw, latest)
         if (!Number.isSafeInteger(entry.at)) throw new Error('INVALID_INPUT')
         const old = byId.get(entry.id)
+        if (old?.ignored && entry.at <= old.at) continue
         const merged = mergeProgress(old, entry, 'sync')
         if (merged !== old) {
           byId.set(entry.id, merged)
@@ -258,7 +335,9 @@ export function reduceUser(state: UserState, action: StateAction): UserState {
       }
       if (!changed) return state
       const history = [...byId.values()].sort((a, b) => b.at - a.at || (a.id < b.id ? -1 : 1)).slice(0, 10000)
-      return withFavoriteListings({ ...state, history }, id => byId.get(id)?.catalogue)
+      // A peer can keep sending old rows that fall outside the local retention window.
+      const same = history.length === state.history.length && history.every((entry, i) => entry === state.history[i])
+      return withFavoriteListings(same ? state : { ...state, history }, id => byId.get(id)?.catalogue)
     }
     case 'search:add': {
       if (typeof action.query !== 'string' || action.query.length > 200) throw new Error('INVALID_INPUT')
@@ -292,6 +371,10 @@ export function mergeProgress(old: HistoryEntry | undefined, incoming: HistoryEn
   const replace = mode === 'restore' || (mode === 'record' && old.at > latestHistoryTime())
   const winner = replace || compareProgress(incoming, old) > 0 ? incoming : old
   const catalogue = old.catalogue ?? incoming.catalogue
+  if (!catalogue && !winner.displayTitle) {
+    const displayTitle = old.displayTitle ?? incoming.displayTitle
+    if (displayTitle) return { ...winner, displayTitle }
+  }
   return winner.catalogue || !catalogue ? winner : { ...winner, catalogue }
 }
 

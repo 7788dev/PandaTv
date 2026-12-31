@@ -70,13 +70,17 @@ class AlignmentRulesTest {
         val valid = FrameSample(true, "ffffffffffffffff")
         assertEquals(0.0, AlignmentRules.similarity(valid, FrameSample(true, "fff")), 1e-9)
         assertEquals(0.0, AlignmentRules.similarity(valid, FrameSample(false, "ffffffffffffffff")), 1e-9)
+        for (hash in listOf("0q", "-1", "+1", " 1", "00gg")) {
+            val malformed = FrameSample(true, hash)
+            assertEquals(0.0, AlignmentRules.similarity(malformed, malformed), 1e-9)
+        }
     }
 
     @Test
     fun `window search ignores samples outside every anchor`() {
         val result = AlignmentRules.windowSearch(
             listOf(0.0),
-            listOf(ScoredSample(10.0, 1.0, true)),
+            listOf(ScoredSample(10.0, 1.0, true), ScoredSample(2.0, 1.3, true), ScoredSample(1.0, -0.1, true)),
             100,
             cfg,
         )
