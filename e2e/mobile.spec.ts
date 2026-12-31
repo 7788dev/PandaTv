@@ -5360,6 +5360,25 @@ test('phone channel filters stay within the viewport and scroll horizontally', a
   await expect(year).toBeInViewport({ ratio: .99 })
 })
 
+test('phone keeps the selected year visible when the filter changes during the first batch', async ({ page, browserName }) => {
+  await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
+  await page.addInitScript(() => {
+    // Follow a filtered link as soon as the first batch mounts, before the next paint.
+    const observer = new MutationObserver(() => {
+      if (!document.querySelector('.filters__row[aria-label="年份"] .chip')) return
+      observer.disconnect()
+      location.hash = '/channel/movie?year=2010'
+    })
+    observer.observe(document, { childList: true, subtree: true })
+  })
+  await page.goto(origin + '/#/channel/movie')
+  const years = page.getByRole('group', { name: '年份', exact: true })
+  await expect(years.getByRole('button', { name: '更早', exact: true })).toBeAttached()
+  const year = years.getByRole('button', { name: '2010', exact: true })
+  await expect(year).toHaveAttribute('aria-pressed', 'true')
+  await expect(year).toBeInViewport({ ratio: .99 })
+})
+
 test('Android filter rows respond to swipes, select revealed chips, and retain vertical page scrolling', async ({ page, browserName }) => {
   test.skip(browserName !== 'chromium', 'Android touch input uses Chromium CDP')
   await page.setViewportSize({ width: 360, height: 640 })
