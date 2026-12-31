@@ -1,3 +1,4 @@
+import { diagnosticCode } from '../diagnostic'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { atomicWriteAsync } from '../state'
@@ -37,6 +38,6 @@ export function desktopSourceRules(userDir: string, bundledPath: string, updated
     bundled: () => readFile(bundledPath, 'utf8'),
     write: text => atomicWriteAsync(cachePath, text),
     updated,
-    report: error => console.info('[source rules]', error instanceof Error ? error.message : String(error)),
+    report: error => console.info('[source rules]', diagnosticCode(error)),
   })
 }

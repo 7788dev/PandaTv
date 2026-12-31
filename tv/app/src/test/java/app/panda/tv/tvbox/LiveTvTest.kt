@@ -110,6 +110,35 @@ class LiveTvTest {
     }
 
     @Test
+    fun `plain duplicates retain replay routes in either order and keep distinct archives and headers`() {
+        val plain = "#EXTINF:-1,新闻"
+        val replay = """#EXTINF:-1 catchup="append" catchup-source="?from={utc}" catchup-days="2",新闻"""
+        val url = "https://media.example.org/live"
+        for (pair in listOf(listOf(plain, replay), listOf(replay, plain))) {
+            val rows = pair + replay + replay.replace("from=", "start=")
+            val input = listOf("#EXTM3U") + rows.flatMap { listOf(it, url) } + listOf(plain, "$url|User-Agent=other")
+            val channel = LivePlaylistParser.parseM3u(input.joinToString("\n")).channels.single()
+            assertEquals(listOf("$url?from={utc}", "$url?start={utc}", ""), channel.lines.map { it.catchupSource })
+            assertEquals(2, channel.lines.first().catchupDays)
+            assertEquals("other", channel.lines.last().userAgent)
+        }
+    }
+
+    @Test
+    fun `a new channel drops stale options and keeps distinct request headers on mirrors`() {
+        val channels = LivePlaylistParser.parseM3u("""
+            #EXTM3U
+            #EXTINF:-1,无地址
+            #EXTVLCOPT:http-user-agent=unused
+            #EXTINF:-1,电影
+            https://example.org/movie.m3u8
+            https://example.org/movie.m3u8|User-Agent=second
+            https://example.org/movie.m3u8|User-Agent=second
+        """.trimIndent()).channels
+        assertEquals(listOf("", "second"), channels.single().lines.map { it.userAgent })
+    }
+
+    @Test
     fun `consecutive urls under one EXTINF become failover lines`() {
         val playlist = LivePlaylistParser.parseM3u(
             """

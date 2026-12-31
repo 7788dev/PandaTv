@@ -1,0 +1,54 @@
+[
+  {
+    "title": "Android update layout supports pause and resume",
+    "status": "passed",
+    "project": "android-hd",
+    "durationMs": 8522,
+    "launchMs": 998,
+    "pssKB": 106202,
+    "janky": 10,
+    "frames": 307,
+    "fcp": 697,
+    "inputP95": 14.5,
+    "worst": 33.333000000000084
+  },
+  {
+    "title": "Android IPTV opens HLS and handles replay, fullscreen and native Back",
+    "status": "passed",
+    "project": "android-hd",
+    "durationMs": 9574,
+    "launchMs": 911,
+    "pssKB": 122503,
+    "janky": 17,
+    "frames": 249,
+    "fcp": 531.2000000000007,
+    "inputP95": 31.700000000000728,
+    "worst": 50
+  },
+  {
+    "title": "Android playback handles fullscreen lock, rotation and native Back",
+    "status": "passed",
+    "project": "android-hd",
+    "durationMs": 10321,
+    "launchMs": 699,
+    "pssKB": 121418,
+    "janky": 14,
+    "frames": 438,
+    "fcp": 201.5,
+    "inputP95": 32.099999999998545,
+    "worst": 83.33399999999983
+  },
+  {
+    "title": "Android tablet channels repeatedly collapse and restore the filter panel",
+    "status": "passed",
+    "project": "android-hd",
+    "durationMs": 4297,
+    "launchMs": 799,
+    "pssKB": 113225,
+    "janky": 5,
+    "frames": 109,
+    "fcp": 191.09999999999854,
+    "inputP95": 32.5,
+    "worst": 16.667000000000144
+  }
+]

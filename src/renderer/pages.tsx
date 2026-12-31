@@ -1,5 +1,6 @@
 import { lazy, memo, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Switch } from '@base-ui/react/switch'
+import { LibraryFailures } from './LibraryFailures'
 import type { ChannelFilters, ChannelQuery, ChannelSort, HistoryEntry, HomeFeed, MediaItem, MediaType, Page, RankBoard, Settings } from '../contract/types'
 import { DEFAULT_DANMU, FULLSCREEN_CLOCK_MODES, SPEEDS } from '../contract/constants'
 import { avatarText, continuing, episodeCountText, episodeRanges, episodeToPlay, groupHistory, playLabel, rangeOf, rankSub, speedLabel, statusText } from '../contract/rules'
@@ -7,7 +8,7 @@ import { fmt, t } from '../contract/copy'
 import { SoftwareUpdate } from './SoftwareUpdate'
 import type { Detail, SearchResults } from '../shared/api'
 import { extra } from '../copy.extra'
-import { Cast, ContinueCard, dataAttr, EmptyState, EpisodeCells, EpisodeRangeBar, ErrorState, FavoriteButton, HistoryRemoveButton, Icon, IconButton, MediaCard, MediaImage, MetaRow, PosterBox, SelectMenu, Shelf, SkeletonCard, SkeletonGrid, Spinner, Tabs } from './components'
+import { Cast, ContinueCard, dataAttr, EmptyState, EpisodeCells, EpisodeRangeBar, ErrorState, FavoriteButton, Icon, IconButton, MediaCard, MediaImage, MetaRow, PosterBox, SelectMenu, Shelf, SkeletonCard, SkeletonGrid, Spinner, Tabs } from './components'
 import { EpisodePicker, EpisodePreview } from './MobileEpisodes'
 import { MobilePlayerPicker } from './MobilePlayerPicker'
 import { errorText, useCatalogueRevision, useConfirm, useNotify, useRemote, useUser } from './state'
@@ -276,7 +277,9 @@ function revealFilter(row: HTMLElement) {
     row.scrollLeft = 0
   } else {
     const width = row.clientWidth
-    if (active.offsetLeft < row.scrollLeft || active.offsetLeft + active.offsetWidth > row.scrollLeft + width) {
+    // The last part of a phone row fades out to signal more options.
+    const endInset = parseFloat(getComputedStyle(row).paddingRight)
+    if (active.offsetLeft < row.scrollLeft || active.offsetLeft + active.offsetWidth > row.scrollLeft + width - endInset) {
       row.scrollLeft = active.offsetLeft - (width - active.offsetWidth) / 2
     }
   }
@@ -291,13 +294,21 @@ function FilterRow({ name, values, selected, onChange, formFactor }: {
   const limit = name === 'region' ? 9 : 12
   // Some channels have over 100 horizontally scrolling choices. Keep the
   // selected button in its final position when opening a filtered link.
-  const count = usePhoneBatch(values.length, formFactor === 'phone' ? Math.max(12, values.indexOf(selected ?? '') + 1) : 0)
+  const count = usePhoneBatch(values.length, formFactor === 'phone' ? Math.max(12, values.indexOf(selected ?? '') + 4) : 0)
   const shown = formFactor === 'desktop' && !expanded ? values.slice(0, limit)
     : count < values.length ? values.slice(0, count) : values
   const visible = selected && !shown.includes(selected) ? [...shown, selected] : shown
   useLayoutEffect(() => {
-    if (tablet && chips.current) revealFilter(chips.current)
-  }, [tablet, selected, expanded])
+    const row = chips.current
+    if (!row || formFactor === 'desktop') return
+    if (formFactor === 'tablet') {
+      revealFilter(row)
+      return
+    }
+    const observer = new ResizeObserver(() => revealFilter(row))
+    observer.observe(row)
+    return () => observer.disconnect()
+  }, [formFactor, selected, expanded])
   const expandLabel = expanded ? t.action.collapse : t.action.expand
   const expand = (tablet || (formFactor === 'desktop' && values.length > limit)) && <button type="button" className="text-btn filters__expand"
     aria-expanded={expanded} aria-label={`${t.channel[name]} ${expandLabel}`} onClick={() => setExpanded(value => !value)}>
@@ -910,26 +921,34 @@ export const LibraryPage = memo(function LibraryPage({ historyTab, phone }: { hi
   const { state, dispatch } = useUser()
   const confirm = useConfirm()
   const notify = useNotify()
-  const ids = useMemo(() => historyTab ? state.history.map(entry => entry.id) : state.favorites, [historyTab, state.history, state.favorites])
+  const history = useMemo(() => state.history.filter(entry => !entry.ignored), [state.history])
+  const ids = useMemo(() => {
+    if (historyTab) return history.map(entry => entry.id)
+    if (!state.ignoredFavorites?.length) return state.favorites
+    const ignored = new Set(state.ignoredFavorites)
+    return state.favorites.filter(id => !ignored.has(id))
+  }, [historyTab, history, state.favorites, state.ignoredFavorites])
   const clear = async () => {
     if (!await confirm({ title: t.me.clearHistoryTitle, confirm: t.action.clear, danger: true })) return
     try { await dispatch({ type: 'history:clear' }); notify(t.toast.cleared) } catch (error) { notify(errorText(error)) }
   }
-  return <main className="page"><h1 className="sr-only">{historyTab ? t.me.history : t.me.favorites}</h1><header className="page__head"><Tabs variant="title" value={historyTab ? 'history' : 'favorites'} items={[{ value: 'favorites', label: t.me.favorites }, { value: 'history', label: t.me.history }]} onChange={value => go(value === 'history' ? '/me/history' : '/me', { replace: true })} />
-    <div className="page__tools">{historyTab && <HistorySync />}{historyTab && state.history.length > 0 && <button className="text-btn" onClick={() => void clear()}>{t.action.clear}</button>}</div></header>
-    <LibraryResults key={route.key} cacheKey={pageMemoryKey(route.path, route.query)} ids={ids} historyTab={historyTab} history={state.history} phone={phone} />
-  </main>
+  return <LibraryResults key={route.key} cacheKey={pageMemoryKey(route.path, route.query)} ids={ids}
+    historyTab={historyTab} history={history} phone={phone}>
+    {historyTab && <HistorySync />}
+    {historyTab && state.history.length > 0 && <button className="text-btn" onClick={() => void clear()}>{t.action.clear}</button>}
+  </LibraryResults>
 })
 
-function LibraryResults({ ids, historyTab, history, cacheKey, phone }: { ids: string[]; historyTab: boolean; history: HistoryEntry[]; cacheKey: string; phone: boolean }) {
-  const mobile = isMobilePlatform(window.panda?.app.platform)
-  const { dispatch } = useUser()
-  const notify = useNotify()
-  const removeFavorite = async (id: string) => {
-    try { await dispatch({ type: 'favorite:remove', id }); notify(t.toast.unfavorited) }
-    catch (error) { notify(errorText(error)) }
-  }
-  const recovered = useMemo(() => history.filter(entry => entry.catalogue).map(entry => entry.id), [history])
+function LibraryResults({ ids, historyTab, history, cacheKey, phone, children }: {
+  ids: string[]; historyTab: boolean; history: HistoryEntry[]; cacheKey: string; phone: boolean; children: ReactNode
+}) {
+  const { state } = useUser()
+  const [showFailures, setShowFailures] = useState(false)
+  const desktop = !isMobilePlatform(window.panda.app.platform)
+  const recovered = useMemo(() => {
+    const listings = history.filter(entry => entry.catalogue).map(entry => entry.id)
+    return historyTab ? listings : listings.concat(Object.keys(state.favoriteListings))
+  }, [historyTab, history, state.favoriteListings])
   const result = usePagedLibrary(ids, cacheKey, recovered)
   const visible = usePhoneBatch(result.items.length, phone ? 9 : 0, cacheKey)
   const complete = visible === result.items.length
@@ -945,12 +964,17 @@ function LibraryResults({ ids, historyTab, history, cacheKey, phone }: { ids: st
     if (target) { target.focus({ preventScroll: true }); retryTarget.current = undefined }
   }, [items])
   useEffect(() => {
-    if (!complete || !result.hasMore || result.loading || result.error || !sentinel.current) return
+    if (!complete || !result.hasMore || result.loading || result.error || !sentinel.current || result.failures.length) return
     const observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting ?? entry.intersectionRatio > 0)) more.current() }, { rootMargin: '300px' })
     observer.observe(sentinel.current)
     return () => observer.disconnect()
-  }, [complete, result.hasMore, result.loading, result.error])
+  }, [complete, result.hasMore, result.loading, result.error, result.failures.length])
   const positions = useMemo(() => new Map(ids.map((id, index) => [id, index])), [ids])
+  const failures = result.failures.filter(failure => positions.has(failure.id))
+  const count = failures.length
+  useEffect(() => {
+    if (!count) setShowFailures(false)
+  }, [count])
   const byId = new Map(items.map(item => [item.id, item]))
   // A state update can remove a row a render before its cached card disappears.
   const shownHistory: HistoryEntry[] = []
@@ -958,31 +982,33 @@ function LibraryResults({ ids, historyTab, history, cacheKey, phone }: { ids: st
     const index = positions.get(item.id)
     if (index !== undefined) shownHistory.push(history[index])
   }
-  const failureText = (code: string) => code === 'NOT_FOUND' ? extra.notFound : code === 'TIMEOUT' ? extra.timeout : code === 'NETWORK' ? t.state.offline : code === 'RATE_LIMITED' ? extra.rateLimited : extra.unavailable
-  return <>
+  const label = historyTab ? t.me.history : t.me.favorites
+  return <main className="page">
+    <h1 className="sr-only">{label}</h1>
+    <header className="page__head library-header">
+      <Tabs variant="title" value={historyTab ? 'history' : 'favorites'} items={[{ value: 'favorites', label: t.me.favorites }, { value: 'history', label: t.me.history }]} onChange={value => go(value === 'history' ? '/me/history' : '/me', { replace: true })} />
+      <div className="page__tools">
+        {!phone && count > 0 && !result.loading && <button className={desktop ? 'library-trigger text-btn' : 'library-trigger'}
+          aria-haspopup="dialog" onClick={() => setShowFailures(true)}>
+          {desktop ? <><Icon name="cloud-off" size="sm" />{count} 部待重试</> :
+            <><Icon name="alert" size="sm" />{count} 部影片信息加载失败<Icon name="chevron-right" size="sm" /></>}
+        </button>}
+        {children}
+      </div>
+    </header>
+    {count > 0 && <LibraryFailures phone={phone} historyTab={historyTab} history={history} positions={positions}
+      failures={failures} result={result} open={showFailures} setOpen={setShowFailures}
+      retry={id => { retryTarget.current = id; result.retry(id) }} />}
     {!result.loaded && result.loading ? <SkeletonGrid wide={historyTab} /> : items.length ? historyTab ? groupHistory(shownHistory).map(group =>
       <section className="group" key={group.label}><h2 className="group__label">{group.label}</h2><div className="grid grid--wide">
         {group.items.map(entry => <ContinueCard history={entry} item={byId.get(entry.id)!} key={entry.id} />)}
       </div></section>) : <div className="grid grid--poster">{items.map(item => <MediaCard item={item} key={item.id} />)}</div>
       : !ids.length ? <EmptyState icon={historyTab ? 'history' : 'bookmark'} text={historyTab ? t.me.emptyHistory : t.me.emptyFavorites} /> : null}
-    {result.failures.length > 0 && <section className="setgroup library-failures"><h2 className="setgroup__label">{extra.partialMetadata}</h2>{result.failures.map(failure => {
-      const position = positions.get(failure.id)
-      if (position === undefined) return null
-      const index = position + 1
-      return <div className="setrow" key={failure.id}>
-        <span className="setrow__label">{fmt(extra.libraryItem, { index })}
-          {mobile ? <span className="setrow__value">{failureText(failure.code)}</span> : ` · ${failureText(failure.code)}`}
-        </span>
-        <div className="setrow__side">
-          <button className="btn btn--sm" disabled={result.loading} aria-label={fmt(extra.retryLibraryItem, { index })} onClick={() => { retryTarget.current = failure.id; result.retry(failure.id) }}>{t.action.retry}</button>
-          {historyTab ? <HistoryRemoveButton history={history[position]} label={fmt(extra.removeLibraryItem, { index })} />
-            : <button className="btn btn--sm" onClick={() => void removeFavorite(failure.id)}>{extra.removeFavorite}</button>}
-        </div>
-      </div>
-    })}</section>}
+    {!phone && !items.length && count > 0 && !result.loading &&
+      <EmptyState icon={historyTab ? 'history' : 'bookmark'} text={extra.partialMetadata} />}
     {Boolean(result.error) && <ErrorState error={result.error} retry={result.more} />}
     {complete && (result.loaded && result.loading ? <Spinner /> : result.hasMore && !result.error ? <div className="library-more" ref={sentinel}><button className="btn" onClick={result.more}>{extra.loadMore}</button></div> : ids.length > 0 && result.loaded && !result.error && result.failures.length === 0 ? <p className="list-end">{t.channel.end}</p> : null)}
-  </>
+  </main>
 }
 
 // Version and download progress updates shouldn't rebuild the playback menus.

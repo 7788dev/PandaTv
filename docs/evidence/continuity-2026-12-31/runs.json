@@ -1,0 +1,44 @@
+{
+  "desktop-fixture": {
+    "status": "passed",
+    "findings": 14,
+    "count": 64,
+    "passed": 64
+  },
+  "desktop-build-live": {
+    "status": "passed",
+    "findings": 2,
+    "count": 2,
+    "passed": 2
+  },
+  "desktop-packaged-live": {
+    "status": "passed",
+    "findings": 2,
+    "count": 2,
+    "passed": 2
+  },
+  "mobile": {
+    "status": "failed",
+    "findings": 67,
+    "count": 271,
+    "passed": 264
+  },
+  "android-mobile": {
+    "status": "passed",
+    "findings": 4,
+    "count": 4,
+    "passed": 4
+  },
+  "android-hd": {
+    "status": "passed",
+    "findings": 2,
+    "count": 4,
+    "passed": 4
+  },
+  "android-tv": {
+    "status": "passed",
+    "findings": 0,
+    "count": 1,
+    "passed": 1
+  }
+}

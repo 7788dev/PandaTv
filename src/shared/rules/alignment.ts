@@ -110,6 +110,7 @@ export function similarity(a: FrameSample, b: FrameSample): number {
   if (!a.valid || !b.valid) return 0
   if (a.hash.length === 0 || a.hash.length !== b.hash.length) return 0
   if (a.hash.length % 2 !== 0) return 0
+  if (/[^0-9a-f]/i.test(a.hash) || /[^0-9a-f]/i.test(b.hash)) return 0
   let distance = 0
   for (let i = 0; i < a.hash.length; i += 2) {
     const left = Number.parseInt(a.hash.slice(i, i + 2), 16)
@@ -134,7 +135,7 @@ export function windowSearch(
     sample =>
       sample.valid &&
       Number.isFinite(sample.offsetSeconds) &&
-      Number.isFinite(sample.similarity) &&
+      Number.isFinite(sample.similarity) && sample.similarity >= 0 && sample.similarity <= 1 &&
       anchors.some(anchor => Math.abs(sample.offsetSeconds - anchor) <= cfg.windowSeconds),
   )
   if (candidates.length > cfg.sampleLimit) {

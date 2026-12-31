@@ -1,6 +1,28 @@
 import { expect, it } from 'vitest'
 import { mp4Chapters } from '../src/main/playback/chapters'
 import { hlsChapters } from '../src/shared/playback-chapters'
+import { manifestVariants } from '../src/main/playback/service'
+
+it('associates the next URI with a variant across blank lines and comments, but never across a tag', () => {
+  const text = [
+    '#EXTM3U', '#EXT-X-STREAM-INF:BANDWIDTH=1', '#EXTINF:4,', 'segment.ts',
+    '#EXT-X-STREAM-INF:BANDWIDTH=2', '#EXT-X-STREAM-INF:AUDIO="main", BANDWIDTH=800000,RESOLUTION=1280x720',
+    '', '# preferred rendition', '720/list.m3u8',
+  ].join('\n')
+  expect(manifestVariants(text, new URL('https://example.org/master.m3u8'))).toEqual([
+    { url: 'https://example.org/720/list.m3u8', quality: '720P', bandwidth: 800000, audioGroup: '"main"' },
+  ])
+})
+
+it('anchors chapters at the start of the next segment even when the date follows EXTINF', () => {
+  const text = [
+    '#EXTM3U', '#EXTINF:4,', '#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z', '1.ts',
+    '#EXT-X-DATERANGE:ID="a",X-TITLE="片头",START-DATE="2026-01-01T00:00:00Z",DURATION=2',
+    '#EXTINF:6,', '2.ts', '#EXT-X-ENDLIST',
+  ].join('\n')
+  expect(hlsChapters(text)).toEqual({ intro: { start: 0, end: 2 } })
+  expect(hlsChapters(text.replace('2.ts', ''))).toEqual({})
+})
 
 it('maps VOD date ranges to the media clock using segment anchors', () => {
   const text = [

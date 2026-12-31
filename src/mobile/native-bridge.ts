@@ -4,6 +4,7 @@ import { MAX_ROUTE_BYTES } from '../shared/custom-route-constants'
 import { toBase64Url } from '../shared/hash'
 import { apiHeaders } from '../shared/custom-route-address'
 import { nativeMediaUrl } from '../shared/tvbox-service'
+import { checkAbort, localRequest } from './cancellation'
 
 export interface NativeHostConfig {
   token: string
@@ -54,28 +55,32 @@ export async function loadNativeConfig(): Promise<NativeHostConfig> {
     return cachedConfig
   }
   try {
-    const res = await fetch('/__panda/config.json', { cache: 'no-store' })
-    if (res.ok) {
-      const parsed = (await res.json()) as Partial<NativeHostConfig>
-      if (parsed.token) {
-        cachedConfig = {
-          token: parsed.token,
-          platform: parsed.platform ?? detectFallbackPlatform(),
-          version: parsed.version || '1.0.0',
-          arch: parsed.arch || 'arm64',
-          origin: parsed.origin || window.location.origin,
-          fixturePort: parsed.fixturePort,
-          tablet: parsed.tablet,
-          ipaTransfer: parsed.ipaTransfer,
-          rotatePlayerInPage: parsed.rotatePlayerInPage,
-          animatePlayerRotation: parsed.animatePlayerRotation,
-        }
-        return cachedConfig
+    const parsed = await localRequest(async signal => {
+      const res = await fetch('/__panda/config.json', { cache: 'no-store', signal })
+      if (!res.ok) throw new Error(extra.appUnavailable)
+      return await res.json() as Partial<NativeHostConfig>
+    }, undefined, 5000)
+    if (parsed?.token) {
+      cachedConfig = {
+        token: parsed.token,
+        platform: parsed.platform ?? detectFallbackPlatform(),
+        version: parsed.version || '1.0.0',
+        arch: parsed.arch || 'arm64',
+        origin: parsed.origin || window.location.origin,
+        fixturePort: parsed.fixturePort,
+        tablet: parsed.tablet,
+        ipaTransfer: parsed.ipaTransfer,
+        rotatePlayerInPage: parsed.rotatePlayerInPage,
+        animatePlayerRotation: parsed.animatePlayerRotation,
       }
+      return cachedConfig
     }
   } catch {
     /* Standalone preview mode without native bridge. */
   }
+  // A failed Android handshake must not open an empty browser profile.
+  if (typeof window !== 'undefined' && window.location.hostname === '127.0.0.1' &&
+      /; wv\)/i.test(navigator.userAgent)) throw new Error(extra.appUnavailable)
   const params = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '')
   const paramPlatform = params.get('platform')
   const platform: MobilePlatform =
@@ -137,6 +142,11 @@ export interface ProxyFetchResult {
 const utf8Decoder = new TextDecoder('utf-8')
 
 export async function proxyFetch(url: string, options: ProxyFetchOptions = {}): Promise<ProxyFetchResult> {
+  // Allow the native upstream timeout to report its own error first.
+  return localRequest(signal => readProxyResponse(url, { ...options, signal }), options.signal, (options.timeoutMs ?? 8500) + 2000)
+}
+
+async function readProxyResponse(url: string, options: ProxyFetchOptions): Promise<ProxyFetchResult> {
   const cfg = getNativeConfigSync()
   if (!cfg.token) {
     // Standalone browser fallback (only used during browser-only dev/preview).
@@ -236,35 +246,42 @@ export function createMediaProxy(
 }
 
 export async function registerPlaylist(m3u8Text: string, signal?: AbortSignal): Promise<string> {
+  checkAbort(signal)
   const cfg = getNativeConfigSync()
   if (!cfg.token) {
     const blob = new Blob([m3u8Text], { type: 'application/vnd.apple.mpegurl' })
     return URL.createObjectURL(blob)
   }
-  const res = await fetch(`${cfg.origin}/__panda/playlist`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
-      'X-Panda-Token': cfg.token,
-    },
-    body: m3u8Text,
-    signal,
-  })
-  if (!res.ok) throw new Error(`Playlist registration failed (${res.status})`)
-  const data = (await res.json()) as { id: string }
-  return `${cfg.origin}/__panda/playlist/${cfg.token}/${encodeURIComponent(data.id)}.m3u8`
+  return localRequest(async request => {
+    const res = await fetch(`${cfg.origin}/__panda/playlist`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
+        'X-Panda-Token': cfg.token,
+      },
+      body: m3u8Text,
+      signal: request,
+    })
+    if (!res.ok) throw new Error(`Playlist registration failed (${res.status})`)
+    const data = await res.json()
+    if (typeof data?.id !== 'string' || !data.id.trim()) throw new Error(extra.sourceUnavailable)
+    return `${cfg.origin}/__panda/playlist/${cfg.token}/${encodeURIComponent(data.id)}.m3u8`
+  }, signal)
 }
 
 export async function storageRead(key: string): Promise<string | null> {
   const cfg = getNativeConfigSync()
   if (!cfg.token) return window.localStorage.getItem(`panda:${key}`)
-  const res = await fetch(`${cfg.origin}/__panda/storage/${encodeURIComponent(key)}`, {
-    headers: { 'X-Panda-Token': cfg.token },
-    cache: 'no-store',
+  return localRequest(async signal => {
+    const res = await fetch(`${cfg.origin}/__panda/storage/${encodeURIComponent(key)}`, {
+      headers: { 'X-Panda-Token': cfg.token },
+      cache: 'no-store',
+      signal,
+    })
+    if (res.status === 404) return null
+    if (!res.ok) throw new Error(`Storage read failed (${res.status})`)
+    return res.text()
   })
-  if (res.status === 404) return null
-  if (!res.ok) throw new Error(`Storage read failed (${res.status})`)
-  return res.text()
 }
 
 export async function storageWrite(key: string, value: string): Promise<void> {
@@ -273,15 +290,18 @@ export async function storageWrite(key: string, value: string): Promise<void> {
     window.localStorage.setItem(`panda:${key}`, value)
     return
   }
-  const res = await fetch(`${cfg.origin}/__panda/storage/${encodeURIComponent(key)}`, {
-    method: 'PUT',
-    headers: {
-      'Content-Type': 'application/json; charset=utf-8',
-      'X-Panda-Token': cfg.token,
-    },
-    body: value,
+  return localRequest(async signal => {
+    const res = await fetch(`${cfg.origin}/__panda/storage/${encodeURIComponent(key)}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        'X-Panda-Token': cfg.token,
+      },
+      body: value,
+      signal,
+    })
+    if (!res.ok) throw new Error(`Storage write failed (${res.status})`)
   })
-  if (!res.ok) throw new Error(`Storage write failed (${res.status})`)
 }
 
 export async function nativeAction(name: 'fullscreen' | 'open-url', payload: Record<string, unknown>): Promise<void> {
@@ -290,22 +310,18 @@ export async function nativeAction(name: 'fullscreen' | 'open-url', payload: Rec
     if (name === 'open-url' && typeof payload.url === 'string') window.open(payload.url, '_blank', 'noopener,noreferrer')
     return
   }
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 5000)
   try {
-    const response = await fetch(`${cfg.origin}/__panda/native/${name}`, {
+    const response = await localRequest(signal => fetch(`${cfg.origin}/__panda/native/${name}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'X-Panda-Token': cfg.token,
       },
       body: JSON.stringify(payload),
-      signal: controller.signal,
-    })
+      signal,
+    }), undefined, 5000)
     if (!response.ok && name === 'fullscreen') throw new Error(extra.fullscreenFailed)
   } catch (error) {
     if (name === 'fullscreen') throw error
-  } finally {
-    clearTimeout(timer)
   }
 }

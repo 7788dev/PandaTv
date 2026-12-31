@@ -2,7 +2,7 @@ import type { MediaItem, Playback, Quality } from '../contract/types'
 import { episodeToPlay } from '../contract/rules'
 import { extra } from '../copy.extra'
 import type { Availability, PlaybackRuntimeRules, PlaySources } from '../shared/api'
-import { customLines, needsCustomDetail, readCustomCatalogue, readCustomDetail, resolveCustomEpisode } from '../shared/custom-catalogue'
+import { customLines, needsCustomDetail, officialEditions, parseBuiltinCatalogue, readCustomCatalogue, readCustomDetail, resolveCustomEpisode } from '../shared/custom-catalogue'
 import { headersForTarget } from '../shared/custom-route-address'
 import { checkRoutePool, enabledSources, isCustomSource, RouteHttpError, routeUrl, type RoutePool } from '../shared/custom-routes'
 import type { PlaybackRouteSource } from '../shared/playback-routes'
@@ -11,11 +11,12 @@ import { hlsAttributes, hlsFirstByteRange, hlsRangeOffset } from '../shared/hls'
 import { sha256Hex } from '../shared/hash'
 import { EMPTY_SOURCE_RULES } from '../shared/source-rules'
 import {
+  alignEpisodeRuns,
   hasEpisodeNumber,
   catalogueCredits,
   classifySourceType,
   hlsPlaylistDuration,
-  manifestVariants,
+  hlsStreams,
   matchRecord,
   numbering,
   parseLines,
@@ -44,7 +45,7 @@ import { nativeMediaUrl } from '../shared/tvbox-service'
 import { readRoute } from './custom-routes'
 import { drpyCatalogueError, EpisodeLoginRequiredError, JS_PLUGIN_CATALOGUE_TIMEOUT_MS, preferredDrpyError, type LocalSpiders } from '../shared/local-spiders'
 import { mobileSourceRules } from './source-rules'
-import { checkAbort, consume, deadline } from './cancellation'
+import { checkAbort, consume, deadline, localRequest } from './cancellation'
 import { jsonBytes, MemoryCache } from './memory-cache'
 import type { MobileDoubanService } from './douban'
 import { MobilePlaybackState, type MobilePlaybackCalibration } from './playback-state'
@@ -58,6 +59,7 @@ interface Candidate {
   rules: SourceRules
   vodId: string
   lines: Line[]
+  run?: number
   dubbed: boolean
   weak: boolean
   categoryFallback?: boolean
@@ -142,29 +144,6 @@ const PLAYBACK_HEADERS = {
   Accept: '*/*',
   'User-Agent':
     'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1',
-}
-
-// Official JS sites serialize detail and player calls in one VM. Avoid
-// spending Apple's entire startup window on other editions of the same title.
-function officialEditions(rows: RawVod[], item: MediaItem, hints: WorkHints) {
-  const exact = (row: RawVod) => {
-    if (Number(row.vod_year) !== item.year || classifySourceType(row.type_name ?? '') !== item.type) return false
-    const hit = matchRecord(item, row, hints)
-    return Boolean(hit && !hit.weak && !hit.range)
-  }
-  const conflicts = (row: RawVod) => {
-    const year = Number(row.vod_year)
-    const type = classifySourceType(row.type_name ?? '')
-    return (year > 0 && year !== item.year) || (type && type !== item.type)
-  }
-  const complete = (line: Line) => {
-    if (hints.single) return line.episodes.length === 1
-    const total = hints.totalEpisodes ?? item.totalEpisodes
-    const info = numbering(line)
-    return info.numeric && info.count === total && info.byNumber.size === total
-  }
-  const preferred = new Set(rows.filter(exact))
-  return { rows: [...preferred, ...rows.filter(row => !preferred.has(row))], exact, conflicts, complete }
 }
 
 function needsNativePlugin(source: PlaySource) {
@@ -286,13 +265,8 @@ function hlsTag(name: string, attributes: Map<string, string>): string {
   return '#EXT-X-' + name + ':' + [...attributes].map(([key, value]) => key + '=' + value).join(',')
 }
 
-function selectedMaster(manifest: { text: string; url: URL }, picked: { url: string; bandwidth: number; quality?: Quality }) {
+function selectedMaster(manifest: { text: string; url: URL }, stream: Map<string, string>) {
   const lines = manifest.text.split(/\r?\n/).map(line => line.trim())
-  const streamLine = lines.find((line, index) => line.startsWith('#EXT-X-STREAM-INF:') &&
-    manifestVariants([line, lines[index + 1] ?? ''].join('\n'), manifest.url)
-      .some(variant => variant.url === picked.url && variant.bandwidth === picked.bandwidth && variant.quality === picked.quality))
-  if (!streamLine) return undefined
-  const stream = hlsAttributes(streamLine)
   const renditions = lines.flatMap(line => {
     if (!line.startsWith('#EXT-X-MEDIA:')) return []
     const attributes = hlsAttributes(line)
@@ -379,7 +353,8 @@ export class MobilePlaybackService {
   }
 
   private calibration(): Promise<MobilePlaybackCalibration> {
-    this.runtimeRulesFlight ??= fetch('./resources/rule-calibration.json').then(async response => {
+    this.runtimeRulesFlight ??= localRequest(async signal => {
+      const response = await fetch('./resources/rule-calibration.json', { signal })
       if (!response.ok) throw new Error(extra.sourceUnavailable)
       const raw = await response.json() as CalibrationFile
       return { health: resolveHealthConfig(raw.health), alignment: resolveAlignmentConfig(raw.alignment),
@@ -418,41 +393,39 @@ export class MobilePlaybackService {
     const excluded = new Set(source.excludedRecordIds ?? [])
     const matched: Candidate[] = []
     const seenVod = new Set<string>()
+    const requested = new Set<string>()
     let failed = false
     let transient = false
     let issue: string | undefined
 
-    const readBuiltin = async (param: 'wd' | 'ids', value: string) => {
+    const readBuiltin = async (param: 'wd' | 'ids', value: string, page = 1) => {
       const url = new URL(source.api)
       url.searchParams.set('ac', 'detail')
       url.searchParams.set(param, value)
+      if (page > 1) url.searchParams.set('pg', String(page))
       const res = await proxyFetch(url.href, { headers: PLAYBACK_HEADERS, timeoutMs: 6500, publicOnly: true, signal })
       if (res.status < 200 || res.status >= 300) throw new RouteHttpError(res.status)
-      return JSON.parse(res.text) as { list?: RawVod[] }
+      return parseBuiltinCatalogue(res.text)
     }
-    try {
-      const parsed = typeof query !== 'string' ? await readBuiltin('ids', query.vodId)
-        : isCustomSource(source)
-          ? await readCustomCatalogue(source, readRoute, { wd: query, pg: '1' }, signal, this.spiders)
-          : await readBuiltin('wd', query)
-      if (!Array.isArray(parsed.list)) throw new Error(extra.sourceUnavailable)
-      const platform = isBuiltinDrpy(source) && getNativeConfigSync().platform
-      const editions = (platform === 'ios' || platform === 'ipados') && item.year && parsed.list.length > 1
-        ? officialEditions(parsed.list, item, hints) : undefined
+    const collect = async (list: RawVod[]) => {
+      const editions = isBuiltinDrpy(source) ? officialEditions(list, item, hints) : undefined
       let completeEdition = false
       let detailRequests = 0
-      for (let raw of editions?.rows ?? parsed.list) {
+      for (let raw of editions?.rows ?? list) {
         // Keep mirrors and records with incomplete metadata available as fallbacks.
-        if (completeEdition && editions?.conflicts(raw)) continue
+        if (completeEdition && editions?.conflicts.has(raw)) continue
         const vodId = String(raw.vod_id ?? '')
         if (!vodId || seenVod.has(vodId) || excluded.has(vodId)) continue
         if (typeof query !== 'string' && (vodId !== query.vodId || !raw.vod_play_url)) continue
         let hit = matchRecord(item, raw, hints)
-        const missingDetail = hit && !raw.vod_play_url
-        if ((missingDetail || isCustomSource(source) && needsCustomDetail(item, raw, hints.aliases)) && detailRequests++ < 4) {
+        const missingDetail = hit && !raw.vod_play_url?.trim()
+        if (missingDetail || isCustomSource(source) && needsCustomDetail(item, raw, hints.aliases)) {
+          if (detailRequests >= 4 || requested.has(vodId) || signal.aborted) continue
+          requested.add(vodId)
+          detailRequests++
           const detail = isCustomSource(source)
             ? readCustomDetail(source, readRoute, raw, signal, this.spiders)
-            : readBuiltin('ids', vodId).then(result => result.list?.find(row => String(row.vod_id) === vodId))
+            : readBuiltin('ids', vodId).then(result => result.list.find(row => String(row.vod_id) === vodId))
           const exact = await detail.catch(error => {
             failed = true
             transient ||= transientFailure(error)
@@ -475,11 +448,26 @@ export class MobilePlaybackService {
           rules,
           vodId,
           lines: lines.map(orderMixedEpisodes),
+          ...(hit.range ? { run: hit.range.last - hit.range.first + 1 } : {}),
           dubbed: /(?:国语|粤语|英语|日语|韩语)/.test(String(raw.vod_name ?? '')),
           categoryFallback: hit.requiresEpisodes,
           weak: Boolean(hit.weak) || isCustomSource(source) && !isBuiltinDrpy(source) && !Number.parseInt(String(raw.vod_year ?? ''), 10),
           metadataMissing: isCustomSource(source) && (!Number.parseInt(String(raw.vod_year ?? ''), 10) || !classifySourceType(raw.type_name ?? '')),
         })
+      }
+    }
+    try {
+      if (typeof query !== 'string') {
+        await collect((await readBuiltin('ids', query.vodId)).list)
+      } else {
+        // Match desktop and TV's two-page limit within the original site deadline.
+        for (let page = 1; page <= 2; page++) {
+          const result = isCustomSource(source)
+            ? await readCustomCatalogue(source, readRoute, { wd: query, pg: String(page) }, signal, this.spiders)
+            : await readBuiltin('wd', query, page)
+          await collect(result.list)
+          if (matched.length || result.pagecount <= page || signal.aborted) break
+        }
       }
     } catch (error) {
       failed = true
@@ -506,7 +494,7 @@ export class MobilePlaybackService {
       const refreshed = await consume(this.querySource(record.source, record.rules, item, hints,
         { vodId: record.vodId }, attempt.signal), attempt.signal)
       const replacement = refreshed.items[0]
-      if (replacement) return { ...catalogue, items: catalogue.items.map(entry => entry === record ? replacement : entry) }
+      if (replacement) return { ...catalogue, items: alignEpisodeRuns(catalogue.items.map(entry => entry === record ? replacement : entry)) }
     } catch {
       checkAbort(signal)
     } finally { attempt.dispose() }
@@ -605,7 +593,8 @@ export class MobilePlaybackService {
       const rank = (items: Candidate[]) => {
         // A nearby release year or alias can describe another adaptation. Missing
         // category metadata does not invalidate an exact title and release year.
-        const candidates = items.some(candidate => !candidate.weak) ? items.filter(candidate => !candidate.weak || candidate.categoryFallback) : [...items]
+        const aligned = alignEpisodeRuns(items)
+        const candidates = aligned.some(candidate => !candidate.weak) ? aligned.filter(candidate => !candidate.weak || candidate.categoryFallback) : [...aligned]
         return candidates.sort((a, b) => Number(a.weak) - Number(b.weak) || Number(isBuiltinDrpy(b.source)) - Number(isBuiltinDrpy(a.source)) ||
           Number(a.dubbed) - Number(b.dubbed) || compareSource(a.source, b.source))
       }
@@ -925,7 +914,7 @@ export class MobilePlaybackService {
     const masters: NonNullable<ReturnType<typeof selectedMaster>>[] = []
 
     for (let depth = 0; depth < 4; depth++) {
-      const variants = manifestVariants(manifest.text, manifest.url)
+      const variants = hlsStreams(manifest.text, manifest.url)
       if (!variants.length) break
       if (depth === 3) throw new Error(extra.sourceUnavailable)
       const sorted = [...variants].sort((a, b) => {
@@ -942,7 +931,7 @@ export class MobilePlaybackService {
         sorted[sorted.length - 1] ??
         sorted[0]!
       chosenQuality = picked.quality ?? chosenQuality
-      const master = selectedMaster(manifest, picked)
+      const master = selectedMaster(manifest, picked.stream)
       if (master) masters.push(master)
       manifest = await readManifest(picked.url)
     }

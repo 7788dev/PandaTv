@@ -30,13 +30,14 @@
   .item-info{flex:1;min-width:0}
   .item-name{font-size:16px;overflow-wrap:anywhere}
   .item-actions{display:flex;align-items:center;gap:4px;flex-shrink:0}
-  .meta{margin-top:5px}
+  .meta{margin-top:5px;overflow-wrap:anywhere}
   .empty{padding:24px 0;color:var(--muted);font-size:14px}
   .hidden,[hidden]{display:none!important}
   .overlay{position:fixed;inset:0;z-index:5;overflow-y:auto;background:var(--bg)}
   .sheet{max-width:600px;min-height:100%;margin:auto;padding:18px 22px max(22px,env(safe-area-inset-bottom));display:flex;flex-direction:column}
   .sheet-head{display:flex;align-items:center;gap:12px;padding-bottom:20px}
-  .sheet-head h2{flex:1}
+  .sheet-head button{flex:none}
+  .sheet-head h2{flex:1;min-width:0;overflow-wrap:anywhere}
   .sheet-body{flex:1;padding-bottom:22px}
   .sheet-footer{display:flex;gap:10px;position:sticky;bottom:0;padding:14px 0 max(12px,env(safe-area-inset-bottom));background:var(--bg);border-top:1px solid var(--line)}
   .sheet-footer button{flex:1}
@@ -49,12 +50,22 @@
   pre{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;font:13px/1.7 ui-monospace,monospace;background:var(--surface);padding:14px;border-radius:8px;max-height:260px;overflow:auto;margin:8px 0 20px}
   .detail-label{margin:20px 0 8px;color:var(--muted);font-size:13px}
   .upload-help{margin:4px 0 8px}
-  .source{padding:10px 0;border-bottom:1px solid var(--line)}
-  .error{font-size:14px;color:var(--danger);margin:14px 0 0}
+  .source{padding:10px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+  .error{font-size:14px;color:var(--danger);margin:14px 0 0;overflow-wrap:anywhere}
   .toast{position:fixed;z-index:10;left:50%;bottom:28px;transform:translateX(-50%);max-width:calc(100% - 40px);background:#2c302a;padding:11px 18px;border-radius:10px;font-size:14px;text-align:center}
   .check{display:flex;gap:10px;align-items:center;color:var(--text)}
   .check input{width:20px;min-height:20px;margin:0}
-  @media(max-width:360px){.wrap,.sheet{padding-left:16px;padding-right:16px}.item-actions{gap:0}.item-actions button{padding:8px 10px}}
+  @media(max-width:480px){
+    .item{flex-wrap:wrap;gap:6px 12px;padding:14px 0}
+    .item-info{flex-basis:160px}
+    .item-actions{flex-wrap:wrap;gap:4px}
+    .item-actions button{padding:8px 10px}
+    .item .item-actions{margin-left:auto}
+    .item-actions:empty{display:none}
+    .sheet-head{align-items:baseline}
+    .sheet-head h2{font-size:18px}
+  }
+  @media(max-width:360px){.wrap,.sheet{padding-left:16px;padding-right:16px}}
 </style>
 </head>
 <body>

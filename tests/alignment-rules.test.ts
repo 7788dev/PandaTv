@@ -142,6 +142,9 @@ describe('alignment rules', () => {
     expect(similarity(all, none)).toBe(0)
     expect(similarity(all, { valid: false, hash: 'ffffffffffffffff' })).toBe(0)
     expect(similarity({ valid: true, hash: 'ff' }, { valid: true, hash: 'ff' })).toBe(1)
+    for (const hash of ['0x', '0q', '-1', '+1', ' 1', '00gg']) {
+      expect(similarity({ valid: true, hash }, { valid: true, hash })).toBe(0)
+    }
   })
 
   it('finds the best matching offset inside the sample window', () => {
@@ -164,6 +167,8 @@ describe('alignment rules', () => {
 
   it('ignores invalid samples and reports no match below the similarity threshold', () => {
     const samples: ScoredSample[] = [
+      { offsetSeconds: 2, similarity: 1.3, valid: true },
+      { offsetSeconds: 2, similarity: -0.1, valid: true },
       { offsetSeconds: 0, similarity: 0.99, valid: false },
       { offsetSeconds: 1, similarity: 0.5, valid: true },
     ]

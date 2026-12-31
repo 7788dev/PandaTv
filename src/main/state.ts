@@ -4,7 +4,7 @@ import { dirname } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { UserState } from '../contract/types'
 import type { StateAction, StateRecovery } from '../shared/api'
-import { initialUserState, mergeProgress, parseUserState as parseState, reduceUser, savedListing, validateHistory, validId } from '../shared/user-state'
+import { initialUserState, mergeProgress, parseUserState as parseState, reduceUser, savedListing, snapshotUser, validateHistory, validId } from '../shared/user-state'
 
 export { initialUserState, reduceUser, validateHistory, validId }
 
@@ -35,6 +35,7 @@ interface PendingWrite {
 }
 
 export class UserStore {
+  onCommitted?: (state: UserState) => void
   private state = initialUserState()
   private persisted: boolean
   private readonly pending: PendingWrite[] = []
@@ -43,12 +44,15 @@ export class UserStore {
 
   constructor(private readonly path: string) {
     this.persisted = existsSync(path)
-    if (!this.persisted) return
+    if (!this.persisted) {
+      if (existsSync(`${path}.bak`)) throw new Error('STATE_CORRUPT')
+      return
+    }
     try { this.state = parseState(readFileSync(path, 'utf8')) }
     catch (cause) { throw new Error('STATE_CORRUPT', { cause }) }
   }
   static recovery(path: string): StateRecovery {
-    let needed = false, canRestore = false
+    let needed = !existsSync(path) && existsSync(`${path}.bak`), canRestore = false
     if (existsSync(path)) { try { parseState(readFileSync(path, 'utf8')) } catch { needed = true } }
     try { parseState(readFileSync(`${path}.bak`, 'utf8')); canRestore = true } catch { /* No usable backup. */ }
     return { needed, canRestore }
@@ -58,7 +62,7 @@ export class UserStore {
     const next = restoreBackup ? parseState(readFileSync(`${path}.bak`, 'utf8')) : initialUserState()
     try {
       // Retain the exact original bytes before an explicit restore or reset.
-      atomicWrite(`${path}.corrupt-${randomUUID()}`, readFileSync(path))
+      if (existsSync(path)) atomicWrite(`${path}.corrupt-${randomUUID()}`, readFileSync(path))
       if (existsSync(`${path}.bak`)) atomicWrite(`${path}.bak.recovery-${randomUUID()}`, readFileSync(`${path}.bak`))
       atomicWrite(path, JSON.stringify(next))
     } catch (cause) { throw new Error('STATE_WRITE_FAILED', { cause }) }
@@ -66,9 +70,9 @@ export class UserStore {
   }
   static recoveryExport(path: string): string {
     if (!this.recovery(path).needed) throw new Error('INVALID_INPUT')
-    return JSON.stringify({ format: 'panda-state-recovery-v1', at: new Date().toISOString(), original: readFileSync(path).toString('base64'), backup: existsSync(`${path}.bak`) ? readFileSync(`${path}.bak`).toString('base64') : undefined }, null, 2)
+    return JSON.stringify({ format: 'panda-state-recovery-v1', at: new Date().toISOString(), original: existsSync(path) ? readFileSync(path).toString('base64') : undefined, backup: existsSync(`${path}.bak`) ? readFileSync(`${path}.bak`).toString('base64') : undefined }, null, 2)
   }
-  get(): UserState { return structuredClone(this.state) }
+  get(): UserState { return snapshotUser(this.state) }
   listing(id: string) {
     const value = savedListing(this.state, id)
     return value && { ...value }
@@ -115,6 +119,9 @@ export class UserStore {
         this.persisted = true
         this.state = next
         const snapshot = this.get()
+        // Multiple progress requests can resolve from this one durable write.
+        try { this.onCommitted?.(snapshot) }
+        catch { console.info('[state] User state subscriber failed') }
         for (const caller of write.callers) caller.resolve(snapshot)
       } catch (error) {
         for (const caller of write.callers) caller.reject(error)

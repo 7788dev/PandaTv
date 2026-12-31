@@ -1,0 +1,20 @@
+[
+  {
+    "title": "real metadata initials filters paging and detail navigation",
+    "status": "passed",
+    "project": "desktop-live",
+    "durationMs": 13783,
+    "fcp": 984,
+    "inputP95": 64,
+    "worst": 191.70000000000073
+  },
+  {
+    "title": "real playback episode source seek exit reentry and media resource release",
+    "status": "passed",
+    "project": "desktop-live",
+    "durationMs": 32320,
+    "fcp": 1236,
+    "inputP95": 329.3999999910593,
+    "worst": 158.4000000000001
+  }
+]

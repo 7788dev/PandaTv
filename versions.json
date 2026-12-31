@@ -1,17 +1,26 @@
 {
+  "releaseVersion": "1.2.24",
+  "summaries": {
+    "common": "加快观看进度保存，优化播放和更新提示。",
+    "androidPhone": "优化进度保存，修复本地请求卡住后无法继续收藏的问题。",
+    "androidTablet": "优化平板历史记录和播放体验，改进更新下载异常处理。",
+    "iphone": "改进进度保存和播放切换，减少请求超时后的等待。",
+    "ipad": "优化平板播放与收藏，改进更新下载异常处理。",
+    "tv": "优化长列表中的进度保存，精简电视端更新提示。"
+  },
   "desktop": {
-    "version": "1.2.23"
+    "version": "1.2.24"
   },
   "android": {
-    "version": "1.2.22",
-    "versionCode": 22
+    "version": "1.2.23",
+    "versionCode": 23
   },
   "tv": {
-    "version": "1.2.16",
-    "versionCode": 37
+    "version": "1.2.17",
+    "versionCode": 38
   },
   "ios": {
-    "version": "1.2.22",
-    "buildNumber": 37
+    "version": "1.2.23",
+    "buildNumber": 38
   }
 }

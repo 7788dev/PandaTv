@@ -1,3 +1,4 @@
+import { diagnosticCode } from '../diagnostic'
 import type { ResolvedBudgetConfig, ResolvedHealthConfig } from '../../shared/rules/config'
 import { SourceHealthModel } from '../../shared/source-health-model'
 import { readArchive, writeArchive } from './archive'
@@ -27,7 +28,7 @@ export class SourceHealthStore extends SourceHealthModel {
     this.flushing = Promise.resolve()
       .then(() => this.performFlush())
       .catch(error => {
-        console.info('[health]', 'write failed', error instanceof Error ? error.message : String(error))
+        console.info('[health]', 'write failed', diagnosticCode(error))
       })
       .finally(() => { this.flushing = null })
     return this.flushing

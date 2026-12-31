@@ -1,0 +1,46 @@
+{
+  "windows": {
+    "bytes": 16976011,
+    "sha256": "9345fc27683cbd782124304991db125fcdf1b479b8a1921e86cf6736c0c42456",
+    "entries": 359,
+    "sensitiveNames": 0
+  },
+  "nsis": {
+    "bytes": 117901538,
+    "sha256": "1ed149a79acd258ea3792b76c4647b73371dc4c5bf9b6d8d2adfe23b0d33d585",
+    "entries": 0,
+    "sensitiveNames": 0
+  },
+  "android": {
+    "bytes": 4260642,
+    "sha256": "6ab0c0f298f0a8642aa49aa60cd3dcc9d1bbeba7fcf11eb2036976474423577c",
+    "entries": 332,
+    "sensitiveNames": 0,
+    "junit": {
+      "tests": 38,
+      "errors": 0,
+      "failures": 0,
+      "skipped": 0
+    },
+    "lint": {
+      "errors": 0,
+      "warnings": 12
+    }
+  },
+  "tv": {
+    "bytes": 14889617,
+    "sha256": "a54ad1e5b4942b043c719f531f5da19c854273629c80e830b12338e2f45afa14",
+    "entries": 138,
+    "sensitiveNames": 0,
+    "junit": {
+      "tests": 437,
+      "errors": 0,
+      "failures": 0,
+      "skipped": 0
+    },
+    "lint": {
+      "errors": 0,
+      "warnings": 45
+    }
+  }
+}

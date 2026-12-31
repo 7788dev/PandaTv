@@ -450,7 +450,7 @@
         rgb(var(--ink-rgb) / 0.28) 44%,
         rgb(var(--ink-rgb) / 0) 66%
       ),
-      linear-gradient(to bottom, rgb(var(--ink-rgb) / 0.58) 0%, rgb(var(--ink-rgb) / 0.2) 15%, rgb(var(--ink-rgb) / 0) 30%);
+      var(--topbar-shade);
   }
 
   .hero__body {

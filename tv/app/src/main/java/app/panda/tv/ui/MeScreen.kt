@@ -15,8 +15,6 @@ import app.panda.tv.model.MediaItem
 import app.panda.tv.model.MediaType
 import app.panda.tv.model.Rules
 import app.panda.tv.model.StateAction
-import app.panda.tv.data.DataError
-import app.panda.tv.data.LibraryFailure
 import app.panda.tv.data.LibraryPage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -69,10 +67,10 @@ class MeScreen(ctx: Context, nav: Navigator, initialTab: String? = null) : Scree
     private var requestedHistory: List<HistoryEntry>? = null
     private val favAdapter = EntryAdapter(wideCards = false)
     private val histAdapter = EntryAdapter(wideCards = true)
-    private val pageFooter = PosterPageFooter(ctx, posterGrid) { retryFailedOrPage() }
+    private val pageFooter = PosterPageFooter(ctx, posterGrid) { loadPage() }
     private val records = LinkedHashMap<String, MediaItem>()
-    private val failures = LinkedHashMap<String, LibraryFailure>()
-    private val hasMore get() = records.size + failures.size < requestedIds.orEmpty().size
+    private val skippedIds = HashSet<String>()
+    private val hasMore get() = records.size + skippedIds.size < requestedIds.orEmpty().size
     private var initialLoaded = false
     private var loading = false
     private var pageError: Throwable? = null
@@ -221,10 +219,11 @@ class MeScreen(ctx: Context, nav: Navigator, initialTab: String? = null) : Scree
         loadJob?.cancel()
         val isHistory = tab == "history"
         val state = nav.app.userStore.get()
-        val ids = if (!isHistory) state.favorites else state.history.map { it.id }
+        val ids = if (isHistory) state.history.map { it.id } else state.favorites
         val previousIds = requestedIds.orEmpty()
         val changed = requestedTab != tab || previousIds != ids
         val retained = if (requestedTab == tab && ids.isNotEmpty() && ids.size < previousIds.size) ids.toHashSet() else null
+        val historyChanged = requestedHistory != state.history
         requestedTab = tab
         requestedIds = ids.toList()
         requestedHistory = if (isHistory) state.history.toList() else null
@@ -233,11 +232,11 @@ class MeScreen(ctx: Context, nav: Navigator, initialTab: String? = null) : Scree
         pageFooter.bindGrid(if (isHistory) historyGrid else posterGrid)
         if (retained != null && previousIds.filter { it in retained } == ids) {
             records.keys.retainAll(retained)
-            failures.keys.retainAll(retained)
-            initialLoaded = records.isNotEmpty() || failures.isNotEmpty()
+            skippedIds.retainAll(retained)
+            initialLoaded = records.isNotEmpty() || skippedIds.isNotEmpty()
             pageError = null
-        } else if (changed) {
-            records.clear(); failures.clear(); entries = emptyList()
+        } else if (changed || (isHistory && skippedIds.isNotEmpty() && historyChanged)) {
+            records.clear(); skippedIds.clear(); entries = emptyList()
             initialLoaded = false; pageError = null
             favAdapter.notifyDataSetChanged(); histAdapter.notifyDataSetChanged()
             resumePage = false
@@ -245,7 +244,9 @@ class MeScreen(ctx: Context, nav: Navigator, initialTab: String? = null) : Scree
         if (ids.isEmpty()) {
             entries = emptyList()
             bodyBox.removeAllViews()
-            bodyBox.addView(Theme.emptyOrErrorBox(ctx, if (!isHistory) Copy.Me.EMPTY_FAVORITES else Copy.Me.EMPTY_HISTORY))
+            val message = if (isHistory) Copy.Me.EMPTY_HISTORY else Copy.Me.EMPTY_FAVORITES
+            val symbol = if (isHistory) TvIcon.HISTORY else TvIcon.HEART
+            bodyBox.addView(Theme.emptyOrErrorBox(ctx, message, symbol = symbol))
             pageFooter.show()
             return
         }
@@ -255,28 +256,6 @@ class MeScreen(ctx: Context, nav: Navigator, initialTab: String? = null) : Scree
 
     private fun onGridEnd(position: Int, isNewPress: Boolean) {
         pageFooter.onGridEnd(position, isNewPress) { if (hasMore) loadPage() else syncFooter() }
-    }
-
-    private fun retryFailedOrPage() {
-        val id = requestedIds?.firstOrNull { failures.containsKey(it) }
-        loadPage(id)
-    }
-
-    private val removeLabel get() = if (tab == "history") Copy.Action.REMOVE else Copy.Action.REMOVE_FAVORITE
-
-    private fun removeFailed(id: String) {
-        if (tab == "history") {
-            val index = requestedIds.orEmpty().indexOf(id) + 1
-            promptRemoveHistory(id, Copy.fmt(Copy.Extra.LIBRARY_ITEM, "index" to index))
-            return
-        }
-        nav.saveUser(StateAction.RemoveFavorite(id)) {
-            if (!destroyed) {
-                nav.toast(Copy.Toast.UNFAVORITED)
-                if (entries.isEmpty()) favTabBtn.requestFocus()
-                refresh()
-            }
-        }
     }
 
     private fun promptRemoveHistory(id: String, title: String) {
@@ -292,21 +271,19 @@ class MeScreen(ctx: Context, nav: Navigator, initialTab: String? = null) : Scree
     }
 
     private fun syncFooter() {
-        val first = requestedIds?.firstOrNull { failures.containsKey(it) }?.let { failures[it] }
         when {
             loading -> pageFooter.show()
-            first != null -> pageFooter.show("${Copy.fmt(Copy.Extra.LIBRARY_ITEM, "index" to ((requestedIds?.indexOf(first.id) ?: 0) + 1))} · ${Copy.errorText(DataError(first.code, "Library item"))}", retryable = true)
             pageError != null -> pageFooter.show(Copy.errorText(pageError), retryable = true)
             !hasMore && initialLoaded -> pageFooter.show(Copy.Channel.END)
             else -> pageFooter.show()
         }
         pageFooter.showMore(if (hasMore && !loading) ({ loadPage() }) else null)
-        pageFooter.showRemove(removeLabel, if (!loading && first != null) ({ removeFailed(first.id) }) else null)
     }
 
     private fun merge(page: LibraryPage) {
-        page.items.forEach { records[it.id] = it; failures.remove(it.id) }
-        page.failures.forEach { failures[it.id] = it }
+        page.items.forEach { records[it.id] = it }
+        // Count unresolved titles as visited so that later pages stay reachable.
+        page.failures.mapTo(skippedIds) { it.id }
         publishEntries()
     }
 
@@ -334,17 +311,11 @@ class MeScreen(ctx: Context, nav: Navigator, initialTab: String? = null) : Scree
             }
         } else {
             bodyBox.removeAllViews()
-            val first = ids.firstOrNull { failures.containsKey(it) }?.let { failures[it] }
-            if (first != null || pageError != null) {
-                val message = first?.let { "${Copy.fmt(Copy.Extra.LIBRARY_ITEM, "index" to (ids.indexOf(it.id) + 1))} · ${Copy.errorText(DataError(it.code, "Library item"))}" } ?: Copy.errorText(pageError)
-                val box = Theme.emptyOrErrorBox(ctx, message, Copy.Action.RETRY) { retryFailedOrPage() }
-                if (first != null) {
-                    box.addView(Theme.pillButton(ctx, removeLabel).apply {
-                        setOnClickListener { removeFailed(first.id) }
-                    }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                        topMargin = Theme.dp(ctx, 8)
-                    })
-                }
+            if (!loading && pageError != null) {
+                bodyBox.addView(Theme.emptyOrErrorBox(ctx, Copy.errorText(pageError), Copy.Action.RETRY) { loadPage() })
+            } else if (!loading && initialLoaded) {
+                val symbol = if (tab == "history") TvIcon.HISTORY else TvIcon.HEART
+                val box = Theme.emptyOrErrorBox(ctx, "暂无可显示的影片", symbol = symbol)
                 if (hasMore) box.addView(Theme.pillButton(ctx, Copy.Extra.LOAD_MORE).apply { setOnClickListener { loadPage() } })
                 bodyBox.addView(box)
             } else bodyBox.addView(Theme.loadingBox(ctx))
@@ -353,10 +324,10 @@ class MeScreen(ctx: Context, nav: Navigator, initialTab: String? = null) : Scree
         if (entries.isEmpty()) pageFooter.visibility = View.GONE
     }
 
-    private fun loadPage(retryId: String? = null) {
+    private fun loadPage() {
         if (loading || destroyed) return
         val ids = requestedIds.orEmpty()
-        if (ids.isEmpty() || (retryId == null && !hasMore)) {
+        if (!hasMore) {
             resumePage = false
             syncFooter()
             return
@@ -366,15 +337,12 @@ class MeScreen(ctx: Context, nav: Navigator, initialTab: String? = null) : Scree
         syncFooter()
         loadJob = scope.launch {
             try {
-                val pending = if (retryId != null) listOf(retryId) else {
-                    val remaining = ids.filterNot { it in records || it in failures }
-                    val cached = nav.app.douban.libraryPage(remaining, cachedOnly = true)
-                    coroutineContext.ensureActive()
-                    if (destroyed || generation != at) return@launch
-                    merge(cached)
-                    cached.pending
-                }
-                for (group in pending.chunked(6)) {
+                val remaining = ids.filterNot { it in records || it in skippedIds }
+                val cached = nav.app.douban.libraryPage(remaining, cachedOnly = true)
+                coroutineContext.ensureActive()
+                if (destroyed || generation != at) return@launch
+                merge(cached)
+                for (group in cached.pending.chunked(6)) {
                     val loaded = nav.app.douban.libraryPage(group)
                     coroutineContext.ensureActive()
                     if (destroyed || generation != at) return@launch

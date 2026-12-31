@@ -11,10 +11,13 @@ export function usePagedLibrary(ids: string[], cacheKey: string, recovered: stri
   const [snapshot, setSnapshot] = useState(() => pageMemory.get(cacheKey)?.library)
   const [loading, setLoading] = useState(Boolean(ids.length && !snapshot))
   const [error, setError] = useState<unknown>(null)
-  const control = useRef<{ more: () => void; retry: (id?: string) => void }>({ more: () => {}, retry: () => {} })
+  const [progress, setProgress] = useState<{ total: number; done: number; restored: number }>()
+  const control = useRef<{ more: () => void; retry: (id?: string) => void; stop: () => void } | null>(null)
 
   useEffect(() => {
     let active = true, busy = false
+    let stopped = false
+    let retryTimer: ReturnType<typeof setTimeout> | undefined
     const request = `library-${++nextRequest}`
     const records = new Map<string, MediaItem>(snapshot?.items.map(item => [item.id, item]))
     const failed = new Map<string, LibraryFailure>(snapshot?.failures.map(failure => [failure.id, failure]))
@@ -64,22 +67,41 @@ export function usePagedLibrary(ids: string[], cacheKey: string, recovered: stri
       for (const failure of page.failures) failed.set(failure.id, failure)
       publish()
     }
-    const enrich = async (pending: string[]) => {
+    const enrich = async (pending: string[], track = false) => {
+      let restored = 0
       for (let at = 0; active && at < pending.length; at += 6) {
         const group = pending.slice(at, at + 6)
-        try { merge(await window.panda.data.libraryPage(group, undefined, request)) }
-        catch (problem) {
+        try {
+          const page = await window.panda.data.libraryPage(group, undefined, request)
           if (!active) return
+          merge(page)
+          if (stopped) return
+        } catch (problem) {
+          if (!active || stopped) return
           for (const id of group) failed.set(id, { id, code: String((problem as { code?: string }).code ?? 'UNAVAILABLE') })
           publish()
         }
+        if (track) {
+          restored += group.filter(id => records.has(id)).length
+          setProgress({ total: pending.length, done: at + group.length, restored })
+        }
       }
     }
-    const run = async (retryIds?: string[]) => {
+    const loadMissing = async (pending: string[]) => {
+      await enrich(pending)
+      if (!active) return
+      const retry = pending.filter(id => failed.has(id))
+      if (!retry.length) return
+      await new Promise<void>(resolve => { retryTimer = setTimeout(resolve, 800) })
+      if (active) await enrich(retry)
+    }
+    const run = async (retryIds?: string[], inserted = false) => {
       if (!active || busy) return
-      busy = true; setLoading(true); setError(null)
+      busy = true; stopped = false; setLoading(true); setError(null)
+      const batch = !inserted && retryIds && retryIds.length > 1
+      if (batch) setProgress({ total: retryIds.length, done: 0, restored: 0 })
       try {
-        if (retryIds) await enrich(retryIds)
+        if (retryIds) await (inserted ? loadMissing(retryIds) : enrich(retryIds, batch))
         else {
           const cached = await window.panda.data.libraryPage(remaining, cursor, request, true)
           if (!active) return
@@ -87,25 +109,45 @@ export function usePagedLibrary(ids: string[], cacheKey: string, recovered: stri
           cursor = cached.next ?? undefined
           nextId = cursor ? remaining[requestedCount] : undefined
           merge(cached)
-          await enrich(cached.pending)
+          await loadMissing(cached.pending)
         }
       } catch (problem) { if (active) setError(problem) }
-      finally { busy = false; if (active) setLoading(false) }
+      finally {
+        busy = false
+        if (active) { setLoading(false); setProgress(undefined) }
+      }
     }
-    control.current = { more: () => { void run() }, retry: id => { void run(id ? [id] : [...failed.keys()]) } }
+    control.current = {
+      more: () => { void run() },
+      retry: id => { void run(id ? [id] : ids.filter(key => failed.has(key))) },
+      stop: () => {
+        stopped = true
+        void window.panda.data.cancelLibrary(request).catch(() => {})
+      },
+    }
+    setProgress(undefined)
     setError(null)
     if (!resume && remaining.length) {
       if (snapshot) publish()
       void run()
     } else {
       publish()
-      if (inserted.length) void run(inserted)
+      if (inserted.length) void run(inserted, true)
       else setLoading(false)
     }
-    return () => { active = false; void window.panda.data.cancelLibrary(request).catch(() => {}) }
+    return () => {
+      active = false
+      clearTimeout(retryTimer)
+      void window.panda.data.cancelLibrary(request).catch(() => {})
+    }
   }, [identity, cacheKey])
   const items = snapshot?.items ?? []
   const failures = snapshot?.failures ?? []
   const hasMore = Boolean(snapshot?.nextId)
-  return { items, failures, loading, loaded: Boolean(snapshot), error, hasMore, more: () => control.current.more(), retry: (id?: string) => control.current.retry(id) }
+  return {
+    items, failures, loading, loaded: Boolean(snapshot), error, hasMore, progress,
+    more: () => control.current?.more(),
+    retry: (id?: string) => control.current?.retry(id),
+    stop: () => control.current?.stop(),
+  }
 }

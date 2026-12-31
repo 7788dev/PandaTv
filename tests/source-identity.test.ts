@@ -6,6 +6,14 @@ import { matchedLines } from '../src/shared/playback-rules'
 const item: MediaItem = { id: 'db-26647087', title: '三体', year: 2023, region: '中国大陆', type: 'tv', genres: [], poster: null, backdrop: null }
 const raw = { vod_name: '三体第一季', vod_year: '2023–', type_name: '欧美剧', vod_area: '美国' }
 
+it('maps a sparse high-numbered serial to the requested season without treating dates as episodes', () => {
+  const match = matchRecord(item, { vod_name: '合辑', vod_year: 2022, type_name: '国产剧' }, { aliases: ['合辑 第101-105集'] })!
+  const line = (titles: string[]) => parseLines('mp4', titles.map(t => t + '$https://media.example.org/' + t + '.mp4').join('#'))
+  const episodes = matchedLines(match, line(['第100集', '第101集', 'EP103', '第106集']))[0]?.episodes
+  expect(episodes?.map(e => [e.title, e.number])).toEqual([['第101集', 1], ['EP103', 3]])
+  expect(matchedLines(match, line(['101', '20241231']))).toEqual([])
+})
+
 it('requires actual episodes for a series on a different shelf and keeps it selectable behind an exact match', () => {
   const series = { ...item, title: '假面骑士V3', year: 1973, region: '日本' }
   const record = { vod_name: series.title, vod_year: '1973', vod_area: '日本', type_name: '日韩动漫' }
