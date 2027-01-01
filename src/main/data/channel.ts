@@ -1,10 +1,11 @@
 import type { ChannelQuery, ChannelSort, MediaItem, MediaType } from '../../contract/types'
+import { PAGE_SIZE } from '../../contract/constants'
 import { toBase64Url } from '../../shared/hash'
 import { DataError } from './errors'
 import { normalize, positive, requiredArray, type Row } from './normalize'
 import { LANES, matchesRegion, matchesYear, yearSpan } from './taxonomy'
 
-export const PAGE_SIZE = 30
+export { PAGE_SIZE }
 const MAX_OFFSET = 10000
 
 export const CHANNEL_FALLBACK_COLLECTIONS: Record<MediaType, Record<ChannelSort, string[]>> = {

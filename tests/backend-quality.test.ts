@@ -9,6 +9,7 @@ import { normalize } from '../src/main/data/normalize'
 import { WorkLimiter, isPublicAddress, validatePublicUrl } from '../src/main/playback/network'
 import { filterPlaylist } from '../src/main/playback/filter'
 import { loadSourceRules } from '../scripts/local-source-rules'
+import { MemoryCache } from '../src/mobile/memory-cache'
 import { initialQuery, suggestedSubjectIds, titleSearchScore, TitleSearchIndex, type InitialsDictionary } from '../src/shared/title-search'
 
 const endpoint = 'https://m.douban.com/rexxar/api/v2/movie/41'
@@ -380,6 +381,73 @@ it('ad removal preserves every programme segment and refuses changes that would 
   expect(filterPlaylist(encrypted, new URL('https://media.example.org/show/index.m3u8'), source, config).text).toBe(encrypted)
   expect(filterPlaylist(body, new URL('https://media.example.org/show/index.m3u8'), source, config, true).text).toBe(body)
 })
+it('enumerating mobile cache entries respects expiry between periodic sweeps', () => {
+  const time = vi.spyOn(Date, 'now').mockReturnValue(10)
+  try {
+    const cache = new MemoryCache<string>(2, 100)
+    cache.set('saved', 'retained', 50)
+    cache.set('temporary', 'old', 50, 100)
+    time.mockReturnValue(110)
+    expect(cache.values()).toEqual(['retained'])
+    cache.set('new', 'fresh', 50)
+    expect(cache.values()).toEqual(['retained', 'fresh'])
+  } finally { time.mockRestore() }
+})
+
+it('canceling one suggestions reader preserves a direct reader for the same title', async () => {
+  let release!: () => void
+  const hold = new Promise<void>(resolve => { release = resolve })
+  const fetcher = vi.fn(async (_input: unknown, init?: RequestInit) => {
+    await hold
+    init?.signal?.throwIfAborted()
+    return Response.json({ items: [{ id: '41', type: 'movie', title: '浮生' }] })
+  })
+  const source = new DoubanDataSource({ imageUrl: url => url, fetch: fetcher as typeof fetch })
+  const first = source.suggest('浮生', 'one')
+  const direct = source.suggest('浮生')
+  const second = source.suggest('浮生', 'two')
+  source.suggestion.cancel('one')
+  await expect(first).rejects.toMatchObject({ name: 'AbortError' })
+  release()
+  expect(await second).toMatchObject([{ id: 'db-41' }])
+  expect(await direct).toMatchObject([{ id: 'db-41' }])
+  expect(fetcher).toHaveBeenCalledTimes(1)
+})
+
+it('the final suggestion reader leaving aborts its network operation without a fallback', async () => {
+  let ready!: () => void
+  const started = new Promise<void>(resolve => { ready = resolve })
+  const fetcher = vi.fn(async (_input: unknown, init?: RequestInit) => new Promise<Response>((_, reject) => {
+    init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true })
+    ready()
+  }))
+  const source = new DoubanDataSource({ imageUrl: url => url, fetch: fetcher as typeof fetch })
+  const pending = source.suggest('浮生', 'one')
+  await started
+  source.suggestion.cancel('one')
+  await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+  expect(fetcher.mock.calls[0][1]?.signal?.aborted).toBe(true)
+  expect(fetcher).toHaveBeenCalledTimes(1)
+})
+
+it('incremental title indexing preserves the independent fragment and full title limits, ties and scores', async () => {
+  const dictionary = JSON.parse(readFileSync('resources/search-initials.json', 'utf8')) as InitialsDictionary
+  const rows = ['# Panda title index v1', '# sample', 'st\t\t三体', 'st\t\t食堂', 'stgj\t\t三体国际', 'sst\t\t说三体', 'st\t\t石头']
+  const titles = rows.join('\r\n')
+  const index = await TitleSearchIndex.load(dictionary, titles, async () => {})
+  const reference = new TitleSearchIndex(dictionary, titles)
+  expect(index.size).toBe(5)
+  expect(index.generatedAt).toBe('sample')
+  expect(index.expand('ST', 2)).toEqual(['三体', '食堂'])
+  for (const input of ['ST', 'santi', 'shitou', '１２', 's t', '三体', 'gJ']) {
+    expect(index.expand(input, 4)).toEqual([...new Set([...reference.terms(input, 4), ...reference.completeTerms(input, 4)])])
+    const score = index.scorer(input)
+    for (const group of [['三体', '三体国际'], ['三体', '食堂', '石头'], ['说三体'], []]) {
+      expect(score(group)).toBe(Math.min(...group.map(title => titleSearchScore(title, input, dictionary))))
+    }
+  }
+})
+
 it('initials are real query hints with correct Chinese numeric and polyphonic matching, never invented film records', () => {
   const dictionary = JSON.parse(readFileSync('resources/search-initials.json', 'utf8')) as InitialsDictionary
   expect(initialQuery('Ｓ Ｔ')).toBe('st')

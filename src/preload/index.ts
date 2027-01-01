@@ -51,7 +51,9 @@ const bridge: PandaBridge = {
       try { return await call<SearchResults>('data.searchResults', q, request) }
       finally { remove() }
     },
-    suggest: q => call('data.suggest', q), hotSearches: () => call('data.hotSearches'),
+    suggest: (q, request) => call('data.suggest', q, request),
+    cancelSuggest: request => call('data.cancelSuggest', request),
+    hotSearches: () => call('data.hotSearches'),
     titleHints: q => call('data.titleHints', q),
     playback: (id, episode, quality, key) => call('data.playback', id, episode, quality, key),
     retryPlayback: (id, episode, quality, failure) => call('data.retryPlayback', id, episode, quality, failure),

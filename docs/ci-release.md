@@ -35,6 +35,10 @@ gh run download <run-id> --dir release/cloud
 ## 正式发版
 
 1. 只修改根目录的 [`versions.json`](../versions.json)：`desktop`、`android`、`tv`、`ios` 各自定义版本号，Android TV 和 Android 手机 / 平板同时维护 `versionCode`，iOS 维护 `buildNumber`。Gradle 工程直接读取该文件；`npm run versions:sync` 会将桌面镜像版本写入 `package.json`、`package-lock.json`，并将 iOS 版本写入 `ios/project.yml`。`npm run build` / `npm run build:mobile` / `npm run dev` 会自动先同步。各端版本独立，发布标签跟随桌面版本。
+   每端的 `summary` 跟随该端版本，填 0 至 3 条纯文本短句，每条单独显示一行。更新版本时一并改写，例如 `"summary": ["切换剧集时保留静音设置", "返回搜索结果时保留分类"]`。填 `[]` 或省略字段可隐藏简要。窄屏超出行宽时显示省略号，完整说明放在发布页。Windows、macOS 和 Linux 共用 `desktop`，Android 手机和平板共用 `android`，iPhone 和 iPad 共用 `ios`，电视使用 `tv`。
+
+   发布脚本把简要写入签名清单，并在 GitHub 发布正文末尾同步一段隐藏注释，供回退到 Releases API 的客户端读取。仅改简要时可以复用对应版本的安装包。
+
 2. 提交、推送代码，等待该提交的 CI 通过。
 3. 为已验收的提交创建并推送与新桌面版本对应的标签：
 

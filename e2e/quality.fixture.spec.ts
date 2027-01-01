@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test'
+import { test, expect, type Page } from '@playwright/test'
 import { join } from 'node:path'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { choose, clickPlayerControl, clickPlayerLocator, contrast, fixtureDesktop, hoverPlayerLocator, openFixturePlayer, playing, resize, screenshot, windowScreenshot } from './quality-desktop'
@@ -42,6 +42,17 @@ test('IPTV desktop refreshes a pasted TVBox subscription and retains channels af
   expect(network.calls.filter(call => call.path === '/iptv')).toHaveLength(3)
 })
 
+async function pauseLiveChannel(page: Page) {
+  const player = page.locator('.live-video')
+  const pause = player.getByRole('button', { name: '暂停', exact: true })
+  // A parallel Windows test can move the pointer out of the live player.
+  // Focus keeps the controls open until the click takes over.
+  await pause.focus()
+  await expect(player).toHaveAttribute('data-controls', '')
+  await pause.click()
+  await expect(player.locator('video')).toHaveJSProperty('paused', true)
+}
+
 test('IPTV keeps a paused channel silent across line changes and resumes on demand', async () => {
   const { page } = desktop
   await page.evaluate(async () => {
@@ -51,9 +62,7 @@ test('IPTV keeps a paused channel silent across line changes and resumes on dema
   })
   const video = page.locator('.live-video video')
   await expect(page.locator('.live-now b')).toHaveText('直播中')
-  await video.hover()
-  await page.getByRole('button', { name: '暂停', exact: true }).click()
-  await expect(video).toHaveJSProperty('paused', true)
+  await pauseLiveChannel(page)
   const first = await video.elementHandle()
   await page.getByLabel('播放线路').selectOption('1')
   await expect.poll(() => first!.evaluate((v: HTMLVideoElement) => v.isConnected)).toBe(false)
@@ -72,8 +81,7 @@ test('IPTV discards native range input after a resize interrupts a replay drag',
   })
   const video = page.locator('.live-video video')
   await expect(page.locator('.live-now b')).toHaveText('直播中')
-  await video.hover()
-  await page.getByRole('button', { name: '暂停', exact: true }).click()
+  await pauseLiveChannel(page)
   await page.locator('.live-replay-open').click()
   const scrub = page.getByRole('slider', { name: '回放进度' })
   const clock = () => video.evaluate((v: HTMLVideoElement) => v.currentTime)
@@ -123,8 +131,7 @@ test('IPTV desktop imports, fails over, reloads a rolling HLS manifest and relea
   await expect.poll(() => network.calls.some(call => call.path === '/rolling' && call.hlsSkip === 'YES'), { timeout: 12000 }).toBe(true)
   await expect.poll(() => page.locator('.live-video video').evaluate((v: HTMLVideoElement) => v.videoWidth)).toBeGreaterThan(0)
   await expect(page.locator('.live-manage')).toHaveCount(0)
-  await page.locator('.live-video').hover()
-  await page.getByRole('button', { name: '暂停', exact: true }).click()
+  await pauseLiveChannel(page)
   const replay = page.getByRole('button', { name: '回放', exact: true })
   await replay.click()
   const panel = page.getByRole('dialog', { name: '回放' })
@@ -298,6 +305,7 @@ test('settings checks and downloads the published platform installer through the
   await page.locator('a[href="#/settings"]').click()
   await page.getByRole('button', { name: t.settings.checkUpdate }).click()
   await expect(page.getByRole('heading', { name: '发现新版本 9.9.0' })).toBeVisible({ timeout: 5000 })
+  await expect(page.locator('.update-notes')).toHaveCount(0)
   await expect(page.getByRole('button', { name: extra.openReleases })).toBeVisible()
   await screenshot(page, join(dir, 'settings-update.png'), app)
   await page.getByRole('button', { name: extra.updateDownload }).click()
@@ -322,6 +330,7 @@ test('update dialog resumes the same verified package after pause', async () => 
   await page.getByRole('button', { name: t.settings.checkUpdate }).click()
   const popup = page.getByRole('dialog')
   await expect(popup).toContainText('断点续传')
+  await expect(popup.locator('.update-notes > div')).toHaveText(['支持断点续传', '可以手动切换下载线路', '优化下载进度提示'])
   if (preview) await screenshot(page, join(preview, 'desktop-available.png'), app)
   await popup.getByRole('button', { name: extra.updateDownload }).click()
   const percent = async () => Number(await popup.getByRole('progressbar').getAttribute('aria-valuenow'))
@@ -331,6 +340,13 @@ test('update dialog resumes the same verified package after pause', async () => 
   await expect(popup.getByRole('status')).toHaveText('已暂停')
   const saved = await percent()
   if (preview) await screenshot(page, join(preview, 'desktop-paused.png'), app)
+  if (process.platform === 'win32') {
+    await resize(app, 720, 480)
+    await expect.poll(() => popup.evaluate(node =>
+      node.scrollHeight <= node.clientHeight && node.scrollWidth <= node.clientWidth)).toBe(true)
+    await expect(popup.locator('.update-actions')).toBeInViewport({ ratio: .99 })
+    await resize(app, 1200, 800)
+  }
   await popup.getByRole('button', { name: '继续下载' }).click()
   await expect(page.getByRole('alertdialog')).toBeVisible({ timeout: 12000 })
   const request = network.calls.find(call => call.range?.match(/^bytes=[1-9]\d*-$/))
@@ -1361,6 +1377,38 @@ test('offline metadata becomes an actionable error and retry returns results wit
   await page.getByRole('button', { name: '重试', exact: true }).click()
   await page.locator('a[href="#/detail/db-2001"]').first().waitFor({ timeout: 30000 })
   await screenshot(page, join(dir, 'search-recovered.png'))
+})
+
+test('compact filters keep a distant choice visible and match the settled scroll range', async () => {
+  const { app, page } = desktop
+  await resize(app, 1080, 810, 1.5)
+  await expect.poll(() => page.evaluate(() => innerWidth)).toBe(720)
+  await page.locator('nav.nav a[href="#/channel/movie"]').click()
+  const genre = page.locator('.filters__row').first()
+  const expand = genre.locator('.filters__expand')
+  await expand.click()
+  const last = genre.locator('.chip').last()
+  const selection = await last.textContent()
+  await last.click()
+  await expand.click()
+  const active = genre.locator('[aria-pressed=true]')
+  await expect(active).toBeVisible()
+  await expect(active).toHaveText(selection!)
+  await expect.poll(() => genre.evaluate(el => el.clientHeight === el.querySelector('.chip')!.clientHeight)).toBe(true)
+  await page.getByRole('tab', { name: t.channel.sortNew }).click()
+  await page.getByRole('button', { name: t.action.clearFilters }).click()
+  await expect(page.getByRole('tab', { name: t.channel.sortNew })).toHaveAttribute('aria-selected', 'true')
+  await page.locator('.grid .card[data-id]').first().waitFor()
+  const track = page.locator('.scroll__bar')
+  await expect.poll(() => track.evaluate(bar => {
+    const viewport = document.getElementById(bar.getAttribute('aria-controls')!)!
+    const range = viewport.scrollHeight - viewport.clientHeight
+    return range > 0 && Number(bar.getAttribute('aria-valuemax')) === range
+  })).toBe(true)
+  await track.press('PageDown')
+  await expect.poll(async () => Number(await track.getAttribute('aria-valuenow'))).toBeGreaterThan(0)
+  await track.press('Home')
+  await expect(track).toHaveAttribute('aria-valuenow', '0')
 })
 
 test('search dismissal restores the submitted query and one back returns to the previous page', async () => {

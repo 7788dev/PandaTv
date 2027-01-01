@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import type { ChildProcess } from 'node:child_process'
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
-import { signedRelease, verifyManifest, RELEASE_PAGE } from '../src/shared/update-manifest'
+import { releaseNotes, signedRelease, verifyManifest, RELEASE_PAGE } from '../src/shared/update-manifest'
 import { transferUpdate, type OpenUpdate } from '../src/shared/update-transfer'
 import { EventEmitter } from 'node:events'
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -26,6 +26,22 @@ const stream = (url: string, data: Buffer) => {
   return { url: new URL(url), response: response as unknown as IncomingMessage }
 }
 afterEach(() => { vi.restoreAllMocks() })
+
+it('selects desktop summaries from both release paths and respects empty summaries', async () => {
+  const published = { ...release(asset(name)), tag_name: 'v1.2.0', body: '完整发布说明',
+    assets: [{ ...asset(name), browser_download_url: origin, digest: 'sha256:' + sha256 }] }
+  const summaries = { desktop: '换线\n\n  静音  \n搜索\n第四行', tv: '电视' }
+  const read = vi.spyOn(network, 'getText')
+  for (const fields of [{ summaries }, { body: published.body + '\n\n<!-- panda-summary:' + JSON.stringify(summaries) + ' -->\n' }]) {
+    read.mockResolvedValueOnce(reply([{ ...published, ...fields }]))
+    await expect(checkUpdate('1.1.5', '', 'win32')).resolves.toMatchObject({ notes: '换线\n静音\n搜索' })
+  }
+  expect(releaseNotes(published.body, { desktop: '' })).toBeUndefined()
+  expect(releaseNotes(published.body, { tv: '电视' })).toBeUndefined()
+  expect(releaseNotes('## What\'s Changed\n- 第一条\n* 第二条\n第三条\n第四条')).toBe('第一条\n第二条\n第三条')
+  expect(releaseNotes('完整发布说明\n<!-- panda-summary:{bad} -->')).toBeUndefined()
+  expect(releaseNotes('一'.repeat(500) + '\n第二条\n第三条')).toBe('一'.repeat(100) + '\n第二条\n第三条')
+})
 
 it('looks across pages for the highest uploaded stable Windows installer', async () => {
   const irrelevant = release(asset('Panda-TV-50.0.0.apk'), asset('Panda-7.0.0-Setup.exe', 'open'), asset('Panda-6.0.0-Setup.exe', 'uploaded', 0))

@@ -13,6 +13,7 @@ const root = fs.mkdtempSync(join(tmpdir(), 'panda-device-test-'))
 const script = join(root, 'scripts', 'device-manager.mjs')
 const lock = join(root, '.tmp', 'mumu-create.lock')
 const adb = join(root, 'adb.exe')
+const emulator = join(root, 'emulator.exe')
 const cli = join(root, 'nx_main', 'mumu-cli.exe')
 const originalEnv = process.env
 const platform = Object.getOwnPropertyDescriptor(process, 'platform')
@@ -34,15 +35,28 @@ fs.copyFileSync(new URL('../configs/test-devices.json', import.meta.url), join(r
 process.env = { ...env }
 Object.defineProperty(process, 'platform', { value: 'win32' })
 mock.method(childProcess, 'spawnSync', () => ({ status: 1, stdout: '' }))
+mock.method(childProcess, 'spawn', (command, args, options) => {
+  assert.equal(command, emulator)
+  assert.equal(options.detached, true)
+  device.launch = args
+  device.avdId = args[args.indexOf('-id') + 1]
+  device.devices = 'emulator-5560 device'
+  return { pid: 888, once() {}, unref() {} }
+})
 mock.method(childProcess, 'execFileSync', (command, args) => {
-  assert.ok(command === adb || command === cli)
+  if (command === 'taskkill.exe') {
+    device.terminated = args
+    return ''
+  }
+  assert.ok(command === adb || command === cli || command === emulator)
+  if (command === emulator && args[0] === '-list-avds') return 'Phone35\r\nTablet35\r\n'
   device.calls.push(args.join(' '))
   const reply = device.override?.(args)
   if (reply !== undefined) return reply
   return command === adb ? adbResponse(args) : mumuResponse(args)
 })
 mock.method(fs, 'existsSync', path => {
-  if (path === adb || path === cli) return device.tools.has(path)
+  if (path === adb || path === cli || path === emulator) return device.tools.has(path)
   return path.startsWith(root) && exists(path)
 })
 mock.method(process, 'kill', (pid, signal) => {
@@ -68,6 +82,11 @@ function mobile(running = false) {
 
 function adbResponse(args) {
   if (args[0] === 'devices') return 'List of devices attached\n' + device.devices
+  if (args[2] === 'emu') {
+    if (args[3] === 'kill') return 'OK'
+    if (args[4] === 'name') return 'Phone35\r\r\nOK'
+    if (args[4] === 'id') return device.avdId + '\r\nOK'
+  }
   if (args[0] === 'connect') return 'connected'
   if (args[3] === 'getprop') return '1'
   if (args[3] === 'pm') return 'feature:android.hardware.touchscreen'
@@ -123,6 +142,7 @@ test('invalid device arguments fail before discovery or automatic selection', ()
   for (const args of [
     ['--serial'], ['--serial='], ['--serial', '  '], ['--serial', '--no-start'],
     ['--index'], ['--index='], ['--index=-1'], ['--index', '1.5'], ['--index', 'abc'],
+    ['--avd='], ['--avd', '--no-start'], ['--avd=a', '--avd=b'],
     ['--profile'], ['--profile='], ['--profile=unknown'], ['--serail=usb'], ['usb'],
     ['--serial=usb', '--serial', 'other-phone'], ['--index=0', '--index=1'],
     ['--profile=phone', '--profile=tv'], ['--no-start=false'],
@@ -149,6 +169,60 @@ test('device CLI honors both value formats, target precedence, aliases and start
   assert.equal(stopped.profile, 'mobile')
   assert.match(stopped.reason, /已禁用自动启动/)
   assert.deepEqual(mutations(), [])
+})
+
+test('explicit AVD reuses the named emulator, ignoring other Android targets', () => {
+  process.env.PANDA_DEVICE_SERIAL = 'usb'
+  device.devices = 'usb device\nemulator-5554 device\nemulator-5556 device'
+  device.override = args => args.join(' ') === '-s emulator-5554 emu avd name' ? 'Tablet35\nOK' : undefined
+  const session = runDeviceCommand(['prepare', '--avd', 'Phone35', '--no-start'])
+  assert.equal(session.serial, 'emulator-5556')
+  assert.equal(session.source, 'avd-reused')
+  assert.equal(releaseDevice(session).released, false)
+  assert.equal(device.launch, undefined)
+  assert.deepEqual(mutations(), [])
+})
+
+test('AVD selection honors startup flags and releases only the verified launch', () => {
+  process.env.PANDA_EMULATOR = emulator
+  device.tools.add(emulator)
+  assert.deepEqual(runDeviceCommand(['list']).avds, ['Phone35', 'Tablet35'])
+  assert.equal(runDeviceCommand(['prepare', '--avd=Phone35', '--no-start']).status, 'skipped')
+  assert.match(prepareDevice({ avd: 'Unknown' }).reason, /不存在/)
+  assert.equal(device.launch, undefined)
+  process.env.PANDA_AVD = 'Phone35'
+  const session = prepareDevice({ headless: true })
+  assert.equal(session.source, 'avd-started')
+  assert.equal(session.serial, 'emulator-5560')
+  assert.ok(device.launch.includes('-no-window'))
+  device.avdId = 'replacement'
+  assert.equal(releaseDevice(session).released, false)
+  assert.ok(!device.calls.some(call => call.endsWith('emu kill')))
+  device.avdId = session.launchId
+  assert.equal(releaseDevice(session).released, true)
+  assert.equal(releaseDevice(session).released, false)
+  assert.deepEqual(device.calls.filter(call => call.endsWith('emu kill')), ['-s emulator-5560 emu kill'])
+})
+
+test('AVD registration timeout stops only the launched process tree before a serial is known', () => {
+  process.env.PANDA_EMULATOR = emulator
+  device.tools.add(emulator)
+  device.override = args => {
+    if (args[0] === 'devices') return 'List of devices attached\nemulator-5558 device'
+    if (args[3] === 'avd') return 'OtherPhone\r\nOK'
+  }
+  assert.throws(() => prepareDevice({ avd: 'Phone35', headless: true }), /注册到 ADB/)
+  assert.deepEqual(device.terminated, ['/pid', '888', '/T', '/F'])
+  assert.ok(!device.calls.some(call => call.endsWith('emu kill')))
+})
+
+test('AVD boot timeout cleans up the owned emulator', () => {
+  process.env.PANDA_EMULATOR = emulator
+  device.tools.add(emulator)
+  device.override = args => args[3] === 'getprop' ? '0' : undefined
+  assert.throws(() => prepareDevice({ avd: 'Phone35' }), /超时/)
+  assert.ok(device.calls.includes('-s emulator-5560 emu kill'))
+  assert.equal(device.terminated, undefined)
 })
 
 test('matches standard and legacy instance names without mixing profiles', () => {

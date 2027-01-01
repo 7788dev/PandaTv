@@ -106,7 +106,23 @@ export function createVideoSampler() {
     if (!result.valid) unavailable?.('empty-frame')
     return result
   }
-  return { sample, dispose }
+  // A paused WebKit seek can signal readiness while the decoder surface still
+  // reads as black. Only retry an unchanged paused frame during a handoff.
+  const sampleForSwitch = async (video: HTMLVideoElement, unavailable?: (reason: string) => void) => {
+    const source = video.currentSrc
+    const position = video.currentTime
+    let reason: string | undefined
+    const frame = await sample(video, value => { reason = value })
+    if (reason === 'empty-frame' && video.paused && !video.seeking) {
+      await new Promise(resolve => setTimeout(resolve, 80))
+      if (source === video.currentSrc && position === video.currentTime && video.paused && !video.seeking) {
+        return videoFrameSample(video, unavailable)
+      }
+    }
+    if (reason) unavailable?.(reason)
+    return frame
+  }
+  return { sample, sampleForSwitch, dispose }
 }
 
 function waitForMedia(video: HTMLVideoElement, name: 'loadedmetadata' | 'loadeddata' | 'seeked', signal: AbortSignal, timeoutMs?: number): Promise<void> {

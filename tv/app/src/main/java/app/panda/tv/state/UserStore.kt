@@ -31,6 +31,8 @@ class UserStore(private val file: File, private val cachedListing: ((String) -> 
         if (file.exists()) {
             try { state = parse(file.readText(Charsets.UTF_8)) }
             catch (error: Exception) { loadError = error }
+        } else if (backup.exists()) {
+            loadError = IOException("STATE_CORRUPT")
         }
     }
 
@@ -75,7 +77,8 @@ class UserStore(private val file: File, private val cachedListing: ((String) -> 
         synchronized(lock) {
             requireHealthy()
             val next = reduce(state, action)
-            if (next === state) return state
+            // A no-op must not rotate the previous distinct backup.
+            if (next == state) return state
             saveAtomic(next, if (file.exists()) state else next)
             state = next
             snapshot = next
@@ -92,11 +95,7 @@ class UserStore(private val file: File, private val cachedListing: ((String) -> 
             val list = Json.parse(raw) as? List<*> ?: error("INVALID_INPUT")
             require(list.size <= 10000)
             val entries = list.map {
-                val row = Json.row(it)
                 val entry = requireNotNull(parseHistory(it))
-                require((row["episode"] as Number).toDouble() == entry.episode.toDouble())
-                require((row["at"] as Number).toDouble() == entry.at.toDouble())
-                require("episodeKey" !in row || row["episodeKey"] is String)
                 if (entry.catalogue != null) known.add(entry.id)
                 entry
             }
@@ -300,10 +299,15 @@ class UserStore(private val file: File, private val cachedListing: ((String) -> 
             val m = Json.row(raw)
             val id = m["id"] as? String ?: return null
             if (!VALID_ID.matches(id)) return null
-            val ep = (m["episode"] as? Number)?.toInt() ?: return null
+            val episode = m["episode"] as? Number ?: return null
+            val ep = episode.toInt()
+            if (episode.toDouble() != ep.toDouble()) return null
             val pos = (m["position"] as? Number)?.toDouble() ?: return null
             val dur = (m["duration"] as? Number)?.toDouble() ?: return null
-            val at = (m["at"] as? Number)?.toLong() ?: return null
+            val timestamp = m["at"] as? Number ?: return null
+            val at = timestamp.toLong()
+            if (timestamp.toDouble() != at.toDouble() || at > 9_007_199_254_740_991L) return null
+            if ("episodeKey" in m && m["episodeKey"] !is String) return null
             val identity = parseListing(id, m["catalogue"])
             return try {
                 validateHistory(HistoryEntry(id, ep, pos, dur, at, m["episodeKey"] as? String, identity), Long.MAX_VALUE)

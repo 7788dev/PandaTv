@@ -472,7 +472,7 @@ internal class TvBoxSpiderRuntime(
         if (site.type == 3 && plugins != null) {
             return plugins.call("detail", listOf(site.key, vodId), TvBoxVod::class.java, approvedPlugin(site), SEARCH_PLUGIN_TIMEOUT_MS)
         }
-        val parsed = when (site.type) {
+        return when (site.type) {
             3 -> {
                 val spider = resolveSpider(site)
                 val json = spider.detailContent(listOf(vodId)).orEmpty()
@@ -490,10 +490,6 @@ internal class TvBoxSpiderRuntime(
             }
             else -> null
         }
-        if (parsed != null) {
-            Log.i(TAG, "detail(${site.key}, id=$vodId) -> name=${parsed.name} playFrom=${parsed.playFrom.take(160)}")
-        }
-        return parsed
     }
 
     fun play(site: TvBoxSite, flag: String, id: String): TvBoxPlayResult {
@@ -538,13 +534,11 @@ internal class TvBoxSpiderRuntime(
             }
         }
         if (raw.isBlank()) {
-            Log.w(TAG, "play(${site.key}, flag=$flag) returned blank")
+            Log.w(TAG, "Player returned an empty response")
             val url = normalizePlayUrl(fallback, config, proxyId)
             return TvBoxPlayResult(url = url, headers = mergeHostHeaders(url, PublicNetwork.headersForRedirect(site.api, url, site.headers), config))
         }
         val parsed = parsePlayPayload(raw, fallback, site.headers, config, proxyId, site.api)
-        val safeUrl = parsed.url.substringBefore('?').take(120)
-        Log.i(TAG, "play(${site.key}, flag=$flag) -> url=$safeUrl parse=${parsed.parse} jx=${parsed.jx} headers=${parsed.headers.keys}")
         if ((parsed.parse || parsed.jx) && parsed.url.isNotBlank() && !looksDirectStream(parsed.url)) {
             resolveViaJsonParses(parsed.url, flag, config, proxyId, site)?.let { return it }
         }

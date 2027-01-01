@@ -336,6 +336,16 @@ class HomeAndUpdatesTest {
         assertEquals("1.0.15", latest.version)
         assertEquals(TvUpdateAsset("Panda-TV-1.0.15.apk", origin + "Panda-TV-1.0.15.apk", 5000, digest), latest.asset)
         assertTrue(TvUpdates.compareVersions(latest.version, "1.0.9") > 0)
+        val summaries = mapOf("desktop" to "桌面说明", "tv" to " 电视换线 \n\n焦点恢复\n搜索\n第四行")
+        fun notes(body: String, fields: Map<String, Any> = emptyMap()): String? {
+            val record = release("Panda-TV-1.0.15.apk") + ("body" to body) + fields
+            return TvUpdates.latest { Json.stringify(listOf(record)) }?.notes
+        }
+        assertEquals("电视换线\n焦点恢复\n搜索", notes("正文", mapOf("summaries" to summaries)))
+        assertEquals("电视换线\n焦点恢复\n搜索", notes("正文\n\n<!-- panda-summary:${Json.stringify(summaries)} -->\n"))
+        assertNull(notes("正文", mapOf("summaries" to mapOf("tv" to ""))))
+        assertNull(notes("正文\n<!-- panda-summary:{bad} -->"))
+        assertEquals("旧版说明\n第二条", notes("## What's Changed\n- 旧版说明\n* 第二条\nhttps://example.org"))
         assertNull(TvUpdates.latest { Json.stringify(listOf(release("Panda-TV-1.0.15.apk", url = "https://example.org/apk"))) }?.asset)
         assertNull(TvUpdates.latest { "[]" })
         assertTrue(runCatching { TvUpdates.latest { "{}" } }.isFailure)

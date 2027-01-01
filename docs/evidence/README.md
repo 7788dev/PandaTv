@@ -10,5 +10,7 @@
 
 | 样本 | 对应报告 |
 | --- | --- |
+| [搜索、频道与直播前后截图和实测数据](panda-polish-20270101/) | [跨端体验、性能与 Android 模拟器回归](../reports/2027-01-01-panda-polish.md) |
+| [跨端操作与界面对比截图](walkthrough-2026-12-31/) | [搜索、播放与个人片库走查](../reports/2026-12-31-client-walkthrough.md) |
 | [手机实测截图与统计](playback-cloud-2026-12-18/) | [网盘、播放线路与集数](../reports/2026-12-18-playback-cloud.md) |
 | [TVBox 跨端实播与发布校验](tvbox-compatibility-20261210/README.md) | [TVBox 兼容性](../reports/2026-12-10-tvbox-compatibility.md) |

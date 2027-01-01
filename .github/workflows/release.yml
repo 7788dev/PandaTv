@@ -283,4 +283,4 @@ jobs:
       - name: Publish complete release
         run: |
           gh release upload "$RELEASE_TAG" .tmp/ci-dist/latest.json --clobber
-          gh release edit "$RELEASE_TAG" --draft=false
+          gh release edit "$RELEASE_TAG" --draft=false --notes-file .tmp/release-body.md

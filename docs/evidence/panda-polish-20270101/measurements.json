@@ -1,0 +1,1780 @@
+{
+  "before": {
+    "vocabulary": {
+      "size": 42437,
+      "queries": 538,
+      "scoreCases": 28800,
+      "build": [
+        123.2,
+        113.49,
+        108.24,
+        106.51,
+        108.71,
+        112.31,
+        97.99,
+        105.88,
+        102.04
+      ],
+      "expand": [
+        109.04,
+        109.75,
+        111.69,
+        105.84,
+        108.06,
+        110.89,
+        106.54,
+        109.55,
+        108.53
+      ],
+      "groupScore": [
+        63.05,
+        63.52,
+        63.12,
+        61.1,
+        60.86,
+        61.84,
+        64.51,
+        60.17,
+        61.92
+      ],
+      "medians": {
+        "build": 108.24,
+        "expand": 109.04,
+        "groupScore": 61.92
+      }
+    },
+    "phoneWebView": {
+      "entry": "./assets/index-CctfP9WB.js",
+      "medians": {
+        "cold": 195.45,
+        "warm": 6.9,
+        "maxGap": 100,
+        "nLong": 1,
+        "maxTask": 116.5
+      },
+      "samples": {
+        "cold": [
+          463.2,
+          198.8,
+          190,
+          192.1,
+          179.1,
+          175.6,
+          185.1,
+          305,
+          202.1,
+          304.9
+        ],
+        "warm": [
+          7.7,
+          7.7,
+          7.2,
+          5.6,
+          6.6,
+          5.9,
+          6,
+          12.7,
+          6.5,
+          16.2
+        ],
+        "maxGap": [
+          383.3,
+          116.8,
+          100,
+          100,
+          100,
+          83.4,
+          83.3,
+          216.7,
+          100,
+          183.3
+        ],
+        "nLong": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "maxTask": [
+          389,
+          119,
+          116,
+          117,
+          106,
+          103,
+          104,
+          216,
+          105,
+          199
+        ]
+      }
+    },
+    "phoneWebViewDuringSuite": {
+      "entry": "./assets/index-CctfP9WB.js",
+      "medians": {
+        "cold": 214.7,
+        "warm": 8,
+        "maxGap": 133.3,
+        "nLong": 1,
+        "maxTask": 136
+      },
+      "samples": {
+        "cold": [
+          466.3,
+          219.7,
+          209.7,
+          252.3,
+          186.5,
+          207.9,
+          255.2,
+          206.9,
+          234.2,
+          181.6
+        ],
+        "warm": [
+          8.2,
+          11.4,
+          7.2,
+          11.3,
+          7,
+          6.9,
+          12.2,
+          7.8,
+          12.1,
+          7.1
+        ],
+        "maxGap": [
+          366.7,
+          133.3,
+          133.3,
+          150,
+          100,
+          116.7,
+          183.3,
+          100,
+          133.3,
+          100
+        ],
+        "nLong": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          2,
+          1,
+          1,
+          1
+        ],
+        "maxTask": [
+          385,
+          143,
+          129,
+          154,
+          109,
+          120,
+          178,
+          115,
+          146,
+          107
+        ]
+      }
+    },
+    "phoneChromium": {
+      "medians": {
+        "coldMs": 117.9,
+        "warmMs": 4.5,
+        "longestTask": 99,
+        "nLong": 1,
+        "maxGap": 83.3
+      },
+      "samples": {
+        "coldMs": [
+          137.8,
+          117.9,
+          116.9,
+          118.5,
+          119.7,
+          114.8,
+          122.5,
+          107.2,
+          107.9
+        ],
+        "warmMs": [
+          4.8,
+          6.9,
+          4.9,
+          4.1,
+          4,
+          4.1,
+          4.5,
+          8.3,
+          3.9
+        ],
+        "maxGap": [
+          99.9,
+          83.3,
+          83.4,
+          83.3,
+          83.3,
+          83.2,
+          83.3,
+          83.4,
+          66.7
+        ],
+        "nLong": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "longestTask": [
+          111,
+          102,
+          99,
+          100,
+          99,
+          95,
+          99,
+          93,
+          89
+        ]
+      }
+    },
+    "mobileCategory": {
+      "medians": {
+        "commit100": 4.3,
+        "commit200": 4,
+        "next100": 17.1,
+        "next200": 21.6,
+        "count100": 99,
+        "count200": 199
+      },
+      "samples": {
+        "commit100": [
+          4,
+          4.9,
+          4.6,
+          4.2,
+          4.1,
+          4.3,
+          4.2,
+          4.3,
+          3.9,
+          4.8,
+          4.4
+        ],
+        "commit200": [
+          4,
+          4.2,
+          4.3,
+          4,
+          3.8,
+          4,
+          4,
+          3.9,
+          3.9,
+          3.6,
+          3.5
+        ],
+        "next100": [
+          16.6,
+          17.4,
+          16.3,
+          17.6,
+          17.4,
+          16.2,
+          16.7,
+          17.6,
+          17.6,
+          16.4,
+          17.1
+        ],
+        "next200": [
+          22.8,
+          26.1,
+          20.5,
+          21.4,
+          21.6,
+          21.7,
+          22.6,
+          21.6,
+          20.7,
+          19.4,
+          21.5
+        ],
+        "count100": [
+          99,
+          99,
+          99,
+          99,
+          99,
+          99,
+          99,
+          99,
+          99,
+          99,
+          99
+        ],
+        "count200": [
+          199,
+          199,
+          199,
+          199,
+          199,
+          199,
+          199,
+          199,
+          199,
+          199,
+          199
+        ]
+      }
+    },
+    "electronSearch": {
+      "medians": {
+        "layouts": 159,
+        "layoutMs": 13.34,
+        "styleMs": 18.28,
+        "scriptMs": 4.51
+      },
+      "samples": {
+        "layouts": [
+          159,
+          159,
+          159,
+          159,
+          159,
+          159,
+          159
+        ],
+        "layoutMs": [
+          12.72,
+          12.6,
+          13.41,
+          13.34,
+          14.51,
+          13.31,
+          15.27
+        ],
+        "styleMs": [
+          16.87,
+          17.27,
+          18.15,
+          18.28,
+          23.18,
+          19.48,
+          22.27
+        ],
+        "scriptMs": [
+          4.19,
+          4.34,
+          4.51,
+          4.11,
+          4.52,
+          4.69,
+          4.82
+        ]
+      }
+    },
+    "electronScroll": {
+      "medians": {
+        "p95": 4.3,
+        "max": 4.6,
+        "attributes": 267,
+        "layouts": 0,
+        "layoutMs": 0,
+        "styleMs": 19.53,
+        "scriptMs": 12.6
+      },
+      "samples": {
+        "p95": [
+          4.3,
+          4.3,
+          4.3
+        ],
+        "max": [
+          4.6,
+          4.6,
+          4.4
+        ],
+        "attributes": [
+          267,
+          267,
+          267
+        ],
+        "layouts": [
+          0,
+          0,
+          0
+        ],
+        "layoutMs": [
+          0,
+          0,
+          0
+        ],
+        "styleMs": [
+          19.07,
+          20.17,
+          19.53
+        ],
+        "scriptMs": [
+          12.6,
+          13.29,
+          11.74
+        ]
+      }
+    },
+    "electronLibrary": {
+      "pages": 67,
+      "counts": 134000,
+      "bytes": 1608067,
+      "ms": 13.309,
+      "loaded": 2000,
+      "countsByPage": [
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000,
+        2000
+      ]
+    },
+    "actions": {
+      "matches": 8,
+      "group": "false",
+      "label": "自动播放下一集",
+      "before": "true",
+      "immediate": "true",
+      "after": "false",
+      "stored": false,
+      "writes": 1,
+      "requested": true,
+      "hasSubmit": false,
+      "first": "回归影片电影 · 2023"
+    },
+    "layouts": {
+      "samples": 54,
+      "mainOverflowCount": 0,
+      "compactHeights": [
+        68,
+        68,
+        68
+      ]
+    }
+  },
+  "after": {
+    "vocabulary": {
+      "size": 42437,
+      "queries": 538,
+      "scoreCases": 28800,
+      "build": [
+        72.68,
+        75.12,
+        74.33,
+        69.78,
+        71.99,
+        79.74,
+        69.39,
+        68.48,
+        67.53
+      ],
+      "expand": [
+        61.16,
+        59.33,
+        61.8,
+        56.64,
+        56.37,
+        55.95,
+        58.77,
+        69.17,
+        67.18
+      ],
+      "groupScore": [
+        21.54,
+        19.97,
+        18.54,
+        18.72,
+        20.04,
+        18.05,
+        17.74,
+        18.32,
+        17.67
+      ],
+      "medians": {
+        "build": 71.99,
+        "expand": 59.33,
+        "groupScore": 18.54
+      }
+    },
+    "phoneWebView": {
+      "entry": "./assets/index-BkldoIGI.js",
+      "medians": {
+        "cold": 208.45,
+        "warm": 6.25,
+        "maxGap": 16.8,
+        "nLong": 0,
+        "maxTask": 0
+      },
+      "samples": {
+        "cold": [
+          236.7,
+          179.1,
+          161.4,
+          243.5,
+          164.7,
+          276.5,
+          302.5,
+          180.2,
+          302.6,
+          175
+        ],
+        "warm": [
+          28.1,
+          6.2,
+          6.5,
+          5.9,
+          6.3,
+          5.4,
+          5.8,
+          6.9,
+          5.7,
+          6.7
+        ],
+        "maxGap": [
+          33.4,
+          16.8,
+          16.8,
+          16.8,
+          16.8,
+          16.7,
+          16.7,
+          49.9,
+          33.2,
+          16.8
+        ],
+        "nLong": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "maxTask": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    "phoneWebViewDuringSuite": {
+      "entry": "./assets/index-BkldoIGI.js",
+      "medians": {
+        "cold": 248.35,
+        "warm": 7,
+        "maxGap": 33.3,
+        "nLong": 0,
+        "maxTask": 0
+      },
+      "samples": {
+        "cold": [
+          316.9,
+          256.5,
+          185.5,
+          322.3,
+          240.2,
+          208,
+          177.9,
+          292.3,
+          160.7,
+          263.7
+        ],
+        "warm": [
+          8.4,
+          9.3,
+          7.1,
+          6.9,
+          6.1,
+          24.5,
+          5.5,
+          6.1,
+          7.7,
+          6.3
+        ],
+        "maxGap": [
+          33.3,
+          33.4,
+          33.3,
+          16.8,
+          33.3,
+          33.4,
+          33.3,
+          16.7,
+          16.7,
+          33.4
+        ],
+        "nLong": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "maxTask": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    "phoneChromium": {
+      "medians": {
+        "coldMs": 90.9,
+        "warmMs": 4.2,
+        "longestTask": 0,
+        "nLong": 0,
+        "maxGap": 16.7
+      },
+      "samples": {
+        "coldMs": [
+          104.9,
+          90.5,
+          96.8,
+          146.8,
+          87.8,
+          87.4,
+          84.8,
+          176.2,
+          90.9
+        ],
+        "warmMs": [
+          3.9,
+          3.8,
+          5.2,
+          10.9,
+          3.9,
+          4.2,
+          7,
+          6.9,
+          4.1
+        ],
+        "maxGap": [
+          16.7,
+          16.7,
+          16.7,
+          16.8,
+          16.8,
+          16.7,
+          16.7,
+          16.7,
+          16.7
+        ],
+        "nLong": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "longestTask": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    "mobileCategory": {
+      "medians": {
+        "commit100": 2.7,
+        "commit200": 2.2,
+        "next100": 16.8,
+        "next200": 17,
+        "count100": 99,
+        "count200": 199
+      },
+      "samples": {
+        "commit100": [
+          2.7,
+          2.9,
+          2.8,
+          2.6,
+          3,
+          2.5,
+          2.6,
+          2.9,
+          2.6,
+          2.9,
+          2.7
+        ],
+        "commit200": [
+          2.9,
+          2.6,
+          3,
+          2.3,
+          2.1,
+          2.3,
+          2.2,
+          2,
+          2.1,
+          2.2,
+          2.1
+        ],
+        "next100": [
+          16.4,
+          16.9,
+          17.8,
+          17,
+          16.8,
+          15.3,
+          16.4,
+          16.4,
+          17.3,
+          17.8,
+          16.6
+        ],
+        "next200": [
+          17.5,
+          16.4,
+          19.3,
+          16.1,
+          16,
+          17,
+          16,
+          18.1,
+          16.7,
+          17.6,
+          17.6
+        ],
+        "count100": [
+          99,
+          99,
+          99,
+          99,
+          99,
+          99,
+          99,
+          99,
+          99,
+          99,
+          99
+        ],
+        "count200": [
+          199,
+          199,
+          199,
+          199,
+          199,
+          199,
+          199,
+          199,
+          199,
+          199,
+          199
+        ]
+      }
+    },
+    "electronSearch": {
+      "medians": {
+        "layouts": 5,
+        "layoutMs": 0.54,
+        "styleMs": 21.6,
+        "scriptMs": 5.43
+      },
+      "samples": {
+        "layouts": [
+          6,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5
+        ],
+        "layoutMs": [
+          0.65,
+          0.52,
+          0.54,
+          0.55,
+          0.48,
+          0.54,
+          0.56
+        ],
+        "styleMs": [
+          21.63,
+          23,
+          23.56,
+          19.81,
+          21.05,
+          21.46,
+          21.6
+        ],
+        "scriptMs": [
+          5.43,
+          5.3,
+          5.65,
+          5.45,
+          4.87,
+          4.99,
+          5.92
+        ]
+      }
+    },
+    "electronScroll": {
+      "medians": {
+        "p95": 4.3,
+        "max": 4.6,
+        "attributes": 178,
+        "layouts": 0,
+        "layoutMs": 0,
+        "styleMs": 19.25,
+        "scriptMs": 10.29
+      },
+      "samples": {
+        "p95": [
+          4.3,
+          4.3,
+          4.3
+        ],
+        "max": [
+          4.5,
+          4.6,
+          4.6
+        ],
+        "attributes": [
+          180,
+          178,
+          178
+        ],
+        "layouts": [
+          0,
+          0,
+          0
+        ],
+        "layoutMs": [
+          0,
+          0,
+          0
+        ],
+        "styleMs": [
+          16.92,
+          19.25,
+          21.14
+        ],
+        "scriptMs": [
+          10.29,
+          9.85,
+          10.6
+        ]
+      }
+    },
+    "electronLibrary": {
+      "pages": 67,
+      "counts": 2000,
+      "bytes": 24067,
+      "ms": 8.218,
+      "loaded": 2000,
+      "countsByPage": [
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        30,
+        20
+      ]
+    },
+    "actions": {
+      "matches": 8,
+      "group": "true",
+      "label": "自动播放下一集",
+      "before": "true",
+      "immediate": "false",
+      "after": "true",
+      "stored": true,
+      "writes": 2,
+      "requested": true,
+      "hasSubmit": true,
+      "first": "回归影片电影 · 2023"
+    },
+    "layouts": {
+      "samples": 54,
+      "mainOverflowCount": 0,
+      "compactHeights": [
+        32,
+        32,
+        32
+      ]
+    }
+  },
+  "equivalence": {
+    "queryAndScoreOutputs": true,
+    "libraryOrder": true,
+    "avdHints": true,
+    "androidApk": true
+  },
+  "compact": {
+    "samples": 60,
+    "widths": [
+      720,
+      780,
+      840,
+      900,
+      905,
+      930,
+      980,
+      1024,
+      1120,
+      1125,
+      1200,
+      1280
+    ],
+    "channels": [
+      "movie",
+      "doc",
+      "tv",
+      "variety",
+      "anime"
+    ],
+    "violations": []
+  },
+  "deviceNavigation": [
+    {
+      "name": "home",
+      "cards": 26,
+      "overflow": 0
+    },
+    {
+      "name": "movie",
+      "cards": 28,
+      "overflow": 0
+    },
+    {
+      "name": "filtered",
+      "cards": 26,
+      "overflow": 0
+    },
+    {
+      "name": "scroll",
+      "cards": 26,
+      "overflow": 0
+    },
+    {
+      "name": "initials",
+      "cards": 26,
+      "overflow": 0
+    },
+    {
+      "name": "suggest",
+      "cards": 26,
+      "overflow": 0
+    },
+    {
+      "name": "search",
+      "cards": 28,
+      "overflow": 0
+    },
+    {
+      "name": "search-movie",
+      "cards": 11,
+      "overflow": 0
+    },
+    {
+      "name": "live",
+      "cards": 0,
+      "overflow": null
+    },
+    {
+      "name": "me",
+      "cards": 0,
+      "overflow": 0
+    },
+    {
+      "name": "settings",
+      "cards": 0,
+      "overflow": 0
+    },
+    {
+      "name": "returned",
+      "cards": 26,
+      "overflow": 0
+    }
+  ],
+  "avdRuns": [
+    {
+      "profile": "mobile",
+      "status": "passed",
+      "source": "avd-reused"
+    },
+    {
+      "profile": "hd",
+      "status": "passed",
+      "source": "avd-started"
+    },
+    {
+      "profile": "tv",
+      "status": "passed",
+      "source": "avd-reused"
+    },
+    {
+      "profile": "tv",
+      "status": "passed",
+      "source": "avd-started"
+    }
+  ],
+  "scrollCheck": {
+    "first": {
+      "thumb": 57,
+      "expect": 56.73483535528596,
+      "delta": 2445,
+      "max": 2445,
+      "top": 320,
+      "now": 320
+    },
+    "dragged": {
+      "thumb": 57,
+      "expect": 56.73483535528596,
+      "delta": 2445,
+      "max": 2445,
+      "top": 388,
+      "now": 388
+    },
+    "final": "宫廷",
+    "before": 32
+  },
+  "temp": {
+    "bytesBefore": 25467045734,
+    "bytesAfter": 15007550553,
+    "managedRuns": 548,
+    "oldFilesAndFolders": 1231
+  },
+  "suites": {
+    "desktop-fixture": {
+      "status": "passed",
+      "executed": 64,
+      "passed": 64,
+      "findings": 2,
+      "byProject": {
+        "desktop-fixture": 64
+      },
+      "warnings": [
+        {
+          "title": "IPTV desktop imports, fails over, reloads a rolling HLS manifest and releases the player",
+          "project": "desktop-fixture",
+          "issues": [
+            "交互后 1 个长任务，累计 55.0ms"
+          ]
+        },
+        {
+          "title": "HLS fills the forward buffer during playback after a seek and rides out a short outage",
+          "project": "desktop-fixture",
+          "issues": [
+            "交互后最长帧间隔 279.2ms",
+            "交互后 1 个长任务，累计 274.0ms"
+          ]
+        }
+      ]
+    },
+    "desktop-build-live": {
+      "status": "passed",
+      "executed": 2,
+      "passed": 2,
+      "findings": 2,
+      "byProject": {
+        "desktop-live": 2
+      },
+      "warnings": [
+        {
+          "title": "real metadata initials filters paging and detail navigation",
+          "project": "desktop-live",
+          "issues": [
+            "交互后最长帧间隔 99.9ms",
+            "交互后 2 个长任务，累计 113.0ms"
+          ]
+        },
+        {
+          "title": "real playback episode source seek exit reentry and media resource release",
+          "project": "desktop-live",
+          "issues": [
+            "交互后最长帧间隔 170.7ms",
+            "交互后 1 个长任务，累计 85.0ms"
+          ]
+        }
+      ]
+    },
+    "mobile": {
+      "status": "passed",
+      "executed": 288,
+      "passed": 288,
+      "findings": 52,
+      "byProject": {
+        "mobile-chromium": 152,
+        "mobile-webkit": 136
+      },
+      "warnings": [
+        {
+          "title": "movie is visible while a same-name series is checked and filtered cards stay blocked",
+          "project": "mobile-chromium",
+          "issues": [
+            "交互后 1 个长任务，累计 50.0ms"
+          ]
+        },
+        {
+          "title": "IPTV phone manages sources, plays, rotates and restores the selected channel",
+          "project": "mobile-webkit",
+          "issues": [
+            "输入到下一帧 p95 283.0ms 超过 150ms",
+            "交互后帧间隔 p95 32.0ms 超过 25ms",
+            "交互后最长帧间隔 383.0ms"
+          ]
+        },
+        {
+          "title": "IPTV tablet manages sources, plays, rotates and restores the selected channel",
+          "project": "mobile-webkit",
+          "issues": [
+            "输入到下一帧 p95 277.0ms 超过 150ms",
+            "交互后帧间隔 p95 50.0ms 超过 25ms",
+            "交互后最长帧间隔 369.0ms"
+          ]
+        },
+        {
+          "title": "IPTV touch controls disappear after a tap and remain available to the keyboard",
+          "project": "mobile-webkit",
+          "issues": [
+            "交互后最长帧间隔 328.0ms"
+          ]
+        },
+        {
+          "title": "IPTV restores a distant channel without mounting every cover and keeps long names inside",
+          "project": "mobile-webkit",
+          "issues": [
+            "交互后最长帧间隔 246.0ms"
+          ]
+        },
+        {
+          "title": "ipados history sync prompts once, merges progress and stops on opt-out",
+          "project": "mobile-webkit",
+          "issues": [
+            "交互后帧间隔 p95 30.0ms 超过 25ms"
+          ]
+        },
+        {
+          "title": "changing episodes while mute is saving keeps the next video silent from its first frame",
+          "project": "mobile-webkit",
+          "issues": [
+            "输入到下一帧 p95 1967.0ms 超过 150ms",
+            "交互后最长帧间隔 195.0ms"
+          ]
+        },
+        {
+          "title": "mobile frame alignment allows bounded metadata preparation beyond the sampling budget",
+          "project": "mobile-webkit",
+          "issues": [
+            "交互后帧间隔 p95 30.0ms 超过 25ms",
+            "交互后最长帧间隔 346.0ms"
+          ]
+        },
+        {
+          "title": "mobile resamples a replacement MP4 when a cached zero offset fails the frame check",
+          "project": "mobile-webkit",
+          "issues": [
+            "交互后帧间隔 p95 32.0ms 超过 25ms",
+            "交互后最长帧间隔 362.0ms"
+          ]
+        },
+        {
+          "title": "a matching introduction cannot switch a short episode to a full length MP4",
+          "project": "mobile-webkit",
+          "issues": [
+            "交互后帧间隔 p95 29.0ms 超过 25ms",
+            "交互后最长帧间隔 90.0ms"
+          ]
+        },
+        {
+          "title": "mobile details auto-start inline playback and can resume a paused clip near its end",
+          "project": "mobile-webkit",
+          "issues": [
+            "交互后帧间隔 p95 29.0ms 超过 25ms",
+            "交互后最长帧间隔 341.0ms"
+          ]
+        },
+        {
+          "title": "a film just past the completion threshold stays finished when returning to history",
+          "project": "mobile-webkit",
+          "issues": [
+            "交互后最长帧间隔 398.0ms"
+          ]
+        },
+        {
+          "title": "mobile continue-watching cards open inline and auto-play without fullscreen",
+          "project": "mobile-webkit",
+          "issues": [
+            "交互后帧间隔 p95 39.0ms 超过 25ms",
+            "交互后最长帧间隔 319.0ms"
+          ]
+        },
+        {
+          "title": "long mobile series keep the current episode in view and support swiping, jumping and the fullscreen picker",
+          "project": "mobile-webkit",
+          "issues": [
+            "交互后帧间隔 p95 34.0ms 超过 25ms",
+            "交互后最长帧间隔 341.0ms"
+          ]
+        },
+        {
+          "title": "fullscreen clock respects the saved setting and lock state · 常驻显示",
+          "project": "mobile-webkit",
+          "issues": [
+            "交互后帧间隔 p95 45.0ms 超过 25ms",
+            "交互后最长帧间隔 337.0ms"
+          ]
+        },
+        {
+          "title": "fullscreen clock respects the saved setting and lock state · 关闭",
+          "project": "mobile-webkit",
+          "issues": [
+            "交互后帧间隔 p95 35.0ms 超过 25ms",
+            "交互后最长帧间隔 334.0ms"
+          ]
+        },
+        {
+          "title": "mobile video gestures only operate in fullscreen and restore the chosen rate on exit",
+          "project": "mobile-webkit",
+          "issues": [
+            "交互后帧间隔 p95 31.0ms 超过 25ms"
+          ]
+        },
+        {
+          "title": "iPhone keeps playing through fullscreen rotation",
+          "project": "mobile-webkit",
+          "issues": [
+            "交互后帧间隔 p95 31.0ms 超过 25ms"
+          ]
+        },
+        {
+          "title": "iPad fullscreen lock blocks gestures and Back until explicitly unlocked",
+          "project": "mobile-webkit",
+          "issues": [
+            "交互后帧间隔 p95 45.0ms 超过 25ms"
+          ]
+        },
+        {
+          "title": "iPad keeps playing through fullscreen rotation",
+          "project": "mobile-webkit",
+          "issues": [
+            "交互后帧间隔 p95 54.0ms 超过 25ms"
+          ]
+        },
+        {
+          "title": "mobile route picker opens from the right and scrolls through every line",
+          "project": "mobile-webkit",
+          "issues": [
+            "交互后帧间隔 p95 78.0ms 超过 25ms",
+            "交互后最长帧间隔 356.0ms"
+          ]
+        },
+        {
+          "title": "iPhone keeps local playback when AirPlay is dismissed or the relay fails",
+          "project": "mobile-webkit",
+          "issues": [
+            "输入到下一帧 p95 220.0ms 超过 150ms",
+            "交互后帧间隔 p95 27.0ms 超过 25ms",
+            "交互后最长帧间隔 219.0ms"
+          ]
+        },
+        {
+          "title": "iPad keeps AirPlay across rotation and returns to the local route on disconnect",
+          "project": "mobile-webkit",
+          "issues": [
+            "输入到下一帧 p95 317.0ms 超过 150ms",
+            "交互后帧间隔 p95 46.0ms 超过 25ms",
+            "交互后最长帧间隔 335.0ms"
+          ]
+        },
+        {
+          "title": "mobile settings defer reading route lists until the manager opens",
+          "project": "mobile-webkit",
+          "issues": [
+            "交互后帧间隔 p95 32.0ms 超过 25ms"
+          ]
+        },
+        {
+          "title": "focused settings controls and nested Back work on WebViews without WeakRef",
+          "project": "mobile-webkit",
+          "issues": [
+            "输入到下一帧 p95 2941.0ms 超过 150ms",
+            "交互后帧间隔 p95 27.0ms 超过 25ms"
+          ]
+        },
+        {
+          "title": "mobile plays an imported episode during the download and can retry an incomplete catalogue",
+          "project": "mobile-webkit",
+          "issues": [
+            "交互后最长帧间隔 357.0ms"
+          ]
+        },
+        {
+          "title": "mobile DRPY switches from a local JS file to a remote JS address without pasting rules",
+          "project": "mobile-webkit",
+          "issues": [
+            "交互后帧间隔 p95 29.0ms 超过 25ms"
+          ]
+        },
+        {
+          "title": "tablets import the 厂长资源 DRPY script from the file picker",
+          "project": "mobile-webkit",
+          "issues": [
+            "交互后帧间隔 p95 40.0ms 超过 25ms"
+          ]
+        },
+        {
+          "title": "mobile imports a TVBox repository together with a CMS portal and opens the XML source",
+          "project": "mobile-webkit",
+          "issues": [
+            "交互后帧间隔 p95 30.0ms 超过 25ms"
+          ]
+        },
+        {
+          "title": "mobile shows verified episodes while built-in DRPY loads, starts it and switches back while paused",
+          "project": "mobile-webkit",
+          "issues": [
+            "输入到下一帧 p95 394.0ms 超过 150ms",
+            "交互后帧间隔 p95 31.0ms 超过 25ms",
+            "交互后最长帧间隔 397.0ms"
+          ]
+        },
+        {
+          "title": "iPad switches to an extensionless DRPY MP4 and preserves the paused position",
+          "project": "mobile-webkit",
+          "issues": [
+            "输入到下一帧 p95 314.0ms 超过 150ms",
+            "交互后帧间隔 p95 32.0ms 超过 25ms",
+            "交互后最长帧间隔 357.0ms"
+          ]
+        },
+        {
+          "title": "iPadOS 15.3 opens and reselects the official MP4 with legacy browser APIs",
+          "project": "mobile-webkit",
+          "issues": [
+            "输入到下一帧 p95 294.0ms 超过 150ms",
+            "交互后帧间隔 p95 33.0ms 超过 25ms",
+            "交互后最长帧间隔 360.0ms"
+          ]
+        },
+        {
+          "title": "iOS shows readonly built-in DRPY, uploads self-authored JS from Add and plays while built-ins are disabled",
+          "project": "mobile-webkit",
+          "issues": [
+            "交互后帧间隔 p95 28.0ms 超过 25ms",
+            "交互后最长帧间隔 340.0ms"
+          ]
+        },
+        {
+          "title": "mobile reports an official HTTP 403 and plays a recovered fallback on retry",
+          "project": "mobile-webkit",
+          "issues": [
+            "交互后帧间隔 p95 34.0ms 超过 25ms",
+            "交互后最长帧间隔 325.0ms"
+          ]
+        },
+        {
+          "title": "mobile explicit retry reloads a catalogue after its upstream recovers",
+          "project": "mobile-webkit",
+          "issues": [
+            "交互后帧间隔 p95 30.0ms 超过 25ms",
+            "交互后最长帧间隔 384.0ms"
+          ]
+        },
+        {
+          "title": "mobile custom routes coexist with built-in sources and keep independent settings across reload",
+          "project": "mobile-webkit",
+          "issues": [
+            "交互后帧间隔 p95 32.0ms 超过 25ms"
+          ]
+        },
+        {
+          "title": "a missing primary file protects the last mobile backup until the viewer restores it",
+          "project": "mobile-webkit",
+          "issues": [
+            "交互后帧间隔 p95 32.0ms 超过 25ms"
+          ]
+        },
+        {
+          "title": "movie is visible while a same-name series is checked and filtered cards stay blocked",
+          "project": "mobile-webkit",
+          "issues": [
+            "交互后帧间隔 p95 34.0ms 超过 25ms",
+            "交互后最长帧间隔 371.0ms"
+          ]
+        },
+        {
+          "title": "filtered recommendations keep pagination, anime filters, search, playback and personal lists",
+          "project": "mobile-webkit",
+          "issues": [
+            "交互后帧间隔 p95 31.0ms 超过 25ms",
+            "交互后最长帧间隔 460.0ms"
+          ]
+        },
+        {
+          "title": "synced catalogue repairs an ID-only entry and plays without a local search",
+          "project": "mobile-webkit",
+          "issues": [
+            "交互后帧间隔 p95 58.0ms 超过 25ms",
+            "交互后最长帧间隔 398.0ms"
+          ]
+        },
+        {
+          "title": "confirmed series without a Douban ID plays from the saved catalogue listing",
+          "project": "mobile-webkit",
+          "issues": [
+            "交互后帧间隔 p95 35.0ms 超过 25ms",
+            "交互后最长帧间隔 333.0ms"
+          ]
+        },
+        {
+          "title": "title and actor searches recover a listed series when its detail endpoint is unavailable",
+          "project": "mobile-webkit",
+          "issues": [
+            "交互后帧间隔 p95 29.0ms 超过 25ms",
+            "交互后最长帧间隔 327.0ms"
+          ]
+        },
+        {
+          "title": "mobile actor search can retry an unavailable credits page and an empty catalogue",
+          "project": "mobile-webkit",
+          "issues": [
+            "交互后帧间隔 p95 27.0ms 超过 25ms",
+            "交互后最长帧间隔 440.0ms"
+          ]
+        },
+        {
+          "title": "history edits on page two retain earlier cards, scroll position and the next page",
+          "project": "mobile-webkit",
+          "issues": [
+            "交互后帧间隔 p95 32.0ms 超过 25ms"
+          ]
+        },
+        {
+          "title": "keyboard removal keeps a non-destructive focus target in favorites and history",
+          "project": "mobile-webkit",
+          "issues": [
+            "输入到下一帧 p95 3135.0ms 超过 150ms"
+          ]
+        },
+        {
+          "title": "search keeps the chosen category on return and offers a full search for exact suggestions",
+          "project": "mobile-webkit",
+          "issues": [
+            "交互后帧间隔 p95 31.0ms 超过 25ms"
+          ]
+        },
+        {
+          "title": "removing a distant continue card keeps the next title in focus while the shelf refills",
+          "project": "mobile-webkit",
+          "issues": [
+            "输入到下一帧 p95 2831.0ms 超过 150ms"
+          ]
+        },
+        {
+          "title": "phone continue target, portraits and player Back survive a missing credits response",
+          "project": "mobile-webkit",
+          "issues": [
+            "输入到下一帧 p95 181.0ms 超过 150ms",
+            "交互后帧间隔 p95 182.0ms 超过 25ms",
+            "交互后最长帧间隔 2600.0ms"
+          ]
+        },
+        {
+          "title": "phone search keeps recent terms and returns to the search home after consecutive submissions",
+          "project": "mobile-webkit",
+          "issues": [
+            "交互后帧间隔 p95 32.0ms 超过 25ms"
+          ]
+        },
+        {
+          "title": "tablet search back returns to the originating page once",
+          "project": "mobile-webkit",
+          "issues": [
+            "交互后帧间隔 p95 48.0ms 超过 25ms"
+          ]
+        },
+        {
+          "title": "tablet channels keep filters aligned and the selection visible across rotation",
+          "project": "mobile-webkit",
+          "issues": [
+            "交互后帧间隔 p95 30.0ms 超过 25ms"
+          ]
+        },
+        {
+          "title": "phone can submit a full search by touch when suggestions fail",
+          "project": "mobile-webkit",
+          "issues": [
+            "交互后帧间隔 p95 36.0ms 超过 25ms"
+          ]
+        }
+      ]
+    },
+    "android-mobile": {
+      "status": "passed",
+      "executed": 4,
+      "passed": 4,
+      "findings": 4,
+      "byProject": {
+        "android-mobile": 4
+      },
+      "warnings": [
+        {
+          "title": "Android update layout supports pause and resume",
+          "project": "android-mobile",
+          "issues": [
+            "交互后帧间隔 p95 33.4ms 超过 25ms"
+          ]
+        },
+        {
+          "title": "Android IPTV opens HLS and handles replay, fullscreen and native Back",
+          "project": "android-mobile",
+          "issues": [
+            "交互后帧间隔 p95 83.3ms 超过 25ms",
+            "交互后最长帧间隔 549.9ms",
+            "交互后 3 个长任务，累计 168.0ms"
+          ]
+        },
+        {
+          "title": "Android playback handles fullscreen lock, rotation and native Back",
+          "project": "android-mobile",
+          "issues": [
+            "交互后帧间隔 p95 66.6ms 超过 25ms",
+            "交互后最长帧间隔 466.7ms"
+          ]
+        },
+        {
+          "title": "Android phone scrolls through a large history in pages",
+          "project": "android-mobile",
+          "issues": [
+            "交互后帧间隔 p95 33.4ms 超过 25ms"
+          ]
+        }
+      ]
+    },
+    "android-hd": {
+      "status": "passed",
+      "executed": 4,
+      "passed": 4,
+      "findings": 4,
+      "byProject": {
+        "android-hd": 4
+      },
+      "warnings": [
+        {
+          "title": "Android update layout supports pause and resume",
+          "project": "android-hd",
+          "issues": [
+            "交互后帧间隔 p95 33.4ms 超过 25ms",
+            "交互后最长帧间隔 266.7ms",
+            "交互后 1 个长任务，累计 53.0ms"
+          ]
+        },
+        {
+          "title": "Android IPTV opens HLS and handles replay, fullscreen and native Back",
+          "project": "android-hd",
+          "issues": [
+            "交互后帧间隔 p95 116.7ms 超过 25ms",
+            "交互后最长帧间隔 583.3ms",
+            "交互后 3 个长任务，累计 622.0ms"
+          ]
+        },
+        {
+          "title": "Android playback handles fullscreen lock, rotation and native Back",
+          "project": "android-hd",
+          "issues": [
+            "交互后帧间隔 p95 50.0ms 超过 25ms",
+            "交互后最长帧间隔 316.8ms"
+          ]
+        },
+        {
+          "title": "Android tablet channels repeatedly collapse and restore the filter panel",
+          "project": "android-hd",
+          "issues": [
+            "交互后帧间隔 p95 33.4ms 超过 25ms"
+          ]
+        }
+      ]
+    },
+    "android-tv": {
+      "status": "passed",
+      "executed": 1,
+      "passed": 1,
+      "findings": 0,
+      "byProject": {
+        "android-tv": 1
+      },
+      "warnings": []
+    }
+  }
+}

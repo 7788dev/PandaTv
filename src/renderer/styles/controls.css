@@ -532,6 +532,27 @@
     font-weight: var(--fw-medium);
   }
 
+  .app:not([data-mobile]) .tabs--plain {
+    gap: var(--sp-1);
+  }
+
+  .app:not([data-mobile]) .tabs--plain .tabs__tab {
+    padding-inline: var(--sp-3);
+    color: var(--c-text-2);
+    border-radius: var(--r-full);
+    transition: background var(--dur-1), color var(--dur-1);
+  }
+
+  .app:not([data-mobile]) .tabs--plain .tabs__tab:hover {
+    color: var(--c-text);
+    background: var(--c-fill);
+  }
+
+  .app:not([data-mobile]) .tabs--plain .tabs__tab[data-active] {
+    color: var(--c-accent);
+    background: var(--c-accent-soft);
+  }
+
   /* 标题级标签页：「我的」页用它代替页面标题 */
   .tabs--title {
     gap: var(--sp-8);
@@ -543,7 +564,7 @@
     font-size: var(--fs-32);
     font-weight: var(--fw-bold);
     letter-spacing: 0.02em;
-    color: var(--c-text-4);
+    color: var(--c-text-3);
   }
 
   .tabs--title .tabs__tab:hover {

@@ -1,11 +1,61 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { UserStore } from '../src/main/state'
 import { DoubanDataSource } from '../src/main/data/douban'
 import { sha256Hex } from '../src/shared/hash'
-import { initialUserState, restoreFavoriteListings } from '../src/shared/user-state'
+import { initialUserState, reduceUser, restoreFavoriteListings } from '../src/shared/user-state'
+
+it('protects the only backup when the primary file is missing, including during a failed recovery', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'panda-recover-'))
+  const path = join(dir, 'user.json')
+  const saved = { ...initialUserState(), favorites: ['db-1'], searches: ['旧记录'] }
+  try {
+    const backup = path + '.bak'
+    writeFileSync(backup, JSON.stringify(saved))
+    expect(() => new UserStore(path)).toThrow('STATE_CORRUPT')
+    expect(UserStore.recovery(path)).toMatchObject({ needed: true, canRestore: true })
+    const exported = JSON.parse(UserStore.recoveryExport(path))
+    expect(JSON.parse(Buffer.from(exported.backup, 'base64').toString())).toEqual(saved)
+    mkdirSync(path)
+    expect(() => UserStore.recover(path, true)).toThrow()
+    expect(JSON.parse(readFileSync(backup, 'utf8'))).toEqual(saved)
+    rmSync(path, { recursive: true })
+    expect(UserStore.recover(path, true).get()).toEqual(saved)
+    expect(new UserStore(path).get()).toEqual(saved)
+    expect(UserStore.recovery(path).needed).toBe(false)
+    rmSync(path)
+    writeFileSync(backup, '{')
+    expect(UserStore.recovery(path)).toMatchObject({ needed: true, canRestore: false })
+    expect(() => UserStore.recover(path, true)).toThrow()
+    expect(UserStore.recover(path, false).get()).toEqual(initialUserState())
+    expect(readFileSync(backup, 'utf8')).toBe('{')
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+it('undoes a favorite removal in place without losing metadata or toggling a later addition', () => {
+  const catalogue = { title: '旧收藏', year: 2026 }
+  const id = 'vod-' + sha256Hex(catalogue.title + '\n2026').slice(0, 24)
+  const state = { ...initialUserState(), favorites: ['db-1', id, 'db-2'], favoriteListings: { [id]: catalogue } }
+  const removed = reduceUser(state, { type: 'favorite:remove', id })
+  const undo = { type: 'favorite:undo' as const, id, catalogue, index: 1 }
+  expect(reduceUser(removed, undo)).toEqual(state)
+  expect(reduceUser(state, undo)).toBe(state)
+  const full = { ...removed, favorites: Array.from({ length: 10000 }, (_, index) => 'db-' + (index + 1)) }
+  expect(reduceUser(full, undo)).toBe(full)
+})
+
+it('undo follows the surviving neighbors when other favorites move before the write completes', () => {
+  const state = { ...initialUserState(), favorites: ['db-1', 'db-2', 'db-3', 'db-4'] }
+  const undo = { type: 'favorite:undo' as const, id: 'db-2', index: 1, previousId: 'db-1', nextId: 'db-3' }
+  const removed = reduceUser(reduceUser(state, { type: 'favorite:remove', id: 'db-1' }), { type: 'favorite:remove', id: 'db-2' })
+  expect(reduceUser(removed, undo).favorites).toEqual(['db-2', 'db-3', 'db-4'])
+  const shifted = { ...state, favorites: ['db-5', 'db-1', 'db-4'] }
+  expect(reduceUser(shifted, undo).favorites).toEqual(['db-5', 'db-1', 'db-2', 'db-4'])
+  expect(reduceUser({ ...state, favorites: ['db-5', 'db-4'] }, undo).favorites).toEqual(['db-5', 'db-2', 'db-4'])
+  expect(() => reduceUser(removed, { ...undo, nextId: 'invalid' })).toThrow('INVALID_INPUT')
+})
 
 it('keeps the last distinct backup when repeating a search, settings or removal', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'panda-backup-'))
@@ -128,12 +178,20 @@ it('merges adjacent progress writes and keeps the committed backup across ordere
   try {
     const store = new UserStore(path)
     await store.dispatch({ type: 'favorite', id: 'db-1' })
+    const committed = vi.fn()
+    store.onCommitted = committed
     const entry = { id: 'db-42', episode: 2, position: 5, duration: 180, at: Date.now() }
     const first = store.dispatch({ type: 'history:record', entry })
     const second = store.dispatch({ type: 'history:record', entry: { ...entry, position: 8 } })
     await store.flush()
-    expect((await first).history[0]?.position).toBe(8)
+    const firstResult = await first
+    expect(firstResult.history[0]?.position).toBe(8)
+    firstResult.history[0].position = 0
     expect((await second).history[0]?.position).toBe(8)
+    expect(committed).toHaveBeenCalledOnce()
+    expect(committed.mock.calls[0][0].history[0].position).toBe(8)
+    await store.dispatch({ type: 'settings', patch: { volume: store.get().settings.volume } })
+    expect(committed).toHaveBeenCalledOnce()
     expect(JSON.parse(readFileSync(path + '.bak', 'utf8')).history).toEqual([])
     await store.dispatch({ type: 'favorite:remove', id: 'db-1' })
     expect(new UserStore(path).get()).toMatchObject({ favorites: [], history: [{ position: 8 }] })

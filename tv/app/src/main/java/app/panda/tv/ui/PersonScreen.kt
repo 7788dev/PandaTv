@@ -168,7 +168,7 @@ class PersonScreen(
                         }
                     }
                 }, onInfoFailure = { error ->
-                    android.util.Log.w("PandaTV", "[person] optional info: ${error.message}")
+                    android.util.Log.w("PandaTV", "[person] optional info: ${error.javaClass.simpleName}")
                 })
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -209,7 +209,7 @@ class PersonScreen(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
-                android.util.Log.w("PandaTV", "[person] pagination: ${error.message}")
+                android.util.Log.w("PandaTV", "[person] pagination: ${error.javaClass.simpleName}")
                 if (!destroyed) pageFooter.show(Copy.Channel.LOAD_MORE_FAILED, retryable = true)
             } finally {
                 loading = false

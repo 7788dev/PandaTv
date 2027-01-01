@@ -28,6 +28,7 @@ interface GitHubReleaseAsset {
 
 interface GitHubRelease {
   body?: string
+  summaries?: unknown
   tag_name?: string
   draft?: boolean
   prerelease?: boolean
@@ -123,7 +124,7 @@ function selectHighestAsset(releases: readonly GitHubRelease[], platform: Mobile
         url: expectedUrl,
         size: asset.size,
         sha256,
-        notes: releaseNotes(release.body),
+        notes: releaseNotes(release.body, release.summaries, platform === 'android' ? 'android' : 'ios'),
         releaseUrl: releasePageUrl(release, tag),
       }
     }

@@ -175,7 +175,7 @@ class PlayerScreen(
     private val playPauseBtn = Theme.pillButton(ctx, Copy.Player.PAUSE, primary = true, icon = TvIcon.PAUSE, padH = 20, padV = 9, sp = 14f)
     private val nextBtn = playerControl(Copy.Player.NEXT, TvIcon.NEXT)
     private val episodesBtn = playerControl(Copy.Player.EPISODES, TvIcon.EPISODES)
-    private val lineBtn = playerControl(Copy.Extra.LINE, TvIcon.LINE, maxTextWidth = 145)
+    private val lineBtn = playerControl(Copy.Extra.LINE, TvIcon.LINE, maxTextWidth = 208)
     private val qualityBtn = playerControl(Copy.Player.QUALITY, TvIcon.QUALITY)
     private val speedBtn = playerControl(Copy.Player.SPEED, TvIcon.SPEED)
 
@@ -1199,7 +1199,7 @@ class PlayerScreen(
         val p = exoPlayer
         if (p != null && p.duration > 0L) resumeAtSec = p.currentPosition.coerceAtLeast(0L) / 1000.0
         if (!retainCurrent) p?.pause()
-        Log.i("PandaTV", "[recovery] episode=$episode source=${playbackData?.sourceKey} reason=${cause.message?.take(100)} preventive=$retainCurrent")
+        Log.i("PandaTV", "[recovery] reason=${cause.javaClass.simpleName} preventive=$retainCurrent")
         loadAndStart(
             retry = true,
             fromSource = null,
@@ -1501,7 +1501,13 @@ class PlayerScreen(
         val srcs = playSources
         lineBtn.visibility = if (srcs != null && srcs.list.isNotEmpty()) View.VISIBLE else View.GONE
         val curName = srcs?.list?.firstOrNull { it.key == srcs.current }?.name
-        (lineBtn.getChildAt(1) as? TextView)?.text = if (curName != null) "${Copy.Extra.LINE}: $curName" else Copy.Extra.LINE
+        val fullLabel = if (curName != null) "${Copy.Extra.LINE}: $curName" else Copy.Extra.LINE
+        lineBtn.contentDescription = fullLabel
+        (lineBtn.getChildAt(1) as? TextView)?.apply {
+            // The last segment distinguishes multiple routes from the same provider.
+            ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+            text = if (curName != null && paint.measureText(fullLabel) > maxWidth) curName else fullLabel
+        }
     }
 
     private fun togglePlayPause() {

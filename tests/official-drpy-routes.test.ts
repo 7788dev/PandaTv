@@ -4,10 +4,13 @@ import { readFileSync } from 'node:fs'
 import { newQuickJSAsyncWASMModuleFromVariant, newQuickJSWASMModuleFromVariant } from 'quickjs-emscripten-core'
 import RELEASE_ASYNC from '@jitl/quickjs-wasmfile-release-asyncify'
 import RELEASE_SYNC from '@jitl/quickjs-wasmfile-release-sync'
-import { CustomRoutes, parseDrpyRoute, parseRoute, type RouteRead } from '../src/shared/custom-routes'
+import type { MediaItem } from '../src/contract/types'
+import { MediaProxy } from '../src/main/playback/proxy'
+import { PlaybackService } from '../src/main/playback/service'
 import { matchesBundledIkan } from '../src/mobile/ios-ikan'
+import { CustomRoutes, parseDrpyRoute, parseRoute, type RouteRead } from '../src/shared/custom-routes'
 import { DrpyRoutes } from '../src/shared/drpy-routes'
-import { customLines, readCustomCatalogue, readCustomDetail, resolveCustomEpisode } from '../src/shared/custom-catalogue'
+import { customLines, drpyEditions, readCustomCatalogue, readCustomDetail, resolveCustomEpisode } from '../src/shared/custom-catalogue'
 import { JsSpiders, type SyncRouteRead } from '../src/shared/js-spiders'
 import { matchRecord } from '../src/shared/playback-rules'
 
@@ -123,6 +126,65 @@ for (const sync of [false, true]) test(`bundled official config runs through the
   expect(network.sessions).toBe(2)
   expect(network.calls.filter(call => call.url.protocol === 'assets:')).toHaveLength(0)
   expect((await routes.get()).groups.flatMap(group => group.sites.map(site => site.key))).toEqual(['ikanpp-official'])
+})
+
+test('DRPY keeps verified subject mirrors ahead of incomplete summaries and conflicting editions', () => {
+  const item: MediaItem = { id: 'db-26647087', title: '三体', type: 'tv', year: 2023, region: '中国大陆', genres: [], poster: null, backdrop: null }
+  const main = { vod_id: 'main', vod_name: item.title, vod_year: item.year, type_name: '国产剧', vod_area: '内地' }
+  const mirror = { ...main, vod_id: 'mirror', vod_year: 2025, vod_douban_id: 26647087 }
+  const unknown = { vod_id: 'unknown', vod_name: item.title }
+  const conflicts = [
+    { ...mirror, vod_id: 'wrong-id', vod_douban_id: 123 },
+    { ...mirror, vod_id: 'wrong-area', vod_area: '美国' },
+    { ...mirror, vod_id: 'weak', vod_year: 2024, vod_douban_id: 123 },
+    { ...mirror, vod_id: 'wrong-season', vod_name: '三体第二季' },
+  ]
+  const editions = drpyEditions([unknown, ...conflicts, mirror, main], item, {})!
+  expect(editions.rows).toEqual([main, mirror, unknown, ...conflicts])
+  expect(editions.firstConflict).toBe(conflicts[0])
+})
+
+test.each([
+  { title: '西游记', years: [1986, 1996, 2007, 1996], year: 1986, episodes: 25 },
+  { title: '红楼梦', years: [1987, 2010, 1977, 1975, 1962], year: 1962, episodes: 1 },
+])('desktop finds the complete Ikan edition of $title before spending its detail budget on namesakes', async ({ title, years, year, episodes }) => {
+  const single = episodes === 1
+  const initialResults = years.map((value, index) => ({
+    vod_id: 'ik' + (100000 + index), vod_name: title, vod_year: String(value),
+    type_name: value === 1962 || value === 2007 ? '电影' : '剧集',
+  }))
+  const target = initialResults[years.indexOf(year)]!
+  const details: string[] = []
+  const read: SyncRouteRead = url => {
+    let text: string
+    if (url.pathname === '/search') {
+      const record = '2a:' + JSON.stringify({ initialResults }) + '\n'
+      text = '<script>self.__next_f.push(' + JSON.stringify([1, record]) + ')</script>'
+    } else if (url.pathname === '/api/lines') {
+      const id = url.searchParams.get('title')!
+      details.push(id)
+      text = JSON.stringify({ lines: id === target.vod_id ? [{
+        sourceId: 'official:b', sourceName: '蓝光专线',
+        episodes: Array.from({ length: episodes }, (_, i) => ({
+          name: single ? '正片' : '第' + (i + 1) + '集', url: '/api/play?line=official%3Ab&exact=1&ep=' + (i + 1),
+        })),
+      }] : [] })
+    } else {
+      const row = initialResults.find(entry => url.pathname === '/title/' + entry.vod_id)!
+      text = '<script type="application/ld+json">' + JSON.stringify({
+        '@type': row.type_name === '电影' ? 'Movie' : 'TVSeries', name: title, datePublished: row.vod_year,
+      }) + '</script>'
+    }
+    return { url, text, status: 200 }
+  }
+  const routes = new DrpyRoutes({ read: () => null, write: () => {} }, async url => read(url))
+  const playback = new PlaybackService({ proxy: new MediaProxy(), routes, spiders: await engineFor(read, false) })
+  const item: MediaItem = { id: 'edition', title, year, type: single ? 'movie' : 'tv', genres: [], poster: null, backdrop: null }
+  const hints = { single, totalEpisodes: single ? undefined : episodes }
+  for (const episode of new Set([1, episodes])) {
+    expect((await playback.sources(item, episode, hints)).list.map(line => line.name)).toEqual(['爱看（官方）'])
+  }
+  expect(details).toEqual([target.vod_id])
 })
 
 for (const sync of [false, true]) test(`Ikan finds the second year behind one 疾风劲草 search card (${sync ? 'TV' : 'desktop/mobile'})`, async () => {

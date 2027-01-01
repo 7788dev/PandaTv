@@ -147,9 +147,14 @@ export const resumePosition = (h: HistoryEntry | undefined, episode: number, epi
  */
 export function historyRecord(id: string, episode: number, position: number, duration: number, next: number | boolean | undefined, keys?: readonly string[]): Omit<HistoryEntry, 'at'> {
   const following = typeof next === 'boolean' ? (next ? episode + 1 : undefined) : next
-  const record = following !== undefined && isFinished({ position, duration })
+  const bounded = duration > 0 ? Math.min(position, duration) : position
+  const finished = isFinished({ position: bounded, duration })
+  const seconds = Math.floor(bounded)
+  // 保留跨过完播线的不足一秒，避免写回后又出现在「继续观看」。
+  const saved = finished && !isFinished({ position: seconds, duration }) ? bounded : seconds
+  const record = following !== undefined && finished
     ? { id, episode: following, position: 0, duration: 0 }
-    : { id, episode, position: Math.floor(position), duration }
+    : { id, episode, position: saved, duration }
   const episodeKey = keys?.[record.episode - 1]
   return episodeKey ? { ...record, episodeKey } : record
 }

@@ -14,6 +14,7 @@ import app.panda.tv.playback.PlaybackService
 import app.panda.tv.playback.repositorySourceRules
 import app.panda.tv.playback.WarmMediaCache
 import app.panda.tv.playback.WorkHints
+import app.panda.tv.tvbox.BUILTIN_DRPY_ID
 import app.panda.tv.tvbox.BUNDLED_DRPY_JS_API
 import app.panda.tv.tvbox.CloudDriveProvider
 import app.panda.tv.tvbox.CustomRouteResolver
@@ -378,6 +379,55 @@ class PlaybackSearchTest {
         assertTrue(playback.resolve(item, 2).url.endsWith("/second/opaque-2.mp4"))
         assertEquals(second.key, playback.sources(item, 2).current)
         assertEquals(listOf("second" to "opaque-1", "second" to "opaque-2"), played)
+    }
+
+    @Test fun `official DRPY checks the exact edition before the detail limit and skips other years once complete`() = runBlocking {
+        val site = TvBoxSite("$BUILTIN_DRPY_ID:ikanpp-official", "爱看（官方）", 3, BUNDLED_DRPY_JS_API)
+        val details = mutableListOf<String>()
+        val routes = object : CustomRouteResolver {
+            override fun hasActiveRoute() = true
+            override fun usesBuiltInRoutes() = false
+            override suspend fun loadActiveConfig() = TvBoxConfig(sourceUrl = "", sites = listOf(site))
+            override fun search(site: TvBoxSite, keyword: String, quick: Boolean) =
+                listOf("2022", "2024", "2022", "2023").mapIndexed { i, year ->
+                    TvBoxVod("show-$i", keyword, year = year, typeName = "剧集", siteKey = site.key)
+                }
+            override fun detail(site: TvBoxSite, vodId: String): TvBoxVod? {
+                details.add(vodId)
+                if (vodId != "show-3") return null
+                return TvBoxVod(vodId, item.title, siteKey = site.key,
+                    playFrom = "蓝光专线", playUrl = "第1集\$ep1#第2集\$ep2")
+            }
+            override fun play(site: TvBoxSite, flag: String, id: String) = error("Only catalogue lookup is needed")
+        }
+        val playback = PlaybackService({ rules }, WarmMediaCache(), customRoutes = routes)
+        assertEquals(site.name, playback.sources(item, 2, WorkHints(totalEpisodes = 2)).list.single().name)
+        assertEquals(listOf("show-3"), details)
+    }
+
+    @Test fun `official DRPY keeps a different year mirror with the same verified subject`() = runBlocking {
+        val series = item.copy(id = "db-999")
+        val site = TvBoxSite("$BUILTIN_DRPY_ID:ikanpp-official", "爱看（官方）", 3, BUNDLED_DRPY_JS_API)
+        val details = mutableListOf<String>()
+        val routes = object : CustomRouteResolver {
+            override fun hasActiveRoute() = true
+            override fun usesBuiltInRoutes() = false
+            override suspend fun loadActiveConfig() = TvBoxConfig(sourceUrl = "", sites = listOf(site))
+            override fun search(site: TvBoxSite, keyword: String, quick: Boolean) = listOf(
+                TvBoxVod("unrelated", keyword, year = "2024", typeName = "剧集", siteKey = site.key, doubanId = "998"),
+                TvBoxVod("backup", keyword, year = "2025", typeName = "剧集", siteKey = site.key, doubanId = "999"),
+                TvBoxVod("main", keyword, year = "2023", typeName = "剧集", siteKey = site.key),
+            )
+            override fun detail(site: TvBoxSite, vodId: String): TvBoxVod {
+                details.add(vodId)
+                return TvBoxVod(vodId, series.title, siteKey = site.key, playFrom = vodId, playUrl = "第1集\$ep1#第2集\$ep2")
+            }
+            override fun play(site: TvBoxSite, flag: String, id: String) = error("Only catalogue lookup is needed")
+        }
+        val playback = PlaybackService({ rules }, WarmMediaCache(), customRoutes = routes)
+        val sources = playback.sources(series, 2, WorkHints(totalEpisodes = 2))
+        assertEquals(listOf("main", "backup"), details)
+        assertEquals(2, sources.list.size)
     }
 
     @Test

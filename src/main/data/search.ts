@@ -8,6 +8,26 @@ import { normalize, positive, requiredArray, row, text, type Normalized, type Ro
 // Keep the original billing only for this query. The card's short cast is not a full detail cast.
 export type SearchRows = { values: Normalized[]; cards?: unknown[]; warning?: unknown; people?: PersonInfo[] }
 
+/** The search box owns one cancellable read. Direct API calls and full searches run independently. */
+export class SuggestionRequest {
+  private current?: { key: string; controller: AbortController }
+
+  async run(key: string | undefined, read: (signal?: AbortSignal) => Promise<MediaItem[]>) {
+    if (key === undefined) return read()
+    this.cancel()
+    const controller = new AbortController()
+    this.current = { key, controller }
+    try { return await read(controller.signal) }
+    finally { if (this.current?.controller === controller) this.current = undefined }
+  }
+
+  cancel(key?: string) {
+    if (!this.current || (key !== undefined && this.current.key !== key)) return
+    this.current.controller.abort()
+    this.current = undefined
+  }
+}
+
 export class MissingSearchPage extends DataError {
   constructor(readonly total: number) {
     super('INVALID_RESPONSE', 'Missing search page', true)

@@ -45,7 +45,7 @@ class TvBoxManager(
     val routeStore = TvBoxStore(File(baseDir, "tvbox-routes.json"))
     private val drpy = RemoteManifest(appScope, File(baseDir, "default-drpy-v1.json"),
         "drpy/official-routes.json", 2 * 1024 * 1024, DrpyManifest::parse, DrpyManifest::version,
-        report = { Log.i(TAG, "[drpy] $it") },
+        report = { Log.i(TAG, "[drpy] Manifest unavailable or outdated") },
         bundled = { appContext.assets.open("official-routes.json").bufferedReader().use { it.readText() } },
         overrideFile = File(baseDir, "official-routes.json"),
         updated = { if (routeStore.get().drpyEnabled) onActiveRouteChanged?.invoke() })
@@ -76,7 +76,7 @@ class TvBoxManager(
                 delay(200)
                 val latest = viewedChannels.tryReceive().getOrNull() ?: channel
                 runCatching { liveStore.rememberChannel(latest) }
-                    .onFailure { Log.w("PandaTV", "无法保存上次播放的直播频道", it) }
+                    .onFailure { Log.w("PandaTV", "无法保存上次播放的直播频道") }
             }
         }
         val accounts = cloudStore.all()
@@ -252,7 +252,7 @@ class TvBoxManager(
     @Synchronized
     fun startPhoneManagement() {
         phoneManagement.value = runCatching { lanServer.startManagement() }
-            .onFailure { Log.w(TAG, "无法启动手机管理", it) }.getOrNull()
+            .onFailure { Log.w(TAG, "无法启动手机管理") }.getOrNull()
         if (phoneManagement.value != null) TvBoxManagementService.start(appContext)
     }
 

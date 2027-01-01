@@ -1,17 +1,37 @@
 {
   "desktop": {
-    "version": "1.2.23"
+    "version": "1.2.24",
+    "summary": [
+      "同名影片标出年份和类型",
+      "连续取消收藏后可原位撤销",
+      "频道筛选保留已选条件"
+    ]
   },
   "android": {
-    "version": "1.2.22",
-    "versionCode": 22
+    "version": "1.2.23",
+    "versionCode": 23,
+    "summary": [
+      "搜索联想加载时也能直接搜索",
+      "切换剧集时保留静音设置",
+      "退出直播搜索后恢复原分组"
+    ]
   },
   "tv": {
-    "version": "1.2.16",
-    "versionCode": 37
+    "version": "1.2.17",
+    "versionCode": 38,
+    "summary": [
+      "同名剧集优先匹配对应版本",
+      "播放线路名称更容易辨认",
+      "长按收藏条目可取消收藏"
+    ]
   },
   "ios": {
-    "version": "1.2.22",
-    "buildNumber": 37
+    "version": "1.2.23",
+    "buildNumber": 38,
+    "summary": [
+      "同名影片标出年份和类型",
+      "返回搜索结果时保留分类",
+      "连续取消收藏后可原位撤销"
+    ]
   }
 }

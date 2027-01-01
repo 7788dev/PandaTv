@@ -1,17 +1,47 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { parseGitStatus, selectPlan } from './test-smart.mjs'
+import { readFileSync } from 'node:fs'
+import { installQaApk, parseGitStatus, selectPlan } from './test-smart.mjs'
 
 const unit = ['vitest', 'run', '--pool=threads', '--maxWorkers=1']
 const desktop = '--project=desktop-fixture'
 const mobile = '--config=playwright.mobile.config.ts'
 const fullscreenTest = 'tests/mobile-fullscreen.test.ts'
 
+test('device smoke rejects a streamed downgrade even if ADB exits zero and the old app still runs', () => {
+  const artifact = { application: 'app.panda.tv.qa', file: import.meta.filename }
+  const session = { adb: 'adb', serial: 'emulator-1' }
+  const run = (error, contents) => installQaApk(session, artifact, (_, args) => {
+    assert.deepEqual(args.slice(0, 2), ['-s', session.serial])
+    switch (args[2]) {
+      case 'install': return { status: 0, stdout: 'Success: streamed 21222997 bytes', stderr: error }
+      case 'shell':
+        assert.deepEqual(args.slice(3), ['pm', 'path', artifact.application])
+        return { status: 0, stdout: 'package:/data/app/~~test/app.panda.tv.qa-1==/base.apk\r\n' }
+      case 'exec-out': return { status: 0, stdout: contents }
+      default: assert.fail('Unexpected command')
+    }
+  })
+  const bytes = readFileSync(artifact.file)
+  assert.throws(() => run('Failure [INSTALL_FAILED_VERSION_DOWNGRADE]', bytes), /VERSION_DOWNGRADE/)
+  assert.throws(() => run('', Buffer.from('older APK')), /differs from the build/)
+  assert.match(run('', bytes), /^[a-f0-9]{64}$/)
+})
+
 function titleFilter(command) {
   const index = command.indexOf('-g')
   assert.ok(index >= 0, 'expected a title filter on ' + command.join(' '))
   return new RegExp(command[index + 1])
 }
+
+test('the Android Emulator target is scoped to a single requested profile', () => {
+  const plan = selectPlan(['--scope=device', '--profile=phone', '--avd=Phone35'])
+  assert.deepEqual(plan.profiles, ['mobile'])
+  assert.equal(plan.avd, 'Phone35')
+  assert.throws(() => selectPlan(['--scope=device', '--avd', 'Phone35']), /--profile/)
+  assert.throws(() => selectPlan(['--device=hd', '--device=tv', '--avd', 'Phone35']), /--profile/)
+  assert.throws(() => selectPlan(['--device=hd', '--avd', '--list']), /Missing value/)
+})
 
 test('empty and documentation-only changes select nothing', () => {
   for (const paths of [[], ['docs/testing.md']]) {

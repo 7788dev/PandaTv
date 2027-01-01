@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { atomicWriteAsync } from '../state'
 import { getText } from './network'
 import { parseSourceRules, RemoteSourceRules, SOURCE_RULES_CACHE, SOURCE_RULES_MAX_BYTES, SOURCE_RULES_TIMEOUT_MS, SOURCE_RULES_URL } from '../../shared/source-rules'
+import { diagnosticCode } from '../diagnostics'
 import type { SourceRules } from '../../shared/playback-rules'
 
 export async function readOptional(path: string) {
@@ -37,6 +38,6 @@ export function desktopSourceRules(userDir: string, bundledPath: string, updated
     bundled: () => readFile(bundledPath, 'utf8'),
     write: text => atomicWriteAsync(cachePath, text),
     updated,
-    report: error => console.info('[source rules]', error instanceof Error ? error.message : String(error)),
+    report: error => console.info('[source rules]', diagnosticCode(error)),
   })
 }

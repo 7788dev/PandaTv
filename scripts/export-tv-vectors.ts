@@ -406,7 +406,12 @@ const vectors = {
       progressText({ ...baseItem, type: 'variety', episodes: undefined, unit: undefined }, { ...sampleHistory, position: 0, duration: 0 })],
     playLabel: [playLabel(baseItem, undefined), playLabel(baseItem, sampleHistory), playLabel(filmItem, finishedHistory)],
     resumePosition: [resumePosition(sampleHistory, 5), resumePosition(sampleHistory, 6), resumePosition(finishedHistory, 1)],
-    historyRecord: [historyRecord('db-1', 5, 2600.8, 2700, 6), historyRecord('db-1', 5, 120.9, 2700, 6), historyRecord('db-1', 30, 2650, 2700, undefined)],
+    historyRecord: [
+      [5, 2600.8, 2700, 6], [5, 120.9, 2700, 6], [30, 2650, 2700],
+      [30, 95, 100], [30, 95.4, 100], [1, 5.4, 5.4], [1, 102, 100],
+    ].map(([episode, position, duration, next]) => ({
+      episode, position, duration, next, saved: historyRecord('db-1', episode, position, duration, next),
+    })),
     sparseEpisodes: (() => {
       const item = { episodes: 103, episodeNumbers: [1, 3, 103] };
       return { numbers: playableEpisodes(item), ranges: episodeRanges(103, item.episodeNumbers).map(r => r.from),
@@ -495,6 +500,17 @@ const vectors = {
       extras263: runOf(serialWithExtras, { name: '斗罗大陆1', first: 235, last: 263 })!.episodes.map(e => ({ title: e.title, number: e.number })),
     },
     matchRecord: [
+      ...['还珠格格第2部', '还珠格格第1部', '还珠格格第三部'].map(vod_name => {
+        const item = { id: 'db-1786740', title: '还珠格格第二部', type: 'tv' as const, year: 1999, genres: [], poster: null, backdrop: null };
+        const raw = { vod_name, vod_year: '1999', type_name: '剧集' };
+        return { item, raw, hints: {}, output: matchRecord(item, raw) ?? null };
+      }),
+      ...['甄嬛传', '甄嬛传第二季'].map(vod_name => {
+        const item = { id: 'db-4922787', title: '后宫·甄嬛传', type: 'tv' as const, year: 2011, genres: [], poster: null, backdrop: null };
+        const raw = { vod_name, vod_year: '2011', type_name: '剧集' };
+        const hints = { aliases: ['甄嬛传'], totalEpisodes: 76 };
+        return { item, raw, hints, output: matchRecord(item, raw, hints) ?? null };
+      }),
       ...['日韩动漫', '日本剧', '预告', '里番动漫', '剧场版', '未知'].map(type_name => {
         const item = { ...baseItem, title: '假面骑士V3', year: 1973, region: '日本' };
         const raw = { vod_name: item.title, vod_year: '1973', type_name, vod_area: '日本' };
@@ -511,7 +527,7 @@ const vectors = {
       ...['伦理片', '港台三级', '里番动漫', '福利', '爱情片'].map(shelf => ({ item: { ...filmItem, title: '生日快乐', year: 2007 }, raw: { vod_name: '生日快乐', vod_year: '2007', type_name: shelf }, hints: {}, output: matchRecord({ ...filmItem, title: '生日快乐', year: 2007 }, { vod_name: '生日快乐', vod_year: '2007', type_name: shelf }) ?? null })),
     ],
     adultShelf: ['伦理片', '倫理片', '韩国伦理', '港台三级', '里番动漫', '福利', '写真', '成人动漫', 'AV', 'av解说', '爱情片', '剧情片', '国产动漫', '日韩动漫', 'MV', '纪录片', '大陆综艺', '家庭剧', ''].map(input => ({ input, output: adultShelf(input) })),
-    searchTerms: ['现在就出发 第二季', 'Doctor X：白色黑手党时代', '1917'].map(input => ({ input, output: searchTerms(input) })),
+    searchTerms: ['现在就出发 第二季', '还珠格格第二部', 'Doctor X：白色黑手党时代', '1917'].map(input => ({ input, output: searchTerms(input) })),
     workTerms: workTerms('凡人修仙传 年番4', run4Hints.aliases),
     parseLines: parseLines('dyttm3u8$$$yun123$$$dytt', '第01集$https://a.com/1.m3u8#第30集已完结$https://a.com/30.m3u8#第240集上$https://a.com/240a.m3u8#预告$https://a.com/t.m3u8$$$x$https://y.com/1.m3u8$$$HD$//b.com/v.mp4'),
     mirrorLines: (() => {

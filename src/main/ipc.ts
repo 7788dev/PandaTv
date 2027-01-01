@@ -7,6 +7,7 @@ import { extra } from '../copy.extra'
 import { CLOUD_DRIVE_PROVIDERS, type CloudDriveProvider } from '../shared/cloud-drives'
 import type { SpiderReview } from '../shared/local-spiders'
 import { DataError } from './data/http'
+import { diagnosticCode } from './diagnostics'
 import type { DoubanDataSource } from './data/douban'
 import type { PlaybackService, WorkHints } from './playback/service'
 import { UserStore, validId } from './state'
@@ -36,7 +37,6 @@ export interface Services {
   buffer?: ResolvedBufferConfig
   budget?: ResolvedBudgetConfig
   user: () => UserStore
-  changed: () => void
   libraryRequests?: Map<string, AbortController>
   searchPreview?: (request: string, results: SearchResults) => void
   danmuStarts?: Map<string, AbortController>
@@ -261,7 +261,8 @@ async function invokeDataImpl(method: string, args: unknown[], services: Service
       return method === 'data.search' ? result.items : result
     }
     case 'data.titleHints': return data.titleHints(string(args[0]))
-    case 'data.suggest': return data.suggest(string(args[0]))
+    case 'data.suggest': return data.suggest(string(args[0]), args[1] === undefined ? undefined : string(args[1], 64))
+    case 'data.cancelSuggest': return data.suggestion.cancel(string(args[0], 64))
     case 'data.hotSearches': return data.hotSearches()
     case 'data.availability': {
       if (args[3] !== undefined && typeof args[3] !== 'boolean') return invalid()
@@ -401,15 +402,9 @@ async function invokeDataImpl(method: string, args: unknown[], services: Service
     case 'user.recovery': return services.recovery?.() ?? invalid()
     case 'user.recover': {
       if (typeof args[0] !== 'boolean' || !services.recover) return invalid()
-      const next = services.recover(args[0])
-      services.changed()
-      return next
+      return services.recover(args[0])
     }
-    case 'user.dispatch': {
-      const next = await services.user().dispatch(args[0] as StateAction)
-      services.changed()
-      return next
-    }
+    case 'user.dispatch': return services.user().dispatch(args[0] as StateAction)
     default: return invalid()
   }
 }
@@ -417,8 +412,7 @@ export async function rpc<T>(action: () => Promise<T> | T, isPlayback = false): 
   try { return { ok: true, value: await action() } }
   catch (error) {
     const safe = safeError(error, isPlayback)
-    // The window only gets the generic text; the reason stays in the main-process log.
-    if (safe.code !== 'INVALID_INPUT') console.info('[failure]', safe.code, error instanceof Error ? error.message : String(error))
+    if (safe.code !== 'INVALID_INPUT') console.info('[failure]', safe.code, diagnosticCode(error))
     return { ok: false, error: safe }
   }
 }

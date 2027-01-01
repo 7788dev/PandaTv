@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { MediaItem } from '../contract/types'
+import { PAGE_SIZE } from '../contract/constants'
 import type { LibraryFailure, LibraryPage } from '../shared/api'
 import { pageMemory } from './page-memory'
 
@@ -17,7 +18,8 @@ export function usePagedLibrary(ids: string[], cacheKey: string, recovered: stri
     let active = true, busy = false
     const request = `library-${++nextRequest}`
     const records = new Map<string, MediaItem>(snapshot?.items.map(item => [item.id, item]))
-    const failed = new Map<string, LibraryFailure>(snapshot?.failures.map(failure => [failure.id, failure]))
+    const currentIds = new Set(ids)
+    const failed = new Map<string, LibraryFailure>(snapshot?.failures.filter(failure => currentIds.has(failure.id)).map(failure => [failure.id, failure]))
     for (const id of recovered) failed.delete(id)
     // Keep the first unrequested ID as an anchor, even when the last visible row is removed and restored.
     const remaining: string[] = []
@@ -32,7 +34,7 @@ export function usePagedLibrary(ids: string[], cacheKey: string, recovered: stri
     const insertCount = Math.max(beforeLoaded, boundary)
     // A LAN merge can prepend thousands of titles to a previously complete list.
     // Keep small edits in place, but restart paging for a bulk replacement.
-    if (resume && insertCount > 30) {
+    if (resume && insertCount > PAGE_SIZE) {
       resume = false
       records.clear()
       failed.clear()
@@ -42,7 +44,6 @@ export function usePagedLibrary(ids: string[], cacheKey: string, recovered: stri
     const inserted = resume ? remaining.splice(0, insertCount) : []
     let nextId: string | undefined = remaining[0]
     let requestedCount = 0
-    let cursor: string | undefined
     const publish = () => {
       if (!active) return
       const items: MediaItem[] = []
@@ -81,11 +82,13 @@ export function usePagedLibrary(ids: string[], cacheKey: string, recovered: stri
       try {
         if (retryIds) await enrich(retryIds)
         else {
-          const cached = await window.panda.data.libraryPage(remaining, cursor, request, true)
+          // Keep the cursor here. Only this page needs to cross the preload bridge.
+          const chunk = remaining.slice(requestedCount, requestedCount + PAGE_SIZE)
+          if (!chunk.length) return
+          const cached = await window.panda.data.libraryPage(chunk, undefined, request, true)
           if (!active) return
-          requestedCount += cached.items.length + cached.failures.length + cached.pending.length
-          cursor = cached.next ?? undefined
-          nextId = cursor ? remaining[requestedCount] : undefined
+          requestedCount += chunk.length
+          nextId = remaining[requestedCount]
           merge(cached)
           await enrich(cached.pending)
         }

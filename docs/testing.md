@@ -62,13 +62,17 @@ npm run device:list
 npm run device:prepare -- --profile mobile --serial '<ADB 序列号>'
 npm run device:prepare -- --profile mobile --index 7 --no-start
 npm run device:prepare -- --profile hd --auto-create
+npm run device:prepare -- --profile mobile --avd PandaPhone35
 npm run device:smoke
 npm run device:smoke -- --profile hd
+npm run device:smoke -- --profile hd --avd PandaTablet35
 ```
 
-`device:list` 列出合并配置、MuMu 实例和直连设备。`device:prepare` 只准备设备，默认取 `PANDA_DEVICE_PROFILE` 或 `mobile`，启动后保持运行。`--profile`、`--serial` 和 `--index` 支持空格或 `=` 传值。索引须为非负整数。缺值、重复或未知参数会在查找设备前报错。`--no-start` 同时禁用启动和创建，`--auto-create` 在允许启动时显式开启创建。
+`device:list` 列出合并配置、MuMu 实例、直连设备和 Android SDK 的 AVD 名称。`device:prepare` 只准备设备，默认取 `PANDA_DEVICE_PROFILE` 或 `mobile`，启动后保持运行。`--profile`、`--serial`、`--avd` 和 `--index` 支持空格或 `=` 传值。索引须为非负整数。缺值、重复或未知参数会在查找设备前报错。`--no-start` 同时禁用启动和创建，`--auto-create` 在允许启动时显式开启创建。
 
-`device:smoke` 等同 `test:smart -- --scope device`。设备就绪后用 JDK 21、Android SDK / Build Tools 37 构建并安装 QA Debug APK。TV 检查遥控焦点，手机和平板检查播放、全屏、锁屏、旋转和系统返回。平板还会连续收放频道筛选栏 5 次，检查海报位置能否复原，并单独记录交互帧间隔。测试结束只关闭本轮启动的 MuMu 实例。
+`device:smoke` 等同 `test:smart -- --scope device`。设备就绪后用 JDK 21、Android SDK / Build Tools 37 构建并安装 QA Debug APK。TV 检查遥控焦点，手机和平板检查播放、全屏、锁屏、旋转和系统返回。平板还会连续收放频道筛选栏 5 次，检查海报位置能否复原，并单独记录交互帧间隔。测试结束只关闭本轮启动的实例。
+
+使用官方 Android Emulator 时，先通过 Android Studio Device Manager 或 `avdmanager` 创建 AVD，使用 `device:list` 中的实际名称替换示例。脚本按 `PANDA_EMULATOR`、本机配置顶层 `emulator`、SDK 环境变量、Windows 默认 SDK 和 PATH 查找可执行文件，优先使用配套的 ADB。首次进入全屏时在测试机上确认系统手势提示。`device:smoke` 指定 `--avd` 时同时选择一个 `--profile`，复用已启动的同名设备，或无窗口启动并用独立的实例 ID 校验关机归属。
 
 | profile | 默认实例名 | 分辨率 / DPI | QA 包名 |
 | --- | --- | --- | --- |
@@ -94,7 +98,7 @@ npm run device:smoke -- --profile hd
 ```
 
 - `resolution` 和 `settings` 按字段合并。`androidVersion` 可填主版本或 `"auto"`。可覆盖 `name`、追加 `aliases`，原名保留为别名。名称、别名和索引须跨 profile 唯一。关机实例会应用配置并按需改名。
-- 用 `PANDA_ADB` 指向 ADB，Windows 可用 `PANDA_MUMU_HOME` 指向 MuMu 安装根目录。目标优先级为 `device:prepare` 参数、环境变量 `PANDA_DEVICE_SERIAL` / `PANDA_MUMU_INDEX`、profile 的 `serial` / `instanceIndex`。同级优先序列号。环境变量对本次命令的所有 profile 生效。
+- 用 `PANDA_ADB` 指向 ADB，Windows 可用 `PANDA_MUMU_HOME` 指向 MuMu 安装根目录。目标优先级为命令参数、环境变量 `PANDA_DEVICE_SERIAL` / `PANDA_AVD` / `PANDA_MUMU_INDEX`、profile 的 `serial` / `avd` / `instanceIndex`。同级依次优先序列号、AVD 名称、MuMu 索引。环境变量对本次命令的所有 profile 生效。
 - 自动选择依次匹配 MuMu 正式名、别名、在线直连 ADB 设备，最后才创建实例。直连设备按电视特性识别 TV，其余按有效最小宽度识别平板（≥ 600 dp）或手机（< 600 dp）。自动匹配排除本地模拟器和回环地址。
 - 默认允许启动和创建。可设 `autoStart: false`、`autoCreate: false` 或 `PANDA_MUMU_AUTO_START=0`、`PANDA_MUMU_AUTO_CREATE=0`。每种 profile 最多一个 QA 实例，总上限 3。`PANDA_MUMU_MAX_INSTANCES` 优先于 `maxInstances`，设为 0 仅复用已有实例。
 

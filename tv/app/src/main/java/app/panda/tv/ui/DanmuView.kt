@@ -233,7 +233,6 @@ internal class DanmuView(
             "range" to mapOf("startMs" to target, "endMs" to target + DanmuBuffer.WINDOW_MS),
         )
         val startedAt = SystemClock.elapsedRealtime()
-        Log.i(TAG, "[danmu] request start rangeStartMs=$target")
         requests.start(
             target,
             isCurrent = { runtime === engine },
@@ -244,7 +243,7 @@ internal class DanmuView(
             buffer.store(target, result, SystemClock.elapsedRealtime())
             Log.i(
                 TAG,
-                "[danmu] request done rangeStartMs=$target elapsedMs=${SystemClock.elapsedRealtime() - startedAt} " +
+                "[danmu] request done elapsedMs=${SystemClock.elapsedRealtime() - startedAt} " +
                     "comments=${result?.comments?.size ?: -1} candidates=${result?.hasCandidates == true}",
             )
             syncTimelineComments()

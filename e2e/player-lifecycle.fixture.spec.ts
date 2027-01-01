@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { t } from '../src/contract/copy'
 import { extra } from '../src/copy.extra'
-import { choose, fixtureDesktop, openFixturePlayer, playing } from './quality-desktop'
+import { choose, fixtureDesktop, hoverPlayerLocator, openFixturePlayer, playing } from './quality-desktop'
 import { recordPerformance } from './quality-performance'
 
 let desktop: Awaited<ReturnType<typeof fixtureDesktop>>
@@ -14,6 +14,26 @@ test.afterEach(async ({}, info) => {
     expect(desktop.errors).toEqual([])
     success = info.status === info.expectedStatus
   } finally { await desktop.close(success) }
+})
+
+test('desktop publishes each committed progress snapshot once across coalesced and unchanged saves', async () => {
+  const { page } = desktop
+  const observed = await page.evaluate(async () => {
+    const user = window.panda.user
+    const commits: number[] = []
+    const unsubscribe = user.subscribe(state => commits.push(state.history[0]?.position ?? 0))
+    const at = Date.now()
+    try {
+      const writes = [3, 6, 9].map(position => user.dispatch({
+        type: 'history:record', entry: { id: 'db-2001', episode: 1, position, duration: 120, at },
+      }))
+      const saved = await Promise.all(writes)
+      await user.dispatch({ type: 'settings', patch: { volume: saved[0].settings.volume } })
+      await user.dispatch({ type: 'history:remove', id: 'db-2001' })
+      return { commits, saved: saved.map(state => state.history[0].position) }
+    } finally { unsubscribe() }
+  })
+  expect(observed).toEqual({ commits: [9, 0], saved: [9, 9, 9] })
 })
 
 test('desktop reports an official HTTP 403 and plays a recovered fallback on retry', async () => {
@@ -34,11 +54,27 @@ test('desktop reports an official HTTP 403 and plays a recovered fallback on ret
   expect(await page.evaluate(async () => (await window.panda.data.sources('db-1001', 1)).current)).toMatch(/^[bc]$/)
 })
 
+test('muting just before the next episode keeps playback silent and persists the last change', async () => {
+  const { page } = desktop
+  await openFixturePlayer(page)
+  const video = page.locator('.player__video')
+  await expect(video).toHaveJSProperty('muted', false)
+  await page.keyboard.press('m')
+  await expect(video).toHaveJSProperty('muted', true)
+  await page.keyboard.press('n')
+  await expect(page).toHaveURL(/#\/play\/db-2001\/2$/)
+  await playing(page)
+  await expect(video).toHaveJSProperty('muted', true, { timeout: 1000 })
+  await page.evaluate(() => { location.hash = '#/settings' })
+  await expect(video).toHaveCount(0)
+  await expect.poll(() => page.evaluate(async () => (await window.panda.user.get()).settings.muted)).toBe(true)
+})
+
 test('desktop playback moves the thumb and fill without restyling the entire seek bar', async () => {
   const { page } = desktop
   await openFixturePlayer(page, 'db-1001')
   const slider = page.locator('.seek')
-  await slider.hover()
+  await hoverPlayerLocator(page, slider)
   const writes = await slider.evaluate(async bar => {
     const video = document.querySelector<HTMLVideoElement>('.player__video')!
     const start = video.currentTime

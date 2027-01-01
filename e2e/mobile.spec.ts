@@ -60,6 +60,12 @@ for (const tablet of [false, true]) {
       await page.getByRole('button', { name: '卫视频道', exact: true }).tap()
       await expect(page.locator('.live-channel').first()).toHaveAccessibleName('北京卫视')
       await capture('stations')
+      await page.getByRole('button', { name: '搜索频道' }).tap()
+      await page.getByRole('searchbox', { name: '搜索频道' }).fill('CCTV-1 综合')
+      await expect(page.locator('.live-channel').first()).toHaveAccessibleName('CCTV-1 综合')
+      await page.getByRole('button', { name: '退出搜索' }).tap()
+      await expect(page.getByRole('button', { name: '卫视频道', exact: true })).toHaveAttribute('aria-pressed', 'true')
+      await expect(page.locator('.live-channel').first()).toHaveAccessibleName('北京卫视')
       await page.getByRole('button', { name: '全部', exact: true }).tap()
       await page.setViewportSize(portrait)
     }
@@ -328,6 +334,98 @@ for (const platform of ['android', 'ipados'] as const) {
     expect(JSON.parse(files.get(primary)!).settings.lanHistory).toBe(false)
   })
 }
+
+test('a delayed mute acknowledgement cannot discard a later mute after an intervening unmute', async ({ page, browserName }) => {
+  const { files } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
+  files.set(primary, JSON.stringify(initialUserState()))
+  const first = gate()
+  const second = gate()
+  const writes: boolean[] = []
+  await page.route(origin + '/__panda/storage/' + primary, async route => {
+    if (route.request().method() === 'PUT') {
+      const muted = route.request().postDataJSON().settings.muted
+      if (muted !== (writes.at(-1) ?? false)) {
+        writes.push(muted)
+        if (writes.length === 1) await first.wait
+        if (writes.length === 2) await second.wait
+      }
+    }
+    await route.fallback()
+  })
+  await openInlinePlayer(page)
+  const video = page.locator('.player__video')
+  try {
+    await page.keyboard.press('m')
+    await expect.poll(() => writes.length).toBe(1)
+    await page.keyboard.press('m')
+    await expect(video).toHaveJSProperty('muted', false)
+    // The unmute must enter the serialized write queue before the final toggle.
+    await page.waitForTimeout(300)
+    await page.keyboard.press('m')
+    first.open()
+    await expect.poll(() => writes.length).toBe(2)
+    await expect(video).toHaveJSProperty('muted', true)
+    await page.waitForTimeout(300)
+  } finally {
+    first.open()
+    second.open()
+  }
+  await expect.poll(() => writes).toEqual([true, false, true])
+  await expect.poll(() => page.evaluate(async () => (await window.panda.user.get()).settings.muted)).toBe(true)
+  expect(JSON.parse(files.get(primary)!).settings.muted).toBe(true)
+})
+
+test('changing episodes while mute is saving keeps the next video silent from its first frame', async ({ page, browserName }) => {
+  const host = await videoHost()
+  page.once('close', host.close)
+  const { files, sources } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android', host.origin)
+  sources.splice(1)
+  const held = gate()
+  let pending = false
+  await page.route('**/__panda/storage/user-state', async route => {
+    const request = route.request()
+    if (!pending && request.method() === 'PUT' && request.postDataJSON().settings.muted) {
+      pending = true
+      await held.wait
+    }
+    return route.fallback()
+  })
+  await page.route(host.origin + '/__panda/seg/test-token?*', route => route.continue())
+  await page.route(host.origin + '/__panda/fetch', route => {
+    const url = new URL(route.request().postDataJSON().url)
+    if (url.pathname.endsWith('/1001')) return route.fulfill({ json: {
+      id: '1001', title: '回归剧集', type: 'tv', year: '2023', episodes_count: 2,
+    } })
+    if (url.hostname === 'a.fixture.example.org') return route.fulfill({ json: { list: [{
+      vod_id: '10', vod_name: '回归剧集', vod_year: '2023', type_name: '电视剧', vod_play_from: 'fixture',
+      vod_play_url: '第1集$https://media.fixture.example.org/1.mp4#第2集$https://media.fixture.example.org/2.mp4',
+    }] } })
+    return route.fallback()
+  })
+  await openInlinePlayer(page, host.origin)
+  const video = page.locator('.player__video')
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.readyState)).toBeGreaterThanOrEqual(2)
+  await page.keyboard.press('m')
+  await expect(video).toHaveJSProperty('muted', true)
+  try {
+    await expect.poll(() => pending).toBe(true)
+    await video.evaluate(first => {
+      document.addEventListener('loadeddata', event => {
+        const next = event.target
+        if (next instanceof HTMLVideoElement && next !== first && next.matches('.player__video')) {
+          document.body.dataset.nextMuted = String(next.muted)
+        }
+      }, true)
+    })
+    await page.getByRole('link', { name: '第2集', exact: true }).tap()
+    await expect(page.locator('body')).toHaveAttribute('data-next-muted', 'true', { timeout: 5500 })
+    await expect(video).toHaveJSProperty('muted', true)
+  } finally { held.open() }
+  await page.evaluate(() => { location.hash = '#/settings' })
+  await expect(video).toHaveCount(0)
+  expect((await page.evaluate(() => window.panda.user.get())).settings.muted).toBe(true)
+  expect(JSON.parse(files.get(primary)!).settings.muted).toBe(true)
+})
 
 test('leaving a paused video preserves newer progress received over LAN', async ({ page, browserName }) => {
   await page.setViewportSize({ width: 390, height: 844 })
@@ -874,6 +972,30 @@ test('mobile details auto-start inline playback and can resume a paused clip nea
   await expect(video).toHaveJSProperty('paused', true)
   await page.locator('.player__bigplay').tap()
   await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime), { timeout: 18000 }).toBeGreaterThan(24.5)
+})
+
+test('a film just past the completion threshold stays finished when returning to history', async ({ page, browserName }) => {
+  const host = await videoHost()
+  page.once('close', host.close)
+  const { files, sources } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android', host.origin)
+  sources.splice(1)
+  const user = initialUserState()
+  user.settings.muted = true
+  user.history = [{ id: work, episode: 1, position: 1, duration: 30, at: Date.now() - 5000 }]
+  files.set(primary, JSON.stringify(user))
+  await page.route(`${host.origin}/__panda/seg/test-token?*`, route => route.continue())
+  await page.goto(host.origin + '/#/me/history')
+  const card = page.locator(`.card[data-id="${work}"]`)
+  await card.locator('.card__link').tap()
+  const video = page.locator('.player__video')
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime), { timeout: 15_000 }).toBeGreaterThan(1.5)
+  await pauseInlineAfterStartup(page)
+  await video.evaluate((v: HTMLVideoElement) => { v.currentTime = 28.7 })
+  await expect(video).toHaveJSProperty('seeking', false)
+  await page.goBack()
+  await expect(card.locator('.card__sub')).toHaveText(t.status.finished)
+  await page.reload()
+  await expect(card.locator('.card__sub')).toHaveText(t.status.finished)
 })
 
 test('mobile continue-watching cards open inline and auto-play without fullscreen', async ({ page, browserName }) => {
@@ -3992,6 +4114,90 @@ test('Android 7 Chrome 64-65 tablet WebView starts and runs without native Abort
   expect(errors).toEqual([])
 })
 
+test('a missing primary file protects the last mobile backup until the viewer restores it', async ({ page, browserName }) => {
+  const { files, writes } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
+  const saved = { ...initialUserState(), favorites: [work], searches: ['旧记录'] }
+  files.set(backup, JSON.stringify(saved))
+  await page.goto(origin + '/#/settings')
+  await expect(page.getByRole('button', { name: extra.restoreBackup })).toBeVisible()
+  const rejected = await page.evaluate(() => window.panda.user.dispatch({ type: 'search:clear' }).then(() => false, () => true))
+  expect(rejected).toBe(true)
+  expect(writes).not.toContain(backup)
+  expect(files.has(primary)).toBe(false)
+  await page.getByRole('button', { name: extra.restoreBackup }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: extra.restoreBackup }).click()
+  await expect(page.locator('.page__title')).toHaveText('设置')
+  expect(JSON.parse(files.get(primary)!)).toEqual(saved)
+  expect(writes.filter(key => key.startsWith('user-state'))).toEqual([primary])
+  await page.reload()
+  await expect(page.locator('.page__title')).toHaveText('设置')
+  expect(await page.evaluate(() => window.panda.user.get())).toEqual(saved)
+})
+
+test('a stalled user read is shared, times out and offers a working retry', async ({ page, browserName }) => {
+  const { files, writes } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
+  files.set(primary, JSON.stringify({ ...initialUserState(), favorites: [work] }))
+  let reads = 0
+  let stalled = true
+  await page.route('**/__panda/storage/user-state', route => {
+    reads++
+    if (!stalled) return route.fallback()
+  })
+  await page.goto(origin + '/#/settings', { waitUntil: 'domcontentloaded' })
+  const retry = page.getByRole('button', { name: '重试', exact: true })
+  await expect(retry).toBeVisible({ timeout: 13000 })
+  expect(reads).toBe(1)
+  expect(writes).not.toContain(primary)
+  stalled = false
+  await retry.click()
+  await expect(page.locator('.page__title')).toHaveText('设置')
+  expect((await page.evaluate(() => window.panda.user.get())).favorites).toEqual([work])
+  expect(reads).toBe(2)
+})
+
+test('a lost acknowledgement preserves the committed favorite through the next queued action', async ({ page, browserName }) => {
+  const { files } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
+  await openSettings(page)
+  let interrupted = false
+  await page.route('**/__panda/storage/user-state', route => {
+    if (interrupted || route.request().method() !== 'PUT') return route.fallback()
+    interrupted = true
+    files.set(primary, route.request().postData()!)
+    return route.abort('failed')
+  })
+  const snapshots = await page.evaluate(async id => {
+    const user = window.panda.user
+    return Promise.all([
+      user.get(),
+      user.dispatch({ type: 'favorite', id }),
+      user.get(),
+      user.dispatch({ type: 'search:add', query: '电影' }),
+      user.get(),
+    ])
+  }, work)
+  expect(interrupted).toBe(true)
+  expect(snapshots.map(s => s.favorites)).toEqual([[], [work], [work], [work], [work]])
+  expect(snapshots.map(s => s.searches)).toEqual([[], [], [], ['电影'], ['电影']])
+  expect(JSON.parse(files.get(backup)!)).toEqual(snapshots[1])
+  await page.reload()
+  await expect(page.locator('.page__title')).toHaveText('设置')
+  expect(await page.evaluate(() => window.panda.user.get())).toEqual(snapshots[4])
+})
+
+test('Android retries a broken native configuration without opening a second local library', async ({ page }) => {
+  const { files } = await mobileFixture(page, 'android')
+  files.set(primary, JSON.stringify({ ...initialUserState(), favorites: [work] }))
+  let failure = true
+  await page.route('**/__panda/config.json', route => failure ? route.fulfill({ status: 404 }) : route.fallback())
+  await page.goto(origin + '/index.html?native=android#/settings')
+  await expect(page.getByRole('alert')).toHaveText('应用启动失败')
+  expect(await page.evaluate(() => Boolean(window.panda))).toBe(false)
+  failure = false
+  await page.getByRole('button', { name: '重试' }).click()
+  await expect(page.locator('.page__title')).toHaveText('设置')
+  expect((await page.evaluate(() => window.panda.user.get())).favorites).toEqual([work])
+})
+
 test('a first mobile save can be recovered after damage to the primary file', async ({ page, browserName }) => {
   const { files } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
   await openSettings(page)
@@ -4033,6 +4239,33 @@ test('mobile snapshot isolation covers subscribers, saved titles and nested sett
     } finally { unsubscribe() }
   }, work)
   expect(result).toEqual({ ...user, searches: ['查询'] })
+})
+
+test('playback switches reflect consecutive taps during a pending write and roll back on failure', async ({ page, browserName }) => {
+  const { files, failures } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
+  files.set(primary, JSON.stringify(initialUserState()))
+  await openSettings(page)
+  const toggle = page.getByRole('switch', { name: t.settings.autoNext })
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  let writes = 0
+  await page.route(origin + '/__panda/storage/' + primary, async route => {
+    if (route.request().method() !== 'GET' && ++writes === 1) await gate
+    await route.fallback()
+  })
+  try {
+    await toggle.tap()
+    await expect(toggle).toHaveAttribute('aria-checked', 'false')
+    await toggle.tap()
+    await expect(toggle).toHaveAttribute('aria-checked', 'true')
+  } finally { release() }
+  await expect.poll(() => writes).toBe(2)
+  await expect.poll(() => page.evaluate(async () => (await window.panda.user.get()).settings.autoNext)).toBe(true)
+  expect(JSON.parse(files.get(primary)!).settings.autoNext).toBe(true)
+  failures.write = true
+  await toggle.tap()
+  await expect(page.getByText(extra.saveError)).toBeVisible()
+  await expect(toggle).toHaveAttribute('aria-checked', 'true')
 })
 
 test('a failed storage write preserves prior state and concurrent successful writes survive reload', async ({ page, browserName }) => {
@@ -4853,6 +5086,134 @@ test('a missing history entry can be removed and undone on a narrow phone', asyn
   expect(JSON.parse(files.get(primary)!).history).toEqual([missing, available])
 })
 
+test('keyboard removal keeps a non-destructive focus target in favorites and history', async ({ page, browserName }) => {
+  const { files } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
+  const favorites = ['db-2201', 'db-2202', 'db-2203']
+  const history = favorites.map((id, index) => ({ id, episode: 1, duration: 100, position: 44, at: Date.now() - index * 1000 }))
+  files.set(primary, JSON.stringify({ ...initialUserState(), favorites, history }))
+  files.set('meta-store', JSON.stringify(favorites.map(id => ({
+    updatedAt: Date.now(), kind: 'movie', item: { id, title: id, type: 'movie', genres: [] },
+  }))))
+  await page.goto(origin + '/#/me')
+  const manage = page.getByRole('button', { name: '管理收藏' })
+  await manage.press('Enter')
+  const remove = page.locator('main .card__remove')
+  await remove.first().press('Escape')
+  await expect(manage).toBeFocused()
+  await manage.press('Enter')
+  for (const label of ['收藏', '历史']) {
+    const tab = page.getByRole('tab', { name: label, exact: true })
+    if (label === '历史') await tab.click()
+    await expect(remove).toHaveCount(3)
+    await remove.nth(1).focus()
+    await page.keyboard.down('Enter')
+    await expect(page.locator('[data-id="db-2203"] .card__link')).toBeFocused()
+    await page.keyboard.down('Enter')
+    await page.keyboard.up('Enter')
+    await expect(remove).toHaveCount(2)
+    await remove.last().press('Space')
+    await expect(page.locator('[data-id="db-2201"] .card__link')).toBeFocused()
+    await remove.first().press('Enter')
+    await expect(remove).toHaveCount(0)
+    await expect(tab).toBeFocused()
+  }
+})
+
+test('undo after queued favorite removals restores the last item before its surviving neighbor', async ({ page, browserName }) => {
+  const { files } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
+  const favorites = ['db-2201', 'db-2202', 'db-2203', 'db-2204']
+  files.set(primary, JSON.stringify({ ...initialUserState(), favorites }))
+  files.set('meta-store', JSON.stringify(favorites.map(id => ({
+    updatedAt: Date.now(), kind: 'movie', item: { id, title: id, type: 'movie', genres: [] },
+  }))))
+  const held = gate()
+  await page.route(origin + '/__panda/storage/' + primary, async route => {
+    if (route.request().method() === 'PUT' && route.request().postDataJSON().favorites.length === 3) await held.wait
+    await route.fallback()
+  })
+  await page.goto(origin + '/#/me')
+  await page.getByRole('button', { name: extra.manageFavorites }).click()
+  try {
+    await page.locator('[data-remove-id="db-2201"]').click()
+    await page.locator('[data-remove-id="db-2202"]').click()
+  } finally { held.open() }
+  const cards = page.locator('main .card__title')
+  await expect(cards).toHaveText(favorites.slice(2))
+  await page.getByRole('button', { name: t.action.undo }).last().click()
+  await expect(cards).toHaveText(favorites.slice(1))
+  expect(JSON.parse(files.get(primary)!).favorites).toEqual(favorites.slice(1))
+})
+
+test('keyboard removal of failed rows keeps focus near the retry controls', async ({ page, browserName }) => {
+  const { files } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
+  const cached = Array.from({ length: 24 }, (_, index) => 'db-' + (46000 + index))
+  const ids = [...cached, 'db-9999', 'db-9998', 'db-9997']
+  const history = ids.map((id, i) => ({ id, episode: 1, position: 10, duration: 100, at: Date.now() - i * 3_600_000 }))
+  files.set(primary, JSON.stringify({ ...initialUserState(), favorites: ids, history }))
+  files.set('meta-store', JSON.stringify(cached.map(id => ({
+    updatedAt: Date.now(), kind: 'movie', item: { id, title: id, type: 'movie', genres: [] },
+  }))))
+  for (const path of ['/me', '/me/history']) {
+    await page.goto(origin + '/#' + path)
+    const rows = page.locator('.library-failures .setrow')
+    const retry = rows.last().getByRole('button', { name: /重试/ })
+    await expect(rows).toHaveCount(3)
+    await expect(retry).toBeEnabled()
+    await rows.nth(1).locator('[data-remove-id]').press('Enter')
+    await expect(rows).toHaveCount(2)
+    await expect(retry).toBeFocused()
+    await rows.last().locator('[data-remove-id]').press('Space')
+    await expect(rows).toHaveCount(1)
+    await expect(retry).toBeFocused()
+    await expect(retry).toBeInViewport()
+    await rows.last().locator('[data-remove-id]').press('Enter')
+    await expect(page.locator('main .card__link').last()).toBeFocused()
+    await expect(page.locator('main .card__link').last()).toBeInViewport()
+    expect(await page.locator('.scroll__viewport').evaluate(el => el.scrollTop)).toBeGreaterThan(0)
+  }
+})
+
+test('favorite management undoes in place and retries only the remaining failed rows', async ({ page, browserName }) => {
+  const { files } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
+  const favorites = ['db-2201', 'db-2202', 'db-2203', ...Array.from({ length: 6 }, (_, i) => 'db-' + (2210 + i))]
+  files.set(primary, JSON.stringify({ ...initialUserState(), favorites }))
+  files.set('meta-store', JSON.stringify(favorites.slice(3).map(id => ({
+    kind: 'tv', updatedAt: Date.now(), item: { id, title: '已收藏 ' + id, type: 'tv', genres: [], episodes: 8 },
+  }))))
+  const recovered: string[] = []
+  let offline = true
+  await page.route(origin + '/__panda/fetch', route => {
+    const path = new URL(route.request().postDataJSON().url).pathname
+    const id = /\/(?:movie|tv)\/(22\d+)$/.exec(path)?.[1]
+    if (!id) return route.fallback()
+    if (offline) return route.fulfill({ status: 404 })
+    recovered.push(id)
+    return route.fulfill({ json: { id, title: '恢复 ' + id, type: 'tv', episodes_count: 8, genres: [] } })
+  })
+  await page.setViewportSize({ width: 320, height: 568 })
+  await page.goto(origin + '/#/me')
+  const all = page.getByRole('button', { name: '全部重试' })
+  await expect(all).toBeEnabled()
+  await page.getByRole('button', { name: '管理收藏' }).click()
+  await page.getByRole('button', { name: '取消收藏 已收藏 db-2211' }).click()
+  await expect(page.locator('.card[data-id="db-2211"]')).toHaveCount(0)
+  await page.getByRole('button', { name: '撤销' }).click()
+  await expect(page.locator('.card[data-id="db-2211"]')).toBeVisible()
+  expect(JSON.parse(files.get(primary)!).favorites).toEqual(favorites)
+  await page.getByRole('button', { name: '完成', exact: true }).click()
+  const failed = page.locator('.library-failures .setrow')
+  await failed.last().getByRole('button', { name: '取消收藏' }).click()
+  await expect(failed).toHaveCount(2)
+  offline = false
+  await all.click()
+  await expect(failed).toHaveCount(0)
+  const first = page.locator('.card[data-id="db-2201"] .card__link')
+  await expect(first).toBeFocused()
+  await expect(first).toBeInViewport({ ratio: 0.9 })
+  expect([...new Set(recovered)].sort()).toEqual(['2201', '2202'])
+  expect(await page.locator('.scroll__viewport').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+})
+
 test('a missing favorite can be removed by ID and stays removed after reload', async ({ page, browserName }) => {
   const { files } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
   files.set(primary, JSON.stringify({ ...initialUserState(), favorites: ['db-9999'] }))
@@ -5019,6 +5380,72 @@ test('mobile channel fallback honors the sort and keeps filtered result sets sep
   await expect(page.evaluate(() => window.panda.data.channel('movie', { sort: 'hot', genre: '动作' }))).rejects.toThrow()
 })
 
+test('phone restores distant channel selections and clears them without changing sort', async ({ page, browserName }) => {
+  await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
+  await page.goto(origin + '/#/channel/movie?sort=score&region=' + encodeURIComponent('南非') + '&year=2010')
+  const selected = page.locator('.filters__row:not(.filters__row--sort) [aria-pressed=true]')
+  await expect(selected).toHaveText(['全部', '南非', '2010'])
+  // Check the initial deep link before a viewport change can repair the scroll position.
+  await expect.poll(() => selected.evaluateAll(buttons => buttons.slice(1).every(button => {
+    const row = button.parentElement!.getBoundingClientRect()
+    const chip = button.getBoundingClientRect()
+    return chip.left >= row.left - 1 && chip.right <= row.right - 19
+  }))).toBe(true)
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 680 })
+    for (const button of await selected.all()) await expect(button).toBeInViewport({ ratio: .99 })
+  }
+  await page.getByRole('button', { name: '清除筛选' }).tap()
+  await expect(selected).toHaveText(['全部', '全部', '全部'])
+  await expect(page.getByRole('button', { name: '高分' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.locator('.card[data-id]').first()).toBeVisible()
+})
+
+test('search keeps the chosen category on return and offers a full search for exact suggestions', async ({ page, browserName }) => {
+  await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
+  await page.route(origin + '/__panda/fetch', route => {
+    const url = new URL(route.request().postDataJSON().url)
+    if (!url.pathname.endsWith('/search/movie')) return route.fallback()
+    return route.fulfill({ json: { items: [
+      { id: '2001', title: '回归影片', type: 'tv', year: '1998' },
+      { id: '1001', title: '回归影片', type: 'movie', year: '2023' },
+    ] } })
+  })
+  await page.goto(origin + '/#/search')
+  const input = page.getByRole('combobox')
+  await input.fill('回归影片')
+  await expect(page.locator('.suggest__type').first()).toBeVisible()
+  await page.getByRole('option', { name: '搜索“回归影片”' }).tap()
+  const movie = page.getByRole('tab', { name: '电影', exact: true })
+  const length = await page.evaluate(() => history.length)
+  await movie.tap()
+  await page.locator('.feature__title a[href="#/detail/db-1001"]').tap()
+  await expect(page.locator('.mobile-watch')).toBeVisible()
+  await page.goBack()
+  await expect(movie).toHaveAttribute('aria-selected', 'true')
+  await expect(page.locator('.feature__meta')).toContainText('2023')
+  expect(await page.evaluate(() => history.length)).toBe(length + 1)
+  await input.fill('新的关键词')
+  await input.press('Enter')
+  await expect(page.getByRole('tab', { name: '全部' })).toHaveAttribute('aria-selected', 'true')
+})
+
+test('clearing recent searches can be cancelled before changing storage', async ({ page, browserName }) => {
+  const { files } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
+  files.set(primary, JSON.stringify({ ...initialUserState(), searches: ['西游记'] }))
+  await page.goto(origin + '/#/search')
+  const clear = page.locator('main .search__head button')
+  await clear.tap()
+  const dialog = page.getByRole('alertdialog')
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole('button', { name: '取消' }).tap()
+  await expect(page.locator('main .search__chips a')).toHaveText('西游记')
+  await clear.tap()
+  await dialog.getByRole('button', { name: '清空' }).tap()
+  await expect(page.locator('main .search__chips')).toHaveCount(0)
+  expect(JSON.parse(files.get(primary)!).searches).toEqual([])
+})
+
 test('phone channel filters stay within the viewport and scroll horizontally', async ({ page, browserName }) => {
   await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
   await page.goto(`${origin}/#/channel/movie`)
@@ -5125,6 +5552,31 @@ test.describe('high-density narrow phone', () => {
     await page.getByRole('button', { name: extra.routeManage, exact: true }).tap()
     await expect(page.getByRole('dialog', { name: extra.routeManageTitle })).toBeVisible()
   })
+})
+
+test('removing a distant continue card keeps the next title in focus while the shelf refills', async ({ page, browserName }) => {
+  const { files } = await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
+  const at = Date.now()
+  const ids = Array.from({ length: 15 }, (_, i) => 'db-' + (2201 + i))
+  const history = ids.map((id, i) => ({ id, episode: 1, position: 45, duration: 120, at: at - i * 100 }))
+  files.set(primary, JSON.stringify({ ...initialUserState(), history }))
+  files.set('meta-store', JSON.stringify(ids.map(id => ({
+    updatedAt: at, kind: 'movie', item: { id, title: id, type: 'movie', genres: [] },
+  }))))
+  files.set('home-v1', JSON.stringify({ version: 1, at, lists: {
+    tv: [], movies: ids.slice(0, 5), variety: [], anime: [], doc: [], tvRank: [], movieRank: [], animeRank: [],
+  } }))
+  await page.goto(origin + '/#/')
+  const shelf = page.locator('.shelf--wide').first()
+  await expect(shelf.locator('.card__remove')).toHaveCount(14)
+  await shelf.locator('[data-id="db-2210"] .card__remove').press('Enter')
+  await expect(shelf.locator('[data-id="db-2215"]')).toHaveCount(1)
+  const next = shelf.locator('[data-id="db-2211"] .card__link')
+  await expect(next).toBeFocused()
+  await expect(next).toBeInViewport({ ratio: 0.9 })
+  await page.getByRole('button', { name: '撤销' }).click()
+  await expect(shelf.locator('[data-id="db-2210"]')).toHaveCount(1)
+  await expect(shelf.locator('[data-id="db-2215"]')).toHaveCount(0)
 })
 
 test('phone continue target, portraits and player Back survive a missing credits response', async ({ page, browserName }) => {
@@ -5555,6 +6007,34 @@ test('tablet home survives rotation without modern media query listeners', async
   await expect(sidebar).toHaveCount(0)
   await page.setViewportSize({ width: 1024, height: 768 })
   await expect(sidebar).toBeVisible()
+})
+
+test('full search stays tappable while suggestions are pending and late results cannot reopen it', async ({ page, browserName }) => {
+  await mobileFixture(page, browserName === 'webkit' ? 'ios' : 'android')
+  let waiting = false
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  await page.route(origin + '/__panda/fetch', async route => {
+    const url = new URL(route.request().postDataJSON().url)
+    if (url.pathname.endsWith('/search/movie') && url.searchParams.get('count') === '8') {
+      waiting = true
+      await gate
+    }
+    await route.fallback()
+  })
+  await page.goto(origin + '/#/search')
+  const input = page.getByRole('combobox')
+  await input.fill('回归影片')
+  const submit = page.getByRole('option', { name: '搜索“回归影片”' })
+  try {
+    await expect.poll(() => waiting).toBe(true)
+    await expect(submit).toBeInViewport({ ratio: 1 })
+    await submit.tap()
+    await expect(page.locator('.feature__title')).toHaveText('回归影片')
+    await expect(page.locator('.feature__kind')).toHaveText('电影')
+  } finally { release() }
+  await expect(input).toHaveAttribute('aria-expanded', 'false')
+  await expect(page.locator('.search__panel')).toBeHidden()
 })
 
 test('phone can submit a full search by touch when suggestions fail', async ({ page, browserName }) => {

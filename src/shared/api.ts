@@ -38,6 +38,7 @@ export type WindowState = { maximized: boolean; fullscreen: boolean; fullscreenL
 export type StateAction =
   | { type: 'favorite'; id: string; catalogue?: CatalogueIdentity }
   | { type: 'favorite:remove'; id: string }
+  | { type: 'favorite:undo'; id: string; index: number; previousId?: string; nextId?: string; catalogue?: CatalogueIdentity }
   | { type: 'favorite:restore'; listings: Record<string, CatalogueIdentity> }
   | { type: 'history:record'; entry: HistoryEntry }
   | { type: 'history:remove'; id: string }
@@ -82,13 +83,15 @@ export interface PandaBridge {
   cast?: MobileCast
   routes: CustomRoutesApi
   drpy: DrpyRoutesApi
-  data: Omit<DataSource, 'detail'> & {
+  data: Omit<DataSource, 'detail' | 'suggest'> & {
     detail(id: string): Promise<Detail>
     /** Primary verified metadata, without waiting for optional credits and photos. */
     subject(id: string): Promise<MediaItem>
     libraryPage(ids: string[], cursor?: string, request?: string, cachedOnly?: boolean): Promise<LibraryPage>
     cancelLibrary(request: string): Promise<void>
     searchResults?(query: string, preview?: (results: SearchResults) => void): Promise<SearchResults>
+    suggest(query: string, request?: string): Promise<MediaItem[]>
+    cancelSuggest?(request: string): Promise<void>
     /** Catalogue-derived search terms for local initials completion; no film metadata. */
     titleHints(query: string): Promise<string[]>
     person(id: string): Promise<PersonInfo>

@@ -103,6 +103,23 @@ object TvUpdates {
         return result ?: throw (lastErr ?: IOException("检查更新失败"))
     }
 
+    private fun summary(release: Map<String, Any?>): String? {
+        val body = release["body"] as? String ?: ""
+        val footer = body.trimEnd().substringAfterLast('\n')
+        val lines = when {
+            "summaries" in release -> Json.text(Json.row(release["summaries"])["tv"])?.lineSequence()
+            footer.startsWith("<!-- panda-summary:") && footer.endsWith(" -->") -> {
+                val json = footer.removePrefix("<!-- panda-summary:").removeSuffix(" -->")
+                val summaries = runCatching { Json.parseObject(json) }.getOrNull()
+                Json.text(summaries?.get("tv"))?.lineSequence()
+            }
+            else -> body.lineSequence().map { it.trimStart(' ', '#', '*', '-') }
+                .filterNot { it.startsWith("What's Changed", true) || it.startsWith("Full Changelog", true) ||
+                    it.startsWith("New Contributors", true) || it.startsWith("https:", true) || it.startsWith("http:", true) }
+        }
+        return lines?.map { it.trim() }?.filter { it.isNotEmpty() }?.take(3)?.joinToString("\n")?.ifEmpty { null }
+    }
+
     fun latest(readPage: (Int) -> String): TvRelease? {
         var page = 1
         var latest: TvRelease? = null
@@ -124,9 +141,7 @@ object TvUpdates {
                     val download = if (downloadUrl != null && sha256 != null && downloadUrl == asset["browser_download_url"]) {
                         TvUpdateAsset(name, downloadUrl, size, sha256)
                     } else null
-                    val notes = (release["body"] as? String)?.lineSequence()?.map { it.trim(' ', '#', '*', '-') }
-                        ?.firstOrNull { it.isNotEmpty() && !it.startsWith("What's Changed", true) && !it.startsWith("Full Changelog", true) }
-                    latest = TvRelease(version, url, download, notes?.take(150))
+                    latest = TvRelease(version, url, download, summary(release))
                 }
             }
             page++

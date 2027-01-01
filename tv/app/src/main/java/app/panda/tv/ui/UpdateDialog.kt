@@ -89,9 +89,9 @@ class UpdateDialog(
             addView(Theme.label(ctx, "当前版本 $current    ·    Android TV    ·    ${mb(asset.size)}", 12f, Theme.PAPER_70))
         }, flexible())
         panel.addView(header)
-        release.notes?.let {
-            panel.addView(Theme.label(ctx, it, 13.5f, Theme.PAPER_70, maxLines = 2).apply {
-                setPadding(0, dp(16), 0, 0)
+        release.notes?.lines()?.forEachIndexed { index, line ->
+            panel.addView(Theme.label(ctx, line, 13.5f, Theme.PAPER_70, maxLines = 1).apply {
+                setPadding(0, dp(if (index == 0) 16 else 2), 0, 0)
             })
         }
         transfer.visibility = View.GONE

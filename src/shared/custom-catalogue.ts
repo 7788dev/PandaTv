@@ -5,7 +5,10 @@ import type { CustomSource, RouteRead } from './custom-routes'
 import type { LocalSpiders } from './local-spiders'
 import { nativeMediaUrl } from './tvbox-service'
 import { tvBoxMediaFormat } from './tvbox-media-format'
-import { parseLines, titleKey, type Episode, type PlayEntry, type RawVod } from './playback-rules'
+import {
+  classifySourceType, matchRecord, numbering, parseLines, titleKey,
+  type Episode, type Line, type PlayEntry, type RawVod, type WorkHints,
+} from './playback-rules'
 import { cloudLineAllowed, cloudOnlySource } from './cloud-drives'
 
 type CustomVod = RawVod & { playbackBase?: string }
@@ -87,6 +90,37 @@ export async function readCustomCatalogue(
   return {
     ...catalogue,
     list: catalogue.list.map(row => row.vod_play_url?.trim() ? { ...row, playbackBase: response.url.href } : row),
+  }
+}
+
+// DRPY detail calls share one VM and a bounded number of attempts. Search
+// summaries can be inaccurate, so keep alternatives until a full line is verified.
+export function drpyEditions(rows: RawVod[], item: MediaItem, hints: WorkHints) {
+  if (!item.year || rows.length < 2) return
+  const edition = (row: RawVod) => {
+    const year = Number.parseInt(String(row.vod_year ?? ''), 10)
+    const type = classifySourceType(row.type_name ?? '')
+    if (type && type !== item.type) return 'other'
+    const yearConflict = year > 0 && year !== item.year
+    if (!(year > 0) || !type) return yearConflict ? 'other' : 'possible'
+    const hit = matchRecord(item, row, hints)
+    // A verified series ID can establish identity even when release years differ.
+    if (hit && !hit.weak && !hit.range) return yearConflict ? 'mirror' : 'exact'
+    return yearConflict ? 'other' : 'possible'
+  }
+  const completeLine = (line: Line) => {
+    if (hints.single ?? item.type === 'movie') return line.episodes.length === 1
+    const total = hints.totalEpisodes ?? item.totalEpisodes
+    if (!total) return false
+    const info = numbering(line)
+    return info.numeric && info.count === total && info.byNumber.size === total
+  }
+  const groups: Record<ReturnType<typeof edition>, RawVod[]> = { exact: [], mirror: [], possible: [], other: [] }
+  for (const row of rows) groups[edition(row)].push(row)
+  return {
+    rows: [...groups.exact, ...groups.mirror, ...groups.possible, ...groups.other],
+    firstConflict: groups.other[0],
+    isComplete: (detail: RawVod, lines: Line[]) => edition(detail) === 'exact' && lines.some(completeLine),
   }
 }
 

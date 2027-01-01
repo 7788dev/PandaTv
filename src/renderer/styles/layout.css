@@ -113,6 +113,7 @@
 
   /* 只在滚动时、或鼠标移到窗口右边缘时出现 */
   .scroll__bar[data-scrolling],
+  .scroll__bar:focus-visible,
   .scroll__bar:hover {
     opacity: 1;
     transition-delay: 0ms;
@@ -130,6 +131,7 @@
   }
 
   .scroll__bar:hover .scroll__thumb,
+  .scroll__bar:focus-visible .scroll__thumb,
   .scroll__thumb:active {
     width: 8px;
     background: rgb(var(--paper-rgb) / 0.36);

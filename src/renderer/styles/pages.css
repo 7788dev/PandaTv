@@ -40,6 +40,65 @@
     min-width: 0;
   }
 
+  .app:not([data-mobile]) .filters {
+    gap: var(--sp-2);
+    margin-bottom: var(--sp-6);
+    container: filters / inline-size;
+  }
+
+  .app:not([data-mobile]) .filters__chips {
+    flex: 1;
+  }
+
+  .app:not([data-mobile]) .filters__label {
+    color: var(--c-text-2);
+  }
+
+  .app:not([data-mobile]) .filters .chip[aria-pressed='true'] {
+    color: var(--c-accent);
+    background: var(--c-accent-soft);
+    font-weight: var(--fw-medium);
+  }
+
+  .app:not([data-mobile]) :is(.filters__expand, .filters__clear) {
+    height: var(--control-sm);
+    gap: var(--sp-1);
+    color: var(--c-text-2);
+  }
+
+  .app:not([data-mobile]) :is(.filters__expand, .filters__clear):hover {
+    color: var(--c-accent);
+  }
+
+  .app:not([data-mobile]) :is(.filters__expand, .filters__clear):hover .icon {
+    translate: none;
+  }
+
+  /* Reserve room for the selected value even when it comes from a deep link. */
+  @container filters (max-width: 980px) {
+    .filters__row:not([data-expanded]):has(.filters__expand) .chip:nth-child(n + 11)[aria-pressed='false'] { display: none; }
+  }
+
+  @container filters (max-width: 830px) {
+    .filters__row:not([data-expanded]):has(.filters__expand) .chip:nth-child(n + 9)[aria-pressed='false'] { display: none; }
+  }
+
+  @container filters (max-width: 710px) {
+    .filters__row:not([data-expanded]):has(.filters__expand) .chip:nth-child(n + 7)[aria-pressed='false'] { display: none; }
+    .chip { padding-inline: var(--sp-3); }
+  }
+
+  @media (max-height: 620px) {
+    .app:not([data-mobile]) .page:has(> .filters) {
+      padding-top: calc(var(--bar-h) + var(--sp-2));
+    }
+
+    .app:not([data-mobile]) .page:has(> .filters) .page__head {
+      min-height: 40px;
+      margin-bottom: var(--sp-4);
+    }
+  }
+
   /* ── 详情 ── */
   .detail__backdrop {
     position: absolute;
@@ -72,7 +131,7 @@
         rgb(var(--ink-rgb) / 0.16) 62%,
         rgb(var(--ink-rgb) / 0) 100%
       ),
-      linear-gradient(to bottom, rgb(var(--ink-rgb) / 0.5) 0%, rgb(var(--ink-rgb) / 0) 24%);
+      linear-gradient(to bottom, rgb(var(--ink-rgb) / 0.72), rgb(var(--ink-rgb) / 0.44) var(--bar-h), transparent calc(2.2 * var(--bar-h)));
   }
 
   .detail__head {
@@ -187,6 +246,13 @@
 
   .library-more {
     text-align: center;
+  }
+
+  .library-failures__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
   }
 
   .search-warning {

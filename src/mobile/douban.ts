@@ -6,7 +6,7 @@ import type { Detail, LibraryPage, PersonInfo, SearchResults } from '../shared/a
 import { TitleSearchIndex, initialQuery, searchTopics, suggestedSubjectIds, type InitialsDictionary } from '../shared/title-search'
 import { DataError } from '../main/data/errors'
 import { detailPeople, librarySlice, mergeRecord, optionalRecommendations, parseSubject, readLibrary, readListedSubject, recommendedItems, restoreRecord, type CatalogRecord } from '../main/data/catalog'
-import { searchPageResponse, searchPages, searchResponse, uniqueTitles, type SearchRows } from '../main/data/search'
+import { searchPageResponse, searchPages, searchResponse, SuggestionRequest, uniqueTitles, type SearchRows } from '../main/data/search'
 import { filmographySearch, missingMetadata, personProfile, personWorkPage, recoverSeries, suggestedPeople, worksResponse, type FindCredits, type ReadFilmography } from '../main/data/filmography'
 import { hotQueries, loadHotSearches } from '../main/data/hot-search'
 import {
@@ -70,6 +70,7 @@ export class MobileDoubanService {
   private homeLists?: { at: number; lists: HomeLists }
   private homeFlight?: { top: Promise<void>; all: Promise<void>; shown: () => HomeFeed }
   private titleIndexFlight?: Promise<TitleSearchIndex>
+  readonly suggestion = new SuggestionRequest()
   private storeSaveTimer?: ReturnType<typeof setTimeout>
   private storeSave = Promise.resolve()
   private pendingHome?: string
@@ -190,7 +191,11 @@ export class MobileDoubanService {
         } catch (err) {
           lastErr = err
           if (signal.aborted || (err instanceof DataError && !err.retryable)) throw err
-          if (attempt === 0) await new Promise(r => setTimeout(r, 450))
+          if (attempt === 0) await new Promise<void>((resolve, reject) => {
+            const cancel = () => { clearTimeout(timer); reject(err) }
+            const timer = setTimeout(() => { signal.removeEventListener('abort', cancel); resolve() }, 450)
+            signal.addEventListener('abort', cancel, { once: true })
+          })
         }
       }
       throw lastErr instanceof DataError ? lastErr : new DataError('NETWORK', lastErr instanceof Error ? lastErr.message : 'Network error', true)
@@ -652,7 +657,17 @@ export class MobileDoubanService {
         ])
         if (!dictRes.ok || !titlesRes.ok) throw new Error('Title search resources unavailable')
         const [dict, titles] = await Promise.all([dictRes.json() as Promise<InitialsDictionary>, titlesRes.text()])
-        return new TitleSearchIndex(dict, titles)
+        // A posted message gives rendering a turn without the delay imposed on nested timers.
+        const channel = new MessageChannel()
+        try {
+          return await TitleSearchIndex.load(dict, titles, () => new Promise<void>(resolve => {
+            channel.port1.onmessage = () => resolve()
+            channel.port2.postMessage(null)
+          }))
+        } finally {
+          channel.port1.close()
+          channel.port2.close()
+        }
       })().catch(err => {
         this.titleIndexFlight = undefined
         throw err
@@ -667,7 +682,7 @@ export class MobileDoubanService {
     try {
       return await searchPages(count, read, paginate ? maxPages : 1)
     } catch (primaryError) {
-      signal?.throwIfAborted()
+      checkAbort(signal)
       if (primaryError instanceof DataError && primaryError.message === 'Search query was rejected') throw primaryError
       const hints = await this.fetchJson(
         `https://movie.douban.com/j/subject_suggest?q=${encodeURIComponent(q)}`,
@@ -689,17 +704,16 @@ export class MobileDoubanService {
     return (await this.searchResults(query)).items
   }
 
-  async searchResults(query: string, suggestions = false, findCredits?: FindCredits, preview?: (results: SearchResults) => void): Promise<SearchResults> {
+  async searchResults(query: string, suggestions = false, findCredits?: FindCredits, preview?: (results: SearchResults) => void, signal?: AbortSignal): Promise<SearchResults> {
     const q = query.trim().slice(0, SEARCH_QUERY_MAX)
     if (!q) return { items: [] }
     const index = initialQuery(q) ? await this.loadTitleIndex().catch(() => undefined) : undefined
-    const terms = [...new Set([
-      q,
-      ...(index?.terms(q, suggestions ? 3 : 5) ?? []),
-      ...(index?.completeTerms(q, suggestions ? 3 : 5) ?? []),
-    ])]
+    checkAbort(signal)
+    const terms = [q, ...(index?.expand(q, suggestions ? 3 : 5) ?? [])]
+    const scoreTitles = index?.scorer(q)
     const count = suggestions ? 8 : 50
-    const settled = await Promise.allSettled(terms.map(term => this.searchRows(term, count, !suggestions)))
+    const settled = await Promise.allSettled(terms.map(term => this.searchRows(term, count, !suggestions, 4, signal)))
+    checkAbort(signal)
     const values: Array<{ value: Normalized; score: number }> = []
     let problem: unknown
     for (const [i, result] of settled.entries()) {
@@ -707,7 +721,7 @@ export class MobileDoubanService {
       problem ??= result.value.warning
       const related = searchTopics.has(terms[i])
       for (const value of result.value.values) {
-        const score = index?.scoreTitles([value.item.title, value.item.originalTitle, ...(value.aliases ?? [])], q) ?? 0
+        const score = scoreTitles?.([value.item.title, value.item.originalTitle, ...(value.aliases ?? [])]) ?? 0
         if (terms.length === 1 || related || Number.isFinite(score)) values.push({ value, score })
       }
     }
@@ -734,8 +748,8 @@ export class MobileDoubanService {
     return result
   }
 
-  async suggest(query: string): Promise<MediaItem[]> {
-    return (await this.searchResults(query, true)).items
+  suggest(query: string, request?: string): Promise<MediaItem[]> {
+    return this.suggestion.run(request, async signal => (await this.searchResults(query, true, undefined, undefined, signal)).items)
   }
 
   async titleHints(query: string): Promise<string[]> {

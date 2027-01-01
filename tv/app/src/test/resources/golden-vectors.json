@@ -494,22 +494,83 @@
     ],
     "historyRecord": [
       {
-        "id": "db-1",
-        "episode": 6,
-        "position": 0,
-        "duration": 0
-      },
-      {
-        "id": "db-1",
         "episode": 5,
-        "position": 120,
-        "duration": 2700
+        "position": 2600.8,
+        "duration": 2700,
+        "next": 6,
+        "saved": {
+          "id": "db-1",
+          "episode": 6,
+          "position": 0,
+          "duration": 0
+        }
       },
       {
-        "id": "db-1",
+        "episode": 5,
+        "position": 120.9,
+        "duration": 2700,
+        "next": 6,
+        "saved": {
+          "id": "db-1",
+          "episode": 5,
+          "position": 120,
+          "duration": 2700
+        }
+      },
+      {
         "episode": 30,
         "position": 2650,
-        "duration": 2700
+        "duration": 2700,
+        "saved": {
+          "id": "db-1",
+          "episode": 30,
+          "position": 2650,
+          "duration": 2700
+        }
+      },
+      {
+        "episode": 30,
+        "position": 95,
+        "duration": 100,
+        "saved": {
+          "id": "db-1",
+          "episode": 30,
+          "position": 95,
+          "duration": 100
+        }
+      },
+      {
+        "episode": 30,
+        "position": 95.4,
+        "duration": 100,
+        "saved": {
+          "id": "db-1",
+          "episode": 30,
+          "position": 95.4,
+          "duration": 100
+        }
+      },
+      {
+        "episode": 1,
+        "position": 5.4,
+        "duration": 5.4,
+        "saved": {
+          "id": "db-1",
+          "episode": 1,
+          "position": 5.4,
+          "duration": 5.4
+        }
+      },
+      {
+        "episode": 1,
+        "position": 102,
+        "duration": 100,
+        "saved": {
+          "id": "db-1",
+          "episode": 1,
+          "position": 100,
+          "duration": 100
+        }
       }
     ],
     "sparseEpisodes": {
@@ -1391,6 +1452,109 @@
     "matchRecord": [
       {
         "item": {
+          "id": "db-1786740",
+          "title": "还珠格格第二部",
+          "type": "tv",
+          "year": 1999,
+          "genres": [],
+          "poster": null,
+          "backdrop": null
+        },
+        "raw": {
+          "vod_name": "还珠格格第2部",
+          "vod_year": "1999",
+          "type_name": "剧集"
+        },
+        "hints": {},
+        "output": {}
+      },
+      {
+        "item": {
+          "id": "db-1786740",
+          "title": "还珠格格第二部",
+          "type": "tv",
+          "year": 1999,
+          "genres": [],
+          "poster": null,
+          "backdrop": null
+        },
+        "raw": {
+          "vod_name": "还珠格格第1部",
+          "vod_year": "1999",
+          "type_name": "剧集"
+        },
+        "hints": {},
+        "output": null
+      },
+      {
+        "item": {
+          "id": "db-1786740",
+          "title": "还珠格格第二部",
+          "type": "tv",
+          "year": 1999,
+          "genres": [],
+          "poster": null,
+          "backdrop": null
+        },
+        "raw": {
+          "vod_name": "还珠格格第三部",
+          "vod_year": "1999",
+          "type_name": "剧集"
+        },
+        "hints": {},
+        "output": null
+      },
+      {
+        "item": {
+          "id": "db-4922787",
+          "title": "后宫·甄嬛传",
+          "type": "tv",
+          "year": 2011,
+          "genres": [],
+          "poster": null,
+          "backdrop": null
+        },
+        "raw": {
+          "vod_name": "甄嬛传",
+          "vod_year": "2011",
+          "type_name": "剧集"
+        },
+        "hints": {
+          "aliases": [
+            "甄嬛传"
+          ],
+          "totalEpisodes": 76
+        },
+        "output": {
+          "weak": true,
+          "requiresEpisodes": true
+        }
+      },
+      {
+        "item": {
+          "id": "db-4922787",
+          "title": "后宫·甄嬛传",
+          "type": "tv",
+          "year": 2011,
+          "genres": [],
+          "poster": null,
+          "backdrop": null
+        },
+        "raw": {
+          "vod_name": "甄嬛传第二季",
+          "vod_year": "2011",
+          "type_name": "剧集"
+        },
+        "hints": {
+          "aliases": [
+            "甄嬛传"
+          ],
+          "totalEpisodes": 76
+        },
+        "output": null
+      },
+      {
+        "item": {
           "id": "db-26647087",
           "title": "假面骑士V3",
           "type": "tv",
@@ -2017,6 +2181,13 @@
         "output": [
           "现在就出发",
           "现在就出发 第二季"
+        ]
+      },
+      {
+        "input": "还珠格格第二部",
+        "output": [
+          "还珠格格",
+          "还珠格格第二部"
         ]
       },
       {

@@ -198,7 +198,7 @@ class MainActivity : Activity() {
         val page = createWebView(server)
         webView = page
         rootLayout.addView(page, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
-        page.loadUrl("${server.origin}/index.html")
+        page.loadUrl("${server.origin}/index.html?native=android")
     }
 
     private fun removePage(page: WebView) {
