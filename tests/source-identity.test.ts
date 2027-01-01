@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import type { MediaItem } from '../src/contract/types'
-import { matchRecord, numbering, parseLines, rank, referenceLine } from '../src/main/playback/service'
+import { matchRecord, numbering, parseLines, rank, referenceLine, searchTerms } from '../src/main/playback/service'
 import { matchedLines } from '../src/shared/playback-rules'
 
 const item: MediaItem = { id: 'db-26647087', title: '三体', year: 2023, region: '中国大陆', type: 'tv', genres: [], poster: null, backdrop: null }
@@ -26,6 +26,31 @@ it('requires actual episodes for a series on a different shelf and keeps it sele
     ...['假面骑士V3对毒蝎帮怪人', '假面骑士V3第二季', '剧场版 假面骑士V3', '假面骑士V3预告', '假面骑士V3花絮'].map(vod_name => ({ vod_name }))]) {
     expect(matchRecord(series, { ...record, ...change })).toBeUndefined()
   }
+})
+
+it('finds equivalent part numbers without selecting a different installment', () => {
+  const series = { ...item, title: '还珠格格第二部', year: 1999 }
+  const row = { vod_name: '还珠格格第2部', vod_year: '1999', type_name: '剧集' }
+  expect(searchTerms(series.title)).toEqual(['还珠格格', series.title])
+  expect(matchRecord(series, row)).toEqual({})
+  for (const vod_name of ['还珠格格', '还珠格格第1部', '还珠格格第三部']) {
+    expect(matchRecord(series, { ...row, vod_name })).toBeUndefined()
+  }
+})
+
+it('retains a credited short title alongside a full series title only for matching numbered episodes', () => {
+  const series = { ...item, title: '后宫·甄嬛传', year: 2011 }
+  const row = { vod_name: '甄嬛传', vod_year: '2011', type_name: '剧集' }
+  const hints = { aliases: [row.vod_name], totalEpisodes: 76 }
+  const match = matchRecord(series, row, hints)!
+  expect(match).toEqual({ weak: true, requiresEpisodes: true })
+  const lines = parseLines('main', '正片$https://media.example.org/m.mp4#第76集$https://media.example.org/76.mp4#第77集$https://media.example.org/77.mp4')
+  expect(matchedLines(match, lines, hints.totalEpisodes)[0].episodes.map(ep => ep.number)).toEqual([76])
+  expect(matchRecord(series, row)).toBeUndefined()
+  for (const change of [{ vod_year: '2015' }, { type_name: '电影' }, { vod_area: '美国' }, { vod_name: '甄嬛传第二季' }]) {
+    expect(matchRecord(series, { ...row, ...change }, hints)).toBeUndefined()
+  }
+  expect(matchRecord({ ...series, title: '另一部剧' }, row, hints)).toEqual({ weak: true })
 })
 
 it('rejects another regional adaptation even when its title, season and misreported year match', () => {

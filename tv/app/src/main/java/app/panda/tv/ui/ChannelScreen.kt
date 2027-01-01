@@ -391,7 +391,7 @@ class ChannelScreen(ctx: Context, nav: Navigator, val type: MediaType, restoredP
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (t: Throwable) {
-                android.util.Log.w("PandaTV", "[channel] initial=$initial count=${items.size}: ${t.message}")
+                android.util.Log.w("PandaTV", "[channel] initial=$initial count=${items.size}: ${t.javaClass.simpleName}")
                 loading = false
                 if (!destroyed) {
                     if (initial) {

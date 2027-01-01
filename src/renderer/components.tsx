@@ -32,6 +32,11 @@ export function Icon({ name, size = '', className = '' }: { name: IconName; size
   return <svg className={`icon${size ? ` icon--${size}` : ''} ${className}`} aria-hidden="true"><use href={`${sprite}#${name}`} /></svg>
 }
 
+const failedImages = new Set<() => void>()
+function retryFailedImages() {
+  for (const retry of failedImages) retry()
+}
+
 export function MediaImage({ src, className = '', eager = false, ambient = false, fallback }: {
   src?: string | null; className?: string; eager?: boolean; ambient?: boolean; fallback?: ReactNode
 }) {
@@ -42,8 +47,12 @@ export function MediaImage({ src, className = '', eager = false, ambient = false
   useLayoutEffect(() => {
     if (!failed) return
     const retry = () => setResult(undefined)
-    window.addEventListener('online', retry)
-    return () => window.removeEventListener('online', retry)
+    if (!failedImages.size) window.addEventListener('online', retryFailedImages)
+    failedImages.add(retry)
+    return () => {
+      failedImages.delete(retry)
+      if (!failedImages.size) window.removeEventListener('online', retryFailedImages)
+    }
   }, [failed])
   if (!src || failed) return fallback ?? null
   return <img key={src} className={`img ${className}`} src={src} alt="" data-loaded={dataAttr(current?.loaded)} data-ambient={dataAttr(ambient)}
@@ -112,22 +121,25 @@ export function PosterBox({ item, className, fallback = true }: { item: MediaIte
   return <div className={`poster ${className}`}><MediaImage src={item.poster} eager fallback={fallback ? <span className="card__fallback">{item.title}</span> : null} /></div>
 }
 
-export const MediaCard = memo(function MediaCard({ item, wide = false }: { item: MediaItem; wide?: boolean }) {
+export const MediaCard = memo(function MediaCard({ item, wide = false, showEdition = false, onRemove }: { item: MediaItem; wide?: boolean; showEdition?: boolean; onRemove?: (id: string) => void }) {
   const mobile = isMobilePlatform(window.panda?.app.platform)
   const status = statusText(item)
   const score = scoreText(item)
-  const sub = !item.tagline && mobile ? item.genres.join(' ') : cardSub(item)
+  const sub = showEdition ? [item.year, t.nav[item.type]].filter(Boolean).join(' · ')
+    : !item.tagline && mobile ? item.genres.join(' ') : cardSub(item)
   const poster = wide ? wideImage(item) : item.poster
-  const fallback = <span className="card__fallback">{item.title}</span>
+  const fallback = <span className="card__fallback" aria-hidden="true"><span>{item.title}</span></span>
   return <div className={`card${wide ? ' card--wide' : ''}`} data-id={item.id}>
-    <a className="card__link" href={`#/detail/${item.id}`}>
+    <a className="card__link" href={`#/detail/${item.id}`}
+      aria-label={[item.title, sub, item.tag, status, score].filter(Boolean).join(' ')}>
       <div className="card__media" data-status={dataAttr(status)}>
         {poster ? <MediaImage src={poster} className="card__img" fallback={fallback} /> : fallback}
         {item.tag && <span className="tag">{item.tag}</span>}{status && <span className="card__status">{status}</span>}{score && <span className="card__score">{score}</span>}
       </div>
       <div className="card__title" title={item.title}>{item.title}</div>{sub && <div className="card__sub" title={sub}>{sub}</div>}
     </a>
-    {!mobile && <div className="card__over"><a className="card__play" href={`#/play/${item.id}`} aria-label={`${t.action.play} ${item.title}`} tabIndex={-1}><Icon name="play" /></a></div>}
+    {onRemove ? <button type="button" className="card__remove card__remove--favorite" data-remove-id={item.id} aria-label={`${extra.removeFavorite} ${item.title}`} onClick={() => onRemove(item.id)}><Icon name="close" size="sm" /></button>
+      : !mobile && <div className="card__over"><a className="card__play" href={`#/play/${item.id}`} aria-label={`${t.action.play} ${item.title}`} tabIndex={-1}><Icon name="play" /></a></div>}
   </div>
 })
 
@@ -142,7 +154,7 @@ export function HistoryRemoveButton({ history, label, compact = false }: { histo
       notify(t.toast.removed, { label: t.action.undo, onClick: () => { void dispatch({ type: 'history:restore', entry: history }).catch(error => notify(errorText(error))) } })
     } catch (error) { notify(errorText(error)); setRemoving(false) }
   }
-  const button = <button type="button" className={compact ? 'card__remove' : 'btn btn--sm'} aria-label={label} disabled={removing} onClick={() => void remove()}>
+  const button = <button type="button" className={compact ? 'card__remove' : 'btn btn--sm'} data-remove-id={history.id} aria-label={label} disabled={removing} onClick={() => void remove()}>
     {compact ? <Icon name="close" size="sm" /> : t.action.remove}
   </button>
   return compact ? <Tip label={t.action.remove}>{button}</Tip> : button
@@ -153,7 +165,7 @@ export const ContinueCard = memo(function ContinueCard({ item, history }: { item
   const mobile = isMobilePlatform(window.panda?.app.platform)
   return <div className="card card--wide" data-id={item.id}>
     <a className="card__link" href={mobile ? `#/detail/${item.id}` : `#/play/${item.id}`}>
-      <div className="card__media"><MediaImage src={wideImage(item)} className="card__img" fallback={<span className="card__fallback">{item.title}</span>} />
+      <div className="card__media"><MediaImage src={wideImage(item)} className="card__img" fallback={<span className="card__fallback" aria-hidden="true">{!mobile && item.title}</span>} />
         {history.duration > 0 && <span className="card__progress"><i style={{ '--p': `${progressPercent(history)}%` } as CSSProperties} /></span>}
       </div>
       <div className="card__title" title={item.title}>{item.title}</div>{progress && <div className="card__sub">{mobile ? progress.replace(' · ', ' ') : progress}</div>}

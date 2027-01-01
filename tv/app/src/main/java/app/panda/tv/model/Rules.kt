@@ -157,7 +157,10 @@ object Rules {
         return if (next != null && isFinished(position, duration)) {
             HistoryEntry(id, next, 0.0, 0.0, 0L, keys?.getOrNull(next - 1))
         } else {
-            HistoryEntry(id, episode, floor(position), duration, 0L, keys?.getOrNull(episode - 1))
+            val bounded = if (duration > 0.0) min(position, duration) else position
+            val seconds = floor(bounded)
+            val saved = if (isFinished(bounded, duration) && !isFinished(seconds, duration)) bounded else seconds
+            HistoryEntry(id, episode, saved, duration, 0L, keys?.getOrNull(episode - 1))
         }
     }
 

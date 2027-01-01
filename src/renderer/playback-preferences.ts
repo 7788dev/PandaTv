@@ -3,6 +3,7 @@ import type { VideoFitMode } from './video-frame'
 
 /** A player's temporary choices survive episodes, until the viewer explicitly saves a new default. */
 export class PlaybackPreferences {
+  pendingAudio?: Pick<Settings, 'volume' | 'muted'>
   speed?: Speed
   activeSpeed?: Speed
   quality?: Quality

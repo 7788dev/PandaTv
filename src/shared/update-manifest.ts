@@ -10,12 +10,15 @@ export const DOWNLOAD_PREFIXES = [
   '',
 ] as const
 
+type SummaryPlatform = 'desktop' | 'android' | 'ios' | 'tv'
+
 export interface PublishedRelease {
   tag_name: string
   html_url: string
   draft: false
   prerelease: false
   body?: string
+  summaries?: Partial<Record<SummaryPlatform, string>>
   assets: {
     state: 'uploaded'
     name: string
@@ -77,9 +80,20 @@ export async function signedRelease(
   return latest
 }
 
-export function releaseNotes(body: unknown): string | undefined {
-  if (typeof body !== 'string') return
-  return body.split(/\r?\n/).map(line => line.replace(/^[#*\s-]+/, '').trim())
+export function releaseNotes(body: unknown, summaries?: unknown, platform: SummaryPlatform = 'desktop'): string | undefined {
+  const text = typeof body === 'string' ? body : ''
+  // The signed manifest carries the fields directly. GitHub returns them in the release body.
+  const footer = summaries === undefined && /(?:^|\n)<!-- panda-summary:([^\r\n]*) -->\s*$/.exec(text)
+  if (footer) {
+    try { summaries = JSON.parse(footer[1]) } catch { return }
+  }
+  if (summaries !== undefined) {
+    const value = (summaries as Partial<Record<SummaryPlatform, unknown>> | null)?.[platform]
+    if (typeof value !== 'string') return
+    return value.split(/\r?\n/).map(line => line.trim()).filter(Boolean).slice(0, 3).join('\n') || undefined
+  }
+  // Releases published before per-platform summaries still have a Markdown body.
+  return text.split(/\r?\n/).map(line => line.replace(/^[#*\s-]+/, '').trim())
     .filter(line => line && !/^(what's changed|full changelog|new contributors|https?:)/i.test(line))
-    .slice(0, 3).join('\n').slice(0, 300) || undefined
+    .slice(0, 3).map(line => line.slice(0, 100)).join('\n') || undefined
 }

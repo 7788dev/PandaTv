@@ -255,7 +255,15 @@ async function checkFullscreen(page: Page, orientations: Orientations, videoFram
     // A virtual display can precede the display hosting the QA activity.
     const displays = shell('dumpsys', 'window', 'displays').split(/Display: mDisplayId=/)
     const active = displays.find(display => display.split('\n').some(line => line.includes('mCurrentFocus=') && line.includes(application + '/')))
-    const value = active?.match(/mCurrentAppOrientation=(\S+)/)?.[1] ?? null
+    let value = active?.match(/mCurrentAppOrientation=(\S+)/)?.[1] ?? null
+    // Pixel Tablet can ignore orientation requests at display level. Check the
+    // foreground Activity's request there, in addition to the WebView geometry.
+    if (active?.includes('mSetIgnoreOrientationRequest=true')) {
+      const records = shell('dumpsys', 'activity', 'activities').split(/\* Hist\s+#\d+:\s*/)
+      const foreground = records.find(record => record.startsWith('ActivityRecord{') &&
+        record.split('\n', 1)[0].includes(application + '/' + activity))
+      value = foreground?.match(/\brequestedOrientation=(\S+)/)?.[1] ?? value
+    }
     orientations[step] = value
     return value
   }

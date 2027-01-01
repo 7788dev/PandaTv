@@ -129,7 +129,23 @@ export function checksums(directory, values) {
   return lines;
 }
 
-export function updateManifest(directory, values, notes, sign, spki) {
+export function releaseSummaries(versions) {
+  return Object.fromEntries(Object.entries(versions).map(([platform, config]) => [platform, config.summary.join('\n')]));
+}
+
+function releaseDescription(notes) {
+  return notes.replace(/(?:^|\r?\n)<!-- panda-summary:[^\r\n]* -->\s*$/, '').trimEnd();
+}
+
+// Keep the same per-platform text available on the Releases API fallback.
+// Escape comment delimiters and replace our own footer on draft retries.
+export function releaseBody(notes, summaries) {
+  const body = releaseDescription(notes);
+  const json = JSON.stringify(summaries).replaceAll('-', '\\u002d').replaceAll('<', '\\u003c').replaceAll('>', '\\u003e');
+  return `${body}\n\n<!-- panda-summary:${json} -->\n`;
+}
+
+export function updateManifest(directory, values, notes, sign, spki, summaries) {
   const base = 'https://github.com/7788dev/PandaTv/releases';
   const tag = `v${values.desktop_version}`;
   const assets = packageNames(values).map(name => {
@@ -144,7 +160,7 @@ export function updateManifest(directory, values, notes, sign, spki) {
   if (sums !== readFileSync(join(directory, 'SHA256SUMS.txt'), 'utf8')) throw new Error('Release packages changed after verification');
   const payload = JSON.stringify({
     tag_name: tag, html_url: `${base}/tag/${tag}`, draft: false, prerelease: false,
-    body: notes.slice(0, 1800), assets,
+    body: releaseDescription(notes).slice(0, 1800), summaries, assets,
   });
   const signature = sign(payload);
   const key = { key: Buffer.from(spki, 'base64'), type: 'spki', format: 'der' };
@@ -267,9 +283,11 @@ function main(command) {
     case 'sign-updates': {
       const { spki } = JSON.parse(readFileSync(join(root, 'src/shared/update-key.json'), 'utf8'));
       const notes = readFileSync(join(root, '.tmp/release-notes.txt'), 'utf8');
+      const summaries = releaseSummaries(readVersions(root));
       updateManifest(output, values, notes, payload => execFileSync('java', [join(root, 'scripts/SignUpdate.java')], {
         input: Buffer.from(payload), encoding: 'utf8',
-      }), spki);
+      }), spki, summaries);
+      writeFileSync(join(root, '.tmp/release-body.md'), releaseBody(notes, summaries));
       break;
     }
     case 'checksums':

@@ -1,7 +1,23 @@
 import { describe, expect, it, vi } from 'vitest'
 import { beginPlaybackMetric, playbackMetrics, recordPlaybackMetric } from '../src/shared/playback-metrics'
+import { rpc } from '../src/main/ipc'
 
 describe('playback diagnostics', () => {
+  it('reports IPC failure categories without writing upstream details to the console', async () => {
+    const log = vi.spyOn(console, 'info').mockImplementation(() => {})
+    try {
+      const message = 'https://media.example.org/private/film?auth=canary Cookie: canary'
+      const error = Object.assign(new Error(message), { code: 'canary', status: 503 })
+      const result = await rpc(() => { throw error }, true)
+      expect(result).toMatchObject({ ok: false, error: { code: 'PLAYBACK' } })
+      await rpc(() => { throw message })
+      await rpc(() => { throw Object.assign(new Error('canary'), { code: 'ENOSPC' }) })
+      expect(JSON.stringify([result, log.mock.calls])).not.toMatch(/canary|example|private|Cookie/i)
+      expect(log).toHaveBeenCalledWith('[failure]', 'PLAYBACK', 'HTTP_503')
+      expect(log).toHaveBeenCalledWith('[failure]', 'INTERNAL', 'ENOSPC')
+    } finally { log.mockRestore() }
+  })
+
   it('keeps bounded snapshots and excludes addresses, credentials and arbitrary error messages', () => {
     for (let i = 0; i < 300; i++) recordPlaybackMetric({ stage: 'probe', outcome: 'failed', at: i, elapsedMs: 1,
       workId: 'https://example.org/token', sourceKey: 'Cookie: secret',

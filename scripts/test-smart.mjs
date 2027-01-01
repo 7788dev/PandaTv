@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -64,10 +65,14 @@ function parseArgs(argv) {
     } else if (arg === '--list') options.list = true
     else if (arg === '--perf') options.perf = true
     else {
-      const match = /^--(scope|platform|profile|device)(?:=(.*))?$/.exec(arg)
+      const match = /^--(scope|platform|profile|device|avd)(?:=(.*))?$/.exec(arg)
       if (!match) throw new Error('Unknown option: ' + arg)
       const value = match[2] ?? argv[++i]
-      if (['profile', 'device'].includes(match[1])) {
+      if (match[1] === 'avd') {
+        if (!value?.trim() || value.startsWith('-')) throw new Error('Missing value for --avd')
+        if (options.avd) throw new Error('Specify --avd only once')
+        options.avd = value
+      } else if (['profile', 'device'].includes(match[1])) {
         const profile = normalizeProfile(value)
         if (!profile) throw new Error('Unknown device profile: ' + value)
         options.profiles.push(profile)
@@ -80,6 +85,7 @@ function parseArgs(argv) {
     }
   }
   options.mode ??= 'changed'
+  if (options.avd && new Set(options.profiles).size !== 1) throw new Error('--avd requires one --profile')
   if (options.mode === 'quick') {
     const hasPlatform = options.scopes.some(scope => platformScopes.includes(scope))
     if (hasPlatform || options.profiles.length || options.extra.length || options.perf) {
@@ -186,7 +192,7 @@ export function selectPlan(argv, paths) {
       profiles.some(profile => profile === 'mobile' || profile === 'hd')
     if (!hasPageProbe) throw new Error('--perf requires desktop, live, mobile, or mobile/hd device tests')
   }
-  return { mode: options.mode, list: options.list, perf: options.perf, commands, profiles: [...new Set(profiles)] }
+  return { mode: options.mode, list: options.list, perf: options.perf, commands, profiles: [...new Set(profiles)], avd: options.avd }
 }
 
 function run(command, args, { cwd = root, env = {} } = {}) {
@@ -221,10 +227,32 @@ function buildApk(platform, tvBoxBuilt) {
   const metadata = JSON.parse(readFileSync(join(dir, 'output-metadata.json'), 'utf8'))
   const application = platform === 'tv' ? 'app.panda.tv.qa' : 'app.panda.mobile.qa'
   if (metadata.applicationId !== application) throw new Error('Unexpected QA application ID: ' + metadata.applicationId)
-  return join(dir, metadata.elements[0].outputFile)
+  return { application, file: join(dir, metadata.elements[0].outputFile) }
 }
 
-function runDevices(profiles, tvBoxBuilt) {
+export function installQaApk({ adb, serial }, { application, file }, execute = spawnSync) {
+  const bytes = readFileSync(file)
+  function device(args) {
+    const result = execute(adb, ['-s', serial, ...args], { windowsHide: true, timeout: 120000, maxBuffer: bytes.length + 65536 })
+    if (result.error) throw result.error
+    if (result.status !== 0) throw new Error('adb ' + args[0] + ' failed: ' + result.stderr.toString().trim())
+    return result
+  }
+  // Some bundled ADB clients exit zero after successfully streaming the APK
+  // even when Android then refuses to install it.
+  const install = device(['install', '-r', file])
+  const output = install.stdout + '\n' + install.stderr
+  const rejection = output.match(/(?:Failure\s*\[|INSTALL_FAILED_|adb: failed).*$/im)
+  if (rejection) throw new Error(rejection[0].trim())
+  const paths = device(['shell', 'pm', 'path', application]).stdout.toString().trim()
+  const path = /^package:(\/[\w./=+~-]+\.apk)$/.exec(paths)?.[1]
+  if (!path) throw new Error('Cannot identify the installed QA APK for ' + application)
+  const installed = device(['exec-out', 'cat', path]).stdout
+  if (!bytes.equals(installed)) throw new Error('Installed QA APK differs from the build for ' + application)
+  return createHash('sha256').update(bytes).digest('hex')
+}
+
+function runDevices(profiles, tvBoxBuilt, avd) {
   const artifacts = new Map()
   const results = []
   for (const profile of profiles) {
@@ -232,7 +260,7 @@ function runDevices(profiles, tvBoxBuilt) {
     const result = { profile, status: 'failed' }
     results.push(result)
     try {
-      session = prepareDevice({ profile })
+      session = prepareDevice({ profile, avd, headless: true })
       if (session.status !== 'ready') {
         result.status = session.status
         result.reason = session.reason
@@ -242,7 +270,7 @@ function runDevices(profiles, tvBoxBuilt) {
       result.serial = session.serial
       const platform = profile === 'tv' ? 'tv' : 'android'
       if (!artifacts.has(platform)) artifacts.set(platform, buildApk(platform, tvBoxBuilt))
-      run(session.adb, ['-s', session.serial, 'install', '-r', artifacts.get(platform)])
+      result.apkSha256 = installQaApk(session, artifacts.get(platform))
       run(process.execPath, ['node_modules/@playwright/test/cli.js', 'test', '--config=playwright.mobile.config.ts'], {
         env: { PANDA_QA_PROFILE: profile, PANDA_QA_ADB: session.adb, PANDA_QA_SERIAL: session.serial },
       })
@@ -252,7 +280,7 @@ function runDevices(profiles, tvBoxBuilt) {
     } finally {
       if (session?.startedByTest && !releaseDevice(session).released) {
         result.status = 'failed'
-        result.reason = 'MuMu shutdown failed'
+        result.reason = [result.reason, (session.avd ? 'Android Emulator' : 'MuMu') + ' shutdown failed'].filter(Boolean).join(', ')
       }
       console.log('[device]', profile, result.status, result.reason || session?.serial)
     }
@@ -290,7 +318,7 @@ function main() {
     }
   }
   const tvBoxBuilt = plan.commands.some(([tool, , script]) => tool === 'npm' && script === 'build:tvbox')
-  if (plan.profiles.length && runDevices(plan.profiles, tvBoxBuilt)) process.exitCode = 1
+  if (plan.profiles.length && runDevices(plan.profiles, tvBoxBuilt, plan.avd)) process.exitCode = 1
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

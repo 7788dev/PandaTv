@@ -26,6 +26,8 @@ export async function checkUpdateLayout(page: Page, base: string, profile: strin
   let active = false
   let selected = -1
   let shared = false
+  const summary = ['支持暂停和断点续传', '切换线路后可以继续下载，已完成的部分会保留，直到更新包下载完成', '优化更新提示']
+  let includeSummary = false
   const offsets: number[] = []
   if (apple) {
     await page.route(base + '/__panda/config.json', route => route.fulfill({
@@ -41,7 +43,8 @@ export async function checkUpdateLayout(page: Page, base: string, profile: strin
     const { url } = route.request().postDataJSON()
     if (!url.startsWith('https://api.github.com/repos/7788dev/PandaTv/releases?')) return route.fallback()
     return route.fulfill({ json: [{
-      tag_name: 'v1.3.0', draft: false, prerelease: false, body: '优化播放流畅度，支持自动选择下载线路和断点续传。',
+      tag_name: 'v1.3.0', draft: false, prerelease: false, body: '完整发布说明',
+      summaries: { [apple ? 'ios' : 'android']: includeSummary ? summary.join('\n') : '', tv: '电视专用说明' },
       assets: [{ name, state: 'uploaded', size: total, digest: 'sha256:' + sha,
         browser_download_url: 'https://github.com/7788dev/PandaTv/releases/download/v1.3.0/' + name }],
     }] })
@@ -73,22 +76,49 @@ export async function checkUpdateLayout(page: Page, base: string, profile: strin
   await page.goto(base + '/index.html?qa=1#/settings')
   await page.getByRole('button', { name: t.settings.checkUpdate }).click()
   const popup = page.getByRole('dialog')
+  await expect(popup).toBeVisible()
+  await expect(popup.locator('.update-notes')).toHaveCount(0)
+  await popup.getByRole('button', { name: '稍后' }).click()
+  await expect(popup).toBeHidden()
+  includeSummary = true
+  await page.getByRole('button', { name: t.settings.checkUpdate }).click()
+  const notes = popup.locator('.update-notes')
+  await expect(notes.locator('div')).toHaveText(summary)
+  expect(await notes.evaluate(element => element.scrollHeight === element.clientHeight &&
+    Array.from(element.children).every(row => getComputedStyle(row).textOverflow === 'ellipsis' &&
+      getComputedStyle(row).whiteSpace === 'nowrap'))).toBe(true)
   await expect(popup).toContainText('断点续传')
   await expect(popup).toBeInViewport({ ratio: 0.99 })
   await snap('-available')
+  const phone = !native && (profile === 'web-phone' || profile === 'iphone')
+  const original = page.viewportSize()
+  const checkSmallScreen = async (width: number, height: number) => {
+    await page.setViewportSize({ width, height })
+    await expect.poll(() => popup.evaluate(node =>
+      node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight)).toBe(true)
+    await expect(popup).toBeInViewport({ ratio: .99 })
+    await expect(popup.locator('.update-actions')).toBeInViewport({ ratio: .99 })
+    await expect(notes).toBeInViewport({ ratio: .99 })
+    expect(await notes.evaluate(node => node.scrollHeight === node.clientHeight)).toBe(true)
+  }
+  if (phone && original) {
+    await checkSmallScreen(568, 320)
+    await page.setViewportSize(original)
+  }
   await popup.getByRole('button', { name: apple ? extra.updateDownloadIpa : extra.updateDownload }).click()
   const percent = async () => Number(await popup.getByRole('progressbar').getAttribute('aria-valuenow'))
   await expect.poll(percent, { timeout: 10000 }).toBeGreaterThan(36)
   await snap()
+  if (phone) await checkSmallScreen(568, 320)
   await popup.getByRole('button', { name: '暂停下载' }).click()
   await expect(popup.getByRole('status')).toHaveText('已暂停')
-  await snap('-paused')
-  if (!native && (profile === 'web-phone' || profile === 'iphone')) {
-    await page.setViewportSize({ width: 320, height: 568 })
-    await expect(popup).toBeInViewport({ ratio: .99 })
-    await expect.poll(() => popup.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true)
-    await expect(popup.getByRole('button', { name: '继续下载' })).toBeInViewport({ ratio: .99 })
+  if (phone && original) {
+    await checkSmallScreen(568, 320)
+    await snap('-landscape')
+    await checkSmallScreen(320, 568)
+    await page.setViewportSize(original)
   }
+  await snap('-paused')
   await popup.getByRole('button', { name: '继续下载' }).click()
   if (apple) {
     await popup.getByRole('button', { name: '保存 IPA' }).click({ timeout: 15000 })

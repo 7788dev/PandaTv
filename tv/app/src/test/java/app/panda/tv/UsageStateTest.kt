@@ -33,6 +33,60 @@ import java.nio.file.Files
 import java.util.concurrent.Executors
 
 class UsageStateTest {
+    @Test fun `invalid episode numbers never replace valid saved episodes during migration`() {
+        val dir = Files.createTempDirectory("panda-tv-episodes").toFile()
+        try {
+            val file = File(dir, "state.json")
+            file.writeText("""{
+                "favorites": [], "searches": [], "settings": {},
+                "history": [
+                    {"id":"db-1","episode":3,"at":100,"duration":60,"position":20},
+                    {"id":"db-1","episode":4.5,"at":101,"duration":60,"position":5},
+                    {"id":"db-2","episode":4294967297,"at":102,"duration":60,"position":5},
+                    {"id":"db-3","episode":2,"episodeKey":17,"at":102,"duration":60,"position":5}
+                ]
+            }""")
+            val history = UserStore(file).get().history
+            assertEquals(listOf("db-1" to 3), history.map { it.id to it.episode })
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun `a missing primary cannot discard the remaining backup`() {
+        val dir = Files.createTempDirectory("panda-tv-missing").toFile()
+        try {
+            val file = File(dir, "user-state.json")
+            val saved = UserStore(file).dispatch(StateAction.ToggleFavorite("db-1"))
+            assertTrue(file.delete())
+            val store = UserStore(file)
+            assertTrue(store.recovery().needed)
+            assertTrue(store.recovery().canRestore)
+            assertThrows(IllegalStateException::class.java) { store.dispatch(StateAction.AddSearch("电影")) }
+            assertFalse(file.exists())
+            assertEquals(saved, store.recover(true))
+            assertEquals(saved, UserStore(file).get())
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun `repeated changes keep the previous distinct TV snapshot and do not notify listeners`() {
+        val dir = Files.createTempDirectory("panda-tv-distinct").toFile()
+        try {
+            val file = File(dir, "state.json")
+            val store = UserStore(file)
+            val saved = store.dispatch(StateAction.ToggleFavorite("db-1"))
+            val current = store.dispatch(StateAction.AddSearch("电影"))
+            var notifications = 0
+            store.subscribe { notifications++ }
+            store.dispatch(StateAction.AddSearch(" 电影 "))
+            store.dispatch(StateAction.RemoveFavorite("db-2"))
+            store.dispatch(StateAction.RemoveHistory("db-2"))
+            store.dispatch(StateAction.ClearHistory)
+            store.dispatch(StateAction.UpdateSettings(autoNext = current.settings.autoNext))
+            assertEquals(saved, UserStore(File(dir, "state.json.bak")).get())
+            assertEquals(0, notifications)
+            assertEquals(current, UserStore(file).get())
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test fun `committed history survives a clock correction and writing the next backup`() {
         val dir = Files.createTempDirectory("panda-tv-clock").toFile()
         try {

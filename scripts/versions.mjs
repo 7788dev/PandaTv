@@ -22,6 +22,15 @@ function requiredPositiveInteger(value, label) {
   return value
 }
 
+function summary(lines = [], platform) {
+  if (!Array.isArray(lines) || lines.some(line => typeof line !== 'string' || /[\r\n]/.test(line))) {
+    throw new Error(`${configName}: ${platform}.summary must be an array of single-line strings`)
+  }
+  const items = lines.map(line => line.trim()).filter(Boolean)
+  if (items.length > 3) throw new Error(`${configName}: ${platform}.summary supports up to 3 lines`)
+  return items
+}
+
 export function readVersions(directory = root) {
   return parseVersions(readFileSync(join(directory, configName), 'utf8'))
 }
@@ -33,18 +42,24 @@ export function parseVersions(text) {
   const tv = requiredObject(raw.tv, 'tv')
   const ios = requiredObject(raw.ios, 'ios')
   return {
-    desktop: { version: requiredVersion(desktop.version, 'desktop.version') },
+    desktop: {
+      version: requiredVersion(desktop.version, 'desktop.version'),
+      summary: summary(desktop.summary, 'desktop'),
+    },
     android: {
       version: requiredVersion(android.version, 'android.version'),
       versionCode: requiredPositiveInteger(android.versionCode, 'android.versionCode'),
+      summary: summary(android.summary, 'android'),
     },
     tv: {
       version: requiredVersion(tv.version, 'tv.version'),
       versionCode: requiredPositiveInteger(tv.versionCode, 'tv.versionCode'),
+      summary: summary(tv.summary, 'tv'),
     },
     ios: {
       version: requiredVersion(ios.version, 'ios.version'),
       buildNumber: requiredPositiveInteger(ios.buildNumber, 'ios.buildNumber'),
+      summary: summary(ios.summary, 'ios'),
     },
   }
 }

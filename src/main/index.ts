@@ -9,6 +9,7 @@ import { t } from '../contract/copy'
 import { extra } from '../copy.extra'
 import { DoubanDataSource } from './data/douban'
 import { createTransport } from './data/transport'
+import { diagnosticCode } from './diagnostics'
 import { DanmuService } from './danmu/service'
 import { MediaProxy } from './playback/proxy'
 import { desktopLive } from './playback/live'
@@ -21,6 +22,7 @@ import { loadRuleCalibration } from './health/config'
 import { SourceHealthStore } from './health/store'
 import { OffsetCache } from './playback/offset-cache'
 import { UserStore } from './state'
+import type { UserState } from '../contract/types'
 import { LanHistory } from './lan-history'
 import { historyExchange } from '../shared/lan-history'
 import { restoreFavoriteListings } from '../shared/user-state'
@@ -202,7 +204,7 @@ async function createWindow() {
     onHome: feed => mainWindow?.webContents.send('panda:home', feed),
     onWarning: warning => {
       const now = Date.now(), key = warning.code
-      console.info('[metadata]', warning.operation, warning.code)
+      console.info('[metadata]', warning.operation.split(':', 1)[0], warning.code)
       if (now - (noticeTimes.get(key) ?? 0) < 60000) return
       noticeTimes.set(key, now)
       mainWindow?.webContents.send('panda:notice', { code: key, message: key === 'CACHED' ? extra.cachedMetadata : key === 'STORAGE' ? extra.saveError : extra.partialMetadata })
@@ -212,21 +214,22 @@ async function createWindow() {
   void data.home().catch(() => { /* The page's own request reports the failure. */ })
   const userPath = join(app.getPath('userData'), 'user-v1.json')
   const openUser = (store: UserStore) => {
+    store.onCommitted = userChanged
     void restoreFavoriteListings(store, id => data!.cachedListing(id)).catch(() => console.info('[metadata] Could not restore favorites'))
     return store
   }
   const getUser = () => user ??= openUser(new UserStore(userPath))
-  const historyLan = new LanHistory(historyExchange(() => getUser().get(), async action => {
-    const next = await getUser().dispatch(action)
-    mainWindow?.webContents.send('panda:user', next)
-    return next
-  }, id => data!.cachedListing(id)))
+  const historyLan = new LanHistory(historyExchange(() => getUser().get(), action => getUser().dispatch(action), id => data!.cachedListing(id)))
   let sharing = false
   const updateSharing = (enabled = false) => {
     if (sharing === enabled) return
     sharing = enabled
     if (enabled) void historyLan.start().catch(() => { sharing = false })
     else historyLan.stop()
+  }
+  function userChanged(state: UserState) {
+    updateSharing(state.settings.lanHistory)
+    mainWindow?.webContents.send('panda:user', state)
   }
   try { updateSharing(getUser().get().settings.lanHistory) } catch { /* user recovery is shown by the renderer */ }
   const customRoutes = desktopCustomRoutes(join(app.getPath('userData'), 'custom-routes-v1.json'))
@@ -257,13 +260,13 @@ async function createWindow() {
     budget: calibration?.budget,
     user: getUser,
     searchPreview: (request, results) => mainWindow?.webContents.send('panda:search-preview', { request, results }),
-    changed: () => {
-      const state = getUser().get()
-      updateSharing(state.settings.lanHistory)
-      mainWindow?.webContents.send('panda:user', state)
-    },
     recovery: () => UserStore.recovery(userPath),
-    recover: restoreBackup => { user = openUser(UserStore.recover(userPath, restoreBackup)); return user.get() }
+    recover: restoreBackup => {
+      user = openUser(UserStore.recover(userPath, restoreBackup))
+      const next = user.get()
+      userChanged(next)
+      return next
+    }
   }
   const isMac = process.platform === 'darwin'
   mainWindow = new BrowserWindow({
@@ -412,6 +415,7 @@ async function createWindow() {
   })
   mainWindow.on('closed', () => {
     historyLan.stop()
+    services.data.suggestion.cancel()
     services.libraryRequests?.forEach(controller => controller.abort())
     services.danmuStarts?.forEach(controller => controller.abort())
     danmu?.clear()
@@ -440,7 +444,7 @@ else {
   })
   app.whenReady().then(createWindow).catch(async error => {
     if (closingNonce || canClose) { await proxy?.close(); return }
-    const failure = { at: new Date().toISOString(), version: app.getVersion(), code: error?.code, errno: error?.errno, message: error instanceof Error ? error.message.slice(0, 1000) : 'Unknown startup error' }
+    const failure = { at: new Date().toISOString(), version: app.getVersion(), code: diagnosticCode(error) }
     console.error('[startup]', JSON.stringify(failure))
     try { mkdirSync(app.getPath('userData'), { recursive: true }); writeFileSync(join(app.getPath('userData'), 'startup-error.json'), JSON.stringify(failure, null, 2)) } catch { /* Keep the visible startup failure when diagnostic storage is unavailable. */ }
     if (!keepWindowHidden) dialog.showErrorBox(t.app.name, extra.startFailed)

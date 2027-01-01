@@ -685,6 +685,44 @@
     transition: opacity var(--dur-1) var(--ease-out);
   }
 
+  .app[data-mobile][data-form-factor='phone'] .topbar .search__panel[data-query] {
+    padding-top: 0;
+  }
+
+  .app[data-mobile] .suggest__submit {
+    height: 44px;
+    margin-bottom: 0;
+    padding-inline: var(--sp-1);
+    font-size: var(--fs-15);
+    color: var(--c-accent);
+    background: transparent;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .suggest__submit {
+    height: 42px;
+  }
+
+  .app[data-mobile] .suggest__submit:is(:active, [data-highlighted]) {
+    background: var(--c-accent-soft);
+  }
+
+  .app[data-mobile] .search__panel .empty {
+    gap: var(--sp-2);
+    padding: var(--sp-3) var(--sp-1);
+  }
+
+  .app[data-mobile] .search__panel .empty[role='alert'] > .icon,
+  .app[data-mobile] .search__panel .empty > .icon {
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    background: transparent;
+  }
+
+  .app[data-mobile] .search__panel .empty .btn {
+    min-width: 68px;
+  }
+
   .app[data-mobile] .search__head {
     height: 44px;
     padding-inline: var(--sp-1);
@@ -1452,6 +1490,20 @@
     overflow-wrap: anywhere;
   }
 
+  .app[data-mobile] .card__media .card__fallback {
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+    padding: 16px 8px 30px;
+    writing-mode: horizontal-tb;
+  }
+
+  .app[data-mobile] .card__media .card__fallback > span {
+    display: -webkit-box;
+    overflow: hidden;
+    line-height: 1.4;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+  }
+
   /* Keep the portrait independent of the image's intrinsic height and :has support. */
   .app[data-mobile] .cast__avatar {
     position: relative;
@@ -1518,6 +1570,19 @@
   .app[data-mobile][data-form-factor='phone'] .feature__title {
     font-size: var(--fs-18);
     overflow-wrap: anywhere;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .feature__heading {
+    gap: var(--sp-2);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .feature__kind {
+    font-size: var(--fs-12);
+  }
+
+  .app[data-mobile] .feature__poster .card__fallback {
+    border: 1px solid var(--c-line);
+    border-radius: inherit;
   }
 
   .app[data-mobile][data-form-factor='phone'] .feature__meta {
@@ -2063,6 +2128,7 @@
   }
 
   .app[data-mobile][data-form-factor='phone'] .filters__chips {
+    position: relative;
     flex: 1;
     min-width: 0;
     flex-wrap: nowrap;
@@ -2125,8 +2191,13 @@
   }
 
   /* ── Phone Search Tabs ── */
-  .app[data-mobile][data-form-factor='phone'] .page.search-home {
+  .app[data-mobile] .page.search-home {
     padding-inline: max(var(--gutter), var(--sal)) max(var(--gutter), var(--sar));
+  }
+
+  .app[data-mobile][data-form-factor='tablet'] .page.search-home {
+    max-width: none;
+    padding-left: var(--gutter);
   }
 
   .app[data-mobile][data-form-factor='phone'] .m-search-tabs {
@@ -2345,9 +2416,54 @@
     font-size: var(--fs-18);
   }
 
-  @media (max-width: 390px) {
-    :root[data-mobile] .update-line.update-meta {
+  @media (min-width: 520px) and (max-height: 480px) {
+    :root[data-mobile][data-form-factor] .update-viewport .software-update {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      align-items: center;
+      column-gap: var(--sp-4);
+      width: min(680px, 100%);
+      padding: var(--sp-4);
+    }
+
+    :root[data-mobile] .update-controls > :first-child {
+      margin-top: 0;
+    }
+
+    :root[data-mobile] .update-notes,
+    :root[data-mobile] .update-hint {
+      margin-top: var(--sp-2);
+    }
+
+    :root[data-mobile] .update-links {
+      margin-block: var(--sp-2);
+    }
+
+    :root[data-mobile] .update-actions {
+      gap: var(--sp-2);
+      padding-top: var(--sp-3);
+    }
+  }
+
+  @media (max-width: 390px), (min-width: 520px) and (max-height: 480px) {
+    :root[data-mobile] .update-head {
+      gap: var(--sp-2);
+    }
+
+    :root[data-mobile][data-form-factor='phone'] .update-head img {
+      width: 32px;
+      height: 32px;
+    }
+
+    :root[data-mobile] .update-meta {
       font-size: var(--fs-12);
+    }
+
+    :root[data-mobile] .update-head .update-meta {
+      text-wrap: balance;
+    }
+
+    :root[data-mobile] .update-line.update-meta {
       gap: var(--sp-1);
     }
   }

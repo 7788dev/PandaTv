@@ -31,9 +31,11 @@ class PageMemory {
     this.trim()
   }
   saveScroll(key: string, top: number) {
+    const existing = this.entries.has(key)
     const value = this.entry(key)
     if (!value.rebuild) value.top = top
-    this.trim()
+    // Moving an existing page in the LRU cannot increase its size or card count.
+    if (!existing) this.trim()
   }
   savePages(key: string, pages: Page<MediaItem>[]) {
     const size = pages.reduce((sum, page) => sum + page.items.length, 0)

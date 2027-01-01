@@ -8,6 +8,7 @@ import { hlsFirstByteRange } from '../../shared/hls'
 import type { PlaySource, SourceRules } from '../../shared/playback-rules'
 import { EMPTY_SOURCE_RULES } from '../../shared/source-rules'
 import { ImageCache } from './image-cache'
+import { diagnosticCode } from '../diagnostics'
 import { customMediaScope, isCustomSource } from '../../shared/custom-routes'
 import { headersForTarget } from '../../shared/custom-route-address'
 
@@ -481,7 +482,7 @@ export class MediaProxy {
           const declared = Number(opened.response.headers['content-length'])
           if (Number.isFinite(declared) && declared !== body.length) throw new Error('图片不完整')
         }
-      } catch (error) { failure = error; attempts.push({ ms: Date.now() - started, error: error instanceof Error ? error.message : String(error) }); continue }
+      } catch (error) { failure = error; attempts.push({ ms: Date.now() - started, error: diagnosticCode(error) }); continue }
       attempts.push({ ms: Date.now() - started })
       // What Douban did answer is final: another address, an error, something that is no image.
       const { response, url } = opened

@@ -9,7 +9,7 @@ import { DataError, DoubanHttp, type DataWarning } from './http';
 import { isCatalogueId, landscapePhoto, list, mediaKey, normalize, personId, positive, principalCredits, requiredArray, row, subjectId, type DoubanKind, type Normalized } from './normalize';
 import { INDEX_FILES, MetadataStore } from './store';
 import { detailPeople, librarySlice, optionalRecommendations, parseSubject, readLibrary, readListedSubject, recommendedItems } from './catalog';
-import { searchPageResponse, searchPages, searchResponse, uniqueTitles, type SearchRows } from './search';
+import { searchPageResponse, searchPages, searchResponse, SuggestionRequest, uniqueTitles, type SearchRows } from './search';
 import { filmographySearch, missingMetadata, personProfile, personWorkPage, recoverSeries, suggestedPeople, type FindCredits, type ReadFilmography } from './filmography';
 import { GENRES, LANES, REGIONS, yearChoices } from './taxonomy';
 import { CHANNEL_FALLBACK_COLLECTIONS, PAGE_SIZE, channelCursor, channelRows, fallbackItems, nextChannelCursor } from './channel';
@@ -91,6 +91,7 @@ export class DoubanDataSource implements Omit<DataSource, 'playback'> {
   private channelLists = new Map<string, { at: number; items: MediaItem[] }>();
   private readonly channelsReady: Promise<void>;
   private readonly searchTitles: SearchTitleVocabulary;
+  readonly suggestion = new SuggestionRequest();
   private readonly fallbackHttp: DoubanHttp;
   private searchFallbackFailure?: { until: number; error: DataError };
 
@@ -116,7 +117,7 @@ export class DoubanDataSource implements Omit<DataSource, 'playback'> {
   private warn(value: DataWarning) {
     this.warnings = [...this.warnings.slice(-49), value];
     if (this.options.onWarning) this.options.onWarning(value);
-    else console.warn(`[douban] ${value.operation}: ${value.code} (${value.message})`);
+    else console.warn('[douban]', value.operation.split(':', 1)[0], value.code);
   }
   private diagnostic(operation: string, error: unknown) {
     this.warn({ operation, code: error instanceof DataError ? error.code : 'UPSTREAM', message: error instanceof DataError ? error.message : 'Optional metadata unavailable', at: Date.now() });
@@ -658,32 +659,32 @@ export class DoubanDataSource implements Omit<DataSource, 'playback'> {
       for (const reply of replies) if (reply.status === 'rejected') this.diagnostic('search:subject', reply.reason);
       return { values, warning: primaryError, people };
     } catch (error) {
-      if (this.searchFallbackFailure?.error === primaryError) this.searchFallbackFailure = undefined;
+      if (!signal?.aborted && this.searchFallbackFailure?.error === primaryError) this.searchFallbackFailure = undefined;
       throw error;
     }
   }
-  private async searchTitlesRows(q: string, suggestions: boolean): Promise<SearchRows> {
+  private async searchTitlesRows(q: string, suggestions: boolean, signal?: AbortSignal): Promise<SearchRows> {
     const count = suggestions ? 20 : 50;
-    if (!initialQuery(q)) return this.searchRows(q, suggestions ? 8 : count, !suggestions);
+    if (!initialQuery(q)) return this.searchRows(q, suggestions ? 8 : count, !suggestions, 4, signal);
     const vocabulary = await this.searchTitles.load().catch(error => { this.diagnostic('search:initials', error); return undefined; });
-    if (!vocabulary) return this.searchRows(q, suggestions ? 8 : count, !suggestions);
+    if (!vocabulary) return this.searchRows(q, suggestions ? 8 : count, !suggestions, 4, signal);
     await this.store.ready;
+    signal?.throwIfAborted();
+    const scoreTitles = vocabulary.scorer(q);
     const scores = new Map<Normalized, number>();
     const score = (value: Normalized) => {
       const known = scores.get(value);
       if (known !== undefined) return known;
-      const next = vocabulary.scoreTitles([value.item.title, value.item.originalTitle, ...(value.aliases ?? [])], q);
+      const next = scoreTitles([value.item.title, value.item.originalTitle, ...(value.aliases ?? [])]);
       scores.set(value, next);
       return next;
     };
     const saved = this.store.values().filter(value => Number.isFinite(score(value)));
-    const terms = [...new Set([
-      ...vocabulary.terms(q, suggestions ? 4 : 6),
-      ...vocabulary.completeTerms(q, suggestions ? 4 : 6),
-    ])];
+    const terms = vocabulary.expand(q, suggestions ? 4 : 6);
     this.options.onSearchDiagnostic?.({ stage: 'initials', vocabulary: vocabulary.size, candidates: terms.length });
     const queries = [q, ...terms];
-    const responses = await Promise.allSettled(queries.map(term => this.searchRows(term, count, !suggestions)));
+    const responses = await Promise.allSettled(queries.map(term => this.searchRows(term, count, !suggestions, 4, signal)));
+    signal?.throwIfAborted();
     const values = responses.flatMap((response, index) => {
       if (response.status !== 'fulfilled') return [];
       if (!terms.length || searchTopics.has(queries[index])) return response.value.values;
@@ -717,11 +718,14 @@ export class DoubanDataSource implements Omit<DataSource, 'playback'> {
     if (matches.actors) result.actors = matches.actors;
     return result;
   }
-  async suggest(query: string): Promise<MediaItem[]> {
+  async suggest(query: string, request?: string): Promise<MediaItem[]> {
     const q = this.searchQuery(query);
     if (!q) return [];
-    const { values, warning } = await this.searchTitlesRows(q, true);
-    return searchResponse(await this.remember(uniqueTitles(values).slice(0, 8)), warning).items;
+    return this.suggestion.run(request, async signal => {
+      const { values, warning } = await this.searchTitlesRows(q, true, signal);
+      signal?.throwIfAborted();
+      return searchResponse(await this.remember(uniqueTitles(values).slice(0, 8)), warning).items;
+    });
   }
   async titleHints(query: string): Promise<string[]> {
     const q = this.searchQuery(query);

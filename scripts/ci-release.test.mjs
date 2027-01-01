@@ -6,9 +6,9 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createPackage } from '@electron/asar';
-import { metadata, propertyValue, prepareSigning, cleanSigning, packageNames, checksums, updateManifest } from './ci-release.mjs';
+import { metadata, propertyValue, prepareSigning, cleanSigning, packageNames, checksums, releaseBody, releaseSummaries, updateManifest } from './ci-release.mjs';
 import { changedTargets } from './changed-targets.mjs';
-import { syncVersions, checkVersions } from './versions.mjs';
+import { syncVersions, checkVersions, parseVersions } from './versions.mjs';
 
 test('CI and release classification rebuild consumers of shared files', () => {
   const all = { desktop: true, tv: true, android: true, ios: true };
@@ -51,6 +51,7 @@ test('a desktop-only version bump leaves existing mobile and TV packages eligibl
   const head = structuredClone(base);
   const nextDesktop = '9.0.0';
   head['versions.json'].desktop.version = nextDesktop;
+  head['versions.json'].tv.summary = ['仅修改简要'];
   head['package.json'].version = nextDesktop;
   head['package-lock.json'].version = head['package-lock.json'].packages[''].version = nextDesktop;
   const readVersionFile = (revision, path) => JSON.stringify((revision === 'base' ? base : head)[path]);
@@ -178,6 +179,29 @@ test('unsigned CI APKs cannot pass the release artifact gate', t => {
   assert.throws(() => checksums(directory, values), /signed TV APK/);
 });
 
+test('release summaries follow each platform and replace the hidden footer on retries', () => {
+  const config = JSON.parse(readFileSync('versions.json', 'utf8'));
+  config.tv.summary = [' 电视换线 ', '   ', '支持 A --> B'];
+  config.ios.summary = [];
+  delete config.android.summary;
+  const summaries = releaseSummaries(parseVersions(JSON.stringify(config)));
+  assert.equal(summaries.tv, '电视换线\n支持 A --> B');
+  assert.equal(summaries.android, '');
+  assert.equal(summaries.ios, '');
+  const body = releaseBody('## 详细说明\r\n完整内容', summaries);
+  assert.ok(body.startsWith('## 详细说明\r\n完整内容\n\n'));
+  assert.equal(body.split('-->').length, 2);
+  assert.deepEqual(JSON.parse(body.match(/<!-- panda-summary:(.*) -->/)[1]), summaries);
+  assert.equal(releaseBody(body, summaries), body);
+  const changed = releaseBody(body, { ...summaries, tv: '' });
+  assert.equal(changed.split('panda-summary:').length, 2);
+  assert.ok(!changed.includes('电视换线'));
+  for (const invalid of ['描述', [1], ['a\nb'], ['1', '2', '3', '4']]) {
+    config.tv.summary = invalid;
+    assert.throws(() => parseVersions(JSON.stringify(config)), /tv\.summary/);
+  }
+});
+
 test('only publishes a manifest signed for the exact verified platform files', t => {
   const directory = temporary(t);
   const values = { desktop_version: '1.10.1', tv_version: '1.9.0', android_version: '2.3.4', ios_version: '1.1.9' };
@@ -187,12 +211,15 @@ test('only publishes a manifest signed for the exact verified platform files', t
   const spki = publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
   const signer = data => sign('sha256', Buffer.from('Panda Release v1\n' + data), privateKey).toString('base64');
   assert.throws(() => updateManifest(directory, values, '', () => 'bad', spki), /signing key/);
-  updateManifest(directory, values, '支持断点续传', signer, spki);
+  const summaries = { desktop: '调整快捷键', tv: '支持遥控器', android: '', ios: '支持保存 IPA' };
+  const draft = releaseBody('支持断点续传', { tv: '旧简要' });
+  updateManifest(directory, values, draft, signer, spki, summaries);
   const { payload, signature } = JSON.parse(readFileSync(join(directory, 'latest.json'), 'utf8'));
   assert.ok(verify('sha256', Buffer.from('Panda Release v1\n' + payload), publicKey, Buffer.from(signature, 'base64')));
   const release = JSON.parse(payload);
   assert.equal(release.assets.length, 8);
   assert.equal(release.body, '支持断点续传');
+  assert.deepEqual(release.summaries, summaries);
   assert.equal(release.assets[5].browser_download_url, 'https://github.com/7788dev/PandaTv/releases/download/v1.10.1/Panda-TV-1.9.0.apk');
   writeFileSync(join(directory, release.assets[5].name), 'other bytes');
   assert.throws(() => updateManifest(directory, values, '', signer, spki), /packages changed/);

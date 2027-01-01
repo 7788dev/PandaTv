@@ -140,14 +140,15 @@ object PlaybackMatchers {
     private val ORDINAL_RE = Regex("^(?:([一二两三四五六七八九])?十)?([一二两三四五六七八九])?$")
     private val INVISIBLE_RE = Regex("[\\u200b-\\u200f\\u202a-\\u202e\\u2060\\ufeff]")
     private val PUNCT_RE = Regex("[\\s·・:：!！?？,，。.'\"“”‘’《》【】\\[\\]（）()_\\-—~△]")
-    private val SEASON_CN_RE = Regex("^(.+?)第([一二两三四五六七八九十\\d]{1,3})季$")
+    private val SEASON_CN_RE = Regex("^(.+?)第([一二两三四五六七八九十\\d]{1,3})[季部]$")
     private val SEASON_EN_RE = Regex("^(.+?)season(\\d{1,2})$")
     private val SEASON_NUM_RE = Regex("^(.*\\D)(\\d{1,2})$")
     private val EP_RANGE_RE = Regex("^(.+?)\\s*第?\\s*(\\d{1,4})\\s*[-—~至]\\s*(\\d{1,4})\\s*[集话]$")
     private val NOT_FEATURE_RE = Regex("预告|解说|花絮|幕后|速看|精彩片段")
     private val SUBJECT_ID_RE = Regex("[1-9][0-9]{0,15}")
     private val REGION_NOTE_RE = Regex("\\s*[（(][^（()）]{1,8}[)）]$")
-    private val SEARCH_SEASON_RE = Regex("\\s*(?:第[一二两三四五六七八九十\\d]{1,3}季|season\\s*\\d{1,2}|(?<=\\D)\\d{1,2})$", RegexOption.IGNORE_CASE)
+    private val SHORT_TITLE_RE = Regex("[·・:：]([^·・:：]+)$")
+    private val SEARCH_SEASON_RE = Regex("\\s*(?:第[一二两三四五六七八九十\\d]{1,3}[季部]|season\\s*\\d{1,2}|(?<=\\D)\\d{1,2})$", RegexOption.IGNORE_CASE)
     private val SEARCH_CHUNK_RE = Regex("[\\s·・:：!！?？,，。.'\"“”‘’《》【】\\[\\]（）()_\\-—~△]+")
     private val CJK_CHAR_RE = Regex("[\\u3400-\\u9fff]")
     private val EP_TRAILER_RE = Regex("预告|先导片(?=[.\\s【（(]|$)|片头|片尾|花絮|特辑|解说|彩蛋|幕后|速看|速读|\\d+\\s*分钟看完|品[《〈]|剧情梗概|整体评价|有声(?:书|小说)|影评|书评|精彩片段")
@@ -315,9 +316,10 @@ object PlaybackMatchers {
         }
 
         val aliasMatch = aliases.any { episodeRange(it) == null && named(REGION_NOTE_RE.replace(it, "")) }
-        return if (aliasMatch && item.year != null && item.year == year && type == item.type) {
-            RecordMatch(weak = true)
-        } else null
+        if (!aliasMatch || item.year == null || item.year != year || type != item.type) return null
+        val shortTitle = SHORT_TITLE_RE.find(item.title)?.groupValues?.get(1)
+        val numbered = item.type == MediaType.TV && hints.single != true && shortTitle != null && named(shortTitle)
+        return RecordMatch(weak = true, requiresEpisodes = numbered)
     }
 
     fun searchTerms(title: String): List<String> {
@@ -1732,7 +1734,7 @@ class PlaybackService(
                             entry.cancellation.cancel()
                             val failure = if (t is TimeoutCancellationException) IllegalStateException("片源响应超时", t) else t
                             if (!synchronized(cLock) { over }) {
-                                onFailureLog(entry.attempt.source.key, "probe: ${failure.message}", System.currentTimeMillis() - entry.started)
+                                onFailureLog(entry.attempt.source.key, "probe: ${failure.javaClass.simpleName}", System.currentTimeMillis() - entry.started)
                                 onLose(entry, failure)
                             }
                         } finally {
@@ -2512,12 +2514,34 @@ class PlaybackService(
             tags = vod.vodClass + "," + vod.tag,
         )
 
+        fun TvBoxVod.releaseYear() = LEADING_YEAR_RE.find(year.trim())?.value?.toIntOrNull()
+
+        fun verifiedEdition(vod: TvBoxVod): Boolean {
+            if ((vod.releaseYear() ?: 0) <= 0 || PlaybackMatchers.classifySourceType(vod.typeName) != item.type) return false
+            val match = PlaybackMatchers.matchRecord(item, toRawVod(vod), hints) ?: return false
+            return !match.weak && match.range == null
+        }
+
+        fun conflictingEdition(vod: TvBoxVod): Boolean {
+            val year = vod.releaseYear()
+            val type = PlaybackMatchers.classifySourceType(vod.typeName)
+            return (year != null && year > 0 && year != item.year) || (type != null && type != item.type)
+        }
+
+        fun completeLine(line: Line): Boolean {
+            if (hints.single ?: (item.type == MediaType.MOVIE)) return line.episodes.size == 1
+            val total = hints.totalEpisodes ?: item.totalEpisodes ?: return false
+            val info = PlaybackMatchers.numbering(line)
+            return info.numeric && info.count == total && info.byNumber.size == total
+        }
+
         suspend fun querySite(site: TvBoxSite, priority: Int): List<Candidate> {
             val mediaHeaders = if (site.type == 0 || site.type == 1) {
                 site.headers.mapKeys { it.key.lowercase(Locale.US) }
                     .filterKeys { it == "referer" || it == "user-agent" || it == "accept" }
             } else null
             val sourceKey = "tvbox:${site.key}"
+            val drpy = site.api == BUNDLED_DRPY_JS_API || routeIdOf(sourceKey) == BUILTIN_DRPY_ID
             customSearchLimiter.acquire()
             val permitReleased = AtomicBoolean(false)
             val permitTransferred = AtomicBoolean(false)
@@ -2573,11 +2597,21 @@ class PlaybackService(
                     if (termIndex > 0 && remainingForSearch < 1_000L) break@searchLoop
                     val list = runCustomCall(remainingForSearch) { resolver.search(site, term, quick = true) }
                     synchronized(lock) { successes++ }
-                    val matching = list.asSequence()
-                        .filter { PlaybackMatchers.matchTvBoxTitleLoose(item, toRawVod(it), hints) != null }
-                        .take(3)
-                        .toList()
-                    for (vod in matching) {
+                    val matching = list.asSequence().filter { PlaybackMatchers.matchTvBoxTitleLoose(item, toRawVod(it), hints) != null }
+                    val editions = drpy && item.year != null && list.size > 1
+                    // Prioritize the requested edition before limiting sequential detail calls.
+                    var firstConflict: TvBoxVod? = null
+                    val ordered = if (editions) {
+                        // Keep same-subject mirrors even if the feed uses a different release year.
+                        val (verified, rest) = matching.partition(::verifiedEdition)
+                        val (exact, mirrors) = verified.partition { it.releaseYear() == item.year }
+                        val (other, possible) = rest.partition(::conflictingEdition)
+                        firstConflict = other.firstOrNull()
+                        (exact + mirrors + possible + other).asSequence()
+                    } else matching
+                    var completeEdition = false
+                    for (vod in ordered.take(3)) {
+                        if (completeEdition && vod === firstConflict) break
                         if (vod.id.isBlank() || !seen.add(vod.id)) continue
                         val detailed = if (vod.playUrl.isNotBlank()) vod else {
                             val remainingForDetail = deadline - catalogueClock()
@@ -2607,6 +2641,9 @@ class PlaybackService(
                         }
                         val lines = PlaybackMatchers.matchedLines(match, parsedLines, hints.totalEpisodes)
                         if (lines.isNotEmpty()) {
+                            if (editions && fullVod.releaseYear() == item.year && verifiedEdition(fullVod) && lines.any(::completeLine)) {
+                                completeEdition = true
+                            }
                             val bestLineScore = lines.maxOf { PlaybackMatchers.tvBoxPlayLineScore(it, loggedInDrives, cloudOnly) }
                             val syntheticSource = PlaySource(
                                 key = sourceKey,
@@ -2618,7 +2655,7 @@ class PlaybackService(
                                 fingerprints = emptyList(),
                                 mediaHeaders = mediaHeaders,
                             )
-                            val parsedYear = LEADING_YEAR_RE.find(fullVod.year.trim())?.value?.toIntOrNull()
+                            val parsedYear = fullVod.releaseYear()
                             found.add(
                                 Candidate(
                                     source = syntheticSource,
@@ -2663,7 +2700,7 @@ class PlaybackService(
                         )
                     }
                 }
-                onFailureLog(sourceKey, "tvbox-search: ${t.message}", catalogueClock() - asked)
+                onFailureLog(sourceKey, "tvbox-search: ${t.javaClass.simpleName}", catalogueClock() - asked)
                 lookup.onTimeout(sourceKey, t) ?: throw t
             } finally {
                 if (!permitTransferred.get()) releasePermitOnce()
@@ -2879,7 +2916,7 @@ class PlaybackService(
                         since = if (unreachable) 0L else before?.since ?: catalogueClock(),
                     )
                 }
-                onFailureLog(source.key, "search: ${t.message}", catalogueClock() - asked)
+                onFailureLog(source.key, "search: ${t.javaClass.simpleName}", catalogueClock() - asked)
                 return lookup.onTimeout(source.key, t, source) ?: throw t
             }
         }

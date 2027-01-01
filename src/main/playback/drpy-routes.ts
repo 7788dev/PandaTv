@@ -5,6 +5,7 @@ import { DrpyRoutes } from '../../shared/drpy-routes'
 import { atomicWrite, atomicWriteAsync } from '../state'
 import { readRoute } from './custom-routes'
 import { downloadManifest, readOptional } from './sources'
+import { diagnosticCode } from '../diagnostics'
 
 export function desktopDrpyRoutes(path: string) {
   const directory = dirname(path)
@@ -17,6 +18,6 @@ export function desktopDrpyRoutes(path: string) {
     read: () => readOptional(cache),
     override: () => readOptional(join(directory, 'official-routes.json')),
     write: text => atomicWriteAsync(cache, text),
-    report: error => console.info('[drpy]', error instanceof Error ? error.message : String(error)),
+    report: error => console.info('[drpy]', diagnosticCode(error)),
   })
 }

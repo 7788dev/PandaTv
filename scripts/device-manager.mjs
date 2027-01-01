@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -72,7 +72,7 @@ export function normalizeProfile(value) {
 
 function output(command, args, options = {}) {
   try {
-    return { ok: true, value: execFileSync(command, args, { encoding: 'utf8', windowsHide: true, timeout: options.timeoutMs ?? 15_000 }).trim() }
+    return { ok: true, value: execFileSync(command, args, { encoding: 'utf8', stdio: 'pipe', windowsHide: true, timeout: options.timeoutMs ?? 15_000 }).trim() }
   } catch (error) {
     return { ok: false, value: String(error?.stdout || error?.stderr || error?.message || '').trim() }
   }
@@ -114,10 +114,23 @@ function findMumu() {
   return undefined
 }
 
-function findAdb(mumu) {
+function findEmulator() {
+  const binary = process.platform === 'win32' ? 'emulator.exe' : 'emulator'
+  return firstExisting([
+    process.env.PANDA_EMULATOR,
+    localDeviceConfig?.emulator,
+    process.env.ANDROID_HOME && join(process.env.ANDROID_HOME, 'emulator', binary),
+    process.env.ANDROID_SDK_ROOT && join(process.env.ANDROID_SDK_ROOT, 'emulator', binary),
+    process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, 'Android', 'Sdk', 'emulator', binary),
+    existsCommand('emulator'),
+  ])
+}
+
+function findAdb(mumu, emulator) {
   return firstExisting([
     process.env.PANDA_ADB,
     process.env.ADB,
+    emulator && resolve(emulator, '..', '..', 'platform-tools', process.platform === 'win32' ? 'adb.exe' : 'adb'),
     mumu?.adb,
     process.env.ANDROID_HOME && join(process.env.ANDROID_HOME, 'platform-tools', process.platform === 'win32' ? 'adb.exe' : 'adb'),
     process.env.ANDROID_SDK_ROOT && join(process.env.ANDROID_SDK_ROOT, 'platform-tools', process.platform === 'win32' ? 'adb.exe' : 'adb'),
@@ -138,6 +151,83 @@ function listDevices(adb) {
   if (!adb) return []
   const result = output(adb, ['devices', '-l'])
   return result.ok ? parseDevices(result.value) : undefined
+}
+
+function listAvds(emulator) {
+  if (!emulator) return []
+  const result = output(emulator, ['-list-avds'])
+  return result.ok ? result.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean) : []
+}
+
+function avdField(adb, serial, field) {
+  const result = output(adb, ['-s', serial, 'emu', 'avd', field], { timeoutMs: 3000 })
+  return result.ok ? result.value.split(/[\r\n]/, 1)[0] : undefined
+}
+
+function stopUnregisteredAvd(child) {
+  // The SDK launcher can own a separate QEMU process. Only target the tree
+  // we spawned, never an unverified device that happens to use the same port.
+  if (ownerExited(child.pid)) return true
+  try {
+    if (process.platform === 'win32') {
+      execFileSync('taskkill.exe', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 3000 })
+    } else {
+      process.kill(-child.pid, 'SIGKILL')
+    }
+    return true
+  } catch {
+    if (ownerExited(child.pid)) return true
+    return child.kill('SIGKILL')
+  }
+}
+
+function prepareAvd({ profile, avd, autoStart, headless }) {
+  const emulator = findEmulator()
+  const adb = findAdb(undefined, emulator)
+  const skipped = reason => ({ profile, status: 'skipped', reason })
+  if (!adb) return skipped('未找到 ADB')
+  const devices = listDevices(adb)
+  if (!devices) return skipped('无法获取 ADB 设备列表')
+  const find = (rows, field, value) => rows.find(({ serial }) =>
+    /^emulator-\d+$/.test(serial) && avdField(adb, serial, field) === value)?.serial
+  const session = { profile, avd, adb, serial: find(devices, 'name', avd), startedByTest: false }
+  if (!session.serial) {
+    if (!autoStart) return skipped(avd + ' 未开机，已禁用自动启动')
+    if (!emulator) return skipped('未找到 Android Emulator，请设置 PANDA_EMULATOR 或 ANDROID_HOME')
+    if (!listAvds(emulator).includes(avd)) return skipped('指定的 AVD 不存在: ' + avd)
+    // AVD names and ADB ports can be reused. Tag this launch so cleanup can
+    // distinguish it from an emulator the user started in the meantime.
+    session.launchId = 'panda-' + process.pid + '-' + process.hrtime.bigint()
+    const args = ['-avd', avd, '-id', session.launchId, '-no-boot-anim', '-no-snapshot']
+    if (headless) args.push('-no-window', '-no-audio')
+    const child = spawn(emulator, args, { detached: true, stdio: 'ignore', windowsHide: true })
+    child.once('error', error => console.error('[emulator]', error.message))
+    if (!child.pid) throw new Error('无法启动 Android Emulator: ' + avd)
+    try {
+      session.serial = waitFor(() => {
+        if (ownerExited(child.pid)) throw new Error('Android Emulator 已退出: ' + avd)
+        return find(listDevices(adb) ?? [], 'id', session.launchId)
+      }, avd + ' 注册到 ADB')
+      session.startedByTest = true
+    } catch (error) {
+      if (!stopUnregisteredAvd(child)) throw new Error(error.message + '，清理 AVD ' + avd + ' 失败', { cause: error })
+      throw error
+    } finally {
+      child.unref()
+    }
+  }
+  try {
+    waitFor(() => {
+      const boot = output(adb, ['-s', session.serial, 'shell', 'getprop', 'sys.boot_completed'])
+      return boot.ok && boot.value === '1' && avdField(adb, session.serial, 'name') === avd
+    }, avd + ' 开机')
+    return { ...session, status: 'ready', source: session.startedByTest ? 'avd-started' : 'avd-reused' }
+  } catch (error) {
+    if (session.startedByTest && !releaseDevice(session).released) {
+      throw new Error(error.message + '，清理 AVD ' + avd + ' 失败', { cause: error })
+    }
+    throw error
+  }
 }
 
 export function parseInstances(text) {
@@ -512,15 +602,18 @@ export function prepareDevice(options = {}) {
   const profile = normalizeProfile(options.profile ?? process.env.PANDA_DEVICE_PROFILE ?? 'mobile')
   if (!profile) throw new Error('Unknown device profile: ' + options.profile)
   const definition = deviceProfiles[profile]
+  const { serial, avd, index } = [
+    options,
+    { serial: process.env.PANDA_DEVICE_SERIAL, avd: process.env.PANDA_AVD, index: process.env.PANDA_MUMU_INDEX },
+    { serial: definition.serial, avd: definition.avd, index: definition.instanceIndex },
+  ].find(target => target.serial || target.avd || target.index != null) ?? {}
+  if (avd && !serial) {
+    return prepareAvd({ profile, avd, autoStart: options.autoStart ?? definition.autoStart !== false, headless: options.headless })
+  }
   const mumu = findMumu()
   const adb = findAdb(mumu)
   const skipped = reason => ({ profile, status: 'skipped', reason })
   if (!adb) return skipped('未找到 ADB')
-  const { serial, index } = [
-    options,
-    { serial: process.env.PANDA_DEVICE_SERIAL, index: process.env.PANDA_MUMU_INDEX },
-    { serial: definition.serial, index: definition.instanceIndex },
-  ].find(target => target.serial || target.index != null) ?? {}
   const instances = mumu && !serial ? instancesFor(mumu.cli) : []
   if (serial || (index == null && !matchProfileInstance(instances, profile))) {
     const devices = listDevices(adb)
@@ -560,7 +653,15 @@ export function prepareDevice(options = {}) {
 }
 
 export function releaseDevice(session) {
-  if (!session?.startedByTest || !/^[0-9]+$/.test(String(session.index))) return { released: false }
+  if (!session?.startedByTest) return { released: false }
+  if (session.avd) {
+    const { adb, serial, launchId } = session
+    if (!launchId || avdField(adb, serial, 'id') !== launchId) return { released: false }
+    const result = output(adb, ['-s', serial, 'emu', 'kill'])
+    if (result.ok) session.startedByTest = false
+    return { released: result.ok }
+  }
+  if (!/^[0-9]+$/.test(String(session.index))) return { released: false }
   try {
     const current = currentInstance(session.cli, String(session.index))
     if (session.createdAt && session.createdAt !== current.createdAt) return { released: false }
@@ -582,7 +683,7 @@ export function runDeviceCommand([command, ...args]) {
   const { values, tokens } = parseArgs({
     args, tokens: true,
     options: command === 'list' ? {} : {
-      profile: { type: 'string' }, serial: { type: 'string' }, index: { type: 'string' },
+      profile: { type: 'string' }, serial: { type: 'string' }, index: { type: 'string' }, avd: { type: 'string' },
       'no-start': { type: 'boolean' }, 'auto-create': { type: 'boolean' },
     },
   })
@@ -599,10 +700,10 @@ export function runDeviceCommand([command, ...args]) {
     const instances = mumu ? instancesFor(mumu.cli) : []
     const adb = findAdb(mumu)
     const devices = directDevices(adb, instances, listDevices(adb) ?? [])
-    return { config: deviceConfig, instances, devices }
+    return { config: deviceConfig, instances, devices, avds: listAvds(findEmulator()) }
   }
   return prepareDevice({
-    profile: values.profile, serial: values.serial, index: values.index,
+    profile: values.profile, serial: values.serial, index: values.index, avd: values.avd,
     autoStart: values['no-start'] ? false : undefined,
     autoCreate: values['auto-create'],
   })

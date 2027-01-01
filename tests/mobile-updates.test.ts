@@ -77,6 +77,25 @@ describe('mobile update helpers', () => {
 })
 
 describe('createMobileUpdater', () => {
+  it.each<MobilePlatform>(['android', 'ios', 'ipados'])('selects only the summary of the chosen package on %s', async platform => {
+    const summaries = { desktop: '电脑', tv: '电视', android: '安卓手机和平板', ios: '苹果手机和平板' }
+    const release = {
+      tag_name: 'v3.0.0', draft: false, prerelease: false, body: '完整说明',
+      assets: ['Panda-Android-2.0.0.apk', 'Panda-iOS-1.9.0-unsigned.ipa'].map(name => ({
+        name, state: 'uploaded', size: 100, digest: 'sha256:' + SHA_A,
+        browser_download_url: 'https://github.com/7788dev/PandaTv/releases/download/v3.0.0/' + name,
+      })),
+    }
+    const check = (fields: object) => createMobileUpdater({
+      getConfig: () => makeConfig(platform),
+      fetchUpstream: async () => jsonUpstream([{ ...release, ...fields }]),
+    }).checkUpdate()
+    const expected = platform === 'android' ? summaries.android : summaries.ios
+    await expect(check({ summaries })).resolves.toMatchObject({ notes: expected })
+    await expect(check({ body: '正文\n<!-- panda-summary:' + JSON.stringify(summaries) + ' -->' })).resolves.toMatchObject({ notes: expected })
+    await expect(check({ summaries: { ios: '', android: '' } })).resolves.toMatchObject({ notes: undefined })
+  })
+
   it('detects, downloads with progress, and launches system installer on Android', async () => {
     const fetchUpstream = vi.fn().mockResolvedValue(jsonUpstream([
       {

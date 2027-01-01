@@ -264,15 +264,10 @@
   }
 
   .update-notes {
-    max-height: 6.4em;
     margin-top: var(--sp-5);
-    overflow: auto;
     font-size: var(--fs-14);
     line-height: var(--lh-normal);
     color: var(--c-text-2);
-    white-space: pre-line;
-    text-wrap: balance;
-    overflow-wrap: anywhere;
   }
 
   .update-meter {

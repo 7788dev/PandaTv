@@ -3,6 +3,7 @@ import type { MediaItem, Playback, Quality } from '../../contract/types'
 import type { Availability, PlaySources } from '../../shared/api'
 import { episodeToPlay } from '../../contract/rules'
 import { getText, openPublic, readLimited, unreachableHere, WorkLimiter } from './network'
+import { diagnosticCode } from '../diagnostics'
 import { byteRangeChunks, MediaProxy } from './proxy'
 import { clearHead, pictureOf } from './picture'
 import { isMp4Head } from './media-head'
@@ -20,7 +21,7 @@ import { hlsChapters } from '../../shared/playback-chapters'
 import { hlsAttributes, hlsRangeOffset, requiredAudioPlaylist } from '../../shared/hls'
 import { mp4Chapters } from './chapters'
 import type { SourceHealthStore } from '../health/store'
-import { customLines, needsCustomDetail, readCustomCatalogue, readCustomDetail, resolveCustomEpisode } from '../../shared/custom-catalogue'
+import { customLines, drpyEditions, needsCustomDetail, readCustomCatalogue, readCustomDetail, resolveCustomEpisode } from '../../shared/custom-catalogue'
 import { headersForTarget } from '../../shared/custom-route-address'
 import { checkRoutePool, customMediaScope, enabledSources, isCustomSource, type RoutePool } from '../../shared/custom-routes'
 import { isBuiltinDrpy, isDrpy } from '../../shared/drpy-manifest'
@@ -731,7 +732,7 @@ export class PlaybackService {
               error => { finishSegment(cancelled() ? 'cancelled' : 'failed'); lose(attempt, error) })
           }, error => {
             finishProbe(cancelled() ? 'cancelled' : 'failed')
-            if (!cancelled()) this.options.onSourceFailure?.(attempt.source.key, 'probe: ' + reason(error), Date.now() - asked)
+            if (!cancelled()) this.options.onSourceFailure?.(attempt.source.key, 'probe: ' + diagnosticCode(error), Date.now() - asked)
             lose(attempt, error)
           })
         }
@@ -1098,7 +1099,10 @@ export class PlaybackService {
             successes++
             const matches = payload.list.filter(row => !source.excludedRecordIds?.includes(String(row.vod_id)) &&
               (matchRecord(item, row, hints) || (isCustomSource(source) && needsCustomDetail(item, row, hints.aliases))))
-            for (const raw of matches.slice(0, 4)) {
+            const editions = isDrpy(source) ? drpyEditions(matches, item, hints) : undefined
+            let completeEdition = false
+            for (const raw of (editions?.rows ?? matches).slice(0, 4)) {
+              if (completeEdition && raw === editions?.firstConflict) break
               if (raw.vod_id == null || seen.has(String(raw.vod_id))) continue
               const id = String(raw.vod_id); seen.add(id)
               // List rows of some sources omit play URLs; the record itself is authoritative.
@@ -1120,6 +1124,7 @@ export class PlaybackService {
               const { range } = match
               const parsed = isCustomSource(source) ? customLines(source, exact) : parseLines(String(exact.vod_play_from ?? ''), String(exact.vod_play_url ?? ''))
               const lines = matchedLines(match, parsed, hints.totalEpisodes)
+              if (editions?.isComplete(exact, lines)) completeEdition = true
               if (lines.length) found.push({ source, rules, vodId: id, lines, dubbed: titleKey(String(exact.vod_name)).dubbed,
                 categoryFallback: match.requiresEpisodes,
                 weak: Boolean(match.weak) || isCustomSource(source) && !Number.parseInt(String(exact.vod_year ?? ''), 10),
@@ -1145,7 +1150,7 @@ export class PlaybackService {
         const count = (before?.count ?? 0) + 1
         // A source this network cannot reach has been gone all along: it is not waited for.
         this.failures.set(source.key, { count, until: count >= 3 ? Date.now() + 30000 : 0, since: unreachableHere(error) ? 0 : before?.since ?? Date.now() })
-        this.options.onSourceFailure?.(source.key, 'search: ' + reason(error), Date.now() - asked)
+        this.options.onSourceFailure?.(source.key, 'search: ' + diagnosticCode(error), Date.now() - asked)
         throw error
       }
     }, queuedSignal)

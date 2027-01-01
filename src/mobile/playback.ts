@@ -2,7 +2,7 @@ import type { MediaItem, Playback, Quality } from '../contract/types'
 import { episodeToPlay } from '../contract/rules'
 import { extra } from '../copy.extra'
 import type { Availability, PlaybackRuntimeRules, PlaySources } from '../shared/api'
-import { customLines, needsCustomDetail, readCustomCatalogue, readCustomDetail, resolveCustomEpisode } from '../shared/custom-catalogue'
+import { customLines, drpyEditions, needsCustomDetail, readCustomCatalogue, readCustomDetail, resolveCustomEpisode } from '../shared/custom-catalogue'
 import { headersForTarget } from '../shared/custom-route-address'
 import { checkRoutePool, enabledSources, isCustomSource, RouteHttpError, routeUrl, type RoutePool } from '../shared/custom-routes'
 import type { PlaybackRouteSource } from '../shared/playback-routes'
@@ -142,29 +142,6 @@ const PLAYBACK_HEADERS = {
   Accept: '*/*',
   'User-Agent':
     'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1',
-}
-
-// Official JS sites serialize detail and player calls in one VM. Avoid
-// spending Apple's entire startup window on other editions of the same title.
-function officialEditions(rows: RawVod[], item: MediaItem, hints: WorkHints) {
-  const exact = (row: RawVod) => {
-    if (Number(row.vod_year) !== item.year || classifySourceType(row.type_name ?? '') !== item.type) return false
-    const hit = matchRecord(item, row, hints)
-    return Boolean(hit && !hit.weak && !hit.range)
-  }
-  const conflicts = (row: RawVod) => {
-    const year = Number(row.vod_year)
-    const type = classifySourceType(row.type_name ?? '')
-    return (year > 0 && year !== item.year) || (type && type !== item.type)
-  }
-  const complete = (line: Line) => {
-    if (hints.single) return line.episodes.length === 1
-    const total = hints.totalEpisodes ?? item.totalEpisodes
-    const info = numbering(line)
-    return info.numeric && info.count === total && info.byNumber.size === total
-  }
-  const preferred = new Set(rows.filter(exact))
-  return { rows: [...preferred, ...rows.filter(row => !preferred.has(row))], exact, conflicts, complete }
 }
 
 function needsNativePlugin(source: PlaySource) {
@@ -436,14 +413,12 @@ export class MobilePlaybackService {
           ? await readCustomCatalogue(source, readRoute, { wd: query, pg: '1' }, signal, this.spiders)
           : await readBuiltin('wd', query)
       if (!Array.isArray(parsed.list)) throw new Error(extra.sourceUnavailable)
-      const platform = isBuiltinDrpy(source) && getNativeConfigSync().platform
-      const editions = (platform === 'ios' || platform === 'ipados') && item.year && parsed.list.length > 1
-        ? officialEditions(parsed.list, item, hints) : undefined
+      const editions = isDrpy(source) ? drpyEditions(parsed.list, item, hints) : undefined
       let completeEdition = false
       let detailRequests = 0
       for (let raw of editions?.rows ?? parsed.list) {
         // Keep mirrors and records with incomplete metadata available as fallbacks.
-        if (completeEdition && editions?.conflicts(raw)) continue
+        if (completeEdition && raw === editions?.firstConflict) break
         const vodId = String(raw.vod_id ?? '')
         if (!vodId || seenVod.has(vodId) || excluded.has(vodId)) continue
         if (typeof query !== 'string' && (vodId !== query.vodId || !raw.vod_play_url)) continue
@@ -468,7 +443,7 @@ export class MobilePlaybackService {
           : parseLines(String(raw.vod_play_from ?? ''), String(raw.vod_play_url ?? ''))
         const lines = matchedLines(hit, rawLines, hints.totalEpisodes)
         if (!lines.length) continue
-        if (editions?.exact(raw) && lines.some(editions.complete)) completeEdition = true
+        if (editions?.isComplete(raw, lines)) completeEdition = true
         seenVod.add(vodId)
         matched.push({
           source,

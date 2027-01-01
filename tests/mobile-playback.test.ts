@@ -1367,7 +1367,7 @@ describe('MobilePlaybackService regressions', () => {
     }
   })
 
-  it.each(['ios', 'ipados'])('selects the exact official series before slow namesakes on %s', async platform => {
+  it.each(['android', 'ios', 'ipados'])('selects the exact official series before slow namesakes on %s', async platform => {
     vi.useFakeTimers()
     try {
       const official = officialDrpySource('ikanpp-official', 512)
@@ -1377,8 +1377,10 @@ describe('MobilePlaybackService regressions', () => {
         const url = new URL('https://ikan.example.org/')
         if (call.action === 'search') return { url, text: JSON.stringify({ list: [
           { vod_id: 'anime', vod_name: show.title, vod_year: '2024', type_name: '动漫' },
-          { vod_id: 'series', vod_name: show.title, vod_year: '2025', type_name: '剧集' },
           { vod_id: 'remake', vod_name: show.title, vod_year: '2026', type_name: '剧集' },
+          { vod_id: 'movie', vod_name: show.title, vod_year: '2025', type_name: '电影' },
+          { vod_id: 'original', vod_name: show.title, vod_year: '1986', type_name: '剧集' },
+          { vod_id: 'series', vod_name: show.title, vod_year: '2025', type_name: '剧集' },
         ] }) }
         if (call.action === 'detail') {
           details.push(call.id)
@@ -1405,8 +1407,33 @@ describe('MobilePlaybackService regressions', () => {
     }
   })
 
-  it('checks alternate editions when the exact result has an episode gap on iPad', async () => {
-    mocks.platform = 'ipados'
+  it('keeps a confirmed DRPY mirror after a complete line even when its year differs', async () => {
+    const official = officialDrpySource('ikanpp-official', 512)
+    const details: string[] = []
+    const run: LocalSpiders['run'] = async (_, call) => {
+      const url = new URL('https://ikan.example.org/')
+      const row = { vod_name: show.title, type_name: '剧集', vod_year: '2023' }
+      if (call.action === 'search') return { url, text: JSON.stringify({ list: [
+        { ...row, vod_id: 'unrelated', vod_douban_id: '998' },
+        { ...row, vod_id: 'main', vod_year: '2025' },
+        { ...row, vod_id: 'backup', vod_douban_id: '999' },
+      ] }) }
+      if (call.action !== 'detail') throw Error('Unexpected player request')
+      details.push(call.id)
+      return { url, text: JSON.stringify({ list: [{
+        vod_id: call.id, vod_name: show.title, vod_play_from: call.id, vod_play_url: '第1集$ep1#第2集$ep2',
+      }] }) }
+    }
+    mocks.proxyFetch.mockImplementation(async (url: string) => url === SOURCE_RULES_URL
+      ? { status: 200, url, text: rulesManifest } : vodResponse(url, []))
+    const service = makeOfficialService([official], run, 2)
+    const sources = await service.sources(show.id, 2)
+    expect(details).toEqual(['main', 'backup'])
+    expect(sources.list).toHaveLength(2)
+  })
+
+  it.each(['android', 'ipados'])('checks alternate editions when the exact result has an episode gap on %s', async platform => {
+    mocks.platform = platform
     try {
       const official = officialDrpySource('ikanpp-official', 512)
       const details: string[] = []

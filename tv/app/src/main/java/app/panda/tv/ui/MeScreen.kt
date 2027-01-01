@@ -265,26 +265,20 @@ class MeScreen(ctx: Context, nav: Navigator, initialTab: String? = null) : Scree
     private val removeLabel get() = if (tab == "history") Copy.Action.REMOVE else Copy.Action.REMOVE_FAVORITE
 
     private fun removeFailed(id: String) {
-        if (tab == "history") {
-            val index = requestedIds.orEmpty().indexOf(id) + 1
-            promptRemoveHistory(id, Copy.fmt(Copy.Extra.LIBRARY_ITEM, "index" to index))
-            return
-        }
-        nav.saveUser(StateAction.RemoveFavorite(id)) {
-            if (!destroyed) {
-                nav.toast(Copy.Toast.UNFAVORITED)
-                if (entries.isEmpty()) favTabBtn.requestFocus()
-                refresh()
-            }
-        }
+        val index = requestedIds.orEmpty().indexOf(id) + 1
+        promptRemove(id, Copy.fmt(Copy.Extra.LIBRARY_ITEM, "index" to index))
     }
 
-    private fun promptRemoveHistory(id: String, title: String) {
-        nav.confirm("${Copy.Action.REMOVE}「$title」？", Copy.Action.REMOVE, destructive = true) {
-            nav.saveUser(StateAction.RemoveHistory(id)) {
+    private fun promptRemove(id: String, title: String) {
+        val history = tab == "history"
+        val action = if (history) StateAction.RemoveHistory(id) else StateAction.RemoveFavorite(id)
+        nav.confirm("$removeLabel「$title」？", removeLabel, destructive = true) {
+            nav.saveUser(action) {
                 if (!destroyed) {
-                    nav.toast(Copy.Toast.REMOVED)
-                    if (entries.isEmpty() || requestedIds?.size == 1) histTabBtn.requestFocus()
+                    nav.toast(if (history) Copy.Toast.REMOVED else Copy.Toast.UNFAVORITED)
+                    if (entries.isEmpty() || entries.singleOrNull()?.first?.id == id) {
+                        (if (history) histTabBtn else favTabBtn).requestFocus()
+                    }
                     refresh()
                 }
             }
@@ -424,20 +418,15 @@ class MeScreen(ctx: Context, nav: Navigator, initialTab: String? = null) : Scree
             holder.card.setOnClickListener {
                 if (h != null) nav.openPlayer(item.id) else nav.openDetail(item.id)
             }
-            if (h != null) {
-                holder.card.setOnLongClickListener {
-                    promptRemoveHistory(item.id, item.title)
+            holder.card.setOnLongClickListener {
+                promptRemove(item.id, item.title)
+                true
+            }
+            holder.card.setOnKeyListener { _, keyCode, event ->
+                if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_MENU) {
+                    if (event.repeatCount == 0) promptRemove(item.id, item.title)
                     true
-                }
-                holder.card.setOnKeyListener { _, keyCode, event ->
-                    if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_MENU) {
-                        promptRemoveHistory(item.id, item.title)
-                        true
-                    } else false
-                }
-            } else {
-                holder.card.setOnLongClickListener(null)
-                holder.card.setOnKeyListener(null)
+                } else false
             }
         }
 

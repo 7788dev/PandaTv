@@ -126,6 +126,18 @@ export function initialUserState(): UserState {
   return { favorites: [], favoriteListings: {}, history: [], searches: [], settings: { ...DEFAULT_SETTINGS } }
 }
 
+// State is validated when read or reduced. Copy the mutable fields for each caller.
+export function userSnapshot(state: UserState): UserState {
+  const favoriteListings: UserState['favoriteListings'] = {}
+  for (const id of Object.keys(state.favoriteListings)) favoriteListings[id] = { ...state.favoriteListings[id] }
+  const settings = { ...state.settings }
+  if (settings.danmuBlockWords) settings.danmuBlockWords = settings.danmuBlockWords.slice()
+  return {
+    favorites: state.favorites.slice(), favoriteListings, settings, searches: state.searches.slice(),
+    history: state.history.map(entry => entry.catalogue ? { ...entry, catalogue: { ...entry.catalogue } } : { ...entry }),
+  }
+}
+
 export function savedListing(state: UserState, id: string) {
   return state.favoriteListings[id] ?? state.history.find(entry => entry.id === id)?.catalogue
 }
@@ -199,16 +211,31 @@ export function reduceUser(state: UserState, action: StateAction): UserState {
   if (!action || typeof action !== 'object') throw new Error('INVALID_INPUT')
   switch (action.type) {
     case 'favorite':
+    case 'favorite:undo':
     case 'favorite:remove': {
       validId(action.id)
       const exists = state.favorites.includes(action.id)
+      let insertion = 0
+      if (action.type === 'favorite:undo') {
+        if (!Number.isInteger(action.index) || action.index < 0 || action.index >= 10000) throw new Error('INVALID_INPUT')
+        if (action.nextId !== undefined) validId(action.nextId)
+        if (action.previousId !== undefined) validId(action.previousId)
+        if (exists || state.favorites.length >= 10000) return state
+        // Other removals may have shifted the saved index before this undo was applied.
+        insertion = action.nextId ? state.favorites.indexOf(action.nextId) : -1
+        if (insertion < 0) {
+          const previous = action.previousId ? state.favorites.indexOf(action.previousId) : -1
+          insertion = previous < 0 ? action.index : previous + 1
+        }
+      }
       if (action.type === 'favorite:remove' && !exists && !state.favoriteListings[action.id]) return state
       const favoriteListings = { ...state.favoriteListings }
       if (action.type === 'favorite:remove' || exists) {
         delete favoriteListings[action.id]
         return { ...state, favorites: state.favorites.filter(id => id !== action.id), favoriteListings }
       }
-      const favorites = [action.id, ...state.favorites]
+      const favorites = [...state.favorites]
+      favorites.splice(insertion, 0, action.id)
       if (favorites.length > 10000) delete favoriteListings[favorites.pop()!]
       const listing = catalogueIdentity(action.id, action.catalogue) ?? savedListing(state, action.id)
       if (listing) favoriteListings[action.id] = listing

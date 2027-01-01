@@ -221,43 +221,49 @@ export function SoftwareUpdate({ version, platform }: { version?: string; platfo
           <Dialog.Backdrop className="dialog-backdrop" />
           <Dialog.Viewport className="dialog-viewport update-viewport">
             <Dialog.Popup className="dialog software-update">
-              <header className="update-head">
-                <img src={logo} alt="" />
-                <div>
-                  <Dialog.Title className="dialog__title">{title}</Dialog.Title>
-                  <Dialog.Description className="update-meta">
-                    当前版本 {version} · {platformNames[platform]}{release.size ? ' · ' + mb(release.size) : ''}
-                  </Dialog.Description>
-                </div>
-              </header>
-              {release.notes && <div className="update-notes">{release.notes}</div>}
-              {apple && <div className="update-hint"><Icon name="info" size="sm" />{extra.updateIpaHint}</div>}
-              {showMeter && <Transfer phase={phase} progress={progress} />}
-              <div className="update-links">
-                {release.canOpenReleases && <button onClick={openPage}>{extra.openReleases}<Icon name="external" size="sm" /></button>}
-                {release.url && <button onClick={event => void copyLink(event.currentTarget)} aria-label="复制下载链接" title="复制下载链接"><Icon name="copy" size="sm" /></button>}
-                {showRoute && <label className="update-route">
-                  {routeNames[route] ?? '自动选线'}<Icon name="chevron-down" size="sm" />
-                  <select aria-label="下载线路" disabled={busy} value={route} onChange={event => {
-                    const next = Number(event.currentTarget.value)
-                    setRoute(next)
-                    if (transferring) void stop(false, next)
-                  }}>
-                    <option value={-1}>自动选线</option>
-                    {routeNames.map((name, index) => <option key={name} value={index}>{name}</option>)}
-                  </select>
-                </label>}
+              <div className="update-info">
+                <header className="update-head">
+                  <img src={logo} alt="" />
+                  <div>
+                    <Dialog.Title className="dialog__title">{title}</Dialog.Title>
+                    <Dialog.Description className="update-meta">
+                      当前版本 {version} · {platformNames[platform]}{release.size ? ' · ' + mb(release.size) : ''}
+                    </Dialog.Description>
+                  </div>
+                </header>
+                {release.notes && <div className="update-notes">
+                  {release.notes.split('\n').map((line, index) => <div key={index} className="truncate">{line}</div>)}
+                </div>}
+                {apple && <div className="update-hint"><Icon name="info" size="sm" />{extra.updateIpaHint}</div>}
               </div>
-              <footer className="update-actions">
-                <button className="btn" disabled={busy} onClick={() => {
-                  if (transferring || interrupted) void stop(true)
-                  else close()
-                }}>{transferring || interrupted ? '取消下载' : ready ? '关闭' : '稍后'}</button>
-                {release.canDownload && <button className="btn btn--primary" disabled={busy || (transferring && release.external)} onClick={act}>
-                  <Icon name={ready ? (apple ? 'share' : 'check') : transferring ? 'pause' : interrupted ? 'play' : 'download'} size="sm" />
-                  {label}
-                </button>}
-              </footer>
+              <div className="update-controls">
+                {showMeter && <Transfer phase={phase} progress={progress} />}
+                <div className="update-links">
+                  {release.canOpenReleases && <button onClick={openPage}>{extra.openReleases}<Icon name="external" size="sm" /></button>}
+                  {release.url && <button onClick={event => void copyLink(event.currentTarget)} aria-label="复制下载链接" title="复制下载链接"><Icon name="copy" size="sm" /></button>}
+                  {showRoute && <label className="update-route">
+                    {routeNames[route] ?? '自动选线'}<Icon name="chevron-down" size="sm" />
+                    <select aria-label="下载线路" disabled={busy} value={route} onChange={event => {
+                      const next = Number(event.currentTarget.value)
+                      setRoute(next)
+                      if (transferring) void stop(false, next)
+                    }}>
+                      <option value={-1}>自动选线</option>
+                      {routeNames.map((name, index) => <option key={name} value={index}>{name}</option>)}
+                    </select>
+                  </label>}
+                </div>
+                <footer className="update-actions">
+                  <button className="btn" disabled={busy} onClick={() => {
+                    if (transferring || interrupted) void stop(true)
+                    else close()
+                  }}>{transferring || interrupted ? '取消下载' : ready ? '关闭' : '稍后'}</button>
+                  {release.canDownload && <button className="btn btn--primary" disabled={busy || (transferring && release.external)} onClick={act}>
+                    <Icon name={ready ? (apple ? 'share' : 'check') : transferring ? 'pause' : interrupted ? 'play' : 'download'} size="sm" />
+                    {label}
+                  </button>}
+                </footer>
+              </div>
             </Dialog.Popup>
           </Dialog.Viewport>
         </Dialog.Portal>

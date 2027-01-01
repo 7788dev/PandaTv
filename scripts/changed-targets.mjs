@@ -39,6 +39,9 @@ export function changedTargets(paths, { allowEmpty = false, readVersionFile } = 
         const previous = parseVersions(before)
         const next = parseVersions(after)
         for (const platform of Object.keys(next)) {
+          // Summaries ship with the release metadata, independently of the binary.
+          delete previous[platform].summary
+          delete next[platform].summary
           if (!isDeepStrictEqual(previous[platform], next[platform])) versionsChanged.add(platform)
         }
         return false

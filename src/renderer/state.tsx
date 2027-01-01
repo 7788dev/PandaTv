@@ -24,6 +24,7 @@ export function UserProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false)
   const [error, setError] = useState<unknown>(null)
   const [revision, setRevision] = useState(0)
+  const [savedAudio, setSavedAudio] = useState<typeof playbackPreferences.pendingAudio>()
   useEffect(() => {
     let active = true
     let changed = false
@@ -37,13 +38,25 @@ export function UserProvider({ children }: { children: ReactNode }) {
     })
     window.panda.user.get().then(next => {
       if (active) { if (!changed) setState(next); setReady(true); setError(null) }
-    }, problem => { if (active) setError(problem) })
+    }, problem => { if (active && !changed) setError(problem) })
     return () => { active = false; unsubscribe() }
   }, [revision])
+  // Both the exact write and its rendered value must be current. An older
+  // mute write may match a new mute after an intervening unmute.
+  useEffect(() => {
+    if (savedAudio && savedAudio === playbackPreferences.pendingAudio &&
+        savedAudio.volume === state.settings.volume && savedAudio.muted === state.settings.muted) {
+      playbackPreferences.pendingAudio = undefined
+    }
+  }, [savedAudio, state.settings.volume, state.settings.muted])
   const dispatch = useCallback(async (action: StateAction) => {
     const next = await window.panda.user.dispatch(action)
-    if (action.type === 'settings') playbackPreferences.defaultsSaved(action.patch)
-    setState(next)
+    if (action.type === 'settings') {
+      playbackPreferences.defaultsSaved(action.patch)
+      if (action.patch === playbackPreferences.pendingAudio) setSavedAudio(playbackPreferences.pendingAudio)
+    }
+    // The subscription is ordered by commit. A delayed invocation response
+    // may already be older than the most recent notification.
     return next
   }, [])
   const reload = useCallback(() => { setError(null); setRevision(value => value + 1) }, [])
@@ -56,7 +69,7 @@ export function useUser() {
   return value
 }
 
-export function useRemote<T>(loader: (preview: (value: T) => void) => Promise<T>, dependencies: DependencyList, keepPreviousData = false, requestKey?: string | number) {
+export function useRemote<T>(loader: (preview: (value: T) => void, signal: AbortSignal) => Promise<T>, dependencies: DependencyList, keepPreviousData = false, requestKey?: string | number) {
   const [data, setData] = useState<T>()
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<unknown>(null)
@@ -66,16 +79,19 @@ export function useRemote<T>(loader: (preview: (value: T) => void) => Promise<T>
   const latest = useRef(loader)
   latest.current = loader
   useEffect(() => {
-    let active = true
+    const controller = new AbortController()
+    const { signal } = controller
     setLoading(true)
     if (!keepPreviousData) setData(undefined)
     setError(null)
-    Promise.resolve().then(() => latest.current(value => { if (active) setData(value) })).then(next => {
-      if (active) setData(next)
-    }, problem => { if (active) setError(problem) }).finally(() => {
-      if (active) { setLoading(false); setSettledKey(settleToken) }
+    Promise.resolve().then(() => {
+      if (!signal.aborted) return latest.current(value => { if (!signal.aborted) setData(value) }, signal)
+    }).then(next => {
+      if (!signal.aborted) setData(next)
+    }, problem => { if (!signal.aborted) setError(problem) }).finally(() => {
+      if (!signal.aborted) { setLoading(false); setSettledKey(settleToken) }
     })
-    return () => { active = false }
+    return () => controller.abort()
   }, [...dependencies, revision, keepPreviousData, requestKey])
   const reload = useCallback(() => setRevision(value => value + 1), [])
   const requestSettled = settleToken === undefined || settledKey === settleToken

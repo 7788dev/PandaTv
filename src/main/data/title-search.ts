@@ -1,5 +1,6 @@
 import { readFile, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 import { TitleSearchIndex, type InitialsDictionary } from '../../shared/title-search';
 
 /** Loaded on the first initials search, never on window or home-feed startup. */
@@ -16,6 +17,6 @@ export class SearchTitleVocabulary {
     const sizes = await Promise.all([stat(dictionaryPath), stat(titlesPath)]);
     if (sizes[0].size > 512 * 1024 || sizes[1].size > 12 * 1024 * 1024) throw new Error('Title vocabulary is too large');
     const [dictionary, titles] = await Promise.all([readFile(dictionaryPath, 'utf8'), readFile(titlesPath, 'utf8')]);
-    return new TitleSearchIndex(JSON.parse(dictionary) as InitialsDictionary, titles);
+    return TitleSearchIndex.load(JSON.parse(dictionary) as InitialsDictionary, titles, () => setImmediate());
   }
 }

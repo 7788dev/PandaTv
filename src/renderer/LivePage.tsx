@@ -56,11 +56,15 @@ function Guide({ view, update, fullscreen, rotate, mobile, detail }: Layout & { 
   const list = useRef<HTMLDivElement>(null)
   const search = useRef<HTMLInputElement>(null)
   const groups = useMemo(() => [...new Set(channels.map(channel => channel.group))], [channels])
+  const entries = useMemo(() => channels.map((entry, index) => ({
+    entry, number: index + 1, text: (entry.name + ' ' + entry.group).toLowerCase(),
+  })), [channels])
+  const activeGroup = searching ? '' : group
   const filtered = useMemo(() => {
     const term = query.trim().toLowerCase()
-    return channels.map((entry, index) => ({ entry, number: index + 1 })).filter(({ entry }) =>
-      (!group || entry.group === group) && (!term || (entry.name + ' ' + entry.group).toLowerCase().includes(term)))
-  }, [channels, group, query])
+    if (term) return entries.filter(item => item.text.includes(term))
+    return activeGroup ? entries.filter(item => item.entry.group === activeGroup) : entries
+  }, [entries, activeGroup, query])
   const channel = channels.find(c => c.id === id) ?? channels[0]
   const enabled = sources.filter(s => s.enabled)
   const source = enabled.find(s => s.id === active)!
@@ -86,7 +90,7 @@ function Guide({ view, update, fullscreen, rotate, mobile, detail }: Layout & { 
     if (list.current) list.current.scrollTop = 0
     setOffset(0)
     setLimit(80)
-  }, [group, query])
+  }, [activeGroup, query])
   useLayoutEffect(() => {
     scrollTarget.current = !fullscreen && selectedIndex >= 0 && !searching
   }, [id, watching, fullscreen, searching, group])
@@ -104,9 +108,10 @@ function Guide({ view, update, fullscreen, rotate, mobile, detail }: Layout & { 
   })
   const select = useCallback((next: string) => {
     setLast(next)
+    if (searching) setGroup('')
     closeSearch()
     if (mobile) go('/live?channel=' + next, { replace: inDetail.current })
-  }, [mobile, closeSearch])
+  }, [mobile, searching, closeSearch])
   function step(delta: number) {
     const index = selectedIndex
     const next = index < 0 ? (delta < 0 ? filtered.length - 1 : 0) : (index + delta + filtered.length) % filtered.length
@@ -136,7 +141,7 @@ function Guide({ view, update, fullscreen, rotate, mobile, detail }: Layout & { 
             <select disabled={switching} aria-label="选择直播源" value={active} onChange={event => void activate(event.target.value)}>
               {enabled.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
             </select></label> : watching && <h2>{detail ? '换台' : '电视频道'}</h2>}
-          <IconButton name="search" label="搜索频道" onClick={() => { setGroup(''); setSearching(true) }} />
+          <IconButton name="search" label="搜索频道" onClick={() => setSearching(true)} />
         </>}
       </header>
       {!searching && groups.length > 1 && <nav aria-label="频道分组" className="live-groups">
@@ -153,7 +158,7 @@ function Guide({ view, update, fullscreen, rotate, mobile, detail }: Layout & { 
           <ChannelButton key={entry.id} entry={entry} number={number} current={watching && channel.id === entry.id} onSelect={select} />)}
         {limit < filtered.length && <button className="btn live-more" onClick={() => setLimit(limit + 80)}>更多频道</button>}
         {!filtered.length && <div className="live-empty"><Icon name="search-x" />未找到频道
-          <button className="btn btn--sm" onClick={closeSearch}>查看全部</button></div>}
+          <button className="btn btn--sm" onClick={() => { setGroup(''); closeSearch() }}>查看全部</button></div>}
       </div>
     </section>
   </main>

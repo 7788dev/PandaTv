@@ -4,6 +4,22 @@ import { MAX_ROUTE_BYTES } from '../shared/custom-route-constants'
 import { toBase64Url } from '../shared/hash'
 import { apiHeaders } from '../shared/custom-route-address'
 import { nativeMediaUrl } from '../shared/tvbox-service'
+import { DataError } from '../main/data/errors'
+import { checkAbort, consume, deadline } from './cancellation'
+
+// The native HTTP timeout starts after the loopback server has accepted a request.
+// Include waiting for that server and reading the body, even on legacy WebViews.
+async function bridgeRequest<T>(request: (signal: AbortSignal) => Promise<T>, parent?: AbortSignal, ms = 8000): Promise<T> {
+  checkAbort(parent)
+  const limit = deadline(parent, ms)
+  try {
+    return await consume(request(limit.signal), limit.signal)
+  } catch (error) {
+    checkAbort(parent)
+    if (limit.signal.aborted) throw new DataError('TIMEOUT', 'Request timed out', true)
+    throw error
+  } finally { limit.dispose() }
+}
 
 export interface NativeHostConfig {
   token: string
@@ -53,30 +69,32 @@ export async function loadNativeConfig(): Promise<NativeHostConfig> {
     }
     return cachedConfig
   }
-  try {
-    const res = await fetch('/__panda/config.json', { cache: 'no-store' })
-    if (res.ok) {
-      const parsed = (await res.json()) as Partial<NativeHostConfig>
-      if (parsed.token) {
-        cachedConfig = {
-          token: parsed.token,
-          platform: parsed.platform ?? detectFallbackPlatform(),
-          version: parsed.version || '1.0.0',
-          arch: parsed.arch || 'arm64',
-          origin: parsed.origin || window.location.origin,
-          fixturePort: parsed.fixturePort,
-          tablet: parsed.tablet,
-          ipaTransfer: parsed.ipaTransfer,
-          rotatePlayerInPage: parsed.rotatePlayerInPage,
-          animatePlayerRotation: parsed.animatePlayerRotation,
-        }
-        return cachedConfig
-      }
-    }
-  } catch {
-    /* Standalone preview mode without native bridge. */
-  }
   const params = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '')
+  const native = params.get('native') === 'android'
+  const parsed = await bridgeRequest(async signal => {
+    const res = await fetch('/__panda/config.json', { cache: 'no-store', signal })
+    // Static previews may serve the index page or a 404 for the native endpoint.
+    if (!native && (res.status === 404 || (res.ok && res.headers.get('content-type')?.includes('text/html')))) return
+    if (!res.ok) throw new Error(extra.appUnavailable)
+    const value = await res.json() as Partial<NativeHostConfig>
+    if (typeof value?.token !== 'string' || !value.token) throw new Error(extra.appUnavailable)
+    return { ...value, token: value.token }
+  })
+  if (parsed) {
+    cachedConfig = {
+      token: parsed.token,
+      platform: parsed.platform ?? detectFallbackPlatform(),
+      version: parsed.version || '1.0.0',
+      arch: parsed.arch || 'arm64',
+      origin: parsed.origin || window.location.origin,
+      fixturePort: parsed.fixturePort,
+      tablet: parsed.tablet,
+      ipaTransfer: parsed.ipaTransfer,
+      rotatePlayerInPage: parsed.rotatePlayerInPage,
+      animatePlayerRotation: parsed.animatePlayerRotation,
+    }
+    return cachedConfig
+  }
   const paramPlatform = params.get('platform')
   const platform: MobilePlatform =
     paramPlatform === 'ios' || paramPlatform === 'ipados' || paramPlatform === 'android'
@@ -136,7 +154,11 @@ export interface ProxyFetchResult {
 
 const utf8Decoder = new TextDecoder('utf-8')
 
-export async function proxyFetch(url: string, options: ProxyFetchOptions = {}): Promise<ProxyFetchResult> {
+export function proxyFetch(url: string, options: ProxyFetchOptions = {}): Promise<ProxyFetchResult> {
+  return bridgeRequest(signal => fetchUpstream(url, { ...options, signal }), options.signal, (options.timeoutMs ?? 8500) + 1500)
+}
+
+async function fetchUpstream(url: string, options: ProxyFetchOptions): Promise<ProxyFetchResult> {
   const cfg = getNativeConfigSync()
   if (!cfg.token) {
     // Standalone browser fallback (only used during browser-only dev/preview).
@@ -241,30 +263,35 @@ export async function registerPlaylist(m3u8Text: string, signal?: AbortSignal): 
     const blob = new Blob([m3u8Text], { type: 'application/vnd.apple.mpegurl' })
     return URL.createObjectURL(blob)
   }
-  const res = await fetch(`${cfg.origin}/__panda/playlist`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
-      'X-Panda-Token': cfg.token,
-    },
-    body: m3u8Text,
-    signal,
-  })
-  if (!res.ok) throw new Error(`Playlist registration failed (${res.status})`)
-  const data = (await res.json()) as { id: string }
-  return `${cfg.origin}/__panda/playlist/${cfg.token}/${encodeURIComponent(data.id)}.m3u8`
+  return bridgeRequest(async requestSignal => {
+    const res = await fetch(`${cfg.origin}/__panda/playlist`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
+        'X-Panda-Token': cfg.token,
+      },
+      body: m3u8Text,
+      signal: requestSignal,
+    })
+    if (!res.ok) throw new Error(`Playlist registration failed (${res.status})`)
+    const data = (await res.json()) as { id: string }
+    if (typeof data?.id !== 'string' || !data.id) throw new Error('Invalid playlist registration')
+    return `${cfg.origin}/__panda/playlist/${cfg.token}/${encodeURIComponent(data.id)}.m3u8`
+  }, signal)
 }
 
 export async function storageRead(key: string): Promise<string | null> {
   const cfg = getNativeConfigSync()
   if (!cfg.token) return window.localStorage.getItem(`panda:${key}`)
-  const res = await fetch(`${cfg.origin}/__panda/storage/${encodeURIComponent(key)}`, {
-    headers: { 'X-Panda-Token': cfg.token },
-    cache: 'no-store',
+  return bridgeRequest(async signal => {
+    const res = await fetch(`${cfg.origin}/__panda/storage/${encodeURIComponent(key)}`, {
+      headers: { 'X-Panda-Token': cfg.token },
+      cache: 'no-store', signal,
+    })
+    if (res.status === 404) return null
+    if (!res.ok) throw new Error(`Storage read failed (${res.status})`)
+    return res.text()
   })
-  if (res.status === 404) return null
-  if (!res.ok) throw new Error(`Storage read failed (${res.status})`)
-  return res.text()
 }
 
 export async function storageWrite(key: string, value: string): Promise<void> {
@@ -273,14 +300,14 @@ export async function storageWrite(key: string, value: string): Promise<void> {
     window.localStorage.setItem(`panda:${key}`, value)
     return
   }
-  const res = await fetch(`${cfg.origin}/__panda/storage/${encodeURIComponent(key)}`, {
+  const res = await bridgeRequest(signal => fetch(`${cfg.origin}/__panda/storage/${encodeURIComponent(key)}`, {
     method: 'PUT',
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'X-Panda-Token': cfg.token,
     },
-    body: value,
-  })
+    body: value, signal,
+  }))
   if (!res.ok) throw new Error(`Storage write failed (${res.status})`)
 }
 

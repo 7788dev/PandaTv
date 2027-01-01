@@ -167,6 +167,17 @@ class GoldenParityTest {
                 Rules.upNextSeconds(2695.0, 2700.0, hasNext = true, autoNext = true, cancelled = true),
             ),
         )
+        for (vector in Json.list(r["historyRecord"])) {
+            val row = Json.row(vector)
+            val saved = Json.row(row["saved"])
+            val actual = Rules.historyRecord(
+                "db-1", (row["episode"] as Number).toInt(), (row["position"] as Number).toDouble(),
+                (row["duration"] as Number).toDouble(), (row["next"] as? Number)?.toInt(),
+            )
+            assertEquals((saved["episode"] as Number).toInt(), actual.episode)
+            assertEquals((saved["position"] as Number).toDouble(), actual.position, 0.0)
+            assertEquals((saved["duration"] as Number).toDouble(), actual.duration, 0.0)
+        }
         val epRanges = Json.list(r["episodeRanges"]).map { list ->
             Json.list(list).map { m ->
                 val rm = Json.row(m)

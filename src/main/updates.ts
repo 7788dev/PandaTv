@@ -136,7 +136,7 @@ export async function checkUpdate(
           latest = {
             version: matched.version,
             priority: matched.priority,
-            notes: releaseNotes(release.body),
+            notes: releaseNotes(release.body, release.summaries, 'desktop'),
             asset: assetUrl && assetUrl === downloadUrl && sha256 ? { name, url: assetUrl, size, sha256 } : undefined,
           }
         }

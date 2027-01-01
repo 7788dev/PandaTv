@@ -190,7 +190,7 @@ export function titleKey(raw: string): TitleKey {
   const flat = squash(raw)
   const plain = flat.replace(LANGUAGE, '')
   const season =
-    /^(.+?)第([一二两三四五六七八九十\d]{1,3})季$/.exec(plain) ??
+    /^(.+?)第([一二两三四五六七八九十\d]{1,3})[季部]$/.exec(plain) ??
     /^(.+?)season(\d{1,2})$/.exec(plain) ??
     /^(.*\D)(\d{1,2})$/.exec(plain)
   const number = season ? ordinal(season[2]!) : undefined
@@ -305,7 +305,12 @@ export function matchRecord(item: MediaItem, raw: RawVod, hints: WorkHints = {})
   }
 
   const alias = aliases.some(value => !episodeRange(value) && named(value.replace(REGION_NOTE, '')))
-  return alias && item.year && item.year === year && type === item.type ? { weak: true } : undefined
+  if (!alias || !item.year || item.year !== year || type !== item.type) return undefined
+  // A credited short title can coexist with the full title when its episodes
+  // can be matched by number. Other aliases remain last-resort matches.
+  const shortTitle = /[·・:：]([^·・:：]+)$/.exec(item.title)?.[1]
+  if (item.type === 'tv' && !hints.single && shortTitle && named(shortTitle)) return { weak: true, requiresEpisodes: true }
+  return { weak: true }
 }
 
 export function matchesItem(item: MediaItem, raw: RawVod, hints?: WorkHints): boolean {
@@ -314,7 +319,7 @@ export function matchesItem(item: MediaItem, raw: RawVod, hints?: WorkHints): bo
 
 export function searchTerms(title: string): string[] {
   const whole = title.replace(INVISIBLE, '').trim()
-  const seasonless = whole.replace(/\s*(?:第[一二两三四五六七八九十\d]{1,3}季|season\s*\d{1,2})$|(\D)\d{1,2}$/i, '$1').trim()
+  const seasonless = whole.replace(/\s*(?:第[一二两三四五六七八九十\d]{1,3}[季部]|season\s*\d{1,2})$|(\D)\d{1,2}$/i, '$1').trim()
   const chunks = seasonless.split(/[\s·・:：!！?？,，。'"“”‘’《》【】\[\]（）()_\-—~△]+/).filter(Boolean)
   const longest = chunks.reduce((best, chunk) => (chunk.length > best.length ? chunk : best), '')
   const distinctive = /[㐀-鿿]/.test(longest) ? longest.length >= 2 : longest.length >= 4
@@ -340,7 +345,7 @@ export function hasEpisodeNumber(episode: Episode, entries: number) {
   )
 }
 
-/** Keep only unambiguous, playable episodes when category metadata is missing or disagrees. */
+/** Keep only unambiguous, playable episodes for short titles or uncertain categories. */
 export function matchedLines(match: RecordMatch, lines: Line[], totalEpisodes?: number): Line[] {
   const { range } = match
   if (range) return lines.flatMap(line => runOf(line, range) ?? [])

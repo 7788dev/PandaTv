@@ -79,7 +79,7 @@ export async function qualityNetwork() {
       const installer = state.updateBody ?? defaultInstaller
       const digest = `sha256:${createHash('sha256').update(installer).digest('hex')}`
       json(res, [{ draft: false, prerelease: false, tag_name: `v${installerVersion}`,
-        body: state.updateBody ? '优化播放流畅度，支持自动选择下载线路和断点续传。' : undefined, assets: [
+        body: '完整发布说明', summaries: { desktop: state.updateBody ? '支持断点续传\n可以手动切换下载线路\n优化下载进度提示' : '', tv: '电视专用说明' }, assets: [
         { name: 'Panda-TV-8.0.0.apk', state: 'uploaded', size: 100 },
         ...installerNames.map(name => ({
           name,

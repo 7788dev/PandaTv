@@ -11,7 +11,7 @@ import { Cast, ContinueCard, dataAttr, EmptyState, EpisodeCells, EpisodeRangeBar
 import { EpisodePicker, EpisodePreview } from './MobileEpisodes'
 import { MobilePlayerPicker } from './MobilePlayerPicker'
 import { errorText, useCatalogueRevision, useConfirm, useNotify, useRemote, useUser } from './state'
-import { back, dismissBackLayer, go, useBackHandler, useRoute } from './router'
+import { back, dismissBackLayer, go, searchPath, useBackHandler, useRoute } from './router'
 import { playbackPreferences } from './playback-preferences'
 import { pageMemory, pageMemoryKey } from './page-memory'
 import { usePagedLibrary } from './library'
@@ -155,15 +155,44 @@ function PhoneRankBoards({ boards }: { boards: Array<{ title: string; more?: str
   </section>
 }
 
+function useRemovalFocus(ids: string[]) {
+  const removal = useRef<{ id: string; button: HTMLButtonElement; target: HTMLElement | null } | null>(null)
+  useLayoutEffect(() => {
+    const pending = removal.current
+    if (!pending || ids.includes(pending.id)) return
+    removal.current = null
+    if (document.activeElement !== pending.button && document.activeElement !== document.body) return
+    if (pending.target?.isConnected) pending.target.focus()
+  }, [ids])
+  return (event: React.MouseEvent<HTMLElement>) => {
+    removal.current = null
+    if (event.detail !== 0 || !(event.target instanceof HTMLButtonElement)) return
+    const button = event.target
+    const id = button.dataset.removeId
+    if (!id) return
+    // Failed rows restore focus after the phone has mounted the rest of the page.
+    if (button.closest('.library-failures')) return
+    const shelf = button.closest('.shelf')
+    const cards = Array.from((shelf ?? event.currentTarget).querySelectorAll<HTMLElement>('.card[data-id]'))
+    const index = cards.findIndex(card => card.dataset.id === id)
+    if (index < 0) return
+    const neighbor = cards[index + 1] ?? cards[index - 1]
+    const target = neighbor?.querySelector<HTMLElement>('.card__link')
+      ?? (shelf ? event.currentTarget.closest<HTMLElement>('.scroll__viewport')
+        : event.currentTarget.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]'))
+    removal.current = { id, button, target }
+  }
+}
+
 function ContinueShelf({ history }: { history: HistoryEntry[] }) {
-  const entries = continuing(history).filter(entry => !entry.catalogue?.hideFromRecommendations).slice(0, 14)
+  const entries = history.filter(entry => !entry.catalogue?.hideFromRecommendations).slice(0, 14)
   const ids = entries.map(entry => entry.id).join(',')
-  const result = useRemote(() => entries.length ? window.panda.data.byIds(entries.map(entry => entry.id)) : Promise.resolve([] as MediaItem[]), [ids])
-  if (!history.length) return null
+  const result = useRemote(() => entries.length ? window.panda.data.byIds(entries.map(entry => entry.id)) : Promise.resolve([] as MediaItem[]), [ids], true)
+  if (!entries.length) return null
   if (result.error) return <section className="section"><ErrorState error={result.error} retry={result.reload} /></section>
-  if (result.loading) return <Shelf title={t.home.continue} wide more="/me/history">{Array.from({ length: 5 }, (_, i) => <SkeletonCard key={i} wide />)}</Shelf>
   const byId = new Map(result.data?.filter(item => !item.hideFromRecommendations).map(item => [item.id, item]))
   const visible = entries.filter(entry => byId.has(entry.id))
+  if (result.loading && !visible.length) return <Shelf title={t.home.continue} wide more="/me/history">{Array.from({ length: 5 }, (_, i) => <SkeletonCard key={i} wide />)}</Shelf>
   if (!visible.length) return null
   return <Shelf title={t.home.continue} wide more="/me/history">{visible.map(entry => <ContinueCard item={byId.get(entry.id)!} history={entry} key={entry.id} />)}</Shelf>
 }
@@ -227,10 +256,13 @@ export const HomePage = memo(function HomePage({ formFactor }: { formFactor: For
   const feed = newer ?? result.data
   const hero = feed?.hero ?? []
   const shelfCount = usePhoneBatch(feed?.shelves.length ?? 0, isPhone ? 2 : 0, '/')
+  const unfinished = useMemo(() => continuing(state.history), [state.history])
+  const unfinishedIds = useMemo(() => unfinished.map(entry => entry.id), [unfinished])
+  const onRemoval = useRemovalFocus(unfinishedIds)
   if (result.error) return <main className="page"><ErrorState error={result.error} retry={result.reload} /></main>
   if (!result.data) return <main className={`page${mobile ? '' : ' page--bleed'}`} aria-busy="true"><div className={mobile ? 'm-hero skel' : 'hero skel'} /><section className="section"><SkeletonGrid count={isPhone ? 6 : 7} /></section></main>
   const data = newer ?? result.data
-  const hasShelf = data.shelves.some(shelf => shelf.kind !== 'continue' || continuing(state.history).length > 0)
+  const hasShelf = data.shelves.some(shelf => shelf.kind !== 'continue' || unfinished.length > 0)
   if (!data.hero.length && !hasShelf) return <main className="page"><EmptyState text={t.channel.empty} /></main>
   const heroIds = new Set(hero.map(entry => entry.id))
   const sideBoard: RankBoard | undefined = formFactor === 'tablet' && showSidebar && hero.length > 0
@@ -245,10 +277,13 @@ export const HomePage = memo(function HomePage({ formFactor }: { formFactor: For
       return undefined
     })()
     : undefined
-  return <main className={`page${!mobile && data.hero.length ? ' page--bleed' : ''}`}>
+  return <main className={`page${!mobile && data.hero.length ? ' page--bleed' : ''}`} onClickCapture={onRemoval}
+    onKeyDown={event => {
+      if (event.repeat && event.key === 'Enter' && (event.target as HTMLElement).closest('.shelf--wide')) event.preventDefault()
+    }}>
     <Hero items={hero} phone={mobile} sideBoard={sideBoard} />
     {data.shelves.slice(0, shelfCount).map(shelf => {
-      if (shelf.kind === 'continue') return <ContinueShelf key={shelf.id} history={continuing(state.history)} />
+      if (shelf.kind === 'continue') return <ContinueShelf key={shelf.id} history={unfinished} />
       if (shelf.kind === 'rank') {
         if (isPhone) return <PhoneRankBoards key={shelf.id} boards={shelf.boards} />
         const boards = shelf.boards.filter(board => board !== sideBoard)
@@ -267,7 +302,7 @@ export const HomePage = memo(function HomePage({ formFactor }: { formFactor: For
   </main>
 })
 
-function revealFilter(row: HTMLElement) {
+function revealFilter(row: HTMLElement, inset = 0) {
   const active = row.querySelector<HTMLElement>('[aria-pressed="true"]')
   if (!active) return
   if (row.parentElement?.hasAttribute('data-expanded')) {
@@ -275,7 +310,7 @@ function revealFilter(row: HTMLElement) {
   } else if (active === row.firstElementChild) {
     row.scrollLeft = 0
   } else {
-    const width = row.clientWidth
+    const width = row.clientWidth - inset
     if (active.offsetLeft < row.scrollLeft || active.offsetLeft + active.offsetWidth > row.scrollLeft + width) {
       row.scrollLeft = active.offsetLeft - (width - active.offsetWidth) / 2
     }
@@ -291,13 +326,29 @@ function FilterRow({ name, values, selected, onChange, formFactor }: {
   const limit = name === 'region' ? 9 : 12
   // Some channels have over 100 horizontally scrolling choices. Keep the
   // selected button in its final position when opening a filtered link.
-  const count = usePhoneBatch(values.length, formFactor === 'phone' ? Math.max(12, values.indexOf(selected ?? '') + 1) : 0)
+  const selectedIndex = selected ? values.indexOf(selected) : -1
+  const batch = formFactor === 'phone' ? 12 : 0
+  const count = usePhoneBatch(values.length, batch)
+  const end = selected && selectedIndex < 0 ? values.length : Math.max(count, selectedIndex + 1)
   const shown = formFactor === 'desktop' && !expanded ? values.slice(0, limit)
-    : count < values.length ? values.slice(0, count) : values
+    : end < values.length ? values.slice(0, end) : values
   const visible = selected && !shown.includes(selected) ? [...shown, selected] : shown
   useLayoutEffect(() => {
-    if (tablet && chips.current) revealFilter(chips.current)
-  }, [tablet, selected, expanded])
+    const row = chips.current
+    if (!row || formFactor === 'desktop') return
+    if (tablet) return revealFilter(row)
+    // The phone row fades out over the last 20px. Keep the selected label
+    // clear of that edge when returning from details or rotating the phone.
+    if (!selected) { row.scrollLeft = 0; return }
+    // The first ResizeObserver delivery can lag behind the initial WebKit paint.
+    revealFilter(row, 20)
+    const observer = new ResizeObserver(() => revealFilter(row, 20))
+    observer.observe(row)
+    // Web fonts can change the width of every year without resizing the row.
+    const active = row.querySelector('[aria-pressed="true"]')
+    if (active) observer.observe(active)
+    return () => observer.disconnect()
+  }, [formFactor, tablet, selected, selectedIndex, expanded])
   const expandLabel = expanded ? t.action.collapse : t.action.expand
   const expand = (tablet || (formFactor === 'desktop' && values.length > limit)) && <button type="button" className="text-btn filters__expand"
     aria-expanded={expanded} aria-label={`${t.channel[name]} ${expandLabel}`} onClick={() => setExpanded(value => !value)}>
@@ -308,11 +359,10 @@ function FilterRow({ name, values, selected, onChange, formFactor }: {
     <div className="filters__chips" ref={chips}>
       {['', ...visible].map(value => <button className="chip" key={value} data-wide={dataAttr(tablet && value.length > 5)} aria-pressed={(selected || '') === value} onClick={() => {
         if (tablet) setExpanded(false)
-        onChange(value)
+        onChange(formFactor === 'phone' && value === selected ? '' : value)
       }}>{value || t.channel.all}</button>)}
-      {!tablet && expand}
     </div>
-    {tablet && expand}
+    {expand}
   </div>
 }
 
@@ -357,7 +407,7 @@ function TabletFilterPanel({ children, query, onChange }: {
       previousWidth = width
       const columns = String(Math.max(1, Math.floor(width / 78)))
       if (root.style.getPropertyValue('--filter-columns') !== columns) root.style.setProperty('--filter-columns', columns)
-      root.querySelectorAll<HTMLElement>('.filters__chips').forEach(revealFilter)
+      root.querySelectorAll<HTMLElement>('.filters__chips').forEach(row => revealFilter(row))
     }
     resize()
     const observer = new ResizeObserver(resize)
@@ -437,10 +487,11 @@ function PagedGrid({ load, cacheKey, empty, phone = false }: { load: (cursor?: s
   </div>
 }
 
-function ChannelResults({ type, query, cacheKey, phone }: { type: MediaType; query: ChannelQuery; cacheKey: string; phone: boolean }) {
+function ChannelResults({ type, query, cacheKey, phone, clear }: { type: MediaType; query: ChannelQuery; cacheKey: string; phone: boolean; clear?: () => void }) {
   const queryKey = JSON.stringify(query)
   const load = useCallback((cursor?: string) => window.panda.data.channel(type, query, cursor), [type, queryKey])
-  return <PagedGrid key={cacheKey} cacheKey={cacheKey} load={load} phone={phone} empty={<button className="btn" onClick={() => go(`/channel/${type}`, { replace: true })}>{t.action.clearFilters}</button>} />
+  const filtered = query.genre || query.region || query.year
+  return <PagedGrid key={cacheKey} cacheKey={cacheKey} load={load} phone={phone} empty={filtered && clear && <button className="btn" onClick={clear}>{t.action.clearFilters}</button>} />
 }
 
 function readChannelQuery(params: URLSearchParams): ChannelQuery {
@@ -466,12 +517,22 @@ export const ChannelPage = memo(function ChannelPage({ type, params, formFactor 
     go(`/channel/${type}${search ? `?${search}` : ''}`, { replace: true })
   }
   const cacheKey = pageMemoryKey(`/channel/${type}`, new URLSearchParams(channelQuerySearch(query)))
+  const clear = () => change({ genre: undefined, region: undefined, year: undefined })
   return <main className="page">
     {formFactor !== 'desktop' ? <h1 className="sr-only">{t.nav[type]}</h1> : <header className="page__head">
       <h1 className="page__title">{t.nav[type]}</h1>
-      <div className="page__tools"><Tabs variant="plain" value={query.sort} items={channelSorts} onChange={value => change({ sort: value as ChannelSort })} /></div>
+      <div className="page__tools">
+        {(query.genre || query.region || query.year) && <button className="text-btn filters__clear" onClick={clear}>
+          <Icon name="close" size="sm" />{t.action.clearFilters}
+        </button>}
+        <Tabs variant="plain" value={query.sort} items={channelSorts} onChange={value => change({ sort: value as ChannelSort })} />
+      </div>
     </header>}
-    {result.error ? <ErrorState error={result.error} retry={result.reload} /> : result.data ? <><FilterRows filters={result.data} query={query} onChange={change} formFactor={formFactor} /><ChannelResults type={type} query={query} cacheKey={cacheKey} phone={formFactor === 'phone'} /></> : <SkeletonGrid count={formFactor === 'phone' ? 9 : undefined} />}
+    {result.error ? <ErrorState error={result.error} retry={result.reload} /> : result.data ? <>
+      <FilterRows filters={result.data} query={query} onChange={change} formFactor={formFactor} />
+      <ChannelResults type={type} query={query} cacheKey={cacheKey} phone={formFactor === 'phone'}
+        clear={formFactor === 'phone' ? clear : undefined} />
+    </> : <SkeletonGrid count={formFactor === 'phone' ? 9 : undefined} />}
   </main>
 })
 
@@ -819,7 +880,7 @@ export function PersonPage({ id }: { id: string }) {
   </header><PagedGrid load={load} cacheKey={`/person/${id}`} /></main>
 }
 
-export function SearchPage({ query, formFactor }: { query: string; formFactor: FormFactor }) {
+export function SearchPage({ query, selectedType, formFactor }: { query: string; selectedType: string | null; formFactor: FormFactor }) {
   const result = useRemote<SearchResults>(async preview => {
     if (!query) return { items: [] }
     const { data } = window.panda
@@ -828,15 +889,36 @@ export function SearchPage({ query, formFactor }: { query: string; formFactor: F
   const data = result.data
   useEffect(() => { if (data) pageMemory.updateRecommendations(data.items) }, [data])
   const isPhone = formFactor === 'phone'
-  const [selectedType, setType] = useState('')
+  const setType = (value: string) => {
+    if (value !== (selectedType ?? '')) go(searchPath(query) + (value ? '&type=' + value : ''), { replace: true })
+  }
   const { dispatch } = useUser()
   const notify = useNotify()
   useEffect(() => { void dispatch({ type: 'search:add', query }).catch(error => notify(errorText(error))) }, [query, dispatch])
   const present = mediaTypes.filter(value => data?.items.some(item => item.type === value))
   const type = present.find(value => value === selectedType) ?? ''
+  const tabs = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const row = tabs.current
+    if (!row) return
+    const active = row.querySelector<HTMLElement>('[aria-selected="true"]')
+    if (!active) return
+    const observer = new ResizeObserver(() => {
+      const bounds = row.getBoundingClientRect()
+      const selected = active.getBoundingClientRect()
+      if (selected.left < bounds.left || selected.right > bounds.right) {
+        row.scrollLeft += selected.left - bounds.left - (bounds.width - selected.width) / 2
+      }
+    })
+    observer.observe(row)
+    observer.observe(active)
+    return () => observer.disconnect()
+  }, [type, isPhone, present.length])
   const rows = (data?.items ?? []).filter(item => !type || item.type === type)
-  const actors = data?.actors ?? []
-  const credited = new Set(actors.flatMap(actor => actor.workIds))
+  const actors = useMemo(() => (data?.actors ?? []).map(actor => ({
+    ...actor, works: new Set(actor.workIds),
+  })), [data?.actors])
+  const credited = useMemo(() => new Set(actors.flatMap(actor => actor.workIds)), [actors])
   const other = rows.filter(item => !credited.has(item.id))
   const best = other[0]
   const hasAny = Boolean(best) || actors.length > 0
@@ -847,14 +929,14 @@ export function SearchPage({ query, formFactor }: { query: string; formFactor: F
   return <main className="page">
     {isPhone ? <>
       <h1 className="sr-only">{query || t.search.label}</h1>
-      {present.length > 1 && <div className="m-search-tabs"><Tabs variant="plain" value={type} items={[{ value: '', label: t.search.all }, ...present.map(value => ({ value, label: t.nav[value] }))]} onChange={setType} /></div>}
+      {present.length > 1 && <div className="m-search-tabs" ref={tabs}><Tabs variant="plain" value={type} items={[{ value: '', label: t.search.all }, ...present.map(value => ({ value, label: t.nav[value] }))]} onChange={setType} /></div>}
     </> : <header className="page__head"><div className="page__heading"><div className="page__kicker">{t.search.results}</div><h1 className="page__title">{query || t.search.label}</h1></div>{present.length > 1 && <div className="page__tools"><Tabs variant="plain" value={type} items={[{ value: '', label: t.search.all }, ...present.map(value => ({ value, label: t.nav[value] }))]} onChange={setType} /></div>}</header>}
     {warning && <div className="setrow search-warning" role="status" aria-busy={result.loading}>
       <span className="setrow__label">{result.loading ? extra.loading : warningText}</span>
       <button className="btn btn--sm" onClick={result.reload} disabled={result.loading}>{t.action.retry}</button>
     </div>}
     {actors.map(actor => {
-      const works = rows.filter(item => actor.workIds.includes(item.id))
+      const works = rows.filter(item => actor.works.has(item.id))
       if (type && !works.length) return null
       return <section className="actor-results" key={actor.id}>
         <h2 className="actor-results__title">
@@ -862,13 +944,32 @@ export function SearchPage({ query, formFactor }: { query: string; formFactor: F
           {works.length > 0 && <span>{extra.actingWorks}</span>}
           <a className="text-btn" href={'#/person/' + actor.id}>{extra.personWorks}</a>
         </h2>
-        {works.length > 0 && <div className="grid grid--poster">{works.map(item => <MediaCard item={item} key={item.id} />)}</div>}
+        {works.length > 0 && <div className="grid grid--poster">{works.map(item => <MediaCard item={item} key={item.id} showEdition />)}</div>}
       </section>
     })}
     {actors.length > 0 && best && <h2 className="actor-results__title">{extra.otherResults}</h2>}
-    {!best && actors.length ? null : !best ? result.loading ? <SkeletonGrid count={isPhone ? 6 : undefined} /> : result.error ? <ErrorState error={result.error} retry={result.reload} context={extra.searchIncomplete} /> : <EmptyState icon="search-x" text={t.search.empty} /> : <div className="fade-in" key={`${query}:${type}`}>
-      {exact && <div className="feature"><a className="poster feature__poster" href={`#/detail/${best.id}`} tabIndex={-1}><MediaImage src={best.poster} fallback={<span className="card__fallback">{best.title}</span>} /></a><div><h2 className="feature__title"><a href={`#/detail/${best.id}`} title={best.title}>{best.title}</a></h2><MetaRow item={best} className="feature__meta" region />{(best.synopsis || best.tagline) && <p className="feature__tagline">{best.synopsis || best.tagline}</p>}<div className="feature__actions"><a className="btn btn--primary" href={`#/play/${best.id}`}><Icon name="play" />{t.action.play}</a><a className="btn" href={`#/detail/${best.id}`}>{t.action.detail}</a></div></div></div>}
-      {cards.length > 0 && <div className="grid grid--poster">{cards.map(item => <MediaCard key={item.id} item={item} />)}</div>}
+    {!best && actors.length ? null : !best ? result.loading ? <SkeletonGrid count={isPhone ? 6 : undefined} /> : result.error ? <ErrorState error={result.error} retry={result.reload} context={extra.searchIncomplete} /> : <EmptyState icon="search-x" text={t.search.empty} /> : <div className="fade-in">
+      {exact && <div className="feature">
+        <a className="poster feature__poster" href={`#/detail/${best.id}`} tabIndex={-1} aria-label={best.title}>
+          <MediaImage src={best.poster} eager fallback={<span className="card__fallback">
+            <span className="sr-only">{best.title}</span>
+            <Icon name={best.type === 'movie' ? 'film' : 'tv'} size="xl" />
+          </span>} />
+        </a>
+        <div>
+          <div className="feature__heading">
+            <h2 className="feature__title"><a href={`#/detail/${best.id}`} title={best.title}>{best.title}</a></h2>
+            <span className="feature__kind">{t.nav[best.type]}</span>
+          </div>
+          <MetaRow item={best} className="feature__meta" region />
+          {(best.synopsis || best.tagline) && <p className="feature__tagline">{best.synopsis || best.tagline}</p>}
+          <div className="feature__actions">
+            <a className="btn btn--primary" href={`#/play/${best.id}`}><Icon name="play" />{t.action.play}</a>
+            <a className="btn" href={`#/detail/${best.id}`}>{t.action.detail}</a>
+          </div>
+        </div>
+      </div>}
+      {cards.length > 0 && <div className="grid grid--poster">{cards.map(item => <MediaCard key={item.id} item={item} showEdition />)}</div>}
     </div>}
   </main>
 }
@@ -911,39 +1012,107 @@ export const LibraryPage = memo(function LibraryPage({ historyTab, phone }: { hi
   const confirm = useConfirm()
   const notify = useNotify()
   const ids = useMemo(() => historyTab ? state.history.map(entry => entry.id) : state.favorites, [historyTab, state.history, state.favorites])
+  const [managing, setManaging] = useState(false)
+  const manageButton = useRef<HTMLButtonElement>(null)
+  const onRemoval = useRemovalFocus(ids)
+  const finishManaging = () => {
+    setManaging(false)
+    manageButton.current?.focus()
+  }
+  useBackHandler(managing, finishManaging)
+  useEffect(() => {
+    if (historyTab || !ids.length) setManaging(false)
+  }, [historyTab, ids.length])
   const clear = async () => {
     if (!await confirm({ title: t.me.clearHistoryTitle, confirm: t.action.clear, danger: true })) return
     try { await dispatch({ type: 'history:clear' }); notify(t.toast.cleared) } catch (error) { notify(errorText(error)) }
   }
-  return <main className="page"><h1 className="sr-only">{historyTab ? t.me.history : t.me.favorites}</h1><header className="page__head"><Tabs variant="title" value={historyTab ? 'history' : 'favorites'} items={[{ value: 'favorites', label: t.me.favorites }, { value: 'history', label: t.me.history }]} onChange={value => go(value === 'history' ? '/me/history' : '/me', { replace: true })} />
-    <div className="page__tools">{historyTab && <HistorySync />}{historyTab && state.history.length > 0 && <button className="text-btn" onClick={() => void clear()}>{t.action.clear}</button>}</div></header>
-    <LibraryResults key={route.key} cacheKey={pageMemoryKey(route.path, route.query)} ids={ids} historyTab={historyTab} history={state.history} phone={phone} />
+  return <main className="page" onKeyDown={event => {
+    if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault()
+    if (managing && event.key === 'Escape') {
+      event.preventDefault()
+      finishManaging()
+    }
+  }} onClickCapture={onRemoval}>
+    <h1 className="sr-only">{historyTab ? t.me.history : t.me.favorites}</h1>
+    <header className="page__head"><Tabs variant="title" value={historyTab ? 'history' : 'favorites'} items={[{ value: 'favorites', label: t.me.favorites }, { value: 'history', label: t.me.history }]} onChange={value => go(value === 'history' ? '/me/history' : '/me', { replace: true })} />
+    <div className="page__tools">
+      {historyTab && <HistorySync />}
+      {historyTab && state.history.length > 0 && <button className="text-btn" onClick={() => void clear()}>{t.action.clear}</button>}
+      {!historyTab && ids.length > 0 && <button ref={manageButton} className="text-btn" onClick={() => setManaging(value => !value)}>{managing ? extra.finishManaging : extra.manageFavorites}</button>}
+    </div></header>
+    <LibraryResults key={route.key} cacheKey={pageMemoryKey(route.path, route.query)} ids={ids} historyTab={historyTab} history={state.history} phone={phone} managing={managing} />
   </main>
 })
 
-function LibraryResults({ ids, historyTab, history, cacheKey, phone }: { ids: string[]; historyTab: boolean; history: HistoryEntry[]; cacheKey: string; phone: boolean }) {
+function LibraryResults({ ids, historyTab, history, cacheKey, phone, managing }: { ids: string[]; historyTab: boolean; history: HistoryEntry[]; cacheKey: string; phone: boolean; managing: boolean }) {
   const mobile = isMobilePlatform(window.panda?.app.platform)
-  const { dispatch } = useUser()
+  const { state, dispatch } = useUser()
   const notify = useNotify()
-  const removeFavorite = async (id: string) => {
-    try { await dispatch({ type: 'favorite:remove', id }); notify(t.toast.unfavorited) }
-    catch (error) { notify(errorText(error)) }
-  }
+  const removeFavorite = useCallback(async (id: string) => {
+    const index = ids.indexOf(id)
+    if (index < 0) return
+    const previousId = ids[index - 1]
+    const nextId = ids[index + 1]
+    const catalogue = state.favoriteListings[id]
+    try {
+      await dispatch({ type: 'favorite:remove', id })
+      notify(t.toast.unfavorited, { label: t.action.undo, onClick: () => {
+        void dispatch({ type: 'favorite:undo', id, index, previousId, nextId, catalogue }).catch(error => notify(errorText(error)))
+      } })
+    } catch (error) { notify(errorText(error)) }
+  }, [ids, state.favoriteListings, dispatch, notify])
   const recovered = useMemo(() => history.filter(entry => entry.catalogue).map(entry => entry.id), [history])
   const result = usePagedLibrary(ids, cacheKey, recovered)
   const visible = usePhoneBatch(result.items.length, phone ? 9 : 0, cacheKey)
   const complete = visible === result.items.length
   const items = useMemo(() => result.items.slice(0, visible), [result.items, visible])
-  const retryTarget = useRef<string | undefined>(undefined)
+  const removedFailure = useRef<{ id: string; index: number; button: HTMLButtonElement } | null>(null)
+  const rememberFailure = (event: React.MouseEvent<HTMLElement>) => {
+    const button = event.target
+    if (event.detail !== 0 || !(button instanceof HTMLButtonElement) || !button.dataset.removeId) return
+    const id = button.dataset.removeId
+    const index = result.failures.findIndex(row => row.id === id)
+    removedFailure.current = { id, index, button }
+  }
+  useLayoutEffect(() => {
+    const removed = removedFailure.current
+    if (!removed || ids.includes(removed.id) || result.loading || !complete) return
+    // Wait for the library snapshot as well as the user-state notification.
+    if (result.failures.some(row => row.id === removed.id)) return
+    removedFailure.current = null
+    if (document.activeElement !== document.body && document.activeElement !== removed.button) return
+    const neighbor = result.failures[removed.index] ?? result.failures.at(-1)
+    const lastCard = items.at(-1)
+    const selector = neighbor ? `[data-retry-id="${CSS.escape(neighbor.id)}"]`
+      : lastCard ? `.card[data-id="${CSS.escape(lastCard.id)}"] .card__link`
+        : '[role="tab"][aria-selected="true"]'
+    const target = document.querySelector<HTMLElement>('main ' + selector)
+    target?.focus({ preventScroll: true })
+    target?.scrollIntoView({ block: 'center', inline: 'nearest' })
+  }, [ids, items, result.failures, result.loading, complete])
+  const retryTarget = useRef<{ ids: Set<string>; button: HTMLButtonElement; focus: Element | null } | null>(null)
+  const retry = (button: HTMLButtonElement, id?: string) => {
+    // A tap in WebKit can leave focus on the scroll container or the previous control.
+    retryTarget.current = { ids: new Set(id ? [id] : result.failures.map(failure => failure.id)), button, focus: document.activeElement }
+    result.retry(id)
+  }
   const sentinel = useRef<HTMLDivElement>(null)
   const more = useRef(result.more)
   more.current = result.more
   useEffect(() => {
-    const id = retryTarget.current
-    if (!id || !items.some(item => item.id === id)) return
-    const target = document.querySelector<HTMLElement>(`.card[data-id="${CSS.escape(id)}"] .card__link`)
-    if (target) { target.focus({ preventScroll: true }); retryTarget.current = undefined }
-  }, [items])
+    const pending = retryTarget.current
+    if (!pending || result.loading || !complete) return
+    retryTarget.current = null
+    if (document.activeElement !== document.body && document.activeElement !== pending.focus) return
+    const restored = items.find(item => pending.ids.has(item.id))
+    const target = restored
+      ? document.querySelector<HTMLElement>(`.card[data-id="${CSS.escape(restored.id)}"] .card__link`)
+      : pending.button
+    if (!target?.isConnected) return
+    target.focus({ preventScroll: true })
+    target.scrollIntoView({ block: 'center', inline: 'nearest' })
+  }, [items, result.loading, complete])
   useEffect(() => {
     if (!complete || !result.hasMore || result.loading || result.error || !sentinel.current) return
     const observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting ?? entry.intersectionRatio > 0)) more.current() }, { rootMargin: '300px' })
@@ -963,9 +1132,14 @@ function LibraryResults({ ids, historyTab, history, cacheKey, phone }: { ids: st
     {!result.loaded && result.loading ? <SkeletonGrid wide={historyTab} /> : items.length ? historyTab ? groupHistory(shownHistory).map(group =>
       <section className="group" key={group.label}><h2 className="group__label">{group.label}</h2><div className="grid grid--wide">
         {group.items.map(entry => <ContinueCard history={entry} item={byId.get(entry.id)!} key={entry.id} />)}
-      </div></section>) : <div className="grid grid--poster">{items.map(item => <MediaCard item={item} key={item.id} />)}</div>
+      </div></section>) : <div className="grid grid--poster">{items.map(item => <MediaCard item={item} key={item.id} onRemove={managing ? removeFavorite : undefined} />)}</div>
       : !ids.length ? <EmptyState icon={historyTab ? 'history' : 'bookmark'} text={historyTab ? t.me.emptyHistory : t.me.emptyFavorites} /> : null}
-    {result.failures.length > 0 && <section className="setgroup library-failures"><h2 className="setgroup__label">{extra.partialMetadata}</h2>{result.failures.map(failure => {
+    {result.failures.length > 0 && <section className="setgroup library-failures" aria-busy={result.loading} onClickCapture={rememberFailure}>
+      <div className="library-failures__head">
+        <h2 className="setgroup__label">{extra.partialMetadata}（{result.failures.length}）</h2>
+        {result.failures.length > 1 && <button className="btn btn--sm" disabled={result.loading} onClick={event => retry(event.currentTarget)}>{extra.retryAll}</button>}
+      </div>
+      {result.failures.map(failure => {
       const position = positions.get(failure.id)
       if (position === undefined) return null
       const index = position + 1
@@ -974,9 +1148,9 @@ function LibraryResults({ ids, historyTab, history, cacheKey, phone }: { ids: st
           {mobile ? <span className="setrow__value">{failureText(failure.code)}</span> : ` · ${failureText(failure.code)}`}
         </span>
         <div className="setrow__side">
-          <button className="btn btn--sm" disabled={result.loading} aria-label={fmt(extra.retryLibraryItem, { index })} onClick={() => { retryTarget.current = failure.id; result.retry(failure.id) }}>{t.action.retry}</button>
+          <button className="btn btn--sm" data-retry-id={failure.id} disabled={result.loading} aria-label={fmt(extra.retryLibraryItem, { index })} onClick={event => retry(event.currentTarget, failure.id)}>{t.action.retry}</button>
           {historyTab ? <HistoryRemoveButton history={history[position]} label={fmt(extra.removeLibraryItem, { index })} />
-            : <button className="btn btn--sm" onClick={() => void removeFavorite(failure.id)}>{extra.removeFavorite}</button>}
+            : <button className="btn btn--sm" data-remove-id={failure.id} onClick={() => void removeFavorite(failure.id)}>{extra.removeFavorite}</button>}
         </div>
       </div>
     })}</section>}
@@ -985,24 +1159,39 @@ function LibraryResults({ ids, historyTab, history, cacheKey, phone }: { ids: st
   </>
 }
 
+const playbackSwitches = ['autoNext', 'skipIntro', 'danmuEnabled'] as const
+type PlaybackSwitch = typeof playbackSwitches[number]
+
 // Version and download progress updates shouldn't rebuild the playback menus.
 const PlaybackSettings = memo(function PlaybackSettings({ mobile }: { mobile: boolean }) {
   const { state, dispatch } = useUser()
   const notify = useNotify()
   const change = (patch: Partial<Settings>) => void dispatch({ type: 'settings', patch }).catch(error => notify(errorText(error)))
+  const [pending, setPending] = useState<Partial<Record<PlaybackSwitch, boolean>>>({})
+  const revisions = useRef({ autoNext: 0, skipIntro: 0, danmuEnabled: 0 })
+  const toggle = async (key: PlaybackSwitch, value: boolean) => {
+    const revision = ++revisions.current[key]
+    setPending(previous => ({ ...previous, [key]: value }))
+    try { await dispatch({ type: 'settings', patch: { [key]: value } }) }
+    catch (error) { notify(errorText(error)) }
+    finally {
+      // A reply for an earlier click must not undo a later click on the same switch.
+      if (revisions.current[key] === revision) setPending(previous => ({ ...previous, [key]: undefined }))
+    }
+  }
   const { speed, fullscreenClock = 'controls' } = state.settings
   const Choice = mobile && typeof PointerEvent !== 'undefined' ? MobilePlayerPicker : SelectMenu
   return <section className="setgroup">
     <h2 className="setgroup__label">{mobile && <Icon name="sliders" size="sm" />}{t.settings.playback}</h2>
-    {(['autoNext', 'skipIntro', 'danmuEnabled'] as const).map(key => {
+    {playbackSwitches.map(key => {
       const label = key === 'danmuEnabled' ? extra.danmuDefaultEnabled : t.settings[key]
-      const checked = key === 'danmuEnabled' ? (state.settings[key] ?? DEFAULT_DANMU.enabled) : state.settings[key]
+      const checked = pending[key] ?? state.settings[key] ?? DEFAULT_DANMU.enabled
       return <div className="setrow" key={key}>
         <span className="setrow__label">{label}</span>
         {mobile
           ? <button type="button" role="switch" className="switch" aria-label={label} aria-checked={checked}
-            data-checked={dataAttr(checked)} onClick={() => change({ [key]: !checked })}><span className="switch__thumb" /></button>
-          : <Switch.Root className="switch" checked={checked} onCheckedChange={value => change({ [key]: value })} aria-label={label}><Switch.Thumb className="switch__thumb" /></Switch.Root>}
+            data-checked={dataAttr(checked)} onClick={() => void toggle(key, !checked)}><span className="switch__thumb" /></button>
+          : <Switch.Root className="switch" checked={checked} onCheckedChange={value => void toggle(key, value)} aria-label={label}><Switch.Thumb className="switch__thumb" /></Switch.Root>}
       </div>
     })}
     <div className="setrow">

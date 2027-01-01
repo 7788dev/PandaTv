@@ -44,7 +44,15 @@ export class MemoryCache<T> {
     this.bytes = 0
   }
 
-  values(): T[] { return [...this.entries.values()].map(entry => entry.value) }
+  values(): T[] {
+    const now = Date.now()
+    const values: T[] = []
+    for (const [key, entry] of this.entries) {
+      if (entry.expires <= now) this.delete(key)
+      else values.push(entry.value)
+    }
+    return values
+  }
 
   private prune(now: number): void {
     if (now < this.pruneAt) return
