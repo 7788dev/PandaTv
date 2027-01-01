@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test'
+import { test, expect, type Page } from '@playwright/test'
 import { join } from 'node:path'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { choose, clickPlayerControl, clickPlayerLocator, contrast, fixtureDesktop, hoverPlayerLocator, openFixturePlayer, playing, resize, screenshot, windowScreenshot } from './quality-desktop'
@@ -42,6 +42,17 @@ test('IPTV desktop refreshes a pasted TVBox subscription and retains channels af
   expect(network.calls.filter(call => call.path === '/iptv')).toHaveLength(3)
 })
 
+async function pauseLiveChannel(page: Page) {
+  const player = page.locator('.live-video')
+  const pause = player.getByRole('button', { name: '暂停', exact: true })
+  // A parallel Windows test can move the pointer out of the live player.
+  // Focus keeps the controls open until the click takes over.
+  await pause.focus()
+  await expect(player).toHaveAttribute('data-controls', '')
+  await pause.click()
+  await expect(player.locator('video')).toHaveJSProperty('paused', true)
+}
+
 test('IPTV keeps a paused channel silent across line changes and resumes on demand', async () => {
   const { page } = desktop
   await page.evaluate(async () => {
@@ -51,8 +62,7 @@ test('IPTV keeps a paused channel silent across line changes and resumes on dema
   })
   const video = page.locator('.live-video video')
   await expect(page.locator('.live-now b')).toHaveText('直播中')
-  await clickPlayerControl(page, '暂停')
-  await expect(video).toHaveJSProperty('paused', true)
+  await pauseLiveChannel(page)
   const first = await video.elementHandle()
   await page.getByLabel('播放线路').selectOption('1')
   await expect.poll(() => first!.evaluate((v: HTMLVideoElement) => v.isConnected)).toBe(false)
@@ -71,7 +81,7 @@ test('IPTV discards native range input after a resize interrupts a replay drag',
   })
   const video = page.locator('.live-video video')
   await expect(page.locator('.live-now b')).toHaveText('直播中')
-  await clickPlayerControl(page, '暂停')
+  await pauseLiveChannel(page)
   await page.locator('.live-replay-open').click()
   const scrub = page.getByRole('slider', { name: '回放进度' })
   const clock = () => video.evaluate((v: HTMLVideoElement) => v.currentTime)
@@ -121,7 +131,7 @@ test('IPTV desktop imports, fails over, reloads a rolling HLS manifest and relea
   await expect.poll(() => network.calls.some(call => call.path === '/rolling' && call.hlsSkip === 'YES'), { timeout: 12000 }).toBe(true)
   await expect.poll(() => page.locator('.live-video video').evaluate((v: HTMLVideoElement) => v.videoWidth)).toBeGreaterThan(0)
   await expect(page.locator('.live-manage')).toHaveCount(0)
-  await clickPlayerControl(page, '暂停')
+  await pauseLiveChannel(page)
   const replay = page.getByRole('button', { name: '回放', exact: true })
   await replay.click()
   const panel = page.getByRole('dialog', { name: '回放' })

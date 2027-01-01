@@ -156,7 +156,7 @@ export async function hoverPlayerLocator(page: Page, control: ReturnType<Page['l
   const box = await control.boundingBox()
   if (!box) throw new Error('Player control is not rendered')
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
-  await page.waitForFunction(() => !document.querySelector('.player[data-idle], .live-video:not([data-controls])'))
+  await page.waitForFunction(() => !document.querySelector('.player')?.hasAttribute('data-idle'))
   await control.hover()
 }
 
