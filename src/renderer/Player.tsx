@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import { Dialog } from '@base-ui/react/dialog'
 import { Slider } from '@base-ui/react/slider'
@@ -909,7 +909,8 @@ function PlayerMedia({
     setTimelineDrag(null)
   }
 
-  useEffect(() => {
+  // The first key event can arrive as soon as the video is mounted, before passive effects run.
+  useLayoutEffect(() => {
     mounted.current = true
     const playerRoot = root.current
     const removeFlush = window.panda.app.onBeforeClose(async () => { await controls.current.save(); await controls.current.saveVolume() })
