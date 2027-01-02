@@ -20,35 +20,37 @@ const spider = (key: string, name: string, host = 'https://video.example.org', n
 })
 const linkedSpider = (key: string, name: string) => ({ key, name, type: 3, api: './spider.js' })
 
-test('bundled official DRPY site is enabled by default and persists independent site and route switches', async () => {
+test('bundled DRPY sites are enabled by default and persist independent site and route switches', async () => {
   const disk = storage()
   const routes = new DrpyRoutes(disk, neverRead)
   const initial = await routes.get()
-  expect(initial).toMatchObject({ enabled: true, totalSites: 1, enabledSites: 1 })
+  expect(initial).toMatchObject({ enabled: true, totalSites: 2, enabledSites: 2 })
   expect(initial.groups).toMatchObject([
     { id: 'official-ikanpp', name: '爱看', kind: 'builtin', enabled: true, sites: [{ name: '爱看（官方）' }] },
+    { id: 'official-changzhang', name: '厂长资源', kind: 'builtin', enabled: true, sites: [{ name: '厂长资源' }] },
   ])
   await expect(routes.config('official-ikanpp')).rejects.toThrow(extra.drpyMissing)
+  await expect(routes.config('official-changzhang')).rejects.toThrow(extra.drpyMissing)
   const first = await routes.pool()
-  expect(first.sources.map(source => source.name)).toEqual(['爱看（官方）'])
-  expect(first.sources.map(source => source.priority)).toEqual([512])
+  expect(first.sources.map(source => source.name)).toEqual(['爱看（官方）', '厂长资源'])
+  expect(first.sources.map(source => source.priority)).toEqual([512, 511])
   const ikan = initial.groups[0]!.sites[0]!
 
   const off = await routes.setSiteEnabled(ikan.id, false)
-  expect(off.enabledSites).toBe(0)
+  expect(off.enabledSites).toBe(1)
   expect(off.groups[0]!.sites[0]!.enabled).toBe(false)
   expect(first.signal.aborted).toBe(true)
-  expect((await routes.pool()).sources).toEqual([])
+  expect((await routes.pool()).sources.map(source => source.name)).toEqual(['厂长资源'])
 
   const restored = new DrpyRoutes(storage(disk.state.value), neverRead)
   expect(await restored.get()).toEqual(off)
-  expect((await restored.pool()).sources).toEqual([])
+  expect((await restored.pool()).sources.map(source => source.name)).toEqual(['厂长资源'])
 
   const disabled = await restored.setEnabled(false)
   expect(disabled.enabledSites).toBe(0)
   expect((await restored.pool()).sources).toEqual([])
   await restored.setEnabled(true)
-  expect((await restored.get()).enabledSites).toBe(1)
+  expect((await restored.get()).enabledSites).toBe(2)
 })
 
 test('disabling the built-in route does not disable an uploaded rule, even after restart', async () => {
@@ -63,9 +65,9 @@ test('disabling the built-in route does not disable an uploaded rule, even after
   const legacy = new DrpyRoutes(storage(JSON.stringify({ ...JSON.parse(disk.state.value!), version: 1 })), neverRead)
   expect((await legacy.pool()).sources).toEqual([])
   await restored.setEnabled(true)
-  expect((await restored.pool()).sources.map(isBuiltinDrpy)).toEqual([true, false])
-  await restored.setGroupEnabled(saved.groups[1].id, false)
-  expect((await restored.pool()).sources.map(isBuiltinDrpy)).toEqual([true])
+  expect((await restored.pool()).sources.map(isBuiltinDrpy)).toEqual([true, true, false])
+  await restored.setGroupEnabled(saved.groups.find(group => group.kind === 'local')!.id, false)
+  expect((await restored.pool()).sources.map(isBuiltinDrpy)).toEqual([true, true])
 })
 
 test('a new DRPY manifest updates the ordered built-ins independently of private site choices and uploads', async () => {
@@ -109,7 +111,7 @@ test('playback uses local DRPY rules during a slow refresh and retires a removed
     download: () => pending, read: async () => null, write: async () => {},
   })
   const first = await routes.pool()
-  expect(first.sources.map(source => source.name)).toEqual(['爱看（官方）'])
+  expect(first.sources.map(source => source.name)).toEqual(['爱看（官方）', '厂长资源'])
   const refreshed = routes.get()
   await routes.upload('独立分组', JSON.stringify(spider('local', '本地站点')))
   const active = await routes.pool()
@@ -350,17 +352,17 @@ test('combined pool exposes third-party and DRPY sources together and invalidate
   const combined = new CombinedPlaybackRoutes(custom, drpy)
   const first = await combined.pool()
   expect(first.builtInEnabled).toBe(true)
-  expect(first.sources.map(source => source.name)).toEqual(['爱看（官方）'])
+  expect(first.sources.map(source => source.name)).toEqual(['爱看（官方）', '厂长资源'])
   await custom.setEnabled(null, false)
   const second = await combined.pool()
   expect(second.builtInEnabled).toBe(false)
-  expect(second.sources).toHaveLength(1)
+  expect(second.sources).toEqual(first.sources)
   expect(first.signal.aborted).toBe(true)
   const snapshot = await drpy.get()
   await drpy.setEnabled(false)
   expect(second.signal.aborted).toBe(true)
   expect((await combined.pool()).sources).toEqual([])
-  expect(snapshot.groups).toHaveLength(1)
+  expect(snapshot.groups).toHaveLength(2)
 })
 
 test('restricted clients keep the third-party source switch but ignore saved TVBox routes and reject mutations', async () => {

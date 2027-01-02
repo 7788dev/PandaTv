@@ -53,8 +53,16 @@ async function pauseLiveChannel(page: Page) {
   await expect(player.locator('video')).toHaveJSProperty('paused', true)
 }
 
+async function pressSeekKey(page: Page, key: 'Home' | 'PageUp') {
+  const seek = page.locator('.seek')
+  await hoverPlayerLocator(page, seek)
+  await seek.focus()
+  await expect(seek).toBeFocused()
+  await page.keyboard.press(key)
+}
+
 test('IPTV keeps a paused channel silent across line changes and resumes on demand', async () => {
-  const { page } = desktop
+  const { app, page } = desktop
   await page.evaluate(async () => {
     await window.panda.live.change({ type: 'save', name: '双线路',
       input: '新闻,https://b.media.qa.example.org/one.mp4#https://c.media.qa.example.org/two.mp4' })
@@ -63,14 +71,29 @@ test('IPTV keeps a paused channel silent across line changes and resumes on dema
   const video = page.locator('.live-video video')
   await expect(page.locator('.live-now b')).toHaveText('直播中')
   await pauseLiveChannel(page)
+  if (process.platform === 'win32') {
+    await resize(app, 720, 480, 1.5)
+    await expect.poll(() => page.evaluate(() => innerWidth)).toBe(480)
+    await page.locator('.live-controls .icon-btn').first().focus()
+    await expect(page.locator('.live-controls').getByRole('button', { name: '全屏' })).toBeInViewport({ ratio: .99 })
+    await page.locator('.live-replay-open').click()
+    await expect(page.getByRole('dialog', { name: '回放' })).toBeInViewport({ ratio: .99 })
+    await page.keyboard.press('Escape')
+  }
   const first = await video.elementHandle()
-  await page.getByLabel('播放线路').selectOption('1')
+  const lines = page.getByRole('button', { name: '播放线路' })
+  await lines.click()
+  await expect(page.getByRole('menuitemradio', { name: '线路 1' })).toBeChecked()
+  await page.keyboard.press('Escape')
+  await expect(lines).toBeFocused()
+  await lines.click()
+  await page.getByRole('menuitemradio', { name: '线路 2' }).click()
   await expect.poll(() => first!.evaluate((v: HTMLVideoElement) => v.isConnected)).toBe(false)
   await expect(page.locator('.live-center[role=status]')).toHaveCount(0)
   await expect(video).toHaveJSProperty('paused', true, { timeout: 2000 })
   await page.getByRole('button', { name: '继续观看' }).click()
   await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(.3)
-  await expect(page.getByLabel('播放线路')).toHaveValue('1')
+  await expect(lines).toHaveText('线路 2')
 })
 
 test('IPTV discards native range input after a resize interrupts a replay drag', async () => {
@@ -127,7 +150,7 @@ test('IPTV desktop imports, fails over, reloads a rolling HLS manifest and relea
   await page.locator('a[href="#/live"]').click()
   await expect(page.locator('.live-now h1')).toHaveText('测试新闻')
   await expect(page.locator('.live-now b')).toHaveText('直播中', { timeout: 25000 })
-  await expect(page.getByLabel('播放线路')).toHaveValue('1')
+  await expect(page.getByRole('button', { name: '播放线路' })).toHaveText('备用')
   await expect.poll(() => network.calls.some(call => call.path === '/rolling' && call.hlsSkip === 'YES'), { timeout: 12000 }).toBe(true)
   await expect.poll(() => page.locator('.live-video video').evaluate((v: HTMLVideoElement) => v.videoWidth)).toBeGreaterThan(0)
   await expect(page.locator('.live-manage')).toHaveCount(0)
@@ -224,14 +247,15 @@ test('desktop exposes readonly built-in DRPY and third-party settings without TV
   await expect(drpyView.locator('.setrow').first()).toContainText(extra.drpyBuiltInDisabled)
   await expect(drpyView.getByText('内置 DRPY 线路仅供查看', { exact: false })).toHaveCount(0)
   await expect(drpyView.locator('.drpy-list button, .drpy-list textarea')).toHaveCount(0)
-  await expect(drpyView.locator('.drpy-group')).toHaveCount(1)
-  await expect(drpyView.locator('.drpy-site')).toHaveCount(1)
+  await expect(drpyView.locator('.drpy-group')).toHaveCount(2)
+  await expect(drpyView.locator('.drpy-site')).toHaveCount(2)
+  await expect(drpyView.locator('.drpy-site').filter({ hasText: '厂长资源' })).toContainText(extra.drpySiteDisabled)
   const ikanGroup = drpyView.locator('.drpy-group').filter({ hasText: '爱看' })
   const ikan = ikanGroup.locator('.drpy-site')
   await expect(ikan).toBeVisible()
   await expect(ikan).toContainText(extra.drpySiteDisabled)
   const cached = JSON.parse(readFileSync(join(dir, 'user-data', 'default-drpy-v1.json'), 'utf8'))
-  expect(cached.sites[0].key).toBe('ikanpp-official')
+  expect(cached.sites.map((site: { key: string }) => site.key)).toEqual(['ikanpp-official', 'changzhang'])
   await drpyView.getByRole('button', { name: t.action.back, exact: true }).click()
   await expect(settings).toBeVisible()
   await drpyRow.getByRole('button', { name: fmt(extra.customRouteEnableNamed, { name: builtInLine }), exact: true }).click()
@@ -293,6 +317,47 @@ test('home carousel keeps the selected film and an explicit pause through feed r
   await expect(page.locator('.hero__title')).toHaveText(feed.hero[0]!.title)
 })
 
+test('home restores the originating card or carousel action when both link to the same film', async () => {
+  const { app, page } = desktop
+  await resize(app, 1080, 640)
+  const card = page.locator('.card[data-id="db-2002"] a.card__link').first()
+  const detail = page.locator('.hero__actions a').last()
+  await card.waitFor()
+  for (const link of [card, detail]) {
+    await page.locator('.hero__autoplay').click()
+    await page.locator('.hero__thumb').nth(1).click()
+    await expect(detail).toHaveAttribute('href', '#/detail/db-2002')
+    await link.scrollIntoViewIfNeeded()
+    await link.press('Enter')
+    await page.locator('.detail__actions').waitFor()
+    await page.locator('.topbar__back').click()
+    await expect(link).toBeFocused()
+    await expect(link).toHaveAttribute('href', '#/detail/db-2002')
+    await expect(link).toBeInViewport()
+  }
+})
+
+test('returning to a distant shelf card restores its visibility without moving the page vertically', async () => {
+  const { app, page } = desktop
+  await resize(app, 1080, 640)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const shelf = page.locator('.shelf[data-focus-scope="hot-tv"]')
+  const card = shelf.locator('.card__link').nth(8)
+  const position = () => shelf.locator('.shelf__track').evaluate(row => ({
+    left: row.scrollLeft, top: row.closest('.scroll__viewport')!.scrollTop,
+  }))
+  await card.scrollIntoViewIfNeeded()
+  await expect(card).toBeInViewport({ ratio: .99 })
+  const initial = await position()
+  expect(initial.left).toBeGreaterThan(0)
+  await card.press('Enter')
+  await page.locator('.detail__actions').waitFor()
+  await page.locator('.topbar__back').click()
+  await expect(card).toBeFocused()
+  await expect(card).toBeInViewport({ ratio: .99 })
+  expect(await position()).toEqual(initial)
+})
+
 test('settings checks and downloads the published platform installer through the production bridge', async () => {
   const { app, page, network, dir } = desktop
   const isWin = process.platform === 'win32'
@@ -308,6 +373,24 @@ test('settings checks and downloads the published platform installer through the
   await expect(page.locator('.update-notes')).toHaveCount(0)
   await expect(page.getByRole('button', { name: extra.openReleases })).toBeVisible()
   await screenshot(page, join(dir, 'settings-update.png'), app)
+  const route = page.getByRole('button', { name: '下载线路' })
+  const selected = page.getByRole('menuitemradio', { checked: true })
+  await route.click()
+  await expect(route).toHaveCSS('outline-style', 'none')
+  await expect(selected).toHaveText('自动选线')
+  await expect(selected.locator('.menu__check')).toBeVisible()
+  expect((await contrast(selected)).ratio).toBeGreaterThanOrEqual(4.5)
+  await page.getByRole('menuitemradio', { name: '线路 3' }).click()
+  await expect(route).toHaveText('线路 3')
+  await route.click()
+  await expect(selected).toHaveText('线路 3')
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('menu')).toBeHidden()
+  await expect(route).toBeFocused()
+  await expect(route).toHaveText('线路 3')
+  await route.press('Enter')
+  await page.getByRole('menuitemradio', { name: '自动选线' }).click()
   await page.getByRole('button', { name: extra.updateDownload }).click()
   const dialog = page.getByRole('alertdialog')
   const readyConfirm = (isWin ? extra.updateReadyConfirm : extra.updateReadyOpenConfirm).replace('{v}', '9.9.0')
@@ -355,7 +438,7 @@ test('update dialog resumes the same verified package after pause', async () => 
 })
 
 test('desktop imports local and remote DRPY scripts, refreshes and plays while built-in DRPY is disabled', async () => {
-  const { page, network } = desktop
+  const { app, page, network } = desktop
   const savedPath = join(desktop.dir, 'user-data', 'drpy-routes-v1.json')
   await page.locator('a[href="#/settings"]').click()
   await page.getByRole('button', { name: extra.routeManage, exact: true }).click()
@@ -409,9 +492,10 @@ test('desktop imports local and remote DRPY scripts, refreshes and plays while b
   await detail.getByRole('button', { name: t.action.back, exact: true }).click()
   await expect(settings).toBeVisible()
 
+  const localSite = '本地站点全球经典影视'.repeat(7)
   const script = [
     'var rule = {',
-    "  title: '本地站点', host: 'https://b.catalog.qa.example.org',",
+    `  title: '${localSite}', host: 'https://b.catalog.qa.example.org',`,
     "  class_name: '电影&剧集', class_url: 'movie&tv', searchUrl: '/search?q=**',",
     "  搜索: async function(input, ctx) { return { page: 1, pagecount: 1, list: [{ vod_id: '1', vod_name: '回归剧集' }] }; },",
     "  二级: async function(input, ctx) { return { vod_id: '1', vod_name: '回归剧集', vod_year: '2023', type_name: '电视剧', vod_play_from: 'DRPY 官方', vod_play_url: '第1集$entry' }; },",
@@ -458,8 +542,8 @@ test('desktop imports local and remote DRPY scripts, refreshes and plays while b
   await expect(detail.getByRole('heading', { name: 'local-drpy', exact: true })).toBeVisible()
   await expect(detail.getByRole('button', { name: fmt(extra.customRouteDisableNamed, { name: 'local-drpy' }), exact: true })).toBeVisible()
   await expect(detail.getByRole('button', { name: fmt(extra.drpyRefreshNamed, { name: 'local-drpy' }), exact: true })).toHaveCount(0)
-  const disableLocalSite = fmt(extra.drpyDisableSiteNamed, { name: '本地站点' })
-  const enableLocalSite = fmt(extra.drpyEnableSiteNamed, { name: '本地站点' })
+  const disableLocalSite = fmt(extra.drpyDisableSiteNamed, { name: localSite })
+  const enableLocalSite = fmt(extra.drpyEnableSiteNamed, { name: localSite })
   await detail.getByRole('button', { name: disableLocalSite, exact: true }).click()
   await expect(detail.getByRole('button', { name: enableLocalSite, exact: true })).toBeVisible()
   await detail.getByRole('button', { name: enableLocalSite, exact: true }).click()
@@ -506,8 +590,79 @@ test('desktop imports local and remote DRPY scripts, refreshes and plays while b
   expect(await notices.evaluate(({ seen, observer }) => { observer.disconnect(); return [...seen] })).toEqual([])
   await notices.dispose()
   const sources = await page.evaluate(() => window.panda.data.sources('db-2001', 1))
-  expect(sources.list.map(source => source.name)).toContain('本地站点')
+  expect(sources.list.map(source => source.name)).toContain(localSite)
   await expect(page.locator('.player__error')).toBeHidden()
+  await resize(app, 720, 480)
+  await clickPlayerControl(page, extra.line)
+  const menu = page.getByRole('menu')
+  await expect(menu).toBeInViewport({ ratio: .99 })
+  await expect(menu.locator('.menu__check')).toBeInViewport()
+  const label = menu.getByRole('menuitemradio', { name: localSite, exact: true }).locator('.menu__text')
+  await expect(label).toHaveAttribute('title', localSite)
+  await expect(label).toHaveCSS('text-overflow', 'ellipsis')
+  expect(await menu.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+})
+
+test('compact desktop keeps navigation, search and player actions reachable at high zoom', async () => {
+  const { app, page } = desktop
+  const width = process.platform === 'win32' ? 720 : 1080
+  const height = process.platform === 'win32' ? 480 : 640
+  const fit = async (viewport: number) => {
+    await resize(app, width, height, width / viewport)
+    await expect.poll(() => page.evaluate(() => innerWidth)).toBe(viewport)
+  }
+  const obscured = (selector: string) => page.locator(selector).evaluateAll(elements => elements.filter(element => {
+    const box = element.getBoundingClientRect()
+    const target = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+    return box.left < 0 || box.right > innerWidth || !element.contains(target)
+  }).map(element => element.getAttribute('aria-label') ?? element.textContent))
+  const input = page.getByRole('combobox')
+  for (const viewport of [720, 576, 480]) {
+    await fit(viewport)
+    await expect.poll(() => obscured('.nav__item, .topbar__actions a, .winctl button')).toEqual([])
+    await page.keyboard.press('Control+k')
+    await input.fill('回归剧集')
+    expect((await input.boundingBox())!.width).toBeGreaterThan(44)
+    await expect(page.locator('.search__panel')).toBeInViewport({ ratio: .99 })
+    await input.press('Escape')
+    await expect(page.locator('.search__panel')).toBeHidden()
+  }
+  await page.locator('.topbar__actions a[href="#/settings"]').click()
+  await expect(page.locator('.settings__body')).toBeVisible()
+  const speed = page.getByRole('button', { name: t.settings.speed, exact: true })
+  await speed.scrollIntoViewIfNeeded()
+  await speed.press('Enter')
+  const rates = page.getByRole('menuitemradio')
+  await expect(rates.first()).toBeFocused()
+  await page.keyboard.press('End')
+  await expect(rates.last()).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(speed).toHaveText('2.0×')
+  await expect(page.locator('.menu')).toHaveCount(0)
+  await speed.press('Enter')
+  await expect(page.getByRole('menuitemradio', { checked: true })).toBeInViewport({ ratio: .98 })
+  await page.keyboard.press('Escape')
+  await expect(speed).toBeFocused()
+  await speed.press('ArrowDown')
+  await expect(rates.first()).toBeFocused()
+  await page.getByRole('menuitemradio', { name: '1.0×' }).click()
+  await expect(speed).toHaveText('1.0×')
+  await openFixturePlayer(page)
+  await page.keyboard.press('k')
+  const volume = page.locator('.player__volume .icon-btn')
+  for (const viewport of [720, 576, 480]) {
+    await fit(viewport)
+    await hoverPlayerLocator(page, volume)
+    await expect(page.locator('.player__volume .slider')).toBeInViewport()
+    await volume.focus()
+    await page.keyboard.press('Tab')
+    await expect(page.getByRole('slider', { name: t.player.volume })).toBeFocused()
+    await expect.poll(() => obscured('.player__bar button')).toEqual([])
+  }
+  await clickPlayerControl(page, extra.danmuSettings)
+  const panel = page.locator('.danmu-pop')
+  await expect(panel).toBeInViewport({ ratio: .99 })
+  await expect(panel.getByRole('button', { name: extra.danmuRematch })).toBeEnabled()
 })
 
 test('initial window fits inside the display work area', async () => {
@@ -559,7 +714,7 @@ test('HLS fills the forward buffer during playback after a seek and rides out a 
     const video = page.locator('.player__video')
     const original = await video.evaluate(v => (v as HTMLVideoElement).currentSrc)
     await expect(page.locator('.player__top').getByText('预缓冲', { exact: true })).toHaveCount(0)
-    await page.locator('.seek').press('PageUp')
+    await pressSeekKey(page, 'PageUp')
     await expect.poll(() => video.evaluate(v => (v as HTMLVideoElement).currentTime)).toBeGreaterThan(55)
     await expect(video).toHaveJSProperty('paused', false)
     const at = await video.evaluate(v => (v as HTMLVideoElement).currentTime)
@@ -763,6 +918,31 @@ test('a long catalogue keeps the active range accessible in the compact detail a
   await screenshot(page, join(dir, 'compact-danmu.png'), app)
 })
 
+test('returning from an episode jump before playback starts restores its group without changing progress', async () => {
+  const { app, page, network } = desktop
+  network.state.totalEpisodes = 873
+  network.state.episodeNumbers = Array.from({ length: 873 }, (_, i) => i + 1)
+  await resize(app, 1080, 640)
+  await page.evaluate(() => { location.hash = '#/detail/db-2001' })
+  await page.getByRole('button', { name: '跳集' }).click()
+  const input = page.getByRole('textbox', { name: '输入集数' })
+  await input.fill('８６４')
+  network.state.sources = { a: 'offline', b: 'offline', c: 'offline' }
+  await input.press('Enter')
+  await expect(page).toHaveURL(/#\/play\/db-2001\/864$/)
+  await page.locator('.player').waitFor()
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+[' : 'Alt+ArrowLeft')
+  const active = page.getByRole('tab', { selected: true })
+  await expect(active).toHaveText('851-873')
+  const chosen = page.locator('a.ep[href="#/play/db-2001/864"]')
+  await expect(chosen).toBeFocused()
+  await expect(chosen).toBeInViewport()
+  await expect(page.locator('.ep[data-current]')).toHaveCount(0)
+  expect(await page.evaluate(async () => (await window.panda.user.get()).history)).toEqual([])
+  await active.press('Home')
+  await expect(active).toHaveText('1-50')
+})
+
 test('a saved missing episode resumes at the next playable number without copying its position', async () => {
   const { page, network } = desktop
   network.state.episodeNumbers = [3, 103]
@@ -946,18 +1126,16 @@ test('HLS recovery resumes at the requested position and can reuse a repaired li
   const original = await current()
   if (original !== 'b' && original !== 'c') throw new Error('Expected a playable fixture source')
   const alternate = original === 'b' ? 'c' : 'b'
-  const seek = page.locator('.seek')
   network.state.sources[original] = 'offline'
-  await seek.press('PageUp')
+  await pressSeekKey(page, 'PageUp')
   await expect.poll(current, { timeout: 65000 }).toBe(alternate)
   await playing(page, 60)
   network.state.sources[original] = 'normal'
   await playing(page, 70)
 
   // The replacement started at the requested position and has no buffer at the beginning.
-  await hoverPlayerLocator(page, seek)
   network.state.sources[alternate] = 'offline'
-  await seek.press('Home')
+  await pressSeekKey(page, 'Home')
   await expect.poll(() => page.locator('.player__video').evaluate(video => (video as HTMLVideoElement).currentTime)).toBeLessThan(3)
   await expect.poll(current, { timeout: 30000 }).toBe(original)
   await playing(page, 4)
@@ -983,7 +1161,7 @@ test('a failed seek to zero rejects a replacement from a different cut', async (
   network.state.sources.c = 'offline'
   network.state.sources.b = 'normal'
   network.state.shortPlaylist = 'b'
-  await page.locator('.seek').press('Home')
+  await pressSeekKey(page, 'Home')
   await expect(page.locator('.player[data-error] .empty__text')).toHaveText(extra.linesExhausted, { timeout: 45000 })
   expect(await page.evaluate(() => window.panda.data.sources('db-2001', 1).then(lines => lines.current))).toBe('c')
 })
@@ -1139,7 +1317,10 @@ test('rejecting a different cut leaves the original video and source selection a
   network.state.shortPlaylist = target.key
   const original = await page.locator('.player__video').evaluate(node => (node as HTMLVideoElement).currentSrc)
   await choose(page, '线路', target.name)
-  await page.getByText(extra.lineSwitchFailed, { exact: true }).first().waitFor()
+  const notice = page.locator('.toast').filter({ hasText: extra.lineSwitchFailed })
+  await expect(notice).toBeVisible()
+  expect(await notice.evaluate(node => node.getBoundingClientRect().bottom <=
+    document.querySelector('.seek')!.getBoundingClientRect().top)).toBe(true)
   expect(await page.evaluate(() => window.panda.data.sources('db-2001', 1).then(s => s.current))).toBe(info.current)
   expect(await page.locator('.player__video').evaluate(node => (node as HTMLVideoElement).currentSrc)).toBe(original)
   await playing(page)
@@ -1213,7 +1394,7 @@ test('loading icon controls have native disabled state and become usable after m
 test('failed manual source falls back while preserving playback position and correct source selection', async () => {
   const { page, network, dir } = desktop
   await openFixturePlayer(page, 'db-1001')
-  await page.locator('.seek').focus(); await page.keyboard.press('PageUp')
+  await pressSeekKey(page, 'PageUp')
   await playing(page, 60)
   const before = await page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).currentTime)
   await choose(page, '线路', '线路甲')
@@ -1238,7 +1419,7 @@ test('real HLS decoding completes episode source seek exit and resume transition
   await choose(page, '线路', '线路乙')
   await playing(page)
   await expect.poll(() => page.locator('.player__video').evaluate(v => (v as HTMLVideoElement).videoWidth)).toBe(1280)
-  await page.locator('.seek').focus(); await page.keyboard.press('PageUp')
+  await pressSeekKey(page, 'PageUp')
   await playing(page, 60)
   if (process.env.PANDA_E2E_HIDE_WINDOW !== '1') {
     await page.keyboard.press('f')
@@ -1396,6 +1577,14 @@ test('compact filters keep a distant choice visible and match the settled scroll
   await expect(active).toHaveText(selection!)
   await expect.poll(() => genre.evaluate(el => el.clientHeight === el.querySelector('.chip')!.clientHeight)).toBe(true)
   await page.getByRole('tab', { name: t.channel.sortNew }).click()
+  const nav = page.locator('nav.nav')
+  const movie = nav.getByRole('link', { name: t.nav.movie })
+  const filtered = page.url()
+  await nav.getByRole('link', { name: t.nav.tv }).click()
+  await expect(page).toHaveURL(/#\/channel\/tv$/)
+  await movie.click()
+  await expect(page).toHaveURL(filtered)
+  await expect(active).toHaveText(selection!)
   await page.getByRole('button', { name: t.action.clearFilters }).click()
   await expect(page.getByRole('tab', { name: t.channel.sortNew })).toHaveAttribute('aria-selected', 'true')
   await page.locator('.grid .card[data-id]').first().waitFor()
@@ -1409,6 +1598,91 @@ test('compact filters keep a distant choice visible and match the settled scroll
   await expect.poll(async () => Number(await track.getAttribute('aria-valuenow'))).toBeGreaterThan(0)
   await track.press('Home')
   await expect(track).toHaveAttribute('aria-valuenow', '0')
+})
+
+test('viewer saves a search result, jumps to an episode, resumes it and manages the saved title', async () => {
+  const { page, network } = desktop
+  network.state.totalEpisodes = 873
+  network.state.episodeNumbers = Array.from({ length: 873 }, (_, i) => i + 1).filter(n => n !== 863)
+  const back = () => page.keyboard.press(process.platform === 'darwin' ? 'Meta+[' : 'Alt+ArrowLeft')
+  await page.getByRole('link', { name: t.nav.me, exact: true }).click()
+  const find = page.getByRole('link', { name: extra.findTitle })
+  await find.click()
+  const search = page.getByRole('combobox')
+  await expect(search).toBeFocused()
+  await back()
+  await expect(find).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(search).toBeFocused()
+  await search.fill('回归剧集')
+  await page.keyboard.press('Enter')
+  const actions = page.locator('.feature__actions')
+  await expect(actions).toBeVisible()
+  await expect(page.locator('.page__title')).toBeFocused()
+  const searchUrl = page.url()
+  const favorite = actions.getByRole('button')
+  await favorite.click()
+  await expect(favorite).toHaveAttribute('aria-pressed', 'true')
+  await expect(page).toHaveURL(searchUrl)
+  await favorite.press('Enter')
+  await expect(favorite).toHaveAttribute('aria-pressed', 'false')
+  await page.getByRole('button', { name: t.action.undo }).click()
+  await expect(favorite).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.locator('.toast__action')).toBeHidden({ timeout: 1500 })
+  const details = actions.getByRole('link', { name: t.action.detail })
+  await details.click()
+  const jump = page.getByRole('button', { name: '跳集' })
+  await jump.click()
+  const input = page.getByRole('textbox', { name: '输入集数' })
+  await expect(input).toBeFocused()
+  await input.fill('863')
+  await expect(page.locator('.episode-jump [role=status]')).toHaveText(extra.noEpisode)
+  await input.press('Enter')
+  await expect(page.locator('.episode-jump button')).toBeDisabled()
+  await back()
+  await expect(jump).toBeFocused()
+  await page.keyboard.press('Enter')
+  await input.fill('８６４')
+  await input.press('Enter')
+  await expect(page).toHaveURL(/#\/play\/db-2001\/864$/)
+  await playing(page)
+  await pressSeekKey(page, 'PageUp')
+  await playing(page, 60)
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.ep[data-current]')).toHaveText('864')
+  await expect(page.locator('.ep[data-current]')).toBeFocused()
+  await expect(page.locator('.ep[data-current]')).toBeInViewport()
+  await back()
+  await expect(details).toBeFocused()
+  await expect(page).toHaveURL(searchUrl)
+  const resume = actions.locator('.btn--primary')
+  await expect(resume).toContainText(t.action.resume)
+  await resume.click()
+  await playing(page, 59)
+  await expect(page.locator('.player__ep')).toContainText('864')
+  await page.keyboard.press('Escape')
+  await expect(resume).toBeFocused()
+  await page.getByRole('link', { name: t.nav.me, exact: true }).click()
+  await page.getByRole('button', { name: extra.manageFavorites }).click()
+  const card = page.locator('.card[data-id="db-2001"]')
+  await card.locator('.card__remove').click()
+  await expect(card).toHaveCount(0)
+  await page.getByRole('button', { name: t.action.undo }).click()
+  await expect(card).toBeVisible()
+  await page.getByRole('link', { name: t.nav.settings }).click()
+  await page.getByText(t.settings.autoNext, { exact: true }).click()
+  const autoNext = page.getByRole('switch', { name: t.settings.autoNext })
+  await expect(autoNext).toHaveAttribute('aria-checked', 'false')
+  await page.getByRole('button', { name: t.settings.clearHistory }).click()
+  await expect(page.getByRole('alertdialog')).toContainText(fmt(extra.clearRecords, { n: 1 }))
+  await expect(page.getByRole('button', { name: t.action.cancel })).toBeFocused()
+  await back()
+  await expect(page.getByRole('alertdialog')).toBeHidden()
+  await page.reload()
+  await expect(autoNext).toHaveAttribute('aria-checked', 'false')
+  const saved = await page.evaluate(() => window.panda.user.get())
+  expect(saved.history[0]).toMatchObject({ id: 'db-2001', episode: 864 })
+  expect(saved.favorites).toEqual(['db-2001'])
 })
 
 test('search dismissal restores the submitted query and one back returns to the previous page', async () => {
@@ -1486,7 +1760,8 @@ test('search suggestions modal cancellation and favorite state use real IPC and 
   await page.reload()
   await expect(page.getByRole('button', { name: '已收藏', exact: true })).toBeVisible()
   await page.locator('a[href="#/settings"]').click()
-  await page.getByRole('button', { name: '清空', exact: true }).first().click()
+  await expect(page.getByRole('button', { name: t.settings.clearHistory })).toBeDisabled()
+  await page.getByRole('button', { name: t.settings.clearSearches }).click()
   const dialog = page.getByRole('alertdialog')
   await expect(dialog).toBeVisible()
   await expect(page.getByRole('button', { name: '取消', exact: true })).toBeFocused()

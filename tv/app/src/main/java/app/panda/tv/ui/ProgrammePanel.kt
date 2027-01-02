@@ -50,6 +50,7 @@ internal class ProgrammePanel(
     private val today = LiveGuide.midnight(LiveGuide.now())
     private var selectedDay = 6
     private var loadJob: Job? = null
+    private var focusListWhenReady = false
     private val lookups = Semaphore(2)
     private var rows: List<LiveProgramme> = emptyList()
     private val adapter = ProgrammeAdapter()
@@ -123,7 +124,11 @@ internal class ProgrammePanel(
     private fun day(index: Int) = today + (index - 6) * LiveGuide.DAY
 
     private fun focusList() {
-        if (retry.isShown) retry.requestFocus() else if (rows.isNotEmpty()) grid.requestFocus()
+        when {
+            retry.isShown -> retry.requestFocus()
+            rows.isNotEmpty() -> grid.requestFocus()
+            loadJob?.isActive == true -> focusListWhenReady = true
+        }
     }
 
     fun key(event: KeyEvent): Boolean {
@@ -131,6 +136,7 @@ internal class ProgrammePanel(
         val inDates = dates[selectedDay].hasFocus()
         return when (event.keyCode) {
             KeyEvent.KEYCODE_DPAD_LEFT -> {
+                focusListWhenReady = false
                 if (!inDates) dates[selectedDay].requestFocus()
                 true
             }
@@ -154,6 +160,7 @@ internal class ProgrammePanel(
 
     private fun load(focusList: Boolean) {
         loadJob?.cancel()
+        focusListWhenReady = focusList
         val date = day(selectedDay)
         dates[selectedDay].requestFocus()
         grid.adapter = null
@@ -181,7 +188,8 @@ internal class ProgrammePanel(
                 grid.adapter = adapter
                 grid.selectedPosition = rows.indexOfFirst { it.end > now }.coerceAtLeast(0)
             }
-            if (focusList) focusList()
+            if (focusListWhenReady) focusList()
+            focusListWhenReady = false
         }
     }
 
@@ -215,17 +223,14 @@ internal class ProgrammePanel(
             line.isSelected = live
             line.setOnClickListener(null)
             line.isClickable = false
-            state.setTextColor(Theme.BAMBOO_300)
+            state.setTextColor(Theme.PAPER_52)
             when {
                 programme.offAir -> state.text = ""
                 live -> action("直播中", null)
-                programme.start > now -> {
-                    state.text = "未播"
-                    state.setTextColor(Theme.PAPER_52)
-                }
+                programme.start > now -> state.text = "未播"
                 LiveGuide.catchup(channel, programme, now).isNotEmpty() -> action("回放", programme)
                 programme.column != null -> {
-                    state.text = ""
+                    state.text = "已播"
                     job = scope.launch {
                         delay(150)
                         val recording = lookups.withPermit {
@@ -234,11 +239,12 @@ internal class ProgrammePanel(
                         if (recording != null) action("回放", programme)
                     }
                 }
-                else -> state.text = ""
+                else -> state.text = "已播"
             }
         }
 
         private fun action(label: String, programme: LiveProgramme?) {
+            state.setTextColor(Theme.BAMBOO_300)
             state.text = label
             line.setOnClickListener {
                 if (closed) return@setOnClickListener

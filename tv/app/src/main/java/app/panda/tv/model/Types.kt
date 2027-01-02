@@ -248,6 +248,7 @@ sealed class StateAction {
     data class RecordHistory(val entry: HistoryEntry) : StateAction()
     data class RemoveHistory(val id: String) : StateAction()
     object ClearHistory : StateAction()
+    data class ClearHistoryIfUnchanged(val expected: List<HistoryEntry>) : StateAction()
     data class MergeHistory(val entries: List<HistoryEntry>) : StateAction()
     data class AddSearch(val query: String) : StateAction()
     object ClearSearches : StateAction()

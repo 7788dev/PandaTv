@@ -7,10 +7,10 @@ import logo from './brand/logo-mark.svg?url'
 import type { WindowState } from '../shared/api'
 import { extra } from '../copy.extra'
 import { dataAttr, EmptyState, ErrorState, Icon, IconButton, Spinner, Tip, TooltipProvider } from './components'
-import { errorText, UiProvider, useConfirm, useNotify, useRemote, UserProvider, useUser, useWindowControlsContainer } from './state'
+import { errorText, UiProvider, useNotify, useRemote, UserProvider, useUser, useWindowControlsContainer } from './state'
 import { back, go, handleBack, onRouteLeave, searchPath, searchTerm, submitSearch, useBackHandler, useRoute } from './router'
-import { pageMemory, pageMemoryKey } from './page-memory'
-import { ChannelPage, DetailPage, HomePage, LibraryPage, mediaTypes, PersonPage, MobileWatchPage, RecoveryPage, SearchPage, SettingsPage } from './pages'
+import { pageMemory, pageMemoryKey, type PageAnchor } from './page-memory'
+import { ChannelPage, DetailPage, HomePage, LibraryPage, mediaTypes, PersonPage, MobileWatchPage, RecoveryPage, SearchPage, SettingsPage, useClearRecords } from './pages'
 import { isMobilePlatform, useDeviceLayout, type FormFactor } from './device'
 import { subscribeWindowState, useFullscreenLayout } from './fullscreen-layout'
 const Player = lazy(() => import('./Player'))
@@ -39,21 +39,29 @@ function chooseSearchLink(event: MouseEvent<HTMLAnchorElement>, word: string, su
   submit(word)
 }
 
+function useSearchActions() {
+  const { dispatch } = useUser()
+  const notify = useNotify()
+  const remember = (term: string) => {
+    const query = searchTerm(term)
+    if (query) void dispatch({ type: 'search:add', query }).catch(error => notify(errorText(error)))
+  }
+  const submit = (term: string) => {
+    remember(term)
+    submitSearch(term)
+  }
+  return { remember, submit }
+}
+
 function SearchDiscovery({ hot, waiting, error, retry, submit, active }: {
   hot: string[]; waiting: boolean; error: unknown; retry: () => void; submit: (word: string) => void; active?: number
 }) {
-  const { state, dispatch } = useUser()
-  const notify = useNotify()
+  const { state } = useUser()
+  const clear = useClearRecords('searches')
   const inSuggestions = active !== undefined
-  const confirm = useConfirm()
-  const clear = async () => {
-    if (!await confirm({ title: t.settings.clearSearchesTitle, confirm: t.action.clear, danger: true })) return
-    try { await dispatch({ type: 'search:clear' }); notify(t.toast.cleared) }
-    catch (error) { notify(errorText(error)) }
-  }
   return <>
     {state.searches.length > 0 && <div className="search__group">
-      <div className="search__head"><span className="search__label">{t.search.recent}</span><button className="text-btn" onClick={() => void clear()}>{t.action.clear}</button></div>
+      <div className="search__head"><span className="search__label">{t.search.recent}</span><button className="text-btn" onClick={clear}>{t.action.clear}</button></div>
       <div className="search__chips">{state.searches.map(word => <a className="chip chip--solid" key={word} href={`#${searchPath(word)}`} title={word} onClick={event => chooseSearchLink(event, word, submit)}><span>{word}</span></a>)}</div>
     </div>}
     <div className="search__group">
@@ -70,9 +78,10 @@ function SearchDiscovery({ hot, waiting, error, retry, submit, active }: {
 
 function SearchHome() {
   const hot = useRemote(() => window.panda.data.hotSearches(), [])
+  const { submit } = useSearchActions()
   return <main className="page search-home">
     <h1 className="sr-only">{t.search.label}</h1>
-    <SearchDiscovery hot={hot.data ?? []} waiting={hot.loading} error={hot.error} retry={hot.reload} submit={submitSearch} />
+    <SearchDiscovery hot={hot.data ?? []} waiting={hot.loading} error={hot.error} retry={hot.reload} submit={submit} />
   </main>
 }
 
@@ -95,9 +104,8 @@ function SearchBox({ currentQuery, routeKey, searchHome, phoneSearchLanding, onO
   const input = useRef<HTMLInputElement>(null)
   const root = useRef<HTMLDivElement>(null)
   const panel = useRef<HTMLDivElement>(null)
-  const { dispatch } = useUser()
-  const notify = useNotify()
-  const query = value.trim()
+  const search = useSearchActions()
+  const query = searchTerm(value)
   const showPanel = open && (!searchHome || Boolean(query))
   const cancel = useCallback(() => {
     setValue(currentQuery)
@@ -105,7 +113,7 @@ function SearchBox({ currentQuery, routeKey, searchHome, phoneSearchLanding, onO
     setOpen(false)
   }, [currentQuery])
   const dismiss = useCallback(() => { cancel(); input.current?.blur() }, [cancel])
-  const submit = (word: string) => { dismiss(); submitSearch(word) }
+  const submit = (word: string) => { dismiss(); search.submit(word) }
   useLayoutEffect(() => {
     onOpenChange?.(open)
     return () => onOpenChange?.(false)
@@ -121,14 +129,20 @@ function SearchBox({ currentQuery, routeKey, searchHome, phoneSearchLanding, onO
   useLayoutEffect(() => {
     if (showPanel && panel.current) panel.current.scrollTop = 0
   }, [showPanel, query])
-  useLayoutEffect(dismiss, [routeKey, dismiss])
-  useBackHandler(open, dismiss)
+  useLayoutEffect(() => {
+    dismiss()
+    // The empty library leads here. Let desktop users type immediately, while
+    // leaving recent searches unobscured by a mobile keyboard.
+    if (searchHome && !mobile) input.current?.focus({ preventScroll: true })
+  }, [routeKey, dismiss, searchHome, mobile])
+  useBackHandler(mobile ? open : showPanel, dismiss)
   useEffect(() => {
     const pointer = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) cancel() }
     const keyboard = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || document.querySelector('[role="dialog"],[role="menu"]')) return
+      if (event.defaultPrevented || event.isComposing) return
       const typing = (event.target as HTMLElement)?.matches('input,textarea,[contenteditable=true]')
       if ((event.key.toLowerCase() === 'k' && (event.ctrlKey || event.metaKey)) || (event.key === '/' && !typing)) {
+        if (document.querySelector('[role="dialog"],[role="alertdialog"],[role="menu"]')) return
         event.preventDefault(); setOpen(true); input.current?.focus(); input.current?.select()
       }
     }
@@ -154,7 +168,7 @@ function SearchBox({ currentQuery, routeKey, searchHome, phoneSearchLanding, onO
     const item = suggestions[index]
     if (!item) return
     dismiss()
-    void dispatch({ type: 'search:add', query: searchTerm(item.title) }).catch(error => notify(errorText(error)))
+    search.remember(item.title)
     go(`/detail/${item.id}`)
   }
   return <div className="search" role="search" ref={root} data-open={dataAttr(open)} onBlur={event => { if (!root.current?.contains(event.relatedTarget as Node)) cancel() }}>
@@ -207,7 +221,7 @@ function SearchBox({ currentQuery, routeKey, searchHome, phoneSearchLanding, onO
           id={'search-item-' + index} key={item.id} href={'#/detail/' + item.id} data-highlighted={dataAttr(active === index)}
           onClick={() => {
             dismiss()
-            void dispatch({ type: 'search:add', query: searchTerm(item.title) }).catch(error => notify(errorText(error)))
+            search.remember(item.title)
           }}>
           <Icon name={item.type === 'movie' ? 'film' : 'tv'} size="sm" />
           <span className="suggest__text"><Highlight title={item.title} query={query} /></span>
@@ -226,7 +240,7 @@ function isPersonalTab(path: string) {
   return ['/me', '/me/favorites', '/me/history', '/settings'].includes(path)
 }
 
-function Topbar({ path, query, routeKey, scrolled, hidden, formFactor, onSearchOpenChange }: { path: string; query: string; routeKey: string; scrolled: boolean; hidden: boolean; formFactor: FormFactor; onSearchOpenChange(open: boolean): void }) {
+function Topbar({ path, query, routeKey, links, scrolled, hidden, formFactor, onSearchOpenChange }: { path: string; query: string; routeKey: string; links: TabDestinations; scrolled: boolean; hidden: boolean; formFactor: FormFactor; onSearchOpenChange(open: boolean): void }) {
   const isPhone = formFactor === 'phone'
   const searchProps = { currentQuery: query, routeKey, searchHome: path === '/search' && !query, phoneSearchLanding: isPhone }
   const showCategories = formFactor !== 'desktop' && isBrowseTab(path)
@@ -258,7 +272,7 @@ function Topbar({ path, query, routeKey, scrolled, hidden, formFactor, onSearchO
   const categories = showCategories &&
     <nav ref={nav} className={isPhone ? 'topbar__tabs' : 'tablet-categories'} aria-label={extra.channelSwitcher}>
       {[{ path: '/', label: extra.navRecommend }, ...mediaTypes.map(type => ({ path: `/channel/${type}`, label: t.nav[type] }))].map(entry =>
-        <a className={isPhone ? 'topbar__tab' : undefined} key={entry.path} href={`#${entry.path}`} aria-current={entry.path === path ? 'page' : undefined}>{entry.label}</a>)}
+        <a className={isPhone ? 'topbar__tab' : undefined} key={entry.path} href={links.channels[entry.path] ?? `#${entry.path}`} aria-current={entry.path === path ? 'page' : undefined}>{entry.label}</a>)}
       <span aria-hidden="true" className="nav__indicator" ref={indicator} />
     </nav>
   if (isPhone) {
@@ -282,41 +296,94 @@ function Topbar({ path, query, routeKey, scrolled, hidden, formFactor, onSearchO
     </header>
   }
   return <header className="topbar" inert={hidden} data-scrolled={dataAttr(scrolled)} data-topbar-hidden={dataAttr(hidden)}>
-    {isRootTab ? <a className="topbar__logo" href="#/" aria-label={t.nav.home}><img src={logo} alt="" /></a> : <IconButton name="arrow-left" label={t.action.back} className="topbar__back" onClick={() => back()} />}
-    <nav className="nav" ref={nav}>{[{ path: '/', label: t.nav.home }, ...mediaTypes.map(type => ({ path: `/channel/${type}`, label: t.nav[type] })), { path: '/live', label: '直播' }].map(entry => <a className="nav__item" key={entry.path} href={`#${entry.path}`} aria-current={entry.path === path ? 'page' : undefined}>{entry.label}</a>)}<span className="nav__indicator" ref={indicator} /></nav>
+    {isRootTab ? <a className="topbar__logo" href="#/" aria-label={t.nav.home}><img src={logo} alt="" /></a> : <IconButton name="arrow-left" label={t.action.back}
+      shortcut={window.panda.app.platform === 'darwin' ? '⌘ [' : 'Alt ←'} className="topbar__back" onClick={() => handleBack()} />}
+    <nav className="nav" ref={nav}>{[{ path: '/', label: t.nav.home }, ...mediaTypes.map(type => ({ path: `/channel/${type}`, label: t.nav[type] })), { path: '/live', label: '直播' }].map(entry => <a className="nav__item" key={entry.path} href={links.channels[entry.path] ?? `#${entry.path}`} aria-current={entry.path === path ? 'page' : undefined}>{entry.label}</a>)}<span className="nav__indicator" ref={indicator} /></nav>
     <div className="topbar__spacer" /><SearchBox {...searchProps} />
-    <div className="topbar__actions"><Tip label={t.nav.me}><a className="icon-btn" href="#/me" aria-label={t.nav.me} aria-current={path.startsWith('/me') ? 'page' : undefined}><Icon name="user" /></a></Tip><Tip label={t.nav.settings}><a className="icon-btn" href="#/settings" aria-label={t.nav.settings} aria-current={path === '/settings' ? 'page' : undefined}><Icon name="settings" /></a></Tip></div>
+    <div className="topbar__actions"><Tip label={t.nav.me}><a className="icon-btn" href={links.library} aria-label={t.nav.me} aria-current={path.startsWith('/me') ? 'page' : undefined}><Icon name="user" /></a></Tip><Tip label={t.nav.settings}><a className="icon-btn" href="#/settings" aria-label={t.nav.settings} aria-current={path === '/settings' ? 'page' : undefined}><Icon name="settings" /></a></Tip></div>
   </header>
 }
 
-function TabletRail({ path }: { path: string }) {
-  const tabs = [
+type TabDestinations = { channel: string; library: string; channels: Partial<Record<string, string>> }
+
+// Remember one destination per channel in this window. Keep the original hash
+// so reselecting a tab does not add a differently encoded history entry.
+function useTabDestinations(path: string, hash: string) {
+  const [links, setLinks] = useState<TabDestinations>({ channel: '#/channel/tv', library: '#/me', channels: {} })
+  useEffect(() => {
+    if (mediaTypes.some(type => path === '/channel/' + type)) {
+      setLinks(previous => previous.channel === hash ? previous
+        : { ...previous, channel: hash, channels: { ...previous.channels, [path]: hash } })
+    } else if (['/me', '/me/history', '/me/favorites'].includes(path)) {
+      setLinks(previous => previous.library === hash ? previous : { ...previous, library: hash })
+    }
+  }, [path, hash])
+  return links
+}
+
+function mobileTabs(path: string, links: TabDestinations) {
+  return [
     { href: '#/', label: t.nav.home, icon: 'home' as const, active: path === '/' },
-    { href: '#/channel/tv', label: extra.navChannels, icon: 'tv' as const, active: path.startsWith('/channel/') },
+    { href: links.channel, label: extra.navChannels, icon: 'tv' as const, active: path.startsWith('/channel/') },
     { href: '#/live', label: '直播', icon: 'cast' as const, active: path === '/live' },
-    { href: '#/me', label: t.nav.me, icon: 'user' as const, active: path.startsWith('/me') },
+    { href: links.library, label: t.nav.me, icon: 'user' as const, active: path.startsWith('/me') },
     { href: '#/settings', label: t.nav.settings, icon: 'settings' as const, active: path === '/settings' },
   ]
+}
+
+function TabletRail({ path, links }: { path: string; links: TabDestinations }) {
   return <nav className="tablet-rail" aria-label={extra.bottomNav}>
     <a className="tablet-rail__brand" href="#/" aria-label={t.nav.home}><img src={logo} alt="" /></a>
-    {tabs.map(tab => <a className="tablet-rail__item" key={tab.href} href={tab.href} aria-current={tab.active ? 'page' : undefined}><Icon name={tab.icon} /><span>{tab.label}</span></a>)}
+    {mobileTabs(path, links).map(tab => <a className="tablet-rail__item" key={tab.icon} href={tab.href} aria-current={tab.active ? 'page' : undefined}><Icon name={tab.icon} /><span>{tab.label}</span></a>)}
   </nav>
 }
 
-function BottomNav({ path, hidden }: { path: string; hidden: boolean }) {
-  const tabs: Array<{ href: string; label: string; icon: 'home' | 'tv' | 'cast' | 'user' | 'settings'; active: boolean }> = [
-    { href: '#/', label: t.nav.home, icon: 'home', active: path === '/' },
-    { href: '#/channel/tv', label: extra.navChannels, icon: 'tv', active: path.startsWith('/channel/') },
-    { href: '#/live', label: '直播', icon: 'cast', active: path === '/live' },
-    { href: '#/me', label: t.nav.me, icon: 'user', active: path.startsWith('/me') },
-    { href: '#/settings', label: t.nav.settings, icon: 'settings', active: path === '/settings' },
-  ]
+function BottomNav({ path, hidden, links }: { path: string; hidden: boolean; links: TabDestinations }) {
   return <nav className="bottom-nav" aria-label={extra.bottomNav} data-search-hidden={dataAttr(hidden)} inert={hidden}>
-    {tabs.map(tab => <a className="bottom-nav__item" key={tab.href} href={tab.href} aria-current={tab.active ? 'page' : undefined}>
+    {mobileTabs(path, links).map(tab => <a className="bottom-nav__item" key={tab.icon} href={tab.href} aria-current={tab.active ? 'page' : undefined}>
       <Icon name={tab.icon} />
       <span className="bottom-nav__label">{tab.label}</span>
     </a>)}
   </nav>
+}
+
+function pageLinks(viewport: HTMLElement, href: string, scope?: string) {
+  const region = scope ? `[data-focus-scope="${CSS.escape(scope)}"] ` : ''
+  return viewport.querySelectorAll<HTMLElement>(`${region}a[href="${CSS.escape(href)}"]`)
+}
+
+function departureAnchor(viewport: HTMLElement, pageKey: string, mobile: boolean, source?: HTMLAnchorElement): PageAnchor | undefined {
+  const origin = source ?? document.activeElement
+  const focused = viewport.contains(origin) ? origin?.closest<HTMLAnchorElement>('a[href]') : null
+  const href = focused?.getAttribute('href')
+  // Submitting a jump leaves focus on the form, but has the same destination as an episode link.
+  const episode = (href ?? location.hash).match(/^#\/play\/([^/?]+)\/(\d+)(?:\?issue=([^&]+))?$/)
+  if (episode && pageKey.split('?')[0] === '/detail/' + episode[1]) {
+    return { episode: Number(episode[2]), issue: episode[3] }
+  }
+  if (!focused || !href) return
+  // The carousel and other shelves may show the same film in a different order on return.
+  const scope = focused.closest<HTMLElement>('[data-focus-scope]')?.dataset.focusScope
+  const index = Array.from(pageLinks(viewport, href, scope)).indexOf(focused)
+  const card = focused.closest<HTMLElement>('.shelf__track > .card')
+  const shelfOffset = card ? card.offsetLeft - card.parentElement!.scrollLeft : undefined
+  // Opening a title can add the Continue Watching shelf above the tapped row.
+  const offsetY = mobile && scope && pageKey === '/' ? focused.getBoundingClientRect().top - viewport.getBoundingClientRect().top : undefined
+  return { href, scope, index, shelfOffset, offsetY }
+}
+
+function restoreShelfPosition(target: HTMLElement, offset: number) {
+  const card = target.closest<HTMLElement>('.shelf__track > .card')
+  const track = card?.parentElement
+  if (!card || !track) return
+  // Reordering Continue Watching or rotating a tablet can change the card's column.
+  const visibleOffset = Math.max(0, Math.min(offset, track.clientWidth - card.offsetWidth))
+  const left = Math.max(0, card.offsetLeft - visibleOffset)
+  if (left === track.scrollLeft) return
+  const behavior = track.style.scrollBehavior
+  track.style.scrollBehavior = 'auto'
+  track.scrollLeft = left
+  track.style.scrollBehavior = behavior
 }
 
 function PageScroll({ children, pageKey, onScroll }: { children: ReactNode; pageKey: string; onScroll: (top: number) => void }) {
@@ -337,9 +404,11 @@ function PageScroll({ children, pageKey, onScroll }: { children: ReactNode; page
     const memory = pageMemory.get(pageKey)
     const mobile = isMobilePlatform(window.panda?.app.platform)
     const desired = memory?.top ?? 0
-    const href = memory?.href
+    const anchor = memory?.anchor
+    const episode = anchor && 'episode' in anchor
     let restored = desired === 0
-    let focusRestored = !href
+    let focusRestored = !anchor
+    let anchorObserver: MutationObserver | undefined
     let timer: ReturnType<typeof setTimeout> | undefined
     let ratio = 0
     let maximum = -1
@@ -351,15 +420,36 @@ function PageScroll({ children, pageKey, onScroll }: { children: ReactNode; page
       handle.style.translate = '0 ' + value * ratio + 'px'
       if (track.getAttribute('aria-valuenow') !== String(value)) track.setAttribute('aria-valuenow', String(value))
     }
+    const finishRestore = () => {
+      restored = true
+      focusRestored = true
+      anchorObserver?.disconnect()
+    }
+    const restoreFocus = () => {
+      if (!anchor || focusRestored || (!restored && !episode && anchor.offsetY === undefined)) return
+      const target = episode
+        ? el.querySelector<HTMLElement>(`a[data-episode="${CSS.escape(anchor.issue ?? String(anchor.episode))}"]`)
+        : pageLinks(el, anchor.href, anchor.scope)[anchor.index]
+      if (!target) return
+      finishRestore()
+      if (!episode && anchor.offsetY !== undefined) {
+        const box = target.getBoundingClientRect()
+        const viewport = el.getBoundingClientRect()
+        const bottom = document.querySelector('.bottom-nav')?.getBoundingClientRect().top ?? viewport.bottom
+        const top = Math.max(viewport.top, Math.min(viewport.top + anchor.offsetY, bottom - box.height))
+        el.scrollTop += box.top - top
+      }
+      if (!episode && anchor.shelfOffset !== undefined) restoreShelfPosition(target, anchor.shelfOffset)
+      // A jump can land in a shorter final range where the old scroll
+      // position is unreachable. Prioritize the chosen episode.
+      target.focus({ preventScroll: !episode })
+    }
     const sync = () => {
       const viewportHeight = el.clientHeight
       const contentHeight = el.scrollHeight
       const delta = Math.max(0, contentHeight - viewportHeight)
       if (!restored && delta >= desired) { el.scrollTop = desired; restored = true }
-      if (restored && !focusRestored && href) {
-        const target = el.querySelector<HTMLElement>(`a[href="${CSS.escape(href)}"]`)
-        if (target) { target.focus({ preventScroll: true }); focusRestored = true }
-      }
+      restoreFocus()
       if (mobile) return onScroll(el.scrollTop)
       const trackHeight = track.clientHeight
       const height = Math.min(trackHeight, Math.max(40, trackHeight * viewportHeight / Math.max(1, contentHeight)))
@@ -385,11 +475,10 @@ function PageScroll({ children, pageKey, onScroll }: { children: ReactNode; page
       else setScrolling(true)
       timer = setTimeout(() => { timer = undefined; setScrolling(false) }, 500)
     }
-    const touched = () => { restored = true; focusRestored = true }
-    const leave = onRouteLeave(() => {
-      const focused = el.contains(document.activeElement) ? document.activeElement?.closest('a[href]') : null
+    const leave = onRouteLeave(source => {
       previousTop.current = el.scrollTop
-      if (restored) pageMemory.savePosition(pageKey, previousTop.current, focused?.getAttribute('href') ?? undefined)
+      if (!restored) return
+      pageMemory.savePosition(pageKey, previousTop.current, departureAnchor(el, pageKey, mobile, source))
     })
     const observer = new ResizeObserver(sync)
     observer.observe(el)
@@ -405,21 +494,27 @@ function PageScroll({ children, pageKey, onScroll }: { children: ReactNode; page
       el.addEventListener('animationcancel', pageSettled)
     }
     // Most tab switches stay at the top. Even writing zero forces layout.
-    if (!mobile || previousTop.current || desired || href) {
+    if (!mobile || previousTop.current || desired || anchor) {
       el.scrollTop = desired
       sync()
     } else onScroll(0)
-    el.addEventListener('scroll', observedScroll, { passive: true }); el.addEventListener('wheel', touched, { passive: true })
-    el.addEventListener('pointerdown', touched, { passive: true }); el.addEventListener('keydown', touched)
+    // Replacing shelf skeletons with real cards may leave the page height unchanged.
+    if (!focusRestored && anchor && !episode && (anchor.shelfOffset !== undefined || anchor.offsetY !== undefined)) {
+      anchorObserver = new MutationObserver(restoreFocus)
+      anchorObserver.observe(el, { childList: true, subtree: true })
+    }
+    el.addEventListener('scroll', observedScroll, { passive: true }); el.addEventListener('wheel', finishRestore, { passive: true })
+    el.addEventListener('pointerdown', finishRestore, { passive: true }); el.addEventListener('keydown', finishRestore)
     return () => {
       leave()
       observer.disconnect()
+      anchorObserver?.disconnect()
       el.removeEventListener('animationend', pageSettled)
       el.removeEventListener('animationcancel', pageSettled)
       el.removeEventListener('scroll', observedScroll)
-      el.removeEventListener('wheel', touched)
-      el.removeEventListener('pointerdown', touched)
-      el.removeEventListener('keydown', touched)
+      el.removeEventListener('wheel', finishRestore)
+      el.removeEventListener('pointerdown', finishRestore)
+      el.removeEventListener('keydown', finishRestore)
       dragging.current = null
       if (timer) { clearTimeout(timer); setScrolling(false) }
     }
@@ -470,6 +565,7 @@ function AppContent() {
   const platform = window.panda?.app.platform ?? 'win32'
   const mobile = isMobilePlatform(platform)
   const formFactor = useDeviceLayout(platform)
+  const links = useTabDestinations(route.path, location.hash)
   const isPhone = formFactor === 'phone'
   const playing = route.path.match(/^\/play\/([^/]+)(?:\/(\d+))?$/)
   const detailing = route.path.match(/^\/detail\/([^/]+)$/)
@@ -518,11 +614,23 @@ function AppContent() {
   }
   useEffect(() => {
     const handler = () => handleBack({ searchLanding: formFactor === 'phone' })
+    const shortcut = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.shiftKey) return
+      const previous = platform === 'darwin' ? event.metaKey && !event.altKey && event.key === '['
+        : event.altKey && !event.metaKey && event.key === 'ArrowLeft'
+      if (!previous) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (!event.repeat) handler()
+    }
+    // Modal focus managers can consume arrow keys before they bubble to the window.
+    if (!mobile) window.addEventListener('keydown', shortcut, true)
     window.__pandaHandleBack = handler
     return () => {
+      window.removeEventListener('keydown', shortcut, true)
       if (window.__pandaHandleBack === handler) delete window.__pandaHandleBack
     }
-  }, [formFactor])
+  }, [formFactor, mobile, platform])
   // Apply the mobile CSS selectors before tabs and scroll restoration measure
   // the destination page. Toggling the dock must not reset all mobile styles.
   useInsertionEffect(() => {
@@ -581,13 +689,14 @@ function AppContent() {
   else if (playing) page = <Suspense fallback={<main className="player" aria-busy="true" data-waiting="">
     <header className="player__top"><IconButton name="arrow-left" className="icon-btn--lg" label={t.action.back} onClick={() => back('/detail/' + playing[1])} /></header>
     <div className="player__center"><span className="spinner" role="status" aria-label={extra.loading} /></div>
-  </main>}><Player key={route.key} id={playing[1]} episode={Number(playing[2]) || 0} requestedKey={route.query.get('issue') ?? undefined} /></Suspense>
+  </main>}><Player key={route.key} id={playing[1]} episode={Number(playing[2]) || 0} requestedKey={route.query.get('issue') ?? undefined}
+    manualSelection={Boolean(playing[2]) && !route.autoAdvance} /></Suspense>
   else if (live) page = <Suspense fallback={<main className="page"><Spinner /></main>}>
     <LivePage mobile={mobile} detail={liveChannel} fullscreen={windowState.fullscreen} rotate={Boolean(rotatePlayerInPage)} />
   </Suspense>
   else if (route.path === '/') page = <HomePage formFactor={formFactor} />
   else if (route.path.startsWith('/channel/') && mediaTypes.includes(route.path.slice(9) as MediaType)) page = <ChannelPage key={route.path} type={route.path.slice(9) as MediaType} params={route.query.toString()} formFactor={formFactor} />
-  else if (detailing) page = <DetailPage id={detailing[1]} key={route.path} />
+  else if (detailing) page = <DetailPage id={detailing[1]} key={scrollKey} pageKey={scrollKey} />
   else if (/^\/person\/\d+$/.test(route.path)) page = <PersonPage id={route.path.slice(8)} key={route.path} />
   else if (route.path === '/search') page = searchQuery ? <SearchPage key={searchQuery} query={searchQuery} selectedType={route.query.get('type')} formFactor={formFactor} /> : <SearchHome />
   else if (['/me', '/me/favorites', '/me/history'].includes(route.path)) page = <LibraryPage historyTab={route.path === '/me/history'} phone={isPhone} />
@@ -596,10 +705,10 @@ function AppContent() {
   const fullStage = (Boolean(playing) || mobileWatch || live) && user.ready && !user.error
   return <div className="app" data-platform={platform} data-mobile={dataAttr(mobile)} data-form-factor={formFactor}
     data-fullscreen={dataAttr(appFullscreen)} data-topbar={hidePhoneTopbar ? 'none' : showTabs ? 'tabs' : undefined}>
-    {formFactor === 'tablet' && !mobileWatch && !liveChannel && <TabletRail path={route.path} />}
-    {!playing && !mobileWatch && !hidePhoneTopbar && !(live && (mobile || windowState.fullscreen)) && <Topbar path={route.path} query={searchQuery} routeKey={route.key} scrolled={scrolled} hidden={showTabs && !phoneSearchActive && topbarHidden} formFactor={formFactor} onSearchOpenChange={setPhoneSearchOpen} />}
+    {formFactor === 'tablet' && !mobileWatch && !liveChannel && <TabletRail path={route.path} links={links} />}
+    {!playing && !mobileWatch && !hidePhoneTopbar && !(live && (mobile || windowState.fullscreen)) && <Topbar path={route.path} query={searchQuery} routeKey={route.key} links={links} scrolled={scrolled} hidden={showTabs && !phoneSearchActive && topbarHidden} formFactor={formFactor} onSearchOpenChange={setPhoneSearchOpen} />}
     {fullStage ? page : <PageScroll pageKey={scrollKey} onScroll={handlePageScroll}>{page}</PageScroll>}
-    {showBottomNav && <BottomNav path={route.path} hidden={phoneSearchOpen || (live && windowState.fullscreen)} />}
+    {showBottomNav && <BottomNav path={route.path} links={links} hidden={phoneSearchOpen || (live && windowState.fullscreen)} />}
     {!mobile && platform !== 'darwin' && <WindowControls state={windowState} />}
   </div>
 }

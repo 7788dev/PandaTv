@@ -559,8 +559,18 @@ export class DoubanDataSource implements Omit<DataSource, 'playback'> {
 
   async personWorks(id: string, cursor?: string): Promise<Page<MediaItem>> {
     const rawId = personId(id);
-    const page = await personWorkPage(rawId, cursor, start => this.listing(`celebrity/${rawId}/works`, {}, start, 'works'),
-      this.readFilmography, (name, signal) => this.searchRows(name, 50, true, 12, signal));
+    let missingFirstPage: PartialPage | undefined;
+    const readWorks = async (start: number) => {
+      try { return await this.listing(`celebrity/${rawId}/works`, {}, start, 'works'); }
+      catch (error) {
+        if (start !== 0 || !(error instanceof PartialPage) || error.rows !== 0) throw error;
+        missingFirstPage = error;
+        return error.response;
+      }
+    };
+    const page = await personWorkPage(rawId, cursor, readWorks, this.readFilmography,
+      (name, signal) => this.searchRows(name, 50, true, 12, signal)).catch(error => { throw missingFirstPage ?? error; });
+    if (missingFirstPage && !page.items.length) throw missingFirstPage;
     return { items: await this.remember(page.items), next: page.next };
   }
 

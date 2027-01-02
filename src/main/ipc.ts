@@ -307,7 +307,10 @@ async function invokeDataImpl(method: string, args: unknown[], services: Service
       if (failedCandidates !== undefined && (!Array.isArray(failedCandidates) || failedCandidates.length > 10000 ||
         failedCandidates.some(id => typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id)))) return invalid()
       const item = await data.subject(workId)
-      return playback.resolve(item, episode, quality as Quality, retry === true, hints(data, workId), choice, failure, true,
+      // Opening an episode can use the ordinary prefetch. Only a switch away
+      // from an installed source needs a proposal for the player to accept.
+      const manualStart = tryCooledLast === true && !retry && !choice && !automatic && !userRetry && failedCandidates === undefined
+      return playback.resolve(item, episode, quality as Quality, retry === true, hints(data, workId), choice, failure, !manualStart,
         { episodeKey: episodeKey(key), automatic: automatic === true, userRetry: userRetry === true, tryCooledLast: tryCooledLast === true,
           failedCandidates: failedCandidates as string[] | undefined })
     }

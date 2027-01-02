@@ -102,6 +102,19 @@ describe('LAN viewing history', () => {
     }
   })
 
+  it('only clears the history snapshot that was confirmed, even when the count and timestamp match', async () => {
+    const old = episode('db-1', 100)
+    const local = device(old)
+    const expected = local.get().history
+    const advanced = { ...old, position: 17 }
+    await local.exchange(JSON.stringify([advanced]))
+    const synced = local.get()
+    expect(synced.history).toEqual([advanced])
+    expect(reduceUser(synced, { type: 'history:clear', expected })).toBe(synced)
+    expect(reduceUser(synced, { type: 'history:clear', expected: [{ ...advanced, id: 'db-2' }] })).toBe(synced)
+    expect(reduceUser(synced, { type: 'history:clear', expected: [advanced] }).history).toEqual([])
+  })
+
   it('ignores an old queued save after a sync but allows a later rewind and explicit undo', async () => {
     const old = episode('db-1', 100)
     const remote = { ...old, position: 17, at: 200 }

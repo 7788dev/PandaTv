@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createTempRun } from '../scripts/temp-manager.cjs'
 import { checkUpdateLayout } from './update-fixture'
+import { extra } from '../src/copy.extra'
 import { initialUserState } from '../src/shared/user-state'
 import { checkChannelSearch, dragReplayBack, liveFixture, mobileFixture, primary } from './mobile-fixture'
 import { recordPerformance } from './quality-performance'
@@ -116,6 +117,93 @@ async function checkLive(page: Page) {
     await expect.poll(hasVideo).toBe(false)
     await expect.poll(() => page.evaluate(() => Boolean(document.querySelector('.live-channel')))).toBe(true)
   } finally { await detach() }
+}
+
+async function checkRouteMenus(page: Page) {
+  const base = new URL(page.url()).origin
+  const { files } = await mobileFixture(page, 'android', base, true)
+  await page.goto(base + '/index.html?qa=1#/settings')
+  await page.getByRole('button', { name: extra.routeManage, exact: true }).click()
+  const list = page.getByRole('dialog', { name: extra.routeManageTitle })
+  const add = list.getByRole('button', { name: extra.customRouteAdd, exact: true })
+  await add.click()
+  const form = page.getByRole('dialog', { name: extra.customRouteAddTitle })
+  const url = 'https://custom.catalog.example.org/repo.json'
+  const name = '超高清长名称子仓 ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+  await form.getByLabel(extra.customRouteName).fill('合集')
+  await form.getByLabel(extra.customRouteConfig).fill(JSON.stringify({ urls: [{ name: '主仓', url }, { name, url: url + '?second' }] }))
+  await form.getByRole('button', { name: extra.customRouteAdd, exact: true }).click()
+  await list.getByRole('button', { name: '查看「合集」' }).click()
+  const detail = page.getByRole('dialog', { name: extra.customRouteDetail })
+  const trigger = detail.getByRole('button', { name: extra.customRouteChildLabel })
+  await trigger.scrollIntoViewIfNeeded()
+  const { tap, detach } = await touchControls(page, 'body')
+  try {
+    await tap('.route-settings__choice')
+    const child = page.getByRole('menuitemradio', { name, exact: true })
+    await expect(child).toBeInViewport({ ratio: .99 })
+    shell('input', 'keyevent', 'KEYCODE_BACK')
+    await expect(child).toBeHidden()
+    await expect(trigger).toHaveText(extra.customRouteChild)
+    await tap('.route-settings__choice')
+    await child.click()
+    await expect(trigger).toHaveText(name)
+    expect(JSON.parse(files.get('custom-routes')!).routes[0].childUrl).toBe(url + '?second')
+    shell('input', 'keyevent', 'KEYCODE_BACK')
+    await expect(list).toBeVisible()
+    if (process.env.PANDA_QA_SERIAL?.startsWith('emulator-')) {
+      await add.click()
+      await form.getByRole('tab', { name: extra.customRouteAddDrpy }).click()
+      const picker = form.getByRole('button', { name: extra.drpyUploadFile, exact: true })
+      const focus = () => shell('dumpsys', 'window').split('\n').find(line => line.includes('mCurrentFocus=')) ?? ''
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await picker.scrollIntoViewIfNeeded()
+        await tap('.drpy-upload__action')
+        await expect.poll(focus, { timeout: 12_000 }).toMatch(/documentsui|intentresolver|ChooserActivity|ResolverActivity/i)
+        shell('input', 'keyevent', 'KEYCODE_BACK')
+        await expect.poll(focus).toContain(application + '/')
+        await expect(picker).toBeEnabled()
+        await expect(form.locator('input[type="file"]')).toHaveValue('')
+      }
+      shell('input', 'keyevent', 'KEYCODE_BACK')
+      await expect(list).toBeVisible()
+    }
+    shell('input', 'keyevent', 'KEYCODE_BACK')
+    await expect(list).toBeHidden()
+    await expect(page).toHaveURL(/#\/settings$/)
+  } finally { await detach() }
+}
+
+async function checkSearchFavorite(page: Page) {
+  const base = new URL(page.url()).origin
+  const { files } = await mobileFixture(page, 'android', base, true)
+  const user = initialUserState()
+  user.searches = ['回归影片']
+  files.set(primary, JSON.stringify(user))
+  await page.goto(base + '/index.html?qa=1#/me')
+  const { tap, detach } = await touchControls(page, 'body')
+  try {
+    await tap('.empty a[href="#/search"]')
+    await tap('.search-home .search__chips a')
+    const save = '.feature__favorite'
+    await tap(save)
+    await expect(page.locator(save)).toHaveAttribute('aria-pressed', 'true')
+    await tap(save)
+    await expect(page.locator(save)).toHaveAttribute('aria-pressed', 'false')
+    await tap('.toast__action')
+    await expect(page.locator(save)).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.locator('video')).toHaveCount(0)
+    shell('input', 'keyevent', 'KEYCODE_BACK')
+    if (profile === 'mobile') {
+      await expect(page.locator('.search-home')).toBeVisible()
+      shell('input', 'keyevent', 'KEYCODE_BACK')
+    }
+    await expect(page).toHaveURL(/#\/me$/)
+    await expect(page.locator('main .card[data-id="db-1001"]')).toBeVisible()
+    expect(JSON.parse(files.get(primary)!)).toMatchObject({ favorites: ['db-1001'], history: [] })
+  } finally {
+    await detach()
+  }
 }
 
 async function checkTabletFilters(page: Page) {
@@ -298,6 +386,21 @@ async function checkFullscreen(page: Page, orientations: Orientations, videoFram
   }, inPage)).toBe(true)
   await checkOrientation('fullscreen', landscape)
   await recordFrames('enterFullscreen')
+  if (profile === 'hd') {
+    const beforeDrawer = await original.evaluate(video => video.getBoundingClientRect().toJSON())
+    await tap('.player__episodes')
+    await expect.poll(() => page.evaluate(() => {
+      const panel = document.querySelector('.player__panel')
+      const scrim = document.querySelector('.player__panel-scrim')
+      if (!panel || !scrim || getComputedStyle(panel).opacity !== '1' || getComputedStyle(scrim).opacity !== '1') return
+      return panel.querySelector('[data-current]')?.textContent
+    })).toBe('12')
+    expect(await original.evaluate(video => video.getBoundingClientRect().toJSON())).toEqual(beforeDrawer)
+    shell('input', 'keyevent', 'KEYCODE_BACK')
+    await expect.poll(() => page.evaluate(() => Boolean(document.querySelector('.player__panel')))).toBe(false)
+    expect(await fullscreen()).toBe(true)
+    await recordFrames('episodeDrawer')
+  }
   await tap('.player__lock')
   await expect.poll(() => target('.player__lock-shield')).toBeTruthy()
   await checkOrientation('locked', inPage ? initial ?? '' : /(?:^|_)LOCKED$|^14$/)
@@ -392,6 +495,10 @@ async function runDevice(info: TestInfo, check: (orientations: Orientations, vid
 if (tv) {
   test('TV remote focus wraps between Home and Settings', async ({}, info) => runDevice(info, checkTvFocus))
 } else {
+  test('Android route picker and file chooser dismiss one layer at a time with native Back', async ({}, info) =>
+    runDevice(info, () => checkWebView(info, checkRouteMenus)))
+  test('Android search saves and restores a favorite before native Back returns to the library', async ({}, info) =>
+    runDevice(info, () => checkWebView(info, checkSearchFavorite)))
   test('Android update layout supports pause and resume', async ({}, info) =>
     runDevice(info, () => checkWebView(info, page => checkUpdateLayout(page, new URL(page.url()).origin, profile, async path => {
       writeFileSync(path, adb('exec-out', 'screencap', '-p'))

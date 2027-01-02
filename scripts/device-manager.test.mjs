@@ -49,7 +49,7 @@ mock.method(childProcess, 'execFileSync', (command, args) => {
     return ''
   }
   assert.ok(command === adb || command === cli || command === emulator)
-  if (command === emulator && args[0] === '-list-avds') return 'Phone35\r\nTablet35\r\n'
+  if (command === emulator && args[0] === '-list-avds') return device.avds ?? 'Phone35\r\nTablet35\r\n'
   device.calls.push(args.join(' '))
   const reply = device.override?.(args)
   if (reply !== undefined) return reply
@@ -84,7 +84,7 @@ function adbResponse(args) {
   if (args[0] === 'devices') return 'List of devices attached\n' + device.devices
   if (args[2] === 'emu') {
     if (args[3] === 'kill') return 'OK'
-    if (args[4] === 'name') return 'Phone35\r\r\nOK'
+    if (args[4] === 'name') return (device.launch?.[1] ?? 'Phone35') + '\r\r\nOK'
     if (args[4] === 'id') return device.avdId + '\r\nOK'
   }
   if (args[0] === 'connect') return 'connected'
@@ -195,6 +195,7 @@ test('AVD selection honors startup flags and releases only the verified launch',
   assert.equal(session.source, 'avd-started')
   assert.equal(session.serial, 'emulator-5560')
   assert.ok(device.launch.includes('-no-window'))
+  assert.ok(!device.launch.includes('-gpu'))
   device.avdId = 'replacement'
   assert.equal(releaseDevice(session).released, false)
   assert.ok(!device.calls.some(call => call.endsWith('emu kill')))
@@ -202,6 +203,42 @@ test('AVD selection honors startup flags and releases only the verified launch',
   assert.equal(releaseDevice(session).released, true)
   assert.equal(releaseDevice(session).released, false)
   assert.deepEqual(device.calls.filter(call => call.endsWith('emu kill')), ['-s emulator-5560 emu kill'])
+})
+
+test('allows an explicit renderer for a new SDK session without changing the AVD', () => {
+  process.env.PANDA_EMULATOR = emulator
+  device.tools.add(emulator)
+  process.env.PANDA_EMULATOR_GPU = 'typo'
+  assert.throws(() => prepareDevice({ avd: 'Phone35' }), /PANDA_EMULATOR_GPU/)
+  assert.equal(device.launch, undefined)
+  process.env.PANDA_EMULATOR_GPU = 'host'
+  const session = prepareDevice({ avd: 'Phone35', headless: true })
+  try {
+    assert.equal(device.launch[device.launch.indexOf('-gpu') + 1], 'host')
+  } finally { assert.equal(releaseDevice(session).released, true) }
+})
+
+test('prefers each profile’s SDK emulator and falls back to the local MuMu binding when absent', async () => {
+  process.env.PANDA_EMULATOR = emulator
+  process.env.PANDA_DEVICE_CONFIG = join(root, 'configs', 'avd-preference.json')
+  fs.writeFileSync(process.env.PANDA_DEVICE_CONFIG, JSON.stringify({ profiles: { mobile: { instanceIndex: 7 } } }))
+  const local = await import(pathToFileURL(script).href + '?avd-preference')
+  device.tools.add(emulator)
+  device.instances.push(mobile(true))
+  device.avds = 'PandaPhone9\nPandaPhone35\nPandaTablet35\nPandaTV36\nPersonalPhone'
+  for (const [profile, expected] of [['mobile', 'PandaPhone35'], ['hd', 'PandaTablet35'], ['tv', 'PandaTV36']]) {
+    device.devices = ''
+    const session = local.prepareDevice({ profile, headless: true })
+    try {
+      assert.equal(session.avd, expected)
+      assert.equal(session.source, 'avd-started')
+    } finally { assert.equal(local.releaseDevice(session).released, true) }
+  }
+  assert.equal(device.calls.some(call => call.startsWith('info ')), false)
+  assert.equal(local.prepareDevice({ profile: 'mobile', index: '7' }).source, 'mumu-reused')
+  device.avds = 'PandaTablet35\nPersonalPhone'
+  assert.equal(local.prepareDevice({ profile: 'mobile' }).source, 'mumu-reused')
+  assert.deepEqual(mutations(), [])
 })
 
 test('AVD registration timeout stops only the launched process tree before a serial is known', () => {

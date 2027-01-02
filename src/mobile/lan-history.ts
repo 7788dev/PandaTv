@@ -1,6 +1,6 @@
 import type { PandaBridge } from '../shared/api'
 import { historyExchange, type SyncResult } from '../shared/lan-history'
-import type { NativeHostConfig } from './native-bridge'
+import { bridgeRequest, type NativeHostConfig } from './native-bridge'
 
 declare global {
   interface Window { __pandaHistory?: (id: string) => void }
@@ -10,18 +10,16 @@ declare global {
 // user-state, so a progress save and a remote merge use the same serialized queue.
 export function mobileHistorySync(cfg: NativeHostConfig, user: PandaBridge['user'], cachedListing?: (id: string) => Promise<unknown>) {
   const exchange = historyExchange(user.get, user.dispatch, cachedListing)
-  const call = async (action: string, fields: { id?: string; data?: string } = {}) => {
-    const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(), action === 'sync' ? 45_000 : 8000)
-    try {
+  const call = (action: string, fields: { id?: string; data?: string } = {}) => {
+    return bridgeRequest(async signal => {
       const response = await fetch(cfg.origin + '/__panda/history-sync', {
-        method: 'POST', signal: controller.signal,
+        method: 'POST', signal,
         headers: { 'Content-Type': 'application/json', 'X-Panda-Token': cfg.token },
         body: JSON.stringify({ action, ...fields }),
       })
       if (!response.ok) throw new Error('SYNC_FAILED')
-      return await response.json()
-    } finally { clearTimeout(timeout) }
+      return response.json()
+    }, undefined, action === 'sync' ? 45_000 : undefined)
   }
 
   window.__pandaHistory = async id => {
@@ -33,23 +31,22 @@ export function mobileHistorySync(cfg: NativeHostConfig, user: PandaBridge['user
     } catch { await call('reply', { id }).catch(() => {}) }
   }
 
-  let active = false
-  let restart = false
+  let requested: boolean | undefined = false
   let enabled = false
   let pending = Promise.resolve()
   function update() {
     const wanted = enabled && !document.hidden
-    if (wanted === active && !(wanted && restart)) return pending
-    restart = false
-    active = wanted
-    pending = pending.catch(() => {}).then(async () => {
+    if (wanted === requested) return pending
+    requested = wanted
+    const task = pending.catch(() => {}).then(async () => {
       try { await call(wanted ? 'start' : 'stop') }
       catch (error) {
-        if (wanted === active) active = !wanted
+        if (pending === task) requested = undefined
         throw error
       }
     })
-    return pending
+    pending = task
+    return task
   }
   const refresh = () => { void update().catch(() => {}) }
   const change = (state: Awaited<ReturnType<typeof user.get>>) => {
@@ -61,17 +58,18 @@ export function mobileHistorySync(cfg: NativeHostConfig, user: PandaBridge['user
   document.addEventListener('visibilitychange', refresh)
   return async (): Promise<SyncResult> => {
     if (!enabled || document.hidden) throw new Error('SYNC_DISABLED')
-    await update()
-    if (!active || !enabled || document.hidden) throw new Error('SYNC_DISABLED')
-    const session = pending
+    const session = update()
+    await session
+    if (session !== pending || !enabled || document.hidden) throw new Error('SYNC_DISABLED')
     try {
       const result: SyncResult = await call('sync')
+      if (session !== pending) throw new Error('SYNC_DISABLED')
       if (!Number.isInteger(result.synced) || !Number.isInteger(result.failed)) throw new Error('SYNC_FAILED')
       return result
     } catch (error) {
       // Registration can fail after start has returned. Keep stop armed even
       // when only the request failed and the native listener is still alive.
-      if (session === pending) restart = true
+      if (session === pending) requested = undefined
       throw error
     }
   }

@@ -652,7 +652,9 @@ class MainActivity : Activity(), Navigator {
                 if (generation != playerCheckGeneration || stack.lastOrNull() !== origin) return@launch
                 clearPlayerCheck()
                 val playerState = restored?.takeIf { if (key != null) item.episodeKey(target) == key else target == preferred && item.episodeKey(target) == null }
-                pushScreen(PlayerScreen(this@MainActivity, this@MainActivity, item, target, playerState).apply { pendingFocus = playerState?.getString("focus") })
+                pushScreen(PlayerScreen(this@MainActivity, this@MainActivity, item, target, playerState, manualSelection = !resume).apply {
+                    pendingFocus = playerState?.getString("focus")
+                })
             } catch (timeout: TimeoutCancellationException) {
                 if (generation == playerCheckGeneration) toast(Copy.Extra.TIMEOUT)
             } catch (cancelled: CancellationException) {
@@ -704,6 +706,9 @@ class MainActivity : Activity(), Navigator {
             contentFrame.addView(prev.view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             syncChrome(prev)
             revealScreen(prev, returning = true)
+            if (prev is LiveScreen && popped is LivePlayerScreen) {
+                prev.restoreWatchedChannel(popped.renderedChannelId)
+            }
             prev.onShown()
             focusRestoreQueued = prev.view.post {
                 try {

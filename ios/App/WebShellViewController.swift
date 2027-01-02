@@ -2,19 +2,28 @@ import UIKit
 import WebKit
 
 final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUIDelegate {
+  typealias ProxyStarter = @Sendable (LocalProxyServer) throws -> Void
+
   private var webView: WKWebView!
   private var proxyServer: LocalProxyServer?
+  private var startingServer = false
   private var bootErrorButton: UIButton?
   private var lastRecovery: TimeInterval?
   private var isFullscreen = false
+  private let startProxy: ProxyStarter
   private let configureWebView: (WKWebViewConfiguration) -> Void
 
-  init(configureWebView: @escaping (WKWebViewConfiguration) -> Void = { _ in }) {
+  init(
+    startProxy: @escaping ProxyStarter = { try $0.start() },
+    configureWebView: @escaping (WKWebViewConfiguration) -> Void = { _ in }
+  ) {
+    self.startProxy = startProxy
     self.configureWebView = configureWebView
     super.init(nibName: nil, bundle: nil)
   }
 
   required init?(coder: NSCoder) {
+    self.startProxy = { try $0.start() }
     self.configureWebView = { _ in }
     super.init(coder: coder)
   }
@@ -46,29 +55,39 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
   }
 
   private func startServerAndLoadWebView() {
-    let webRoot = Bundle.main.url(forResource: "WebBundle", withExtension: nil)
-      ?? Bundle.main.bundleURL.appendingPathComponent("WebBundle")
-    let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-      ?? FileManager.default.temporaryDirectory
-    let storageRoot = appSupport.appendingPathComponent("panda-storage", isDirectory: true)
+    guard !startingServer else { return }
+    startingServer = true
     let platform = UIDevice.current.userInterfaceIdiom == .pad ? "ipados" : "ios"
     let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.2.3"
 
-    let server = LocalProxyServer(
-      webRoot: webRoot,
-      storageRoot: storageRoot,
-      platformName: platform,
-      appVersion: version
-    )
-    server.onNativeAction = { [weak self] event in
-      self?.handleNativeAction(event)
+    DispatchQueue.global(qos: .userInitiated).async { [weak self, startProxy] in
+      let webRoot = Bundle.main.url(forResource: "WebBundle", withExtension: nil)
+        ?? Bundle.main.bundleURL.appendingPathComponent("WebBundle")
+      let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        ?? FileManager.default.temporaryDirectory
+      let server = LocalProxyServer(
+        webRoot: webRoot,
+        storageRoot: appSupport.appendingPathComponent("panda-storage", isDirectory: true),
+        platformName: platform,
+        appVersion: version
+      )
+      do {
+        try startProxy(server)
+        DispatchQueue.main.async { [weak self] in self?.finishStartup(server) }
+      } catch {
+        DispatchQueue.main.async { [weak self] in self?.finishStartup(nil) }
+      }
     }
+  }
 
-    do {
-      _ = try server.start()
-    } catch {
+  private func finishStartup(_ server: LocalProxyServer?) {
+    startingServer = false
+    guard let server else {
       showBootError()
       return
+    }
+    server.onNativeAction = { [weak self] event in
+      self?.handleNativeAction(event)
     }
     self.proxyServer = server
 
@@ -81,9 +100,9 @@ final class WebShellViewController: UIViewController, WKNavigationDelegate, WKUI
 
     let bootstrapPayload: [String: Any] = [
       "token": server.sessionSecret,
-      "platform": platform,
+      "platform": server.platformName,
       "ipaTransfer": true,
-      "version": version,
+      "version": server.appVersion,
       "arch": "arm64",
       "origin": server.origin,
     ]

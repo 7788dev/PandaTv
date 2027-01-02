@@ -29,6 +29,32 @@ function makeConfig(platform: MobilePlatform, version = '1.2.1'): NativeHostConf
   }
 }
 
+function androidRelease(version: string) {
+  const name = 'Panda-Android-' + version + '.apk'
+  return jsonUpstream([{
+    tag_name: 'v' + version, draft: false, prerelease: false,
+    assets: [{
+      name, state: 'uploaded', size: 1024, digest: 'sha256:' + SHA_A,
+      browser_download_url: 'https://github.com/7788dev/PandaTv/releases/download/v' + version + '/' + name,
+    }],
+  }])
+}
+
+function ipaUpdater(platform: 'ios' | 'ipados', localFetch: typeof fetch) {
+  const name = 'Panda-iOS-1.2.2-unsigned.ipa'
+  return createMobileUpdater({
+    getConfig: () => ({ ...makeConfig(platform), ipaTransfer: true }),
+    fetchUpstream: async () => jsonUpstream([{
+      tag_name: 'v1.2.2', draft: false, prerelease: false,
+      assets: [{
+        name, state: 'uploaded', size: 1024, digest: 'sha256:' + SHA_A,
+        browser_download_url: 'https://github.com/7788dev/PandaTv/releases/download/v1.2.2/' + name,
+      }],
+    }]),
+    localFetch,
+  })
+}
+
 describe('pagedEpisodeRanges', () => {
   it('splits 26 numbered episodes into 1-20 and 21-26', () => {
     expect(pagedEpisodeRanges(26, 20)).toEqual([
@@ -77,6 +103,120 @@ describe('mobile update helpers', () => {
 })
 
 describe('createMobileUpdater', () => {
+  it('keeps the package and release link from the latest check when responses arrive out of order', async () => {
+    let complete!: (response: ProxyFetchResult) => void
+    const first = new Promise<ProxyFetchResult>(resolve => { complete = resolve })
+    let requests = 0
+    const openUrl = vi.fn()
+    const packages: string[] = []
+    const updater = createMobileUpdater({
+      getConfig: () => makeConfig('android'),
+      fetchUpstream: async url => {
+        if (!url.startsWith('https://api.github.com/')) return jsonUpstream([])
+        return ++requests === 1 ? first : androidRelease('1.2.3')
+      },
+      localFetch: async (_, options) => {
+        packages.push(JSON.parse(String(options?.body)).name)
+        return Response.json({ status: 'ready' })
+      },
+      openUrl,
+    })
+    const previous = updater.checkUpdate()
+    await vi.waitFor(() => expect(requests).toBe(1))
+    await expect(updater.checkUpdate()).resolves.toMatchObject({ version: '1.2.3' })
+    complete(androidRelease('1.2.2'))
+    await previous.catch(() => {})
+    await expect(updater.downloadUpdate()).resolves.toBe(true)
+    expect(packages).toEqual(['Panda-Android-1.2.3.apk'])
+    await updater.openReleases()
+    expect(openUrl).toHaveBeenCalledWith('https://github.com/7788dev/PandaTv/releases/tag/v1.2.3')
+  })
+
+  it.each([false, true])('settles a stalled Android status read on stop (discard %s) and allows a retry', async discard => {
+    const operations: string[] = []
+    let finishStatus!: (response: Response) => void
+    const status = new Promise<Response>(resolve => { finishStatus = resolve })
+    const updater = createMobileUpdater({
+      getConfig: () => makeConfig('android'),
+      fetchUpstream: async () => androidRelease('1.2.2'),
+      localFetch: async input => {
+        const operation = String(input).split('/').pop()!
+        operations.push(operation)
+        if (operation === 'status') return status
+        return Response.json({ status: operations.length === 1 ? 'downloading' : 'ready' })
+      },
+      sleep: async () => {},
+    })
+    await updater.checkUpdate()
+    const progress: UpdateDownloadProgress[] = []
+    const pending = updater.downloadUpdate(value => progress.push(value))
+    await vi.waitFor(() => expect(operations).toEqual(['download', 'status']))
+    await updater.stopUpdate(discard)
+    expect(operations.at(-1)).toBe(discard ? 'cancel' : 'pause')
+    try {
+      await expect(pending).resolves.toBe(false)
+      await expect(updater.checkUpdate()).resolves.toMatchObject({ status: 'available' })
+      await expect(updater.downloadUpdate()).resolves.toBe(true)
+    } finally { finishStatus(Response.json({ status: 'ready' })) }
+    expect(progress).toHaveLength(1)
+  }, 3000)
+
+  it.each([
+    ['ios', 'size', false],
+    ['ipados', 'size-body', true],
+    ['ios', 'media', true],
+    ['ipados', 'media-body', false],
+    ['ios', 'append', true],
+    ['ipados', 'verify', false],
+  ] as const)('stops a stalled %s IPA %s operation and allows retry', async (platform, step, discard) => {
+    const operations: string[] = []
+    let stall = true
+    let interrupted: AbortSignal | null | undefined
+    const updater = ipaUpdater(platform, async (input, options) => {
+      const operation = new URL(String(input)).searchParams.get('op') ?? 'media'
+      operations.push(operation)
+      if (stall && operation === step.split('-')[0]) {
+        interrupted = options?.signal
+        if (step.endsWith('-body')) return new Response(new ReadableStream())
+        return new Promise<Response>(() => {})
+      }
+      if (operation === 'size') return new Response('0')
+      if (operation === 'media') return new Response(new Uint8Array(1024))
+      return new Response(null, { status: operation === 'verify' ? 200 : 204 })
+    })
+    await updater.checkUpdate()
+    vi.useFakeTimers()
+    try {
+      const pending = updater.downloadUpdate()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(operations.at(-1)).toBe(step.split('-')[0])
+      const stopped = Promise.all([updater.stopUpdate(discard), pending])
+      await vi.advanceTimersByTimeAsync(0)
+      expect(await Promise.race([stopped, 'pending'])).toEqual([undefined, false])
+      expect(interrupted?.aborted).toBe(true)
+      expect(operations.includes('reset')).toBe(discard)
+      stall = false
+      await expect(updater.checkUpdate()).resolves.toMatchObject({ status: 'available' })
+      await expect(updater.downloadUpdate()).resolves.toBe(true)
+    } finally { vi.useRealTimers() }
+  })
+
+  it.each(['reset', 'share'])('bounds the wait for IPA %s outside the download', async operation => {
+    const updater = ipaUpdater('ios', async input => {
+      if (new URL(String(input)).searchParams.get('op') === operation) return new Promise<Response>(() => {})
+      return new Response('1024')
+    })
+    await updater.checkUpdate()
+    await updater.downloadUpdate()
+    vi.useFakeTimers()
+    try {
+      const pending = operation === 'share' ? updater.installUpdate() : updater.stopUpdate(true)
+      const rejection = expect(pending).rejects.toMatchObject({ code: 'TIMEOUT' })
+      await vi.advanceTimersByTimeAsync(30_000)
+      await rejection
+    } finally { vi.useRealTimers() }
+  })
+
   it.each<MobilePlatform>(['android', 'ios', 'ipados'])('selects only the summary of the chosen package on %s', async platform => {
     const summaries = { desktop: '电脑', tv: '电视', android: '安卓手机和平板', ios: '苹果手机和平板' }
     const release = {
@@ -94,6 +234,29 @@ describe('createMobileUpdater', () => {
     await expect(check({ summaries })).resolves.toMatchObject({ notes: expected })
     await expect(check({ body: '正文\n<!-- panda-summary:' + JSON.stringify(summaries) + ' -->' })).resolves.toMatchObject({ notes: expected })
     await expect(check({ summaries: { ios: '', android: '' } })).resolves.toMatchObject({ notes: undefined })
+  })
+
+  it.each(['request', 'body'])('releases Android install when the native %s stalls', async step => {
+    let stalled = true
+    let interrupted: AbortSignal | null | undefined
+    const updater = createMobileUpdater({
+      getConfig: () => makeConfig('android'),
+      localFetch: async (_, options) => {
+        if (!stalled) return Response.json({ status: 'launched' })
+        interrupted = options?.signal
+        if (step === 'body') return new Response(new ReadableStream())
+        return new Promise<Response>(() => {})
+      },
+    })
+    vi.useFakeTimers()
+    try {
+      const failure = expect(updater.installUpdate()).rejects.toMatchObject({ code: 'TIMEOUT' })
+      await vi.advanceTimersByTimeAsync(10_000)
+      await failure
+      expect(interrupted?.aborted).toBe(true)
+      stalled = false
+      await expect(updater.installUpdate()).resolves.toBeUndefined()
+    } finally { vi.useRealTimers() }
   })
 
   it('detects, downloads with progress, and launches system installer on Android', async () => {

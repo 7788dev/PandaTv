@@ -5,13 +5,15 @@ import { extra } from '../copy.extra'
 import type { UpdateDownloadProgress, UpdateResult } from '../shared/api'
 import { DOWNLOAD_PREFIXES } from '../shared/update-manifest'
 import logo from './brand/logo-mark.svg?url'
-import { Icon } from './components'
+import { Icon, SelectMenu } from './components'
 import { useBackHandler } from './router'
 import { errorText, useConfirm, useNotify } from './state'
 
 type Release = Extract<UpdateResult, { version: string }>
 type Phase = 'available' | 'downloading' | 'paused' | 'ready' | 'failed'
 const routeNames = DOWNLOAD_PREFIXES.map((prefix, i) => prefix ? `线路 ${i + 1}` : 'GitHub 直连')
+const automaticRoute = '自动选线'
+const routeItems = [{ value: -1, label: automaticRoute }, ...routeNames.map((label, value) => ({ value, label }))]
 const platformNames = { android: 'Android', ios: 'iPhone', ipados: 'iPad', win32: 'Windows', darwin: 'macOS', linux: 'Linux' }
 const mb = (bytes: number) => `${(bytes / 1048576).toFixed(1)} MB`
 const speed = (value: number) => value >= 1048576 ? mb(value) + '/s' : Math.max(1, Math.round(value / 1024)) + ' KB/s'
@@ -171,6 +173,11 @@ export function SoftwareUpdate({ version, platform }: { version?: string; platfo
     else if (ready) void install()
     else void start()
   }
+  function changeRoute(next: number) {
+    if (next === route) return
+    setRoute(next)
+    if (transferring) void stop(false, next)
+  }
   async function copyLink(target: HTMLElement) {
     if (!release?.url) return
     const url = (DOWNLOAD_PREFIXES[route] ?? '') + release.url
@@ -217,7 +224,7 @@ export function SoftwareUpdate({ version, platform }: { version?: string; platfo
         </button>
       </div>
       <Dialog.Root open={open} onOpenChange={value => value ? setOpen(true) : close()}>
-        <Dialog.Portal>
+        <Dialog.Portal className="update-portal">
           <Dialog.Backdrop className="dialog-backdrop" />
           <Dialog.Viewport className="dialog-viewport update-viewport">
             <Dialog.Popup className="dialog software-update">
@@ -241,17 +248,10 @@ export function SoftwareUpdate({ version, platform }: { version?: string; platfo
                 <div className="update-links">
                   {release.canOpenReleases && <button onClick={openPage}>{extra.openReleases}<Icon name="external" size="sm" /></button>}
                   {release.url && <button onClick={event => void copyLink(event.currentTarget)} aria-label="复制下载链接" title="复制下载链接"><Icon name="copy" size="sm" /></button>}
-                  {showRoute && <label className="update-route">
-                    {routeNames[route] ?? '自动选线'}<Icon name="chevron-down" size="sm" />
-                    <select aria-label="下载线路" disabled={busy} value={route} onChange={event => {
-                      const next = Number(event.currentTarget.value)
-                      setRoute(next)
-                      if (transferring) void stop(false, next)
-                    }}>
-                      <option value={-1}>自动选线</option>
-                      {routeNames.map((name, index) => <option key={name} value={index}>{name}</option>)}
-                    </select>
-                  </label>}
+                  {showRoute && <SelectMenu className="select update-route" label="下载线路" side="top"
+                    items={routeItems} value={route} onChange={changeRoute} disabled={busy}>
+                    {routeNames[route] ?? automaticRoute}<Icon name="chevron-down" size="sm" />
+                  </SelectMenu>}
                 </div>
                 <footer className="update-actions">
                   <button className="btn" disabled={busy} onClick={() => {

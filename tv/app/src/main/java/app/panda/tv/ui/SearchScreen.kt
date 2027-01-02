@@ -387,7 +387,8 @@ class SearchScreen(ctx: Context, nav: Navigator, initialQuery: String = "") : Sc
         if (recent.isNotEmpty()) {
             val clear = Theme.pillButton(ctx, Copy.Action.CLEAR, icon = TvIcon.TRASH, padH = 10, padV = 5, sp = 13f, quiet = true).apply {
                 setOnClickListener {
-                    nav.confirm(Copy.SettingsCopy.CLEAR_SEARCHES_TITLE, Copy.Action.CLEAR, destructive = true) {
+                    val title = Copy.Me.confirmClear(Copy.SettingsCopy.CLEAR_SEARCHES_TITLE, recent.size)
+                    nav.confirm(title, Copy.Action.CLEAR, destructive = true) {
                         nav.saveUser(StateAction.ClearSearches) {
                             if (!destroyed && query.isEmpty()) {
                                 focusPad()

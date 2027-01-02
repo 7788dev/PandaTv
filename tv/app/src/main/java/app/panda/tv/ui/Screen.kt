@@ -8,6 +8,8 @@ import android.view.KeyEvent
 import android.view.View
 import androidx.leanback.widget.BaseGridView
 import app.panda.tv.PandaTvApp
+import app.panda.tv.model.Copy
+import app.panda.tv.model.HistoryEntry
 import app.panda.tv.model.MediaType
 import app.panda.tv.model.StateAction
 import app.panda.tv.model.TvFontSize
@@ -51,6 +53,22 @@ abstract class Screen(val ctx: Context, val nav: Navigator) {
     private var itemPosition: Int? = null
 
     fun hasContentFocusMemory(): Boolean = contentFocus != null || focusGrid != null
+
+    protected fun confirmClearHistory(onCleared: () -> Unit = {}) {
+        fun ask(history: List<HistoryEntry>, title: String) {
+            nav.confirm(Copy.Me.confirmClear(title, history.size), Copy.Action.CLEAR, destructive = true) {
+                nav.saveUser(StateAction.ClearHistoryIfUnchanged(history)) { next ->
+                    if (!view.isShown) return@saveUser
+                    if (next.history.isEmpty()) {
+                        nav.toast(Copy.Toast.CLEARED)
+                        onCleared()
+                    } else ask(next.history, Copy.Me.HISTORY_CHANGED)
+                }
+            }
+        }
+        val history = nav.app.userStore.get().history
+        if (history.isEmpty()) nav.toast(Copy.Me.NO_RECORDS) else ask(history, Copy.Me.CLEAR_HISTORY_TITLE)
+    }
 
     protected fun rememberedGridPosition(grid: BaseGridView): Int? = itemPosition.takeIf { focusGrid === grid }
 

@@ -22,6 +22,7 @@ import app.panda.tv.model.MediaItem
 import app.panda.tv.model.MediaType
 import app.panda.tv.model.Rules
 import app.panda.tv.model.StateAction
+import app.panda.tv.model.UserState
 import app.panda.tv.playback.PlaybackMatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -73,10 +74,14 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
     private var favBtn: LinearLayout? = null
     private var metaTv: TextView? = null
     private var episodeSection: LinearLayout? = null
+    private var episodeAdapter: EpisodeAdapter? = null
     private var relatedGridHolder: LinearLayout? = null
     private var peopleHolder: LinearLayout? = null
     private var castTv: TextView? = null
     private var backdropView: ImageView? = null
+    private val library = LibrarySubscription(nav.app.userStore, scope) { _, user ->
+        detailItem?.let { refreshStateViews(it, user) }
+    }
 
     override val view: View get() = container
 
@@ -85,8 +90,8 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
     }
 
     override fun onShown() {
+        library.show()
         detailItem?.let { item ->
-            refreshStateViews(item)
             if (loadedRouteVersion != nav.app.playback.routeVersion) {
                 availability = null
                 loadAvailability(item)
@@ -94,8 +99,13 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
         }
     }
 
+    override fun onHidden() {
+        library.hide()
+    }
+
     override fun onDestroy() {
         destroyed = true
+        library.hide()
         loadJob?.cancel()
         availabilityJob?.cancel()
         scope.cancel()
@@ -165,6 +175,7 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
 
     private fun loadAvailability(item: MediaItem, userRetry: Boolean = false) {
         availabilityJob?.cancel()
+        episodeAdapter = null
         loadedRouteVersion = nav.app.playback.routeVersion
         if (item.type == MediaType.MOVIE) {
             episodeSection?.apply {
@@ -245,7 +256,7 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
 
     private fun render(item: MediaItem) {
         container.removeAllViews()
-        val scroll = Theme.focusScrollView(ctx).apply {
+        val scroll = Theme.focusScrollView(ctx, m.focusMarginV).apply {
             isFocusable = false
             isVerticalScrollBarEnabled = false
             clipChildren = true
@@ -407,7 +418,6 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
                 nav.saveUser(StateAction.ToggleFavorite(item.id, catalogue)) { next ->
                     val added = item.id in next.favorites
                     nav.toast(if (added) Copy.Toast.FAVORITED else Copy.Toast.UNFAVORITED)
-                    if (!destroyed) refreshStateViews(detailItem ?: item)
                 }
             }
         }
@@ -459,13 +469,13 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
         }
     }
 
-    private fun refreshStateViews(item: MediaItem) {
-        val st = nav.app.userStore.get()
-        val h = st.history.firstOrNull { it.id == item.id }
-        val isFav = item.id in st.favorites
+    private fun refreshStateViews(item: MediaItem, user: UserState = nav.app.userStore.get()) {
+        val history = user.history.firstOrNull { it.id == item.id }
+        val isFav = item.id in user.favorites
+        episodeAdapter?.updateCurrent(history?.let { Rules.episodeToPlay(item, it.episode, it.episodeKey) })
         playBtn?.let { btn ->
             val tv = btn.getChildAt(1) as? TextView ?: btn.getChildAt(0) as? TextView
-            tv?.text = Rules.playLabel(item, h)
+            tv?.text = Rules.playLabel(item, history)
         }
         favBtn?.let { btn ->
             val tv = btn.getChildAt(1) as? TextView ?: btn.getChildAt(0) as? TextView
@@ -479,6 +489,7 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
         val sec = episodeSection ?: return
         val count = item.episodes ?: 0
         if (count < 1 || count == 1 && (item.totalEpisodes ?: 1) <= 1) {
+            episodeAdapter = null
             sec.visibility = View.GONE
             return
         }
@@ -496,6 +507,7 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
             setItemSpacing(Theme.dp(ctx, 12))
         }
         val epAdapter = EpisodeAdapter(item, currentEp) { ep -> nav.openPlayer(item.id, ep, item.episodeKey(ep)) }
+        episodeAdapter = epAdapter
         epGrid.adapter = epAdapter
 
         if (ranges.size > 1) {
@@ -541,8 +553,8 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
                     }
                 }
             }
+            tabRow.selectedPosition = ranges.indexOf(activeRange)
             if (focusedRange != null) {
-                tabRow.selectedPosition = ranges.indexOf(activeRange)
                 tabRow.post { if (tabRow.isShown) tabRow.requestFocus() }
             }
             sec.addView(
@@ -694,12 +706,21 @@ class DetailScreen(ctx: Context, nav: Navigator, private val id: String, saved: 
 
     private inner class EpisodeAdapter(
         private val item: MediaItem,
-        private val currentEp: Int?,
+        private var currentEp: Int?,
         private val onPick: (Int) -> Unit,
     ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
         var numbers: List<Int> = emptyList()
             private set
         private val hasTitles = !item.episodeTitles.isNullOrEmpty()
+
+        fun updateCurrent(episode: Int?) {
+            if (episode == currentEp) return
+            val previous = currentEp
+            currentEp = episode
+            numbers.forEachIndexed { index, number ->
+                if (number == previous || number == episode) notifyItemChanged(index)
+            }
+        }
 
         fun setRange(f: Int, t: Int) {
             numbers = Rules.playableEpisodes(item, f, t)

@@ -105,7 +105,7 @@ test('shared rules check TV parity once before smoke tests, even without a devic
 
 test('each TV vector input selects parity checks and mixed changes run them once', () => {
   const paths = [
-    'src/contract/rules.ts', 'src/shared/playback-rules.ts', 'src/shared/source-rules.ts',
+    'src/contract/rules.ts', 'src/shared/playback-rules.ts', 'src/shared/season-catalogue.ts', 'src/shared/source-rules.ts',
     'src/main/data/normalize.ts', 'src/main/playback/delivery.ts', 'src/shared/title-search.ts',
     'resources/rule-calibration.json', 'resources/play-sources.json', 'resources/search-titles.tsv',
     'scripts/local-source-rules.ts', 'scripts/export-tv-vectors.ts', 'scripts/export-tv-vectors.mjs',

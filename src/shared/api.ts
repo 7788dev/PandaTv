@@ -43,10 +43,10 @@ export type StateAction =
   | { type: 'history:record'; entry: HistoryEntry }
   | { type: 'history:remove'; id: string }
   | { type: 'history:restore'; entry: HistoryEntry }
-  | { type: 'history:clear' }
+  | { type: 'history:clear'; expected?: readonly HistoryEntry[] }
   | { type: 'history:merge'; entries: HistoryEntry[] }
   | { type: 'search:add'; query: string }
-  | { type: 'search:clear' }
+  | { type: 'search:clear'; expected?: readonly string[] }
   | { type: 'settings'; patch: Partial<Settings> }
 export type UpdateResult = { status: 'current' | 'available'; version: string; canOpenReleases?: boolean; canDownload?: boolean; size?: number; notes?: string; url?: string; external?: boolean } | { status: 'unpublished' }
 export type UpdateDownloadProgress = {

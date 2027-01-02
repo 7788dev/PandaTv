@@ -117,16 +117,31 @@ function EpisodeJump({ item, onSelect, onClose }: Pick<EpisodeProps, 'item' | 'o
     if (event.key === 'Escape') { event.stopPropagation(); event.preventDefault(); onClose() }
   }}>
     <input className="field__input" inputMode="numeric" autoComplete="off" autoFocus placeholder={label} aria-label={label}
-      aria-invalid={Boolean(value && error)} value={value} onChange={event => setValue(event.target.value.trim())} />
+      aria-invalid={Boolean(value && error)} value={value} onChange={event => setValue(event.target.value.trim().replace(/[０-９]/g, digit => digit.normalize('NFKC')))} />
     <button type="submit" disabled={Boolean(error)} className="btn">{t.action.play}</button>
     {value && error && <span role="status">{error}</span>}
   </form>
 }
 
+export function useEpisodeJump(item: MediaItem, onSelect: EpisodeProps['onSelect']) {
+  const [open, setOpen] = useState(false)
+  const jumpButton = useRef<HTMLButtonElement>(null)
+  const available = (item.episodes ?? 0) > 40
+  return {
+    trigger: available && <button ref={jumpButton} className="text-btn" type="button" aria-expanded={open} onClick={() => setOpen(value => !value)}>
+      {open ? t.action.cancel : <><Icon name="search" size="sm" />{fmt(extra.jumpEpisode, { unit: item.unit ?? extra.episodeUnit })}</>}
+    </button>,
+    form: available && open && <EpisodeJump item={item} onSelect={onSelect} onClose={() => {
+      setOpen(false)
+      jumpButton.current?.focus({ preventScroll: true })
+    }} />,
+    hide: () => setOpen(false),
+  }
+}
+
 export function EpisodePicker({ item, current, onSelect, title, close }: EpisodeProps & { title: ReactNode; close: ReactNode }) {
   const [from, setFrom] = useState<number>()
-  const [jump, setJump] = useState(false)
-  const jumpButton = useRef<HTMLButtonElement>(null)
+  const jump = useEpisodeJump(item, onSelect)
   const body = useRef<HTMLDivElement>(null)
   const size = pageSize(item)
   const ranges = useMemo(() => pagedEpisodeRanges(item.episodes ?? 0, size, item.episodeNumbers), [item.episodes, item.episodeNumbers, size])
@@ -147,16 +162,11 @@ export function EpisodePicker({ item, current, onSelect, title, close }: Episode
     <header className="episode-picker__head">
       {title}
       <span className="watch-eps__count">{episodeCount(item)}</span>
-      {(item.episodes ?? 0) > 40 && <button ref={jumpButton} className="text-btn" type="button" aria-expanded={jump} onClick={() => setJump(value => !value)}>
-        {jump ? t.action.cancel : <><Icon name="search" size="sm" />{fmt(extra.jumpEpisode, { unit: item.unit ?? extra.episodeUnit })}</>}
-      </button>}
+      {jump.trigger}
       {close}
     </header>
-    {jump && <EpisodeJump item={item} onSelect={onSelect} onClose={() => {
-      setJump(false)
-      jumpButton.current?.focus({ preventScroll: true })
-    }} />}
-    {range && <EpisodeRangeBar ranges={ranges} activeFrom={range.from} onSelect={next => { setJump(false); setFrom(next) }} />}
+    {jump.form}
+    {range && <EpisodeRangeBar ranges={ranges} activeFrom={range.from} onSelect={next => { jump.hide(); setFrom(next) }} />}
     <div className="episode-picker__body" ref={body}>
       {range && <div className={`${item.episodeTitles?.length ? 'eplist' : 'eps'} fade-in`} key={range.from}>
         <EpisodeCells item={item} current={current} from={range.from} to={range.to} onSelect={onSelect} />

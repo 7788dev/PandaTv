@@ -11,7 +11,7 @@ const nodeBuild = /^(?:package(?:-lock)?\.json|\.npmrc|tsconfig\.json)$/
 const mobileWeb = /^src\/(?:mobile\/|renderer\/|shared\/|contract\/|main\/(?:data\/|danmu\/|playback\/|adult\.ts$)|copy[^/]*\.ts$)|^(?:vite\.mobile\.config\.ts|playwright(?:\.mobile)?\.config\.ts)$/
 const mobileTests = /^e2e\/(?:mobile[.-]|(?:global-setup|quality-performance|quality-reporter)\.ts$)/
 const localSourceRules = 'scripts/local-source-rules.ts'
-const tvRules = /^src\/(?:contract\/|shared\/(?:rules\/|(?:custom-route-address|hash|hls|playback-rules|source-rules|title-search)\.ts$)|main\/(?:adult\.ts$|data\/(?:normalize|taxonomy|hot-search)\.ts$|playback\/|danmu\/)|mobile\/danmu-(?:http|codec)\.ts$)/
+const tvRules = /^src\/(?:contract\/|shared\/(?:rules\/|(?:custom-route-address|hash|hls|playback-rules|season-catalogue|source-rules|title-search)\.ts$)|main\/(?:adult\.ts$|data\/(?:normalize|taxonomy|hot-search)\.ts$|playback\/|danmu\/)|mobile\/danmu-(?:http|codec)\.ts$)/
 const androidRuntime = new Set(JSON.parse(readFileSync(new URL('../android/tvbox-runtime-sources.json', import.meta.url), 'utf8'))
   .map(source => `tv/app/src/main/java/${source}`))
 

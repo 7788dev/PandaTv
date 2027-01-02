@@ -628,6 +628,41 @@
     opacity: 1;
   }
 
+  @media (max-width: 860px) {
+    .app:not([data-mobile]) .player__bottom { padding: 0 12px 10px; }
+    .app:not([data-mobile]) .player__bar {
+      flex-wrap: wrap;
+      gap: var(--sp-1);
+      height: auto;
+    }
+    .app:not([data-mobile]) .player__group { min-height: 40px; gap: 2px; }
+    .app:not([data-mobile]) .player__bar .icon-btn { width: 36px; height: 36px; }
+    .app:not([data-mobile]) .player__bar .btn--ghost { padding-inline: 7px; }
+    .app:not([data-mobile]) .player__time { margin-left: var(--sp-2); }
+    .app:not([data-mobile]) .player__volume .slider {
+      width: 64px;
+      margin-inline: var(--sp-1);
+      opacity: 1;
+      transition: none;
+    }
+  }
+
+  @media (max-width: 704px) {
+    .app:not([data-mobile]) .player__shade {
+      background:
+        linear-gradient(to bottom, #000b, #0007 44px, transparent 98px),
+        linear-gradient(to top, #000d, #0009 88px, transparent 158px);
+    }
+    .app:not([data-mobile]) .player__group { width: 100%; gap: var(--sp-1); }
+    .app:not([data-mobile]) .player__group:last-child { justify-content: space-between; }
+    .app:not([data-mobile]) .player__volume .slider { width: 84px; }
+    .app:not([data-mobile]) .player__time { margin-left: auto; margin-right: var(--sp-2); }
+    .app:not([data-mobile]) .danmu-pop { max-height: min(680px, calc(100vh - var(--bar-h) - 132px)); }
+    .app:not([data-mobile]) :is(.player__skip, .upnext) { bottom: 132px; }
+    .app:not([data-mobile]) .upnext { padding: var(--sp-2) var(--sp-3); }
+    .app:not([data-mobile]) .upnext__actions { margin-top: var(--sp-2); }
+  }
+
   /* 进度条的填充和滑块直接更新 transform，--h 控制悬停位置。 */
   .seek {
     position: relative;
@@ -748,6 +783,9 @@
     transition-delay: 0s;
   }
 
+  .app:not([data-mobile]) .player__skip { background: var(--c-glass); }
+  .app:not([data-mobile]) .player__skip:hover { background: var(--c-glass-strong); }
+
   .upnext {
     position: absolute;
     right: var(--gutter);
@@ -773,6 +811,12 @@
     translate: 0 0;
     transition-delay: 0s;
   }
+
+  .app:not([data-mobile]) .upnext {
+    max-width: calc(50% - var(--gutter) - 38px - var(--sp-2));
+  }
+
+  .app:not([data-mobile]) .upnext__label { color: var(--c-text-2); }
 
   .upnext__label {
     font-size: var(--fs-12);

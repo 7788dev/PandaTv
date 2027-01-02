@@ -59,8 +59,11 @@ class MeScreen(ctx: Context, nav: Navigator, initialTab: String? = null) : Scree
     private lateinit var histTabBtn: LinearLayout
     private lateinit var clearHistBtn: LinearLayout
     private lateinit var syncHistBtn: LinearLayout
+    private val removeHint = Theme.label(ctx, Copy.Me.REMOVE_HINT, sp = 13f, color = Theme.PAPER_70).apply {
+        gravity = Gravity.CENTER
+        visibility = View.INVISIBLE
+    }
     private var syncing = false
-    private var unsubscribe: (() -> Unit)? = null
     private var entries: List<Pair<MediaItem, HistoryEntry?>> = emptyList()
     private var loadJob: Job? = null
     private var destroyed = false
@@ -78,6 +81,10 @@ class MeScreen(ctx: Context, nav: Navigator, initialTab: String? = null) : Scree
     private var pageError: Throwable? = null
     private var generation = 0L
     private var resumePage = false
+    private val library = LibrarySubscription(nav.app.userStore, scope) { _, user ->
+        val changed = if (tab == "history") requestedHistory != user.history else requestedIds != user.favorites
+        if (requestedTab != tab || changed) refresh()
+    }
 
     override val view: View get() = root
 
@@ -91,20 +98,12 @@ class MeScreen(ctx: Context, nav: Navigator, initialTab: String? = null) : Scree
     }
 
     override fun onShown() {
-        if (unsubscribe == null) unsubscribe = nav.app.userStore.subscribe { next ->
-            scope.launch {
-                if (unsubscribe != null && tab == "history" && next.history != requestedHistory) refresh()
-            }
-        }
-        val state = nav.app.userStore.get()
-        val ids = if (tab == "history") state.history.map { it.id } else state.favorites
-        if (requestedTab != tab || requestedIds != ids || (tab == "history" && requestedHistory != state.history)) refresh()
-        else if (!loading && pageError == null && (!initialLoaded || resumePage)) loadPage()
+        library.show()
+        if (!requestedIds.isNullOrEmpty() && !loading && pageError == null && (!initialLoaded || resumePage)) loadPage()
     }
 
     override fun onHidden() {
-        unsubscribe?.invoke()
-        unsubscribe = null
+        library.hide()
         resumePage = loading
         generation++
         loadJob?.cancel()
@@ -113,7 +112,7 @@ class MeScreen(ctx: Context, nav: Navigator, initialTab: String? = null) : Scree
 
     override fun onDestroy() {
         destroyed = true
-        unsubscribe?.invoke()
+        library.hide()
         loadJob?.cancel()
         scope.cancel()
     }
@@ -180,17 +179,14 @@ class MeScreen(ctx: Context, nav: Navigator, initialTab: String? = null) : Scree
         clearHistBtn = Theme.pillButton(ctx, Copy.Action.CLEAR, danger = true, icon = TvIcon.TRASH, padH = 15, padV = 8, sp = 13.5f).apply {
             setOnKeyListener(upToTopBar)
             setOnClickListener {
-                nav.confirm(Copy.Me.CLEAR_HISTORY_TITLE, Copy.Action.CLEAR, destructive = true) {
-                    nav.saveUser(StateAction.ClearHistory) {
-                        nav.toast(Copy.Toast.CLEARED)
-                        if (!destroyed) refresh()
-                    }
+                confirmClearHistory {
+                    histTabBtn.requestFocus()
                 }
             }
         }
         bar.addView(favTabBtn)
         bar.addView(histTabBtn)
-        bar.addView(View(ctx).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
+        bar.addView(removeHint, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         syncHistBtn = Theme.pillButton(ctx, Copy.Me.SYNC, padH = 15, padV = 8).apply {
             setOnKeyListener(upToTopBar)
             setOnClickListener { syncHistory() }
@@ -244,8 +240,10 @@ class MeScreen(ctx: Context, nav: Navigator, initialTab: String? = null) : Scree
         }
         if (ids.isEmpty()) {
             entries = emptyList()
+            removeHint.visibility = View.INVISIBLE
             bodyBox.removeAllViews()
-            bodyBox.addView(Theme.emptyOrErrorBox(ctx, if (!isHistory) Copy.Me.EMPTY_FAVORITES else Copy.Me.EMPTY_HISTORY))
+            bodyBox.addView(Theme.emptyOrErrorBox(ctx, if (isHistory) Copy.Me.EMPTY_HISTORY else Copy.Me.EMPTY_FAVORITES,
+                Copy.Me.FIND_TITLE, iconName = if (isHistory) TvIcon.HISTORY else TvIcon.HEART) { nav.openSearch() })
             pageFooter.show()
             return
         }
@@ -276,10 +274,9 @@ class MeScreen(ctx: Context, nav: Navigator, initialTab: String? = null) : Scree
             nav.saveUser(action) {
                 if (!destroyed) {
                     nav.toast(if (history) Copy.Toast.REMOVED else Copy.Toast.UNFAVORITED)
-                    if (entries.isEmpty() || entries.singleOrNull()?.first?.id == id) {
+                    if (view.isShown && history == (tab == "history") && (entries.isEmpty() || entries.singleOrNull()?.first?.id == id)) {
                         (if (history) histTabBtn else favTabBtn).requestFocus()
                     }
-                    refresh()
                 }
             }
         }
@@ -309,6 +306,7 @@ class MeScreen(ctx: Context, nav: Navigator, initialTab: String? = null) : Scree
         val history = requestedHistory.orEmpty().associateBy { it.id }
         val previous = entries
         val next = ids.mapNotNull { id -> records[id]?.let { enrichEpisodes(it) to history[id] } }
+        removeHint.visibility = if (next.isEmpty()) View.INVISIBLE else View.VISIBLE
         val grid = if (tab == "history") historyGrid else posterGrid
         val adapter = if (tab == "history") histAdapter else favAdapter
         if (previous != next) {

@@ -143,6 +143,7 @@ export async function mobileFixture(page: Page, platform: 'android' | 'ios' | 'i
         return route.fulfill({ json: { version: bundledRules.version + 1, verifiedAt: '2026-11-24', maxDropRatio: 0.15, foreignBlockMaxSeconds: 60, sources } })
       }
       contentRequests.push(upstream.host)
+      if (upstream.hostname === 'www.4kcz.com' && upstream.pathname === '/nimasile') return route.fulfill({ body: '<ul></ul>' })
       if (upstream.hostname === 'top.baidu.com') {
         const board = upstream.searchParams.get('tab') === 'teleplay' ? 'teleplay' : 'movie'
         return route.fulfill({ json: { success: true, data: { cards: [{ component: 'tabImgInfoList', content: [{ content: Array.from({ length: 6 }, (_, i) => ({

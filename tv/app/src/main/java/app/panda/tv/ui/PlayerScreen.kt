@@ -80,6 +80,7 @@ class PlayerScreen(
     initialItem: MediaItem,
     initialEpisode: Int,
     restored: android.os.Bundle? = null,
+    manualSelection: Boolean = false,
 ) : Screen(ctx, nav) {
     override fun saveRoute() = super.saveRoute().apply {
         putString("page", "player")
@@ -94,9 +95,6 @@ class PlayerScreen(
 
     private val m = Theme.metrics(ctx)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val root = FrameLayout(ctx).apply {
-        setBackgroundColor(Color.BLACK)
-    }
     private val surfaceView = SurfaceView(ctx).apply {
         isFocusable = false
         isFocusableInTouchMode = false
@@ -142,6 +140,7 @@ class PlayerScreen(
     }
     private val titleTv = Theme.label(ctx, sp = 22f, color = Theme.PAPER_50, bold = true)
     private val epTv = Theme.label(ctx, sp = 14f, color = Theme.PAPER_100)
+    private val root = playerFrame(ctx, topShade, osdBox, sourceNotice)
 
     private val chapterPrefs = ctx.getSharedPreferences("playback-chapters-v1", Context.MODE_PRIVATE)
     private val chapterHistory = ChapterHistory(
@@ -334,7 +333,7 @@ class PlayerScreen(
         danmu.prepare()
         buildLayout()
         buildPlayer()
-        loadAndStart(retry = false, fromSource = null)
+        loadAndStart(retry = false, fromSource = null, manualSelection = manualSelection)
     }
 
     override fun onHidden() {
@@ -585,7 +584,7 @@ class PlayerScreen(
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 rightMargin = Theme.dp(ctx, 10)
             }
-            setOnClickListener { advanceToNext() }
+            setOnClickListener { advanceToNext(it) }
         }
         upNextCancelBtn.setOnClickListener {
             upNextCancelled = true
@@ -663,7 +662,7 @@ class PlayerScreen(
             clipToPadding = false
         }
         playPauseBtn.setOnClickListener { togglePlayPause(); scheduleIdleHide() }
-        nextBtn.setOnClickListener { advanceToNext(fromButton = true) }
+        nextBtn.setOnClickListener { advanceToNext(it) }
         episodesBtn.setOnClickListener { openPanel(Panel.EPISODES, episodesBtn) }
         lineBtn.setOnClickListener { openPanel(Panel.LINES, lineBtn) }
         qualityBtn.setOnClickListener { openPanel(Panel.QUALITY, qualityBtn) }
@@ -912,6 +911,7 @@ class PlayerScreen(
         retainCurrent: Boolean = false,
         rejectedCandidates: Set<String> = emptySet(),
         automatic: Boolean = false,
+        manualSelection: Boolean = false,
     ) {
         preparedNext = null
         seekCommitJob?.cancel()
@@ -985,7 +985,8 @@ class PlayerScreen(
                         try {
                             candidate = playbackService.resolve(item, targetEpisode, targetQuality, retry = retry,
                                 hints = workHints, from = fromSource, retryFailureKind = retryFailureKind, switchingFrom = switchingFrom,
-                                userRetry = userRetry, failedCandidates = rejectedCandidates, automatic = automatic)
+                                userRetry = userRetry, failedCandidates = rejectedCandidates, automatic = automatic,
+                                tryCooledLast = manualSelection && attempt == 0)
                             break
                         } catch (cancelled: CancellationException) {
                             throw cancelled
@@ -1649,21 +1650,21 @@ class PlayerScreen(
 
     private fun hasNextEpisode(): Boolean = nextEpisode() != null
 
-    private fun advanceToNext(fromButton: Boolean = false) {
+    private fun advanceToNext(button: View? = null) {
         val target = nextEpisode() ?: return
         if (autoAdvanced) return
         val player = exoPlayer
         val source = playbackData
         val series = source?.chapterSeriesKey
-        if (fromButton && sourceStarted && playingEpisode == episode && player != null && !outroSkipped &&
+        if (button === nextBtn && sourceStarted && playingEpisode == episode && player != null && !outroSkipped &&
             series != null && source.outro == null && manualOutroLength == null && nav.app.userStore.get().settings.skipIntro) {
             chapterHistory.recordClosing(series, episode, player.duration / 1000.0, (player.duration - player.currentPosition) / 1000.0)
         }
         autoAdvanced = true
-        selectEpisode(target)
+        selectEpisode(target, manual = button != null)
     }
 
-    private fun selectEpisode(targetEpisode: Int) {
+    private fun selectEpisode(targetEpisode: Int, manual: Boolean = true) {
         saveHistory()
         startedPlayback = false
         episode = targetEpisode
@@ -1674,7 +1675,7 @@ class PlayerScreen(
         bufferSamples.clear()
         bufferScene = "playing"
         closePanel()
-        loadAndStart(retry = false, fromSource = null)
+        loadAndStart(retry = false, fromSource = null, manualSelection = manual)
     }
 
     private fun observeProgress(position: Long) {
@@ -1692,8 +1693,8 @@ class PlayerScreen(
         val recordedEpisode = playingEpisode ?: return
         if (p.isPlaying || p.playbackState == Player.STATE_ENDED) observeProgress(p.currentPosition)
         if (progressEpisode != recordedEpisode) return
-        val posSec = p.currentPosition.coerceAtLeast(0L) / 1000.0
         val durSec = p.duration / 1000.0
+        val posSec = if (autoAdvanced && outroSkipped) durSec else p.currentPosition.coerceAtLeast(0L) / 1000.0
         val entry = Rules.historyRecord(item.id, recordedEpisode, posSec, durSec, Rules.nextEpisode(item, recordedEpisode), item.episodeKeys)
             .copy(at = progressAt, catalogue = PlaybackMatchers.catalogueIdentity(item))
         lastSavedAt = android.os.SystemClock.elapsedRealtime()

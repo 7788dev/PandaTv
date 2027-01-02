@@ -15,6 +15,7 @@ export function mobileUserStore() {
   let archiveId = 0
   let queue: Promise<unknown> = Promise.resolve()
   let reading: Promise<UserState> | undefined
+  let loadAttempted = false
   const listeners = new Set<(state: UserState) => void>()
 
   function run<T>(action: () => Promise<T>): Promise<T> {
@@ -23,18 +24,31 @@ export function mobileUserStore() {
     return result
   }
 
+  function publish(next: UserState) {
+    for (const listener of listeners) {
+      try { listener(userSnapshot(next)) }
+      catch { console.error('User state subscriber failed') }
+    }
+  }
+
   async function load(): Promise<UserState> {
     if (state) return state
+    const retry = loadAttempted
+    loadAttempted = true
     corrupt = undefined
     try {
       saved = await storageRead(primaryKey)
-      if (saved === null && await storageRead(backupKey) === null) return state = initialUserState()
+      if (saved === null && await storageRead(backupKey) === null) state = initialUserState()
     } catch { throw new Error(extra.stateCorrupt) }
     if (saved !== null) {
-      try { return state = parseUserState(saved) } catch { /* Offer explicit recovery below. */ }
+      try { state = parseUserState(saved) } catch { /* Offer explicit recovery below. */ }
     }
-    corrupt = saved
-    throw new Error(extra.stateCorrupt)
+    if (!state) {
+      corrupt = saved
+      throw new Error(extra.stateCorrupt)
+    }
+    if (retry) publish(state)
+    return state
   }
 
   // Startup, LAN sync and favorite migration request the same snapshot. A queued
@@ -74,10 +88,7 @@ export function mobileUserStore() {
     saved = encoded
     corrupt = undefined
     state = next
-    for (const listener of listeners) {
-      try { listener(userSnapshot(next)) }
-      catch { console.error('User state subscriber failed') }
-    }
+    publish(next)
     return userSnapshot(next)
   }
 

@@ -94,6 +94,19 @@ class HomeScreen(ctx: Context, nav: Navigator, saved: android.os.Bundle? = null)
     private var visible = false
     private var destroyed = false
     private var activeHeroHolder: HeroViewHolder? = null
+    private val library = LibrarySubscription(nav.app.userStore, scope) { previous, user ->
+        val domestic = user.settings.homeDomestic
+        if (loadedDomestic != null && loadedDomestic != domestic) {
+            feed = null
+            load()
+        } else if (feed != null && previous?.history != user.history) {
+            if (previous == null) nav.app.douban.cachedHome(domestic)?.let {
+                feed = it
+                syncBlocks()
+            }
+            refreshContinue(user.history)
+        }
+    }
 
     override val view: View get() = container
 
@@ -104,31 +117,21 @@ class HomeScreen(ctx: Context, nav: Navigator, saved: android.os.Bundle? = null)
 
     override fun onShown() {
         visible = true
-        val domestic = nav.app.userStore.get().settings.homeDomestic
-        if (loadedDomestic != null && loadedDomestic != domestic) {
-            feed = null
-            load()
-        } else if (feed != null) {
-            nav.app.douban.cachedHome(domestic)?.let {
-                feed = it
-                syncBlocks()
-            }
-            refreshContinue()
-        }
+        library.show()
         startHeroAutoCycle()
     }
 
     override fun onHidden() {
         if (visible) lastShelf = homeAdapter.keyAt(homeList.selectedPosition) ?: lastShelf
         visible = false
+        library.hide()
         heroAutoJob?.cancel()
         continueJob?.cancel()
     }
 
     override fun onDestroy() {
         destroyed = true
-        visible = false
-        heroAutoJob?.cancel()
+        onHidden()
         loadJob?.cancel()
         scope.cancel()
     }
@@ -189,18 +192,18 @@ class HomeScreen(ctx: Context, nav: Navigator, saved: android.os.Bundle? = null)
         return nav.app.playback.knownAvailability(item.id)?.applyTo(item) ?: item
     }
 
-    private fun refreshContinue() {
+    private fun refreshContinue(history: List<HistoryEntry> = nav.app.userStore.get().history) {
         continueJob?.cancel()
         if (!visible) return
-        val entries = Rules.continuing(nav.app.userStore.get().history)
+        val entries = Rules.continuing(history)
             .filterNot { it.catalogue?.hideFromRecommendations == true }.take(14)
-        if (entries.isEmpty()) {
-            if (continuePairs.isNotEmpty()) {
-                continuePairs = emptyList()
-                syncBlocks()
-            }
-            return
+        val previous = continuePairs.associate { it.first.id to it.first }
+        val retained = entries.mapNotNull { entry -> previous[entry.id]?.let { it to entry } }
+        if (continuePairs != retained) {
+            continuePairs = retained
+            syncBlocks()
         }
+        if (entries.isEmpty()) return
         continueJob = scope.launch {
             val items = runCatching { nav.app.douban.byIds(entries.map { it.id }) }.getOrNull() ?: return@launch
             ensureActive()
@@ -263,10 +266,7 @@ class HomeScreen(ctx: Context, nav: Navigator, saved: android.os.Bundle? = null)
         for (s in current.shelves) {
             when (s) {
                 is Shelf.ContinueShelf -> if (continuePairs.isNotEmpty()) {
-                    val sig = continuePairs.joinToString("|") {
-                        "${it.first.id}:${it.first.episodes ?: 0}:${it.second.episode}:${it.second.position.toInt()}"
-                    }
-                    next.add(HomeBlock.Continue(continuePairs, sig))
+                    next.add(HomeBlock.Continue(continuePairs))
                 }
                 is Shelf.RowShelf -> if (s.items.isNotEmpty()) {
                     next.add(HomeBlock.Row(s))
@@ -298,10 +298,10 @@ class HomeScreen(ctx: Context, nav: Navigator, saved: android.os.Bundle? = null)
             override fun sameContent(other: HomeBlock): Boolean = other is Hero && other.items == items
         }
 
-        data class Continue(val pairs: List<Pair<MediaItem, HistoryEntry>>, val sig: String) : HomeBlock {
+        data class Continue(val pairs: List<Pair<MediaItem, HistoryEntry>>) : HomeBlock {
             override val key: String = "continue"
             override val viewType: Int = TYPE_SHELF_WIDE
-            override fun sameContent(other: HomeBlock): Boolean = other is Continue && other.sig == sig
+            override fun sameContent(other: HomeBlock): Boolean = other is Continue && other.pairs == pairs
         }
 
         data class Row(val shelf: Shelf.RowShelf) : HomeBlock {

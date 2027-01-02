@@ -770,6 +770,65 @@ describe('MobilePlaybackService regressions', () => {
     expect(new URL(playback.url).searchParams.get('u')).toBe('https://media.example.org/4.mp4')
   })
 
+  it('finds season one past page one, skips a sorted index, and renews the correct local episode of season two', async () => {
+    const item: MediaItem = { ...show, title: '长篇回归', type: 'anime' }
+    const season = (index: number, changed = false) => ({
+      vod_id: index, vod_name: item.title + '第' + index + '季', type_name: '动画', vod_year: 2025,
+      vod_douban_id: 999, vod_remarks: '全12集', vod_play_from: 'main',
+      vod_play_url: Array.from({ length: 12 }, (_, order) => '第' + (order + 1) + '集$https://media.example.org/' +
+        (changed ? 'renewed/' : '') + index + '/' + (order + 1) + '.mp4').join('#'),
+    })
+    const requests: string[] = []
+    mocks.proxyFetch.mockImplementation(async (url: string) => {
+      if (url === SOURCE_RULES_URL) return { status: 200, url, text: rulesManifest }
+      const api = new URL(url)
+      const renewed = api.searchParams.get('ids') === '2'
+      const secondPage = api.searchParams.get('pg') === '2'
+      requests.push(api.search)
+      const sorted = { ...season(1), vod_play_url: Array.from({ length: 36 }, (_, index) =>
+        String.fromCharCode(0x4e00 + index) + '的故事$https://media.example.org/index/' + index + '.mp4').join('#') }
+      const listing = api.hostname.startsWith('mixed.') ? { list: [sorted] }
+        : { list: [season(secondPage ? 1 : 2, renewed)], pagecount: '2' }
+      return { status: 200, url, text: JSON.stringify(listing) }
+    })
+    stubFetch(async () => new Response(mp4Bytes))
+    const service = makeService([], item)
+    expect(await service.availability(item.id, 1)).toEqual({ episodes: 24 })
+    expect((await service.sources(item.id, 1)).list.map(line => line.key)).toEqual(['num'])
+    expect(requests.filter(request => request.includes('pg=2'))).toHaveLength(1)
+    const playback = await service.playback(item.id, 13)
+    expect(new URL(playback.url).searchParams.get('u')).toBe('https://media.example.org/2/1.mp4')
+    const retry = await service.retryPlayback(item.id, 13, '1080P', 'stall')
+    expect(new URL(retry.url).searchParams.get('u')).toBe('https://media.example.org/renewed/2/1.mp4')
+    expect(requests.at(-1)).toContain('ids=2')
+  })
+
+  it.each(['timeout', 'empty'])('refreshes a partial season catalogue after a second page outage (%s)', async outage => {
+    let online = false
+    mocks.proxyFetch.mockImplementation(async (url: string) => {
+      if (url === SOURCE_RULES_URL) return { status: 200, url, text: rulesManifest }
+      if (url.includes('num.example.org')) return vodResponse(url, [])
+      const number = Number(new URL(url).searchParams.get('pg') ?? 1)
+      if (number === 2 && !online) {
+        if (outage === 'timeout') throw Error('timeout')
+        return vodResponse(url, [])
+      }
+      const row = {
+        vod_id: number, vod_name: show.title + '第' + number + '季', type_name: '电视剧', vod_year: show.year,
+        vod_douban_id: 999, vod_remarks: '全2集', vod_play_from: 'main',
+        vod_play_url: [1, 2].map(index => '第' + index + '集$https://media.example.org/' + number + '/' + index + '.mp4').join('#'),
+      }
+      return { status: 200, url, text: JSON.stringify({ list: [row], pagecount: 2 }) }
+    })
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    const service = makeService()
+    expect(await service.availability(show.id)).toEqual({ episodes: 2 })
+    online = true
+    clock.mockReturnValue(now + 6_000)
+    expect(await service.availability(show.id, 3)).toEqual({ episodes: 4 })
+  })
+
   it('exposes the complete named catalogue alongside a short numbered line', async () => {
     mocks.proxyFetch.mockImplementation(async (url: string) => {
       if (url === SOURCE_RULES_URL) return { status: 200, url, text: rulesManifest }
@@ -1032,6 +1091,26 @@ describe('MobilePlaybackService regressions', () => {
     expect(queries.slice(0, 7)).toEqual(Array(7).fill(show.title))
     expect(queries.slice(7)).toEqual(Array(6).fill('别名'))
     expect(result.list.map(entry => entry.key)).toEqual(['s6'])
+  })
+
+  it('still queries later catalogues when second pages occupy all six search workers', async () => {
+    vi.useFakeTimers()
+    const config = JSON.parse(rulesManifest)
+    config.sources = Array.from({ length: 7 }, (_, index) => ({ ...config.sources[0], key: 's' + index,
+      priority: index, api: 'https://s' + index + '.example.org/vod' }))
+    mocks.proxyFetch.mockImplementation(async (url: string, options) => {
+      if (url === SOURCE_RULES_URL) return { status: 200, url, text: JSON.stringify(config) }
+      const api = new URL(url)
+      if (api.hostname === 's6.example.org') return vodResponse(url, ['第1集$https://media.example.org/1.mp4'])
+      if (!api.searchParams.has('pg')) return { status: 200, url, text: JSON.stringify({ list: [], pagecount: 2 }) }
+      return new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(Error('aborted')), { once: true }))
+    })
+    try {
+      const result = makeService().sources(show.id, 1)
+      const assertion = expect(result).resolves.toMatchObject({ list: [{ key: 's6' }] })
+      await vi.advanceTimersByTimeAsync(9200)
+      await assertion
+    } finally { vi.useRealTimers() }
   })
 
   it('gives later imported catalogues their own timeout after waiting for a search worker', async () => {
@@ -1839,6 +1918,75 @@ describe('MobilePlaybackService regressions', () => {
       const playback = await pending
       expect(playback.sourceKey).toBe(high.key)
       expect(decodeURIComponent(playback.url)).toContain('ikan-high-ep-1.mp4')
+    } finally { vi.useRealTimers() }
+  })
+
+  it('starts the preferred built-in site without waiting for a stalled backup catalogue', async () => {
+    vi.useFakeTimers()
+    try {
+      const high = officialDrpySource('primary', 512)
+      const low = officialDrpySource('backup', 511)
+      mocks.proxyFetch.mockImplementation(async (url: string) => url === SOURCE_RULES_URL
+        ? { status: 200, url, text: rulesManifest } : vodResponse(url, []))
+      stubFetch(async () => new Response(mp4Bytes))
+      const run = mockOfficialSources({ searchDelay: source => source.key === low.key ? 6500 : 150 })
+      const service = makeOfficialService([high, low], run)
+      let played: string | undefined
+      const pending = service.playback(show.id, 1).then(result => { played = result.sourceKey })
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(played).toBe(high.key)
+      await vi.advanceTimersByTimeAsync(6000)
+      await pending
+    } finally { vi.useRealTimers() }
+  })
+
+  it('waits for the remaining built-in site when the preferred catalogue lacks the requested episode', async () => {
+    vi.useFakeTimers()
+    try {
+      const high = officialDrpySource('primary', 512)
+      const low = officialDrpySource('backup', 511)
+      const run = mockOfficialSources({
+        searchDelay: source => source.key === high.key ? 150 : 1500,
+        episodes: source => source.key === high.key ? [1] : [1, 2],
+      })
+      mocks.proxyFetch.mockImplementation(async (url: string) => url === SOURCE_RULES_URL
+        ? { status: 200, url, text: rulesManifest }
+        : vodResponse(url, ['第1集$https://media.example.org/1.mp4', '第2集$https://media.example.org/2.mp4']))
+      stubFetch(async () => new Response(mp4Bytes))
+      const pending = makeOfficialService([high, low], run).playback(show.id, 2)
+      await vi.advanceTimersByTimeAsync(2000)
+      expect((await pending).sourceKey).toBe(low.key)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('uses the newer catalogue even when verified seasons remove more cuts than the backup adds', async () => {
+    vi.useFakeTimers()
+    try {
+      const high = officialDrpySource('primary', 512)
+      const low = officialDrpySource('backup', 511)
+      const run = mockOfficialSources({
+        searchDelay: source => source.key === high.key ? 150 : 1500,
+        episodes: source => source.key === high.key ? [1] : [1, 2],
+      })
+      mocks.proxyFetch.mockImplementation(async (url: string) => {
+        if (url === SOURCE_RULES_URL) return { status: 200, url, text: rulesManifest }
+        const seasons = url.includes('mixed.example.org')
+        if (seasons) await new Promise(resolve => setTimeout(resolve, 500))
+        const count = seasons ? 2 : 3
+        const list = Array.from({ length: count }, (_, index) => ({
+          vod_id: index + 1, vod_name: show.title + (seasons ? '第' + (index + 1) + '季' : ''), type_name: '电视剧',
+          vod_year: show.year, vod_douban_id: 999, vod_remarks: '全' + count + '集', vod_play_from: 'main',
+          vod_play_url: Array.from({ length: count }, (_, order) =>
+            '第' + (order + 1) + '集$https://media.example.org/' + index + '/' + order + '.mp4').join('#'),
+        }))
+        return { status: 200, url, text: JSON.stringify({ list }) }
+      })
+      stubFetch(async () => new Response(mp4Bytes))
+      const service = makeOfficialService([high, low], run)
+      const pending = service.playback(show.id, 2)
+      await vi.advanceTimersByTimeAsync(2500)
+      expect((await service.availability(show.id)).episodes).toBe(4)
+      expect((await pending).sourceKey).toBe(low.key)
     } finally { vi.useRealTimers() }
   })
 

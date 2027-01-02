@@ -33,6 +33,12 @@ const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 function rules(keys = ['a', 'b', 'c']): SourceRules {
   return { ...loadSourceRules(), sources: keys.map((key, i) => ({ key, name: key, api: `https://${key}.catalog.example.org/api`, enabled: true, priority: 20 - i, adPaths: [], fingerprints: [] })) }
 }
+async function singleOfficialSite() {
+  const routes = new DrpyRoutes({ read: () => null, write: () => {} }, async () => { throw Error('Unexpected import') })
+  const snapshot = await routes.get()
+  for (const site of snapshot.groups.flatMap(group => group.sites).slice(1)) await routes.setSiteEnabled(site.id, false)
+  return routes
+}
 async function service(keys?: string[], options: Partial<ConstructorParameters<typeof PlaybackService>[0]> = {}) {
   const config = rules(keys)
   const proxy = new MediaProxy({ rules: config })
@@ -206,6 +212,53 @@ describe('desktop live manifest reloads', () => {
 })
 
 describe('source admission and selection ownership', () => {
+  it.each(['timeout', 'empty'])('keeps page one on a second page outage (%s) and rechecks incomplete seasons on explicit retry', async outage => {
+    let online = false
+    transport.getText.mockImplementation(async raw => {
+      const url = new URL(raw)
+      const number = Number(url.searchParams.get('pg'))
+      if (number === 2 && !online) {
+        if (outage === 'timeout') throw Error('timeout')
+        return { url, text: JSON.stringify({ list: [], pagecount: 2 }) }
+      }
+      const row = {
+        vod_id: number, vod_name: serial.title + '第' + number + '季', type_name: '电视剧', vod_year: serial.year,
+        vod_douban_id: 42, vod_remarks: '全2集', vod_play_from: 'main',
+        vod_play_url: [1, 2].map(index => '第' + index + '集$https://media.example.org/' + number + '/' + index + '.mp4').join('#'),
+      }
+      return { url, text: JSON.stringify({ list: [row], pagecount: 2 }) }
+    })
+    const client = await service(['a'])
+    expect(await client.availability(serial)).toEqual({ episodes: 2 })
+    online = true
+    await delay(10)
+    expect(await client.availability(serial, {}, 3, undefined, true)).toEqual({ episodes: 4 })
+  })
+
+  it('follows a second page after a partial season hit and plays the verified edition rather than a shorter cut', async () => {
+    const season = (index: number, count: number) => ({
+      vod_id: index, vod_name: serial.title + '第' + index + '季', type_name: '电视剧', vod_year: serial.year,
+      vod_douban_id: 42, vod_remarks: count + '集全', vod_play_from: 'main',
+      vod_play_url: Array.from({ length: count }, (_, order) =>
+        '第' + (order + 1) + '集$https://media.example.org/' + index + '/' + (order + 1) + '.mp4').join('#'),
+    })
+    transport.getText.mockImplementation(async raw => {
+      const url = new URL(raw)
+      const short = url.hostname.startsWith('b.')
+      const page = Number(url.searchParams.get('pg'))
+      if (!short && page === 2) await delay(45)
+      const list = short ? [season(1, 2), { ...season(2, 3), vod_douban_id: 73 }]
+        : page === 1 ? [season(1, 4)] : [season(2, 3)]
+      return { url, text: JSON.stringify({ list, pagecount: short ? 1 : 2 }) }
+    })
+    transport.openPublic.mockImplementation(async url => response(url))
+    const client = await service(['a', 'b'])
+    expect(await client.availability(serial)).toEqual({ episodes: 7 })
+    expect((await client.sources(serial, 1)).list.map(line => line.key)).toEqual(['a'])
+    expect((await client.resolve(serial, 5)).sourceKey).toBe('a')
+    expect(String(transport.openPublic.mock.calls[0]![0])).toBe('https://media.example.org/2/1.mp4')
+  })
+
   it('keeps the actual variety issue for danmu when the episode grid mixes counters and parts', async () => {
     const labels = ['第1期', '第2期上', '第2期下', '第3期']
     transport.getText.mockImplementation(async (raw: string) => ({
@@ -261,7 +314,7 @@ describe('source admission and selection ownership', () => {
     const client = await service(['a'], { routes, spiders: { run }, requeryDelayMs: 1 })
     await expect(client.availability(serial)).rejects.toThrow(extra.drpyAccessDenied)
     await expect(client.sources(serial, 2)).rejects.toThrow(extra.drpyAccessDenied)
-    expect(run).toHaveBeenCalledTimes(1)
+    expect(run).toHaveBeenCalledTimes(2)
     catalogue(serial)
     transport.openPublic.mockImplementation(async url => response(url))
     await expect(client.resolve(serial, 2, undefined, true, {}, undefined, undefined, true, { userRetry: true }))
@@ -318,7 +371,7 @@ describe('source admission and selection ownership', () => {
   })
 
   it.each(['playable', 'cooled', 'missing', 'bad media', 'manual', 'disabled', 'player failure'])('gives built-in DRPY first refusal: %s', async mode => {
-    const routes = new DrpyRoutes({ read: () => null, write: () => {} }, async () => { throw Error('Unexpected import') })
+    const routes = await singleOfficialSite()
     const official = (await routes.pool()).sources[0].key
     if (mode === 'disabled') await routes.setEnabled(false)
     const spiders: LocalSpiders = { run: async (_source, call) => {
@@ -366,7 +419,7 @@ describe('source admission and selection ownership', () => {
   })
 
   it('exhausts built-in DRPY mirrors before third-party playback even when the decoder cools their shared site', async () => {
-    const routes = new DrpyRoutes({ read: () => null, write: () => {} }, async () => { throw Error('Unexpected import') })
+    const routes = await singleOfficialSite()
     const spiders: LocalSpiders = { run: async (_source, call) => {
       const result = call.action === 'player' ? { url: 'https://official.media.example.org/' + call.flag + '.mp4', parse: 0 }
         : { list: [{ vod_id: 'one', vod_name: movie.title, vod_year: '2023', type_name: '电影',
@@ -552,12 +605,65 @@ describe('source admission and selection ownership', () => {
     }
   })
 
+  it('starts a verified preferred site without blocking on a second built-in catalogue', async () => {
+    const routes = new DrpyRoutes({ read: () => null, write: () => {} }, async () => { throw Error('Unexpected import') })
+    const [preferred, backup] = (await routes.pool()).sources
+    let resume!: () => void
+    const hold = new Promise<void>(resolve => { resume = resolve })
+    const spiders: LocalSpiders = { run: async (source, call) => {
+      if (source.key === backup.key) await hold
+      const listing = { list: [{ vod_id: 'one', vod_name: movie.title, vod_year: '2023', type_name: '电影',
+        vod_play_from: '原画', vod_play_url: '正片$opaque' }] }
+      const result = call.action === 'player' ? { url: 'https://official.media.example.org/main.mp4', parse: 0 } : listing
+      return { text: JSON.stringify(result), url: new URL('https://official.example.org/') }
+    } }
+    const client = await service([], { routes, spiders })
+    transport.openPublic.mockImplementation(async raw => response(String(raw)))
+    const pending = client.resolve(movie, 1)
+    try {
+      const first = await Promise.race([pending, delay(1000).then(() => undefined)])
+      expect(first?.sourceKey).toBe(preferred.key)
+    } finally {
+      resume()
+      await pending.catch(() => {})
+    }
+  })
+
+  it('waits for the remaining built-in site when the preferred catalogue lacks the requested episode', async () => {
+    const routes = new DrpyRoutes({ read: () => null, write: () => {} }, async () => { throw Error('Unexpected import') })
+    const [preferred, backup] = (await routes.pool()).sources
+    let release!: () => void
+    const held = new Promise<void>(resolve => { release = resolve })
+    const spiders: LocalSpiders = { run: async (source, call) => {
+      if (source.key === backup.key) await held
+      const entries = source.key === preferred.key ? '第1集$first' : '第1集$first#第2集$second'
+      const result = call.action === 'player' ? { url: 'https://official.media.example.org/second.mp4', parse: 0 }
+        : { list: [{ vod_id: 'show', vod_name: serial.title, vod_year: '2023', type_name: '电视剧',
+          vod_play_from: '原画', vod_play_url: entries }] }
+      return { text: JSON.stringify(result), url: new URL('https://official.example.org/') }
+    } }
+    catalogue(serial)
+    transport.openPublic.mockImplementation(async raw => response(String(raw)))
+    const client = await service(['a'], { routes, spiders })
+    const pending = client.resolve(serial, 2)
+    try {
+      await client.availability(serial, {}, 2)
+      await delay(40)
+      expect(transport.openPublic).not.toHaveBeenCalled()
+      release()
+      expect((await pending).sourceKey).toBe(backup.key)
+    } finally {
+      release()
+      await pending.catch(() => {})
+    }
+  })
+
   it('keeps built-in DRPY first refusal while its catalogue is slower than a third-party match', async () => {
     let releaseOfficial!: () => void
     let thirdPartyCatalogue!: () => void
     const officialGate = new Promise<void>(resolve => { releaseOfficial = resolve })
     const thirdPartyReady = new Promise<void>(resolve => { thirdPartyCatalogue = resolve })
-    const routes = new DrpyRoutes({ read: () => null, write: () => {} }, async () => { throw new Error('Unexpected import') })
+    const routes = await singleOfficialSite()
     const spiders: LocalSpiders = { run: async (_source, call) => {
       if (call.action === 'search') await officialGate
       const result = call.action === 'player' ? { url: 'https://official.media.example.org/main.mp4', parse: 0 }
@@ -748,6 +854,44 @@ describe('source admission and selection ownership', () => {
     const client = await service(['a', 'b'])
     await expect(client.resolve(movie, 1)).resolves.toMatchObject({ format: 'hls', sourceKey: 'b' })
     expect(requested).toEqual(['https://a.media.example.org/audio.m3u8'])
+  })
+
+  it.each(['sized', 'chunked'])('plays a complete %s HLS segment returned as HTTP 206 without a range request', async mode => {
+    catalogue(movie, 'm3u8')
+    const bytes = Buffer.alloc(1880, 0x47)
+    const media = response('https://a.media.example.org/first.ts', bytes, 'application/octet-stream', 206)
+    media.response.headers['content-range'] = 'bytes 0-1879/1880'
+    if (mode === 'chunked') delete media.response.headers['content-length']
+    transport.openPublic.mockResolvedValueOnce(media)
+    const client = await service(['a'])
+    const playback = await client.resolve(movie, 1)
+    const playlist = await (await fetch(playback.url)).text()
+    const address = playlist.split('\n').find(line => line.startsWith('http'))!
+    const result = await fetch(address)
+    expect(result.status).toBe(200)
+    expect(Buffer.from(await result.arrayBuffer())).toEqual(bytes)
+    expect(transport.openPublic).toHaveBeenCalledOnce()
+    expect(transport.openPublic.mock.calls[0]![1].headers?.Range).toBeUndefined()
+  })
+
+  it.each([
+    ['missing range', undefined, '1880'],
+    ['prefix', 'bytes 0-1879/3760', '1880'],
+    ['suffix', 'bytes 1880-3759/3760', '1880'],
+    ['unknown size', 'bytes 0-1879/*', '1880'],
+    ['conflicting length', 'bytes 0-3759/3760', '1880'],
+    ['truncated stream', 'bytes 0-3759/3760', undefined],
+  ])('rejects a 206 with a %s when probing a whole HLS segment', async (_, contentRange, length) => {
+    catalogue(movie, 'm3u8')
+    transport.openPublic.mockImplementation(async (url: URL) => {
+      const media = response(url.href, Buffer.alloc(1880, 0x47), 'video/mp2t', 206)
+      media.response.headers['content-range'] = contentRange
+      media.response.headers['content-length'] = length
+      return media
+    })
+    const client = await service(['a'])
+    await expect(client.resolve(movie, 1)).rejects.toThrow()
+    expect(transport.openPublic).toHaveBeenCalled()
   })
 
   it('probes the declared HLS byte range without storing a partial response as a whole segment', async () => {
@@ -1139,6 +1283,24 @@ describe('source admission and selection ownership', () => {
     expect(client.acceptSwitch(movie.id, 1, selected.selectionId!)).toBe(true)
     expect(transport.openPublic).toHaveBeenCalledTimes(1)
     expect((await client.sources(movie, 1)).current).toBe('a')
+  })
+
+  it.each([true, false])('shares an in-flight episode prefetch and retries only a failed one (failed=%s)', async failed => {
+    catalogue(serial)
+    let release!: () => void
+    const held = new Promise<void>(resolve => { release = resolve })
+    transport.openPublic.mockImplementationOnce(async (url: string) => {
+      await held
+      return response(url, failed ? Buffer.alloc(0) : mp4)
+    }).mockImplementation(async (url: string) => response(url))
+    const client = await service(['a'], { health: health() })
+    const prefetch = client.resolve(serial, 2, '1080P').catch(() => undefined)
+    await vi.waitFor(() => expect(transport.openPublic).toHaveBeenCalledOnce())
+    const picked = client.resolve(serial, 2, '1080P', false, {}, undefined, undefined, false, { tryCooledLast: true })
+    release()
+    expect(Boolean(await prefetch)).toBe(!failed)
+    await expect(picked).resolves.toMatchObject({ sourceKey: 'a' })
+    expect(transport.openPublic).toHaveBeenCalledTimes(failed ? 2 : 1)
   })
 
   it('retries a cooled source as a last resort for a manually selected episode', async () => {

@@ -331,7 +331,7 @@ function PlayerMedia({
   const pendingSwitch = useRef<AbortController | undefined>(undefined)
   const bufferScene = useRef<BufferScene>('playing')
   const playbackRules = useRef<PlaybackRuntimeRules | undefined>(undefined)
-  const autoAdvanced = useRef(false)
+  const advancing = useRef<'automatic' | 'manual' | null>(null)
   const mounted = useRef(true)
   const idleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const idleFrame = useRef(0)
@@ -607,7 +607,7 @@ function PlayerMedia({
   const save = async (v = video.current, positionOverride?: number) => {
     if (!v || !started.current) return
     const current = latest.current
-    const position = dlnaPosition.current ?? positionOverride ?? v.currentTime
+    const position = advancing.current === 'automatic' ? v.duration : dlnaPosition.current ?? positionOverride ?? v.currentTime
     if (!v.paused || v.ended) observeProgress(position)
     const observed = observedProgress.current
     if (!observed || observed.episode !== current.episode) return
@@ -674,7 +674,7 @@ function PlayerMedia({
     const offset = media && media.source !== activeSource.current ? media.offset : 0
     retryPosition.current = Math.max(0, position - offset)
     setTime(value => ({ ...value, position }))
-    autoAdvanced.current = false
+    advancing.current = null
     wake()
   }
   const play = () => {
@@ -725,12 +725,12 @@ function PlayerMedia({
     if (dlnaActive.current || dlnaConnecting.current) return
     const current = latest.current
     const target = nextEpisode(current.item, current.episode)
-    if (target === undefined || autoAdvanced.current) return
-    autoAdvanced.current = true
+    if (target === undefined || advancing.current) return
+    advancing.current = manual ? 'manual' : 'automatic'
     void save()
     const nextKey = current.item.episodeKeys?.[target - 1]
     if (onSelectEpisode) onSelectEpisode(target, nextKey, manual)
-    else go(episodePath(item.id, target, nextKey), { replace: true })
+    else go(episodePath(item.id, target, nextKey), { replace: true, autoAdvance: !manual })
   }
   const next = () => advanceEpisode(true)
   // Where the next source takes over: where this one got to, or where it was meant to start
@@ -914,6 +914,11 @@ function PlayerMedia({
     mounted.current = true
     const playerRoot = root.current
     const removeFlush = window.panda.app.onBeforeClose(async () => { await controls.current.save(); await controls.current.saveVolume() })
+    const timeline = platform === 'android' ? seekBar.current : null
+    // After a fast seek, Chromium can consume the next tap to stop a fling.
+    const preventSeekFling = (event: TouchEvent) => {
+      if (seekPointer.current !== null && event.cancelable) event.preventDefault()
+    }
     let lastXY = ''
     const move = (event: globalThis.PointerEvent) => {
       if (mobile && event.pointerType !== 'mouse') return
@@ -974,6 +979,7 @@ function PlayerMedia({
     window.addEventListener('resize', endTimelineDrag)
     window.addEventListener('pagehide', endTimelineDrag)
     document.addEventListener('visibilitychange', endTimelineDrag)
+    timeline?.addEventListener('touchmove', preventSeekFling, { passive: false })
     playerRoot?.addEventListener('pointermove', move)
     controls.current.wake()
     return () => {
@@ -984,6 +990,7 @@ function PlayerMedia({
       window.removeEventListener('resize', endTimelineDrag)
       window.removeEventListener('pagehide', endTimelineDrag)
       document.removeEventListener('visibilitychange', endTimelineDrag)
+      timeline?.removeEventListener('touchmove', preventSeekFling)
       playerRoot?.removeEventListener('pointermove', move)
       if (seekDragFrame.current) cancelAnimationFrame(seekDragFrame.current)
       cancelIdle()
@@ -1434,6 +1441,12 @@ function PlayerMedia({
         }
         sourceStarted = true; started.current = true; activeSource.current = source; sourceHealthy.current = true
         scheduleAnchor()
+        // WebKit can fire its only playing event during the resume seek. Show the
+        // notice when the frame is accepted, including a later resume from pause.
+        if (source.builtIn && lastNotice.current !== noticeKey && playRequested.current && !v.paused) {
+          lastNotice.current = noticeKey
+          setSourceNotice(noticeKey)
+        }
         // The old line also emits playing after a seek or a stall while its
         // replacement is probing. Only a newly installed line owns the handoff.
         if (!firstPicture) return true
@@ -1466,10 +1479,6 @@ function PlayerMedia({
         const reconnected = !sourceStarted && request.retry && !request.userRetry && handoffPending.current
         if (!takeOver()) return
         finishBuffering()
-        if (!failed && source.builtIn && lastNotice.current !== noticeKey) {
-          lastNotice.current = noticeKey
-          setSourceNotice(noticeKey)
-        }
         frameState = createFrameRateState()
         monitorFrames(performance.now())
         setPaused(false); refresh()
@@ -1840,7 +1849,8 @@ function PlayerMedia({
     cancelIdle()
     setIdle(true)
   }
-  const gesturesEnabled = activeFullscreenGestures && ready && !casting && !danmuOpen && !panelOpen && !error
+  const showGestureControls = activeFullscreenGestures && ready && !casting && !danmuOpen && !error
+  const gesturesEnabled = showGestureControls && !panelOpen
   const gestures = usePlayerGestures({
     video, idle: hideControls, enabled: gesturesEnabled, zoomEnabled: gesturesEnabled,
     currentZoom: currentEffectiveZoom,
@@ -2025,7 +2035,7 @@ function PlayerMedia({
         onActive={setCasting} onUrl={(source, url) => changeAirPlayAddress.current?.(source, url) ?? false}
         onToggle={play} onSeek={seekTo} />}
     </header>
-    {showClock && !panelOpen && (!hideControls || state.settings.fullscreenClock === 'always') && <FullscreenClock />}
+    {showClock && (mobile || !panelOpen) && (!hideControls || state.settings.fullscreenClock === 'always') && <FullscreenClock />}
     {!casting && !swipePreview && !gestures.zooming && <div className="player__center" inert={locked || panelOpen}>
       <button className="player__bigplay" aria-label={t.player.play} tabIndex={-1} onClick={play} disabled={!ready}><Icon name="play" /></button>
       {busy && !error && <span className="spinner" role="status" aria-label={extra.loading} />}
@@ -2133,8 +2143,8 @@ function PlayerMedia({
           label={showExitFullscreen ? t.player.exitFullscreen : t.player.fullscreen} shortcut="F" onClick={toggleFullscreen} side="top" />
       </div></div>
     </div>
-    {gesturesEnabled && !hideControls && dragPosition === null &&
-      <button type="button" className="player__lock" aria-label={extra.lockScreen} onPointerDown={wake} onClick={() => setLocked(true)}>
+    {showGestureControls && !hideControls && dragPosition === null &&
+      <button type="button" className="player__lock" aria-label={extra.lockScreen} inert={panelOpen} onPointerDown={wake} onClick={() => setLocked(true)}>
         <Icon name="unlock" size="lg" />
       </button>}
     {locked && <LockedScreen onUnlock={() => setLocked(false)} />}
@@ -2142,7 +2152,7 @@ function PlayerMedia({
       {fullscreenView && <div className="danmu-sheet__scrim" onClick={() => setDanmuOpen(false)} />}
       {danmuPanel}
     </>, appHost)}
-    {item.episodes && inlinePicker && panelOpen && <>
+    {item.episodes && inlinePicker && panelOpen && <div className="player__panel-layer" data-inline="">
       <div className="player__panel-scrim" onClick={() => setPanelOpen(false)} />
       <div className="player__panel player__panel--dialog" data-open="" ref={panel} role="dialog" aria-modal="true" aria-label={t.player.episodes}
         onKeyDown={event => {
@@ -2153,8 +2163,8 @@ function PlayerMedia({
           title={<h2 className="player__panel-title">{t.player.episodes}</h2>}
           close={<button ref={panelClose} className="icon-btn" aria-label={t.action.close} onClick={() => setPanelOpen(false)}><Icon name="close" /></button>} />
       </div>
-    </>}
-    {item.episodes && !inlinePicker && <Dialog.Portal container={root}>
+    </div>}
+    {item.episodes && !inlinePicker && <Dialog.Portal container={root} className="player__panel-layer">
       <Dialog.Backdrop className="player__panel-scrim" />
       <Dialog.Popup className="player__panel player__panel--dialog" ref={panel} initialFocus={() => {
         const current = panel.current?.querySelector<HTMLElement>('[data-current]')

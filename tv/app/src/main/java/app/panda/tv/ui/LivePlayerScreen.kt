@@ -77,9 +77,6 @@ class LivePlayerScreen(
 
     private val m = Theme.metrics(ctx)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val root = FrameLayout(ctx).apply {
-        setBackgroundColor(Color.BLACK)
-    }
     private val liveRenderMode = nav.app.userStore.get().settings.liveRenderMode
     private val videoView: View = when (liveRenderMode) {
         LiveRenderMode.SURFACE_VIEW -> SurfaceView(ctx).apply {
@@ -140,6 +137,7 @@ class LivePlayerScreen(
         layoutParams = LinearLayout.LayoutParams(size, size).apply { rightMargin = Theme.dp(ctx, 8) }
     }
     private val osdTv = Theme.label(ctx, sp = 15f, color = Theme.PAPER_100, bold = true, maxLines = 1)
+    private val root = playerFrame(ctx, topShade, osdBox)
     private val errorBox = FrameLayout(ctx).apply {
         visibility = View.GONE
         setBackgroundColor(0xE00E0D0B.toInt())
@@ -200,6 +198,8 @@ class LivePlayerScreen(
     private var schedule: List<LiveProgramme> = emptyList()
     private var resumeReplayMs = 0L
     private val sourceId = restored?.getString("sourceId") ?: nav.app.tvBox.liveStore.get().activeSourceId
+    internal var renderedChannelId: String? = null
+        private set
 
     override val view: View get() = root
 
@@ -471,7 +471,10 @@ class LivePlayerScreen(
 
             override fun onRenderedFirstFrame() {
                 if (!isActiveLine(player)) return
-                currentChannel()?.let { nav.app.tvBox.rememberChannel(it.id) }
+                currentChannel()?.let {
+                    renderedChannelId = it.id
+                    nav.app.tvBox.rememberChannel(it.id)
+                }
                 sourceStarted = true
                 updateLiveSubtitle(player.videoSize)
                 videoShutter.visibility = View.GONE

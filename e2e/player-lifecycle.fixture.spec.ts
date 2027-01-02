@@ -54,6 +54,19 @@ test('desktop reports an official HTTP 403 and plays a recovered fallback on ret
   expect(await page.evaluate(async () => (await window.panda.data.sources('db-1001', 1)).current)).toMatch(/^[bc]$/)
 })
 
+test('a broken episode does not prevent choosing a working episode from the detail page', async () => {
+  const { page, network } = desktop
+  network.state.offlineMediaPath = '/episode-1.m3u8'
+  await page.evaluate(() => { location.hash = '#/detail/db-2001' })
+  await page.locator('a[data-episode="1"]').click()
+  await expect(page.locator('.player__error')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await page.locator('a[data-episode="2"]').click()
+  await expect(page.locator('.player__ep')).toHaveText('第2集')
+  await expect.poll(() => network.calls.some(call => call.path === '/episode-2.m3u8')).toBe(true)
+  await playing(page)
+})
+
 test('muting just before the next episode keeps playback silent and persists the last change', async () => {
   const { page } = desktop
   await openFixturePlayer(page)
@@ -196,6 +209,27 @@ test('disabling autoplay saves the next episode request until autoplay is enable
   expect(next()).toHaveLength(0)
   await page.evaluate(() => window.panda.user.dispatch({ type: 'settings', patch: { autoNext: true } }))
   await expect.poll(() => next().length).toBeGreaterThan(0)
+  await expect.poll(() => page.evaluate(async () => (await window.panda.data.sources('db-2001', 2)).current)).toBeTruthy()
+  const prepared = next().length
+  await page.keyboard.press('n')
+  await expect(page).toHaveURL(/#\/play\/db-2001\/2$/)
+  await playing(page)
+  expect(next()).toHaveLength(prepared)
+})
+
+test('skipping credits saves the next available episode even when it cannot start', async () => {
+  const { page, network } = desktop
+  network.state.episodeNumbers = [1, 3]
+  network.state.chapters = true
+  network.state.offlineMediaPath = '/episode-3.m3u8'
+  await page.evaluate(() => window.panda.user.dispatch({ type: 'settings', patch: { skipIntro: true, autoNext: true } }))
+  await openFixturePlayer(page)
+  await expect(page).toHaveURL(/#\/play\/db-2001\/3$/)
+  await expect.poll(() => network.calls.some(call => call.path === network.state.offlineMediaPath && call.status === 503)).toBe(true)
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+[' : 'Alt+ArrowLeft')
+  await expect(page.locator('.detail__title')).toBeVisible()
+  await expect.poll(() => page.evaluate(async () => (await window.panda.user.get()).history[0]), { timeout: 3000 })
+    .toMatchObject({ id: 'db-2001', episode: 3, position: 0, duration: 0 })
 })
 
 test('a failed quality change preserves the paused frame and allows the same choice again', async () => {

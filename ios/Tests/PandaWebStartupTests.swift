@@ -16,11 +16,43 @@ final class PandaWebStartupTests: XCTestCase {
   }
 
   @MainActor
+  func testServerStartupRunsOffMainThreadAndRetriesAfterFailure() async throws {
+    let firstAttempt = DispatchSemaphore(value: 1)
+    let controller = WebShellViewController(startProxy: { server in
+      XCTAssertFalse(Thread.isMainThread)
+      if firstAttempt.wait(timeout: .now()) == .success { throw URLError(.cannotConnectToHost) }
+      try server.start()
+    }, configureWebView: { _ in
+      XCTAssertTrue(Thread.isMainThread)
+    })
+    controller.loadViewIfNeeded()
+    let retry = try await waitForStartupView(UIButton.self, in: controller)
+    XCTAssertEqual(retry.accessibilityIdentifier, "reloadPage")
+    XCTAssertFalse(controller.view.subviews.contains { $0 is WKWebView })
+    retry.sendActions(for: .touchUpInside)
+    XCTAssertNil(retry.superview)
+    _ = try await waitForStartupView(WKWebView.self, in: controller)
+    XCTAssertEqual(controller.view.subviews.filter { $0 is WKWebView }.count, 1)
+  }
+
+  @MainActor
+  private func waitForStartupView<View: UIView>(_ type: View.Type, in controller: WebShellViewController) async throws -> View {
+    let deadline = Date().addingTimeInterval(35)
+    var result: UIView?
+    repeat {
+      result = controller.view.subviews.first { $0 is WKWebView || $0.accessibilityIdentifier == "reloadPage" }
+      if result != nil { break }
+      try await Task.sleep(nanoseconds: 100_000_000)
+    } while Date() < deadline
+    return try XCTUnwrap(result as? View, "Expected \(type) after starting the local proxy")
+  }
+
+  @MainActor
   private func verifyStartup(profile: String, script: String?) async throws {
-    let controller = WebShellViewController { configuration in
+    let controller = WebShellViewController(configureWebView: { configuration in
       if let script { configuration.userContentController.addUserScript(WKUserScript(source: script,
         injectionTime: .atDocumentStart, forMainFrameOnly: true)) }
-    }
+    })
     let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
     let previous = scene?.windows.first(where: { $0.isKeyWindow })
     let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: UIScreen.main.bounds)
@@ -28,7 +60,7 @@ final class PandaWebStartupTests: XCTestCase {
     window.makeKeyAndVisible()
     defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKeyAndVisible() }
     controller.loadViewIfNeeded()
-    let webView = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? WKWebView }.first)
+    let webView = try await waitForStartupView(WKWebView.self, in: controller)
     let deadline = Date().addingTimeInterval(45)
     var ready = false
     while Date() < deadline {

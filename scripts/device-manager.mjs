@@ -159,6 +159,12 @@ function listAvds(emulator) {
   return result.ok ? result.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean) : []
 }
 
+function preferredAvd(profile) {
+  const pattern = { mobile: /^PandaPhone\d+$/i, hd: /^PandaTablet\d+$/i, tv: /^PandaTV\d+$/i }[profile]
+  return listAvds(findEmulator()).filter(name => pattern.test(name))
+    .sort((left, right) => right.localeCompare(left, 'en', { numeric: true }))[0]
+}
+
 function avdField(adb, serial, field) {
   const result = output(adb, ['-s', serial, 'emu', 'avd', field], { timeoutMs: 3000 })
   return result.ok ? result.value.split(/[\r\n]/, 1)[0] : undefined
@@ -199,6 +205,11 @@ function prepareAvd({ profile, avd, autoStart, headless }) {
     // distinguish it from an emulator the user started in the meantime.
     session.launchId = 'panda-' + process.pid + '-' + process.hrtime.bigint()
     const args = ['-avd', avd, '-id', session.launchId, '-no-boot-anim', '-no-snapshot']
+    const gpu = process.env.PANDA_EMULATOR_GPU
+    if (gpu) {
+      if (!['auto', 'host', 'software', 'lavapipe', 'swiftshader', 'swangle'].includes(gpu)) throw new Error('不支持的 PANDA_EMULATOR_GPU: ' + gpu)
+      args.push('-gpu', gpu)
+    }
     if (headless) args.push('-no-window', '-no-audio')
     const child = spawn(emulator, args, { detached: true, stdio: 'ignore', windowsHide: true })
     child.once('error', error => console.error('[emulator]', error.message))
@@ -602,11 +613,12 @@ export function prepareDevice(options = {}) {
   const profile = normalizeProfile(options.profile ?? process.env.PANDA_DEVICE_PROFILE ?? 'mobile')
   if (!profile) throw new Error('Unknown device profile: ' + options.profile)
   const definition = deviceProfiles[profile]
-  const { serial, avd, index } = [
+  const target = [
     options,
     { serial: process.env.PANDA_DEVICE_SERIAL, avd: process.env.PANDA_AVD, index: process.env.PANDA_MUMU_INDEX },
-    { serial: definition.serial, avd: definition.avd, index: definition.instanceIndex },
-  ].find(target => target.serial || target.avd || target.index != null) ?? {}
+    { serial: definition.serial, avd: definition.avd },
+  ].find(candidate => candidate.serial || candidate.avd || candidate.index != null)
+  const { serial, avd, index } = target ?? { avd: preferredAvd(profile), index: definition.instanceIndex }
   if (avd && !serial) {
     return prepareAvd({ profile, avd, autoStart: options.autoStart ?? definition.autoStart !== false, headless: options.headless })
   }

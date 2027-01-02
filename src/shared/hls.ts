@@ -3,6 +3,30 @@ export function hlsAttributes(line: string): Map<string, string> {
   return new Map(Array.from(list.matchAll(/(?:^|,)\s*([A-Z0-9-]+)=("[^"]*"|[^,]*)/g), match => [match[1]!, match[2]!.trim()]))
 }
 
+export function hlsVodDuration(text: string, onSegment?: (seconds: number) => void): number | undefined {
+  let ended = false
+  let pending: number | undefined
+  let total = 0
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim()
+    if (line === '#EXT-X-ENDLIST') {
+      ended = true
+    } else if (line.startsWith('#EXTINF:')) {
+      if (pending !== undefined) return
+      const value = line.slice(8).split(',', 1)[0].trim()
+      if (!/^[0-9.]+$/.test(value)) return
+      pending = Number(value)
+      if (!Number.isFinite(pending) || pending <= 0) return
+    } else if (line && !line.startsWith('#')) {
+      if (pending === undefined) return
+      total += pending
+      onSegment?.(pending)
+      pending = undefined
+    }
+  }
+  if (ended && pending === undefined && total > 0 && Number.isFinite(total)) return total
+}
+
 export function requiredAudioPlaylist(text: string, group: string, base: URL): URL | undefined {
   const tracks = text.split(/\r?\n/).map(line => line.trim()).filter(line => line.startsWith('#EXT-X-MEDIA:'))
     .map(hlsAttributes).filter(track => track.get('TYPE') === 'AUDIO' && track.get('GROUP-ID') === group)

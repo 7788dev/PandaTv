@@ -6,7 +6,7 @@ import type { CustomRoutesSnapshot } from '../shared/custom-routes'
 import type { DrpyGroupSummary, DrpyRoutesSnapshot } from '../shared/drpy-routes'
 import { MAX_ROUTE_BYTES, MAX_ROUTE_NAME } from '../shared/custom-route-constants'
 import { inspectDrpyScript } from '../shared/drpy-script'
-import { ErrorState, Icon, Spinner, Tabs } from './components'
+import { ErrorState, Icon, SelectMenu, Spinner, Tabs } from './components'
 import { isMobilePlatform } from './device'
 import { useBackHandler } from './router'
 import { errorText, useRemote } from './state'
@@ -161,7 +161,7 @@ export const RouteSettings = memo(function RouteSettings() {
       <span className="setrow__label">{extra.line}</span>
       <Dialog.Trigger className="btn btn--sm">{extra.routeManage}</Dialog.Trigger>
     </div>
-    <Dialog.Portal>
+    <Dialog.Portal className="route-settings__portal">
       <Dialog.Backdrop className="dialog-backdrop" />
       <Dialog.Viewport className="dialog-viewport route-settings__viewport">
         <Dialog.Popup className="dialog route-settings__dialog" initialFocus={heading}>
@@ -228,16 +228,15 @@ export const RouteSettings = memo(function RouteSettings() {
               {!config.loading && config.data !== undefined && <label>{extra.customRouteConfig}
                 <textarea className="route-settings__input" value={config.data} readOnly rows={4} spellCheck={false} />
               </label>}
-              {selected.children.length > 0 && <label>{extra.customRouteChildLabel}
-                <select className="route-settings__input" value={selected.childUrl ?? ''} disabled={busy}
-                  onChange={event => {
-                    const url = event.target.value
-                    void changeRoutes(() => routes.selectChild!(selected.id, url))
-                  }}>
-                  <option value="" disabled>{extra.customRouteChild}</option>
-                  {selected.children.map(child => <option value={child.url} key={child.url}>{child.name}</option>)}
-                </select>
-              </label>}
+              {selected.children.length > 0 && <div className="route-settings__field">{extra.customRouteChildLabel}
+                <SelectMenu className="route-settings__input route-settings__choice" label={extra.customRouteChildLabel}
+                  items={selected.children.map(child => ({ value: child.url, label: child.name }))}
+                  value={selected.childUrl ?? ''} disabled={busy || !routes.selectChild}
+                  onChange={url => void changeRoutes(() => routes.selectChild!(selected.id, url))}>
+                  <span className="truncate">{selected.children.find(child => child.url === selected.childUrl)?.name ?? extra.customRouteChild}</span>
+                  <Icon name="chevron-down" size="sm" />
+                </SelectMenu>
+              </div>}
               {feedback}
               <div className="dialog__actions route-settings__detail-actions">
                 {routes.plugins && <button type="button" className="btn btn--ghost" disabled={busy}

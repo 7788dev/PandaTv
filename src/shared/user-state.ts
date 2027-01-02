@@ -207,6 +207,17 @@ export function parseUserState(text: string): UserState {
   }, id => catalogueIdentity(id, saved.favoriteListings?.[id]) ?? latest.get(id)?.catalogue)
 }
 
+function matchesHistory(history: HistoryEntry[], expected: readonly HistoryEntry[]) {
+  return history.length === expected.length && history.every((entry, index) => {
+    const other = expected[index]
+    return entry.id === other?.id && entry.at === other.at && entry.episode === other.episode &&
+      entry.episodeKey === other.episodeKey && entry.position === other.position && entry.duration === other.duration &&
+      entry.catalogue?.title === other.catalogue?.title && entry.catalogue?.year === other.catalogue?.year &&
+      entry.catalogue?.catalogueFallback === other.catalogue?.catalogueFallback &&
+      entry.catalogue?.hideFromRecommendations === other.catalogue?.hideFromRecommendations
+  })
+}
+
 export function reduceUser(state: UserState, action: StateAction): UserState {
   if (!action || typeof action !== 'object') throw new Error('INVALID_INPUT')
   switch (action.type) {
@@ -267,6 +278,11 @@ export function reduceUser(state: UserState, action: StateAction): UserState {
       return history.length === state.history.length ? state : { ...state, history }
     }
     case 'history:clear':
+      // A LAN merge can commit while the confirmation is open or the clear is queued.
+      if (action.expected !== undefined) {
+        if (!Array.isArray(action.expected)) throw new Error('INVALID_INPUT')
+        if (!matchesHistory(state.history, action.expected)) return state
+      }
       return state.history.length ? { ...state, history: [] } : state
     case 'history:merge': {
       if (!state.settings.lanHistory || !Array.isArray(action.entries) || action.entries.length > 10000) throw new Error('INVALID_INPUT')
@@ -293,8 +309,14 @@ export function reduceUser(state: UserState, action: StateAction): UserState {
       if (!query || state.searches[0] === query) return state
       return { ...state, searches: [query, ...state.searches.filter(q => q !== query)].slice(0, 8) }
     }
-    case 'search:clear':
+    case 'search:clear': {
+      const expected = action.expected
+      if (expected !== undefined) {
+        if (!Array.isArray(expected)) throw new Error('INVALID_INPUT')
+        if (state.searches.length !== expected.length || state.searches.some((query, index) => query !== expected[index])) return state
+      }
       return state.searches.length ? { ...state, searches: [] } : state
+    }
     case 'settings': {
       const patch = settingsPatch(action.patch)
       // Returning the same state skips disk writes and preserves the previous backup.

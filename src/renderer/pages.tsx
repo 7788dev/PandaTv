@@ -1,5 +1,4 @@
 import { lazy, memo, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Switch } from '@base-ui/react/switch'
 import type { ChannelFilters, ChannelQuery, ChannelSort, HistoryEntry, HomeFeed, MediaItem, MediaType, Page, RankBoard, Settings } from '../contract/types'
 import { DEFAULT_DANMU, FULLSCREEN_CLOCK_MODES, SPEEDS } from '../contract/constants'
 import { avatarText, continuing, episodeCountText, episodeRanges, episodeToPlay, groupHistory, playLabel, rangeOf, rankSub, speedLabel, statusText } from '../contract/rules'
@@ -7,11 +6,11 @@ import { fmt, t } from '../contract/copy'
 import { SoftwareUpdate } from './SoftwareUpdate'
 import type { Detail, SearchResults } from '../shared/api'
 import { extra } from '../copy.extra'
-import { Cast, ContinueCard, dataAttr, EmptyState, EpisodeCells, EpisodeRangeBar, ErrorState, FavoriteButton, HistoryRemoveButton, Icon, IconButton, MediaCard, MediaImage, MetaRow, PosterBox, SelectMenu, Shelf, SkeletonCard, SkeletonGrid, Spinner, Tabs } from './components'
-import { EpisodePicker, EpisodePreview } from './MobileEpisodes'
+import { Cast, ContinueCard, dataAttr, EmptyState, EpisodeCells, EpisodeRangeBar, ErrorState, FavoriteButton, HistoryRemoveButton, Icon, IconButton, MediaCard, MediaImage, MetaRow, PosterBox, SelectMenu, Shelf, SkeletonCard, SkeletonGrid, Spinner, Tabs, useRemoveFavorite } from './components'
+import { EpisodePicker, EpisodePreview, useEpisodeJump } from './MobileEpisodes'
 import { MobilePlayerPicker } from './MobilePlayerPicker'
 import { errorText, useCatalogueRevision, useConfirm, useNotify, useRemote, useUser } from './state'
-import { back, dismissBackLayer, go, searchPath, useBackHandler, useRoute } from './router'
+import { back, dismissBackLayer, episodePath, go, searchPath, useBackHandler, useRoute } from './router'
 import { playbackPreferences } from './playback-preferences'
 import { pageMemory, pageMemoryKey } from './page-memory'
 import { usePagedLibrary } from './library'
@@ -27,8 +26,16 @@ const DWELL_MS = 1200
 
 export const mediaTypes: MediaType[] = ['tv', 'movie', 'variety', 'anime', 'doc']
 
+// Mount the slide or ranking tab that owns the link before PageScroll restores focus.
+function homeSelection(section: 'hero' | 'rank') {
+  const anchor = pageMemory.get('/')?.anchor
+  if (anchor && 'href' in anchor && anchor.scope?.startsWith(section + ':')) {
+    return anchor.scope.slice(section.length + 1)
+  }
+}
+
 const Hero = memo(function Hero({ items, phone = false, sideBoard }: { items: MediaItem[]; phone?: boolean; sideBoard?: RankBoard }) {
-  const [selectedId, setSelectedId] = useState<string>()
+  const [selectedId, setSelectedId] = useState(() => homeSelection('hero'))
   const [paused, setPaused] = useState(false)
   const touchStart = useRef<{ x: number; y: number } | null>(null)
   const index = Math.max(0, items.findIndex(entry => entry.id === selectedId))
@@ -44,7 +51,7 @@ const Hero = memo(function Hero({ items, phone = false, sideBoard }: { items: Me
       hero.style.removeProperty('transform')
       touchStart.current = null
     }
-    const carousel = <section className="m-hero" data-paged={dataAttr(items.length > 1)}
+    const carousel = <section className="m-hero" data-focus-scope={`hero:${item.id}`} data-paged={dataAttr(items.length > 1)}
       onTouchStart={event => {
         const touch = event.touches[0]
         touchStart.current = event.touches.length === 1 && touch ? { x: touch.clientX, y: touch.clientY } : null
@@ -91,7 +98,7 @@ const Hero = memo(function Hero({ items, phone = false, sideBoard }: { items: Me
     if (!sideBoard) return carousel
     return <div className="m-hero-layout">
       {carousel}
-      <aside className="m-hero-side">
+      <aside className="m-hero-side" data-focus-scope={`rank:${sideBoard.title}`}>
         <header className="m-hero-side__head">
           <span>{sideBoard.title}</span>
           {sideBoard.more && <a className="text-btn" href={`#${sideBoard.more}`}>{t.action.more}<Icon name="chevron-right" size="sm" /></a>}
@@ -112,7 +119,7 @@ const Hero = memo(function Hero({ items, phone = false, sideBoard }: { items: Me
       </aside>
     </div>
   }
-  return <section className="hero" data-paused={dataAttr(paused)}>
+  return <section className="hero" data-focus-scope={`hero:${item.id}`} data-paused={dataAttr(paused)}>
     {items.map((entry, i) => <div className="hero__slide" key={entry.id} data-active={dataAttr(index === i)}><MediaImage src={entry.backdrop ?? entry.poster} className="hero__img" eager ambient={!entry.backdrop} /></div>)}
     <div className="hero__shade" />
     <div className="hero__body" key={item.id}>
@@ -127,10 +134,10 @@ const Hero = memo(function Hero({ items, phone = false, sideBoard }: { items: Me
 })
 
 function PhoneRankBoards({ boards }: { boards: Array<{ title: string; more?: string; items: MediaItem[] }> }) {
-  const [selected, setSelected] = useState(boards[0]?.title ?? '')
+  const [selected, setSelected] = useState(() => homeSelection('rank') ?? boards[0]?.title ?? '')
   const active = boards.find(b => b.title === selected) ?? boards[0]
   if (!active) return null
-  return <section className="section m-rank">
+  return <section className="section m-rank" data-focus-scope={`rank:${active.title}`}>
     <div className="m-rank__card">
       <header className="m-rank__head">
         <div className="m-rank__tabs" role="tablist">
@@ -166,7 +173,8 @@ function useRemovalFocus(ids: string[]) {
   }, [ids])
   return (event: React.MouseEvent<HTMLElement>) => {
     removal.current = null
-    if (event.detail !== 0 || !(event.target instanceof HTMLButtonElement)) return
+    // Only move keyboard focus when deleting the control that actually held it.
+    if (event.detail !== 0 || !(event.target instanceof HTMLButtonElement) || event.target !== document.activeElement) return
     const button = event.target
     const id = button.dataset.removeId
     if (!id) return
@@ -185,9 +193,10 @@ function useRemovalFocus(ids: string[]) {
 }
 
 function ContinueShelf({ history }: { history: HistoryEntry[] }) {
-  const entries = history.filter(entry => !entry.catalogue?.hideFromRecommendations).slice(0, 14)
-  const ids = entries.map(entry => entry.id).join(',')
-  const result = useRemote(() => entries.length ? window.panda.data.byIds(entries.map(entry => entry.id)) : Promise.resolve([] as MediaItem[]), [ids], true)
+  const { state: { favoriteListings } } = useUser()
+  const entries = history.filter(entry => !entry.catalogue?.hideFromRecommendations && !favoriteListings[entry.id]?.hideFromRecommendations).slice(0, 14)
+  const lookupKey = JSON.stringify(entries.map(entry => [entry.id, favoriteListings[entry.id] ?? entry.catalogue]))
+  const result = useRemote(() => entries.length ? window.panda.data.byIds(entries.map(entry => entry.id)) : Promise.resolve([] as MediaItem[]), [lookupKey], true)
   if (!entries.length) return null
   if (result.error) return <section className="section"><ErrorState error={result.error} retry={result.reload} /></section>
   const byId = new Map(result.data?.filter(item => !item.hideFromRecommendations).map(item => [item.id, item]))
@@ -203,7 +212,7 @@ function usePhoneBatch(count: number, batch: number, pageKey?: string) {
   const [limit, setLimit] = useState(() => {
     if (!batch) return Infinity
     const saved = pageKey ? pageMemory.get(pageKey) : undefined
-    if (saved?.top || saved?.href) return saved.library ? Math.max(batch, saved.library.items.length) : Infinity
+    if (saved?.top || saved?.anchor) return saved.library ? Math.max(batch, saved.library.items.length) : Infinity
     return batch
   })
   const pending = batch > 0 && limit < count
@@ -287,17 +296,17 @@ export const HomePage = memo(function HomePage({ formFactor }: { formFactor: For
       if (shelf.kind === 'rank') {
         if (isPhone) return <PhoneRankBoards key={shelf.id} boards={shelf.boards} />
         const boards = shelf.boards.filter(board => board !== sideBoard)
-        return boards.length > 0 ? <section className="section rank" key={shelf.id}>{boards.map(board => <div className="rank__col" key={board.title}><h2 className="rank__title">{board.title}</h2><ol className="rank__list">{board.items.map((item, i) => <li key={item.id}><a className="rank__item" href={`#/detail/${item.id}`}><span className="rank__num">{i + 1}</span><PosterBox item={item} className="rank__thumb" fallback={false} /><span className="rank__text"><span className="rank__name" title={item.title}>{item.title}</span>{rankSub(item) && <span className="rank__sub" title={rankSub(item) ?? undefined}>{rankSub(item)}</span>}</span>{Boolean(item.score) && <span className="rank__score">{item.score!.toFixed(1)}</span>}</a></li>)}</ol></div>)}</section> : null
+        return boards.length > 0 ? <section className="section rank" key={shelf.id}>{boards.map(board => <div className="rank__col" key={board.title} data-focus-scope={`rank:${board.title}`}><h2 className="rank__title">{board.title}</h2><ol className="rank__list">{board.items.map((item, i) => <li key={item.id}><a className="rank__item" href={`#/detail/${item.id}`}><span className="rank__num">{i + 1}</span><PosterBox item={item} className="rank__thumb" fallback={false} /><span className="rank__text"><span className="rank__name" title={item.title}>{item.title}</span>{rankSub(item) && <span className="rank__sub" title={rankSub(item) ?? undefined}>{rankSub(item)}</span>}</span>{Boolean(item.score) && <span className="rank__score">{item.score!.toFixed(1)}</span>}</a></li>)}</ol></div>)}</section> : null
       }
       if (mobile && shelf.items.length > 0) {
         const wide = shelf.kind === 'wide'
         const items = shelf.items.slice(0, isPhone ? (wide ? 4 : 6) : (wide ? 6 : 12))
-        return <section className="section" key={shelf.id}>
+        return <section className="section" key={shelf.id} data-focus-scope={shelf.id}>
           <header className="section__head"><h2 className="section__title">{shelf.title}</h2>{shelf.more && <a className="text-btn" href={`#${shelf.more}`}>{t.action.more}<Icon name="chevron-right" /></a>}</header>
           <div className={`grid grid--${wide ? 'wide' : 'poster'}`}>{items.map(item => <MediaCard item={item} wide={wide} key={item.id} />)}</div>
         </section>
       }
-      return shelf.items.length > 0 && <Shelf key={shelf.id} title={shelf.title} more={shelf.more} wide={shelf.kind === 'wide'}>{shelf.items.map(item => <MediaCard item={item} wide={shelf.kind === 'wide'} key={item.id} />)}</Shelf>
+      return shelf.items.length > 0 && <Shelf key={shelf.id} focusScope={shelf.id} title={shelf.title} more={shelf.more} wide={shelf.kind === 'wide'}>{shelf.items.map(item => <MediaCard item={item} wide={shelf.kind === 'wide'} key={item.id} />)}</Shelf>
     })}
   </main>
 })
@@ -380,6 +389,10 @@ function FilterRows({ filters, query, onChange, formFactor }: {
           <button key={value} className="chip" aria-pressed={query.sort === value} onClick={() => onChange({ sort: value })}>{label}</button>
         ))}
       </div>
+      {(query.genre || query.region || query.year) && <button type="button" className="text-btn" onClick={event => {
+        if (!event.detail) event.currentTarget.parentElement?.querySelector<HTMLButtonElement>('[aria-pressed=true]')?.focus()
+        onChange({ genre: undefined, region: undefined, year: undefined })
+      }}>{t.action.clearFilters}</button>}
     </div>}
     <FilterRow name="genre" values={filters.genres} selected={query.genre} onChange={genre => onChange({ genre })} formFactor={formFactor} />
     {filters.regions.length > 1 && <FilterRow name="region" values={filters.regions} selected={query.region} onChange={region => onChange({ region })} formFactor={formFactor} />}
@@ -430,7 +443,7 @@ function TabletFilterPanel({ children, query, onChange }: {
 }
 
 /** A poster grid that asks for its next page as the end of the list comes into view. */
-function PagedGrid({ load, cacheKey, empty, phone = false }: { load: (cursor?: string) => Promise<Page<MediaItem>>; cacheKey: string; empty?: ReactNode; phone?: boolean }) {
+function PagedGrid({ load, cacheKey, phone = false }: { load: (cursor?: string) => Promise<Page<MediaItem>>; cacheKey: string; phone?: boolean }) {
   const [pages, setPages] = useState<Page<MediaItem>[]>(() => pageMemory.get(cacheKey)?.pages ?? [])
   const [loading, setLoading] = useState(() => !pageMemory.get(cacheKey)?.pages)
   const [error, setError] = useState<unknown>(null)
@@ -481,17 +494,16 @@ function PagedGrid({ load, cacheKey, empty, phone = false }: { load: (cursor?: s
   }, [complete, next, moreError, moreLoading, loadMore])
   if (loading) return <SkeletonGrid count={phone ? 9 : undefined} />
   if (error) return <ErrorState error={error} retry={() => { pageMemory.reset(cacheKey); setRevision(value => value + 1) }} />
-  if (!items.length && !next) return <EmptyState text={t.channel.empty}>{empty}</EmptyState>
+  if (!items.length && !next) return <EmptyState text={t.channel.empty} />
   return <div className="fade-in"><div className="grid grid--poster">{items.slice(0, visible).map(item => <MediaCard item={item} key={item.id} />)}</div>
     {complete && (moreError ? <ErrorState error={moreError} retry={() => void loadMore()} /> : next ? <div ref={sentinel}><Spinner /></div> : <p className="list-end">{t.channel.end}</p>)}
   </div>
 }
 
-function ChannelResults({ type, query, cacheKey, phone, clear }: { type: MediaType; query: ChannelQuery; cacheKey: string; phone: boolean; clear?: () => void }) {
+function ChannelResults({ type, query, cacheKey, phone }: { type: MediaType; query: ChannelQuery; cacheKey: string; phone: boolean }) {
   const queryKey = JSON.stringify(query)
   const load = useCallback((cursor?: string) => window.panda.data.channel(type, query, cursor), [type, queryKey])
-  const filtered = query.genre || query.region || query.year
-  return <PagedGrid key={cacheKey} cacheKey={cacheKey} load={load} phone={phone} empty={filtered && clear && <button className="btn" onClick={clear}>{t.action.clearFilters}</button>} />
+  return <PagedGrid key={cacheKey} cacheKey={cacheKey} load={load} phone={phone} />
 }
 
 function readChannelQuery(params: URLSearchParams): ChannelQuery {
@@ -530,8 +542,7 @@ export const ChannelPage = memo(function ChannelPage({ type, params, formFactor 
     </header>}
     {result.error ? <ErrorState error={result.error} retry={result.reload} /> : result.data ? <>
       <FilterRows filters={result.data} query={query} onChange={change} formFactor={formFactor} />
-      <ChannelResults type={type} query={query} cacheKey={cacheKey} phone={formFactor === 'phone'}
-        clear={formFactor === 'phone' ? clear : undefined} />
+      <ChannelResults type={type} query={query} cacheKey={cacheKey} phone={formFactor === 'phone'} />
     </> : <SkeletonGrid count={formFactor === 'phone' ? 9 : undefined} />}
   </main>
 })
@@ -588,21 +599,30 @@ function Synopsis({ text, mobileItem }: { text: string; mobileItem?: Detail }) {
   </div>
 }
 
-function EpisodeSection({ item, current }: { item: MediaItem; current?: number }) {
+function EpisodeSection({ item, current, pageKey }: { item: MediaItem; current?: number; pageKey: string }) {
   const ranges = useMemo(() => episodeRanges(item.episodes ?? 0, item.episodeNumbers), [item.episodes, item.episodeNumbers])
-  const initial = rangeOf(ranges, current)
-  const [selected, setSelected] = useState<number>()
-  useEffect(() => { setSelected(undefined) }, [item.id, current])
-  const range = ranges.find(value => value.from === selected) ?? initial
+  const [selected, setSelected] = useState(() => {
+    // The player may have closed before its first frame. Restore the group independently of progress.
+    const anchor = pageMemory.get(pageKey)?.anchor
+    if (!anchor || !('episode' in anchor)) return
+    const number = episodeToPlay(item, anchor.episode, anchor.issue)
+    if (anchor.issue ? item.episodeKeys?.[number - 1] !== anchor.issue : number !== anchor.episode) return
+    return { from: rangeOf(ranges, number)?.from, current }
+  })
+  const jump = useEpisodeJump(item, (number, key) => go(episodePath(item.id, number, key)))
+  const from = selected?.current === current ? selected?.from : undefined
+  const range = ranges.find(value => value.from === from) ?? rangeOf(ranges, current)
   if (!range) return null
   return <section className="section">
     <header className="section__head">
       <div className="section__title-row">
         <h2 className="section__title">{t.detail.episodes}</h2>
         <span className="watch-eps__count">{episodeCountText(item)}</span>
+        {jump.trigger}
       </div>
-      <EpisodeRangeBar ranges={ranges} activeFrom={range.from} onSelect={setSelected} />
+      <EpisodeRangeBar ranges={ranges} activeFrom={range.from} onSelect={from => { jump.hide(); setSelected({ from, current }) }} />
     </header>
+    {jump.form}
     <div className="section__body">
       <div className={`${item.episodeTitles?.length ? 'eplist eplist--cols' : 'eps'} fade-in`} key={range.from}>
         <EpisodeCells item={item} current={current} from={range.from} to={range.to} />
@@ -783,7 +803,7 @@ const MobileWatchInfo = memo(function MobileWatchInfo({
   </>
 })
 
-export function DetailPage({ id }: { id: string }) {
+export function DetailPage({ id, pageKey }: { id: string; pageKey: string }) {
   const [prepareAt] = useState(() => performance.now() + DWELL_MS)
   const result = useRemote(() => window.panda.data.subject(id), [id])
   const enriched = useRemote(() => window.panda.data.detail(id), [id])
@@ -816,7 +836,7 @@ export function DetailPage({ id }: { id: string }) {
       {item.synopsis && <Synopsis text={item.synopsis} />}
       {(item.directors?.length || item.cast?.length) ? <dl className="credits">{item.directors?.length ? <div><dt>{t.detail.director}</dt><dd>{item.directors.join(' / ')}</dd></div> : null}{item.cast?.length ? <div><dt>{t.detail.starring}</dt><dd>{item.cast.map(person => person.name).join(' / ')}</dd></div> : null}</dl> : null}</div>
     </div></div>
-    {availability.loading && !availability.data && item.type !== 'movie' ? <section className="section"><Spinner /></section> : availability.error && item.type !== 'movie' ? <section className="section"><ErrorState error={availability.error} retry={availability.reload} /></section> : <EpisodeSection item={item} current={history && historyEpisode} />}
+    {availability.loading && !availability.data && item.type !== 'movie' ? <section className="section"><Spinner /></section> : availability.error && item.type !== 'movie' ? <section className="section"><ErrorState error={availability.error} retry={availability.reload} /></section> : <EpisodeSection item={item} current={history && historyEpisode} pageKey={pageKey} />}
     <Cast people={item.people?.length ? item.people : item.cast} />
     {Boolean(enriched.error) && <section className="section"><ErrorState error={enriched.error} retry={enriched.reload} /></section>}
     {related.error ? <section className="section"><ErrorState error={related.error} retry={related.reload} /></section> : related.data?.length ? <Shelf title={t.detail.related}>{related.data.map(entry => <MediaCard key={entry.id} item={entry} />)}</Shelf> : null}
@@ -881,6 +901,11 @@ export function PersonPage({ id }: { id: string }) {
 }
 
 export function SearchPage({ query, selectedType, formFactor }: { query: string; selectedType: string | null; formFactor: FormFactor }) {
+  const heading = useRef<HTMLHeadingElement>(null)
+  useLayoutEffect(() => {
+    // Start Tab navigation at the results, without moving focus again as previews arrive.
+    if (formFactor === 'desktop' && document.activeElement === document.body) heading.current?.focus({ preventScroll: true })
+  }, [query, formFactor])
   const result = useRemote<SearchResults>(async preview => {
     if (!query) return { items: [] }
     const { data } = window.panda
@@ -892,9 +917,7 @@ export function SearchPage({ query, selectedType, formFactor }: { query: string;
   const setType = (value: string) => {
     if (value !== (selectedType ?? '')) go(searchPath(query) + (value ? '&type=' + value : ''), { replace: true })
   }
-  const { dispatch } = useUser()
-  const notify = useNotify()
-  useEffect(() => { void dispatch({ type: 'search:add', query }).catch(error => notify(errorText(error))) }, [query, dispatch])
+  const { state } = useUser()
   const present = mediaTypes.filter(value => data?.items.some(item => item.type === value))
   const type = present.find(value => value === selectedType) ?? ''
   const tabs = useRef<HTMLDivElement>(null)
@@ -925,12 +948,13 @@ export function SearchPage({ query, selectedType, formFactor }: { query: string;
   const warning = result.error && hasAny ? errorText(result.error) : data?.warning?.message
   const warningText = formFactor === 'desktop' ? `${extra.partialSearch} · ${warning}` : extra.partialSearch
   const exact = best && best.title.toLowerCase().includes(query.trim().toLowerCase())
+  const action = exact ? playLabel(best, state.history.find(entry => entry.id === best.id)) : t.action.play
   const cards = exact ? other.slice(1) : other
   return <main className="page">
     {isPhone ? <>
       <h1 className="sr-only">{query || t.search.label}</h1>
       {present.length > 1 && <div className="m-search-tabs" ref={tabs}><Tabs variant="plain" value={type} items={[{ value: '', label: t.search.all }, ...present.map(value => ({ value, label: t.nav[value] }))]} onChange={setType} /></div>}
-    </> : <header className="page__head"><div className="page__heading"><div className="page__kicker">{t.search.results}</div><h1 className="page__title">{query || t.search.label}</h1></div>{present.length > 1 && <div className="page__tools"><Tabs variant="plain" value={type} items={[{ value: '', label: t.search.all }, ...present.map(value => ({ value, label: t.nav[value] }))]} onChange={setType} /></div>}</header>}
+    </> : <header className="page__head"><div className="page__heading"><div className="page__kicker">{t.search.results}</div><h1 ref={heading} tabIndex={-1} className="page__title">{query || t.search.label}</h1></div>{present.length > 1 && <div className="page__tools"><Tabs variant="plain" value={type} items={[{ value: '', label: t.search.all }, ...present.map(value => ({ value, label: t.nav[value] }))]} onChange={setType} /></div>}</header>}
     {warning && <div className="setrow search-warning" role="status" aria-busy={result.loading}>
       <span className="setrow__label">{result.loading ? extra.loading : warningText}</span>
       <button className="btn btn--sm" onClick={result.reload} disabled={result.loading}>{t.action.retry}</button>
@@ -948,7 +972,13 @@ export function SearchPage({ query, selectedType, formFactor }: { query: string;
       </section>
     })}
     {actors.length > 0 && best && <h2 className="actor-results__title">{extra.otherResults}</h2>}
-    {!best && actors.length ? null : !best ? result.loading ? <SkeletonGrid count={isPhone ? 6 : undefined} /> : result.error ? <ErrorState error={result.error} retry={result.reload} context={extra.searchIncomplete} /> : <EmptyState icon="search-x" text={t.search.empty} /> : <div className="fade-in">
+    {!best && actors.length ? null : !best ? result.loading ? <SkeletonGrid count={isPhone ? 6 : undefined} /> : result.error ? <ErrorState error={result.error} retry={result.reload} context={extra.searchIncomplete} /> : <EmptyState icon="search-x" text={t.search.empty}>
+      <button className="btn" onClick={() => {
+        const input = document.querySelector<HTMLInputElement>('.search input[role="combobox"]')
+        input?.focus()
+        input?.select()
+      }}>{extra.editSearch}</button>
+    </EmptyState> : <div className="fade-in">
       {exact && <div className="feature">
         <a className="poster feature__poster" href={`#/detail/${best.id}`} tabIndex={-1} aria-label={best.title}>
           <MediaImage src={best.poster} eager fallback={<span className="card__fallback">
@@ -964,8 +994,9 @@ export function SearchPage({ query, selectedType, formFactor }: { query: string;
           <MetaRow item={best} className="feature__meta" region />
           {(best.synopsis || best.tagline) && <p className="feature__tagline">{best.synopsis || best.tagline}</p>}
           <div className="feature__actions">
-            <a className="btn btn--primary" href={`#/play/${best.id}`}><Icon name="play" />{t.action.play}</a>
+            <a className="btn btn--primary" href={`#/play/${best.id}`} aria-label={action}><Icon name="play" />{isPhone && action !== t.action.play ? extra.resumeShort : action}</a>
             <a className="btn" href={`#/detail/${best.id}`}>{t.action.detail}</a>
+            <FavoriteButton key={best.id} item={best} featured />
           </div>
         </div>
       </div>}
@@ -1006,11 +1037,33 @@ function HistorySync({ setting = false }: { setting?: boolean }) {
   </button>
 }
 
-export const LibraryPage = memo(function LibraryPage({ historyTab, phone }: { historyTab: boolean; phone: boolean }) {
-  const route = useRoute()
+export function useClearRecords(kind: 'history' | 'searches') {
   const { state, dispatch } = useUser()
   const confirm = useConfirm()
   const notify = useNotify()
+  return async ({ currentTarget: trigger }: React.MouseEvent<HTMLButtonElement>) => {
+    const route = location.hash
+    const active = () => kind === 'history' ? trigger.isConnected : location.hash === route
+    let expected = state
+    let title = kind === 'history' ? t.me.clearHistoryTitle : t.settings.clearSearchesTitle
+    try {
+      while (active() && expected[kind].length) {
+        const description = fmt(extra.clearRecords, { n: expected[kind].length })
+        if (!await confirm({ title, description, confirm: t.action.clear, danger: true }) || !active()) return
+        expected = await dispatch(kind === 'history'
+          ? { type: 'history:clear', expected: expected.history }
+          : { type: 'search:clear', expected: expected.searches })
+        if (!expected[kind].length) { notify(t.toast.cleared); return }
+        title = kind === 'history' ? extra.historyChanged : extra.searchesChanged
+      }
+    } catch (error) { notify(errorText(error)) }
+  }
+}
+
+export const LibraryPage = memo(function LibraryPage({ historyTab, phone }: { historyTab: boolean; phone: boolean }) {
+  const route = useRoute()
+  const { state } = useUser()
+  const clearHistory = useClearRecords('history')
   const ids = useMemo(() => historyTab ? state.history.map(entry => entry.id) : state.favorites, [historyTab, state.history, state.favorites])
   const [managing, setManaging] = useState(false)
   const manageButton = useRef<HTMLButtonElement>(null)
@@ -1023,10 +1076,6 @@ export const LibraryPage = memo(function LibraryPage({ historyTab, phone }: { hi
   useEffect(() => {
     if (historyTab || !ids.length) setManaging(false)
   }, [historyTab, ids.length])
-  const clear = async () => {
-    if (!await confirm({ title: t.me.clearHistoryTitle, confirm: t.action.clear, danger: true })) return
-    try { await dispatch({ type: 'history:clear' }); notify(t.toast.cleared) } catch (error) { notify(errorText(error)) }
-  }
   return <main className="page" onKeyDown={event => {
     if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault()
     if (managing && event.key === 'Escape') {
@@ -1038,7 +1087,7 @@ export const LibraryPage = memo(function LibraryPage({ historyTab, phone }: { hi
     <header className="page__head"><Tabs variant="title" value={historyTab ? 'history' : 'favorites'} items={[{ value: 'favorites', label: t.me.favorites }, { value: 'history', label: t.me.history }]} onChange={value => go(value === 'history' ? '/me/history' : '/me', { replace: true })} />
     <div className="page__tools">
       {historyTab && <HistorySync />}
-      {historyTab && state.history.length > 0 && <button className="text-btn" onClick={() => void clear()}>{t.action.clear}</button>}
+      {historyTab && state.history.length > 0 && <button className="text-btn" onClick={clearHistory}>{t.action.clear}</button>}
       {!historyTab && ids.length > 0 && <button ref={manageButton} className="text-btn" onClick={() => setManaging(value => !value)}>{managing ? extra.finishManaging : extra.manageFavorites}</button>}
     </div></header>
     <LibraryResults key={route.key} cacheKey={pageMemoryKey(route.path, route.query)} ids={ids} historyTab={historyTab} history={state.history} phone={phone} managing={managing} />
@@ -1047,22 +1096,11 @@ export const LibraryPage = memo(function LibraryPage({ historyTab, phone }: { hi
 
 function LibraryResults({ ids, historyTab, history, cacheKey, phone, managing }: { ids: string[]; historyTab: boolean; history: HistoryEntry[]; cacheKey: string; phone: boolean; managing: boolean }) {
   const mobile = isMobilePlatform(window.panda?.app.platform)
-  const { state, dispatch } = useUser()
-  const notify = useNotify()
-  const removeFavorite = useCallback(async (id: string) => {
-    const index = ids.indexOf(id)
-    if (index < 0) return
-    const previousId = ids[index - 1]
-    const nextId = ids[index + 1]
-    const catalogue = state.favoriteListings[id]
-    try {
-      await dispatch({ type: 'favorite:remove', id })
-      notify(t.toast.unfavorited, { label: t.action.undo, onClick: () => {
-        void dispatch({ type: 'favorite:undo', id, index, previousId, nextId, catalogue }).catch(error => notify(errorText(error)))
-      } })
-    } catch (error) { notify(errorText(error)) }
-  }, [ids, state.favoriteListings, dispatch, notify])
-  const recovered = useMemo(() => history.filter(entry => entry.catalogue).map(entry => entry.id), [history])
+  const removeFavorite = useRemoveFavorite()
+  const { state: { favoriteListings } } = useUser()
+  const recovered = useMemo(() => historyTab
+    ? history.filter(entry => entry.catalogue || favoriteListings[entry.id]).map(entry => entry.id)
+    : ids.filter(id => favoriteListings[id]), [historyTab, history, favoriteListings, ids])
   const result = usePagedLibrary(ids, cacheKey, recovered)
   const visible = usePhoneBatch(result.items.length, phone ? 9 : 0, cacheKey)
   const complete = visible === result.items.length
@@ -1133,7 +1171,9 @@ function LibraryResults({ ids, historyTab, history, cacheKey, phone, managing }:
       <section className="group" key={group.label}><h2 className="group__label">{group.label}</h2><div className="grid grid--wide">
         {group.items.map(entry => <ContinueCard history={entry} item={byId.get(entry.id)!} key={entry.id} />)}
       </div></section>) : <div className="grid grid--poster">{items.map(item => <MediaCard item={item} key={item.id} onRemove={managing ? removeFavorite : undefined} />)}</div>
-      : !ids.length ? <EmptyState icon={historyTab ? 'history' : 'bookmark'} text={historyTab ? t.me.emptyHistory : t.me.emptyFavorites} /> : null}
+      : !ids.length ? <EmptyState icon={historyTab ? 'history' : 'bookmark'} text={historyTab ? t.me.emptyHistory : t.me.emptyFavorites}>
+        <a className="btn" href="#/search"><Icon name="search" size="sm" />{extra.findTitle}</a>
+      </EmptyState> : null}
     {result.failures.length > 0 && <section className="setgroup library-failures" aria-busy={result.loading} onClickCapture={rememberFailure}>
       <div className="library-failures__head">
         <h2 className="setgroup__label">{extra.partialMetadata}（{result.failures.length}）</h2>
@@ -1186,13 +1226,14 @@ const PlaybackSettings = memo(function PlaybackSettings({ mobile }: { mobile: bo
     {playbackSwitches.map(key => {
       const label = key === 'danmuEnabled' ? extra.danmuDefaultEnabled : t.settings[key]
       const checked = pending[key] ?? state.settings[key] ?? DEFAULT_DANMU.enabled
-      return <div className="setrow" key={key}>
+      return <label className="setrow" key={key}>
         <span className="setrow__label">{label}</span>
-        {mobile
-          ? <button type="button" role="switch" className="switch" aria-label={label} aria-checked={checked}
-            data-checked={dataAttr(checked)} onClick={() => void toggle(key, !checked)}><span className="switch__thumb" /></button>
-          : <Switch.Root className="switch" checked={checked} onCheckedChange={value => void toggle(key, value)} aria-label={label}><Switch.Thumb className="switch__thumb" /></Switch.Root>}
-      </div>
+        <button type="button" role="switch" className="switch" aria-label={label} aria-checked={checked}
+          aria-busy={pending[key] !== undefined} data-checked={dataAttr(checked)} onClick={() => void toggle(key, !checked)}
+          onKeyDown={event => { if (event.repeat && event.key === 'Enter') event.preventDefault() }}>
+          <span className="switch__thumb" />
+        </button>
+      </label>
     })}
     <div className="setrow">
       <span className="setrow__label">{t.settings.speed}</span>
@@ -1214,14 +1255,10 @@ const PlaybackSettings = memo(function PlaybackSettings({ mobile }: { mobile: bo
 })
 
 export const SettingsPage = memo(function SettingsPage({ tablet }: { tablet: boolean }) {
-  const { dispatch } = useUser()
-  const confirm = useConfirm()
-  const notify = useNotify()
+  const { state } = useUser()
+  const clearHistory = useClearRecords('history')
+  const clearSearches = useClearRecords('searches')
   const info = useRemote(() => window.panda.app.info(), [])
-  const clear = async (what: 'history' | 'search') => {
-    if (!await confirm({ title: what === 'history' ? t.me.clearHistoryTitle : t.settings.clearSearchesTitle, confirm: t.action.clear, danger: true })) return
-    try { await dispatch({ type: what === 'history' ? 'history:clear' : 'search:clear' }); notify(t.toast.cleared) } catch (error) { notify(errorText(error)) }
-  }
   const platform = info.data?.platform ?? window.panda.app.platform
   const mobile = isMobilePlatform(platform)
   return <main className="page settings">
@@ -1233,11 +1270,11 @@ export const SettingsPage = memo(function SettingsPage({ tablet }: { tablet: boo
       <HistorySync setting />
       <div className="setrow">
         <span className="setrow__label">{mobile ? extra.watchHistory : t.settings.clearHistory}</span>
-        <button className="btn btn--sm" aria-label={mobile ? t.settings.clearHistory : undefined} onClick={() => void clear('history')}>{t.action.clear}</button>
+        <button className="btn btn--sm" aria-label={t.settings.clearHistory} disabled={!state.history.length} onClick={clearHistory}>{t.action.clear}</button>
       </div>
       <div className="setrow">
         <span className="setrow__label">{mobile ? extra.searchHistory : t.settings.clearSearches}</span>
-        <button className="btn btn--sm" aria-label={mobile ? t.settings.clearSearches : undefined} onClick={() => void clear('search')}>{t.action.clear}</button>
+        <button className="btn btn--sm" aria-label={t.settings.clearSearches} disabled={!state.searches.length} onClick={clearSearches}>{t.action.clear}</button>
       </div>
     </section>
     <section className="setgroup">

@@ -45,8 +45,8 @@ export async function qualityNetwork() {
   const state = {
     updateBody: undefined as Buffer | undefined,
     metadataOffline: false, metadataDelayMs: 0, searchUnavailable: false, sources: { a: 'json', b: 'normal', c: 'normal' } as Record<Source, Behaviour>,
-    holdPlayback: false, shortPlaylist: '', segmentDelayMs: 0, extendedCatalogue: '', emptyCatalogue: false, chapters: false, masterWithAudio: false,
-    episodeNumbers: undefined as number[] | undefined, totalEpisodes: 3, undecodableSources: 0,
+    holdPlayback: false, shortPlaylist: '', segmentDelayMs: 0, extendedCatalogue: '', emptyCatalogue: false, chapters: false as boolean | 'long', masterWithAudio: false,
+    episodeNumbers: undefined as number[] | undefined, totalEpisodes: 3, undecodableSources: 0, offlineMediaPath: '',
     damagedSegment: undefined as { file: string; persistent: boolean; source?: Source; hits: number } | undefined,
     drpyHost: 'https://a.catalog.qa.example.org', failNextPlayback: false, taggedTvDetail: false, iptvErrorPage: false,
   }
@@ -73,6 +73,11 @@ export async function qualityNetwork() {
       record.status = 403
       res.writeHead(403, { 'content-type': 'text/html' })
       res.end('<html>Forbidden</html>')
+      return
+    }
+    if (host === 'www.4kcz.com' && url.pathname === '/nimasile') {
+      res.writeHead(200, { 'content-type': 'text/html' })
+      res.end('<ul></ul>')
       return
     }
     if (host === 'api.github.com' && url.pathname === '/repos/7788dev/PandaTv/releases') {
@@ -251,7 +256,11 @@ export async function qualityNetwork() {
     if (host.includes('.media.qa.')) {
       const source = host[0] as Source, behaviour = state.sources[source]
       if (req.headers.range === 'bytes=0-16383') await probeGates.get(source)
-      if (behaviour === 'offline') { record.status = 503; json(res, { error: 'Injected media failure' }, 503); return }
+      if (behaviour === 'offline' || url.pathname === state.offlineMediaPath) {
+        record.status = 503
+        json(res, { error: 'Injected media failure' }, 503)
+        return
+      }
       if (behaviour === 'json') { json(res, { error: 'Successful HTTP response without media' }); return }
       if (behaviour === 'empty') { res.writeHead(200, { 'content-type': 'video/mp4', 'content-length': 0 }); res.end(); return }
       const quality = source === 'c' ? '1080' : source === 'b' ? '720' : '480'
@@ -313,8 +322,8 @@ export async function qualityNetwork() {
       if (relative.endsWith('.m3u8')) {
         if (state.chapters) body = Buffer.from(body.toString().replace('#EXTINF:', [
           '#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z',
-          '#EXT-X-DATERANGE:ID="op",CLASS="opening",START-DATE="2026-01-01T00:00:00Z",DURATION=4',
-          '#EXT-X-DATERANGE:ID="ed",CLASS="credits",START-DATE="2026-01-01T00:00:08Z"',
+          '#EXT-X-DATERANGE:ID="op",CLASS="opening",START-DATE="2026-01-01T00:00:00Z",DURATION=' + (state.chapters === 'long' ? 12 : 4),
+          '#EXT-X-DATERANGE:ID="ed",CLASS="credits",START-DATE="2026-01-01T00:' + (state.chapters === 'long' ? '01:30' : '00:08') + 'Z"',
           '#EXTINF:',
         ].join('\n')))
         if (source === state.shortPlaylist) body = Buffer.from('#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\nsegment-000.ts\n#EXT-X-ENDLIST\n')

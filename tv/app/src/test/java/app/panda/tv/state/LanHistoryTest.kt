@@ -42,6 +42,26 @@ class LanHistoryTest {
         }
     }
 
+    @Test fun clearingHistoryRequiresTheSnapshotShownBeforeALanMerge() {
+        val file = temp.root.resolve("clear.json")
+        val store = UserStore(file)
+        store.dispatch(StateAction.UpdateSettings(lanHistory = true))
+        val original = HistoryEntry("db-1", 1, 2.0, 30.0, 100)
+        val advanced = original.copy(position = 17.0)
+        val notifications = mutableListOf<List<HistoryEntry>>()
+        val unsubscribe = store.subscribe { notifications.add(it.history) }
+        val confirmed = store.dispatch(StateAction.MergeHistory(listOf(original))).history
+        store.dispatch(StateAction.MergeHistory(listOf(advanced)))
+        val stale = store.dispatch(StateAction.ClearHistoryIfUnchanged(confirmed))
+        assertEquals(listOf(advanced), stale.history)
+        assertEquals(stale.history, UserStore(file).get().history)
+        store.dispatch(StateAction.ClearHistoryIfUnchanged(listOf(advanced.copy())))
+        assertTrue(UserStore(file).get().history.isEmpty())
+        unsubscribe()
+        store.dispatch(StateAction.MergeHistory(listOf(original)))
+        assertEquals(listOf(confirmed, listOf(advanced), emptyList()), notifications)
+    }
+
     @Test fun clockRollbackDefersOnlyFutureRowsAndPreservesThemOnDisk() {
         val file = temp.root.resolve("clock.json")
         val valid = HistoryEntry("db-1", 1, 2.0, 30.0, System.currentTimeMillis())

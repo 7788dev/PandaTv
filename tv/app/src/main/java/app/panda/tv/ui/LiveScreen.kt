@@ -95,6 +95,7 @@ class LiveScreen(ctx: Context, nav: Navigator, restored: Bundle? = null) : Scree
     private var selectedGroup = restored?.getString("group")
     private var channels = emptyList<LiveChannel>()
     private var selected: LiveChannel? = null
+    private var watchedChannelId: String? = null
     private var shown = false
     private var unsubscribe: (() -> Unit)? = null
     private var loadJob: Job? = null
@@ -167,6 +168,10 @@ class LiveScreen(ctx: Context, nav: Navigator, restored: Bundle? = null) : Scree
         putString("channelId", selected?.id)
     }
 
+    internal fun restoreWatchedChannel(channelId: String?) {
+        watchedChannelId = channelId?.takeIf { it != selected?.id }
+    }
+
     override fun onShown() {
         if (shown) return
         shown = true
@@ -178,7 +183,11 @@ class LiveScreen(ctx: Context, nav: Navigator, restored: Bundle? = null) : Scree
             }
         }
         val active = store.get().activeSource()
-        if (active != source || playlist == null) load(active) else selected?.let { select(it, force = true) }
+        when {
+            active != source || playlist == null -> load(active)
+            watchedChannelId != null -> showGroup(selectedGroup)
+            else -> selected?.let { select(it, force = true) }
+        }
     }
 
     override fun onHidden() {
@@ -229,6 +238,7 @@ class LiveScreen(ctx: Context, nav: Navigator, restored: Bundle? = null) : Scree
         if (source != null && source?.id != active?.id) {
             groupFocus.clear()
             selectedGroup = null
+            watchedChannelId = null
         }
         source = active
         selected = null
@@ -275,15 +285,21 @@ class LiveScreen(ctx: Context, nav: Navigator, restored: Bundle? = null) : Scree
     }
 
     private fun showGroup(group: String?) {
-        selectedGroup = group
-        tabs.forEach { (name, button) -> button.isSelected = name == group }
         val loaded = playlist ?: return
-        channels = if (group == null) loaded.channels else loaded.groups.first { it.name == group }.channels
         val wanted = groupFocus[group] ?: nav.app.tvBox.liveStore.get().lastChannelId
-        val index = channels.indexOfFirst { it.id == wanted }.coerceAtLeast(0)
+        val returning = watchedChannelId != null
+        val selection = loaded.liveRow(group, wanted, watchedChannelId)
+        watchedChannelId = null
+        selectedGroup = selection.group
+        tabs.forEach { (name, button) -> button.isSelected = name == selectedGroup }
+        channels = selection.channels
         row.adapter = ChannelAdapter(channels)
-        row.selectedPosition = index
-        select(channels[index])
+        row.selectedPosition = selection.index
+        select(channels[selection.index], force = returning)
+        if (returning) {
+            if (rememberedGridPosition(row) != null) rememberGridFocus(row, selection.index)
+            if (rememberedContentTarget() === guide && guide.visibility != View.VISIBLE) rememberControlFocus(watch)
+        }
     }
 
     private fun select(channel: LiveChannel, force: Boolean = false) {

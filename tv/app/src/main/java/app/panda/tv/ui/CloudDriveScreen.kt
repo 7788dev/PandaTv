@@ -40,7 +40,7 @@ class CloudDriveScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val m = Theme.metrics(ctx)
     private val root = FrameLayout(ctx).apply { setBackgroundColor(Theme.INK_950) }
-    private val scroll = Theme.focusScrollView(ctx).apply {
+    private val scroll = Theme.focusScrollView(ctx, m.focusMarginV).apply {
         isFocusable = false
         isVerticalScrollBarEnabled = false
         setBackgroundColor(Theme.INK_950)
