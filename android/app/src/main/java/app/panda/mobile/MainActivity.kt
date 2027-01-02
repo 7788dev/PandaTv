@@ -498,14 +498,13 @@ class MainActivity : Activity() {
                         arrayOf("text/javascript", "application/javascript", "application/x-javascript", "text/plain", "application/octet-stream"),
                     )
                 }
-                return try {
+                try {
                     startActivityForResult(Intent.createChooser(picker, "选择 JS 文件"), FILE_CHOOSER_REQUEST)
-                    true
                 } catch (_: Exception) {
                     fileChooserCallback = null
                     filePathCallback.onReceiveValue(null)
-                    false
                 }
+                return true
             }
 
             override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {

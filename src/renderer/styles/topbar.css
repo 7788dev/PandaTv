@@ -184,6 +184,31 @@
     .app:not([data-mobile]) .topbar__spacer { min-width: 10px; }
   }
 
+  @media (max-width: 704px) {
+    .app:not([data-mobile]):has(> .topbar) {
+      --bar-h: 88px;
+      --gutter: 16px;
+    }
+
+    .app:not([data-mobile]) .topbar { padding-bottom: 40px; }
+    .app:not([data-mobile]) .topbar ~ .winctl { height: 48px; }
+    .app:not([data-mobile]) .nav {
+      position: absolute;
+      inset: auto var(--gutter) 0;
+      justify-content: space-between;
+      height: 40px;
+      margin-left: 0;
+    }
+
+    .app:not([data-mobile]) .nav__item { padding-inline: var(--sp-2); }
+    .app:not([data-mobile]) .nav__indicator { bottom: 1px; }
+    .app:not([data-mobile]) .topbar__actions { margin-left: var(--sp-2); }
+    .app:not([data-mobile]) .search__panel {
+      width: min(360px, calc(100vw - var(--winctl-w) - var(--gutter) - 96px));
+      max-height: calc(100vh - 68px);
+    }
+  }
+
   /* 搜索面板：不用 Base UI。它一直挂在页面上，显示 / 隐藏只切换 data-open */
   .search__panel {
     position: absolute;

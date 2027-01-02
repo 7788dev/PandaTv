@@ -86,7 +86,7 @@ async function observeDesktop(app: ElectronApplication, dir: string, { executabl
   return { page, errors, logs }
 }
 
-export async function fixtureDesktop(info: TestInfo) {
+export async function fixtureDesktop(info: TestInfo, seedUserData?: (dir: string) => void) {
   const run = createTempRun('quality-fixtures/runs', info.title.slice(0, 60))
   const dir = run.path
   // An Electron launch error can end the test before an attachment is sent.
@@ -103,6 +103,7 @@ export async function fixtureDesktop(info: TestInfo) {
   try {
     network = await qualityNetwork()
     const options = fixtureLaunchOptions(dir, network.origin)
+    seedUserData?.(options.env.PANDA_USER_DATA_DIR)
     app = await _electron.launch(options)
     if (options.executablePath) await app.evaluate((_, boundary) => {
       if (!process.mainModule?.require) throw new Error('Packaged main process does not expose its CommonJS module loader')

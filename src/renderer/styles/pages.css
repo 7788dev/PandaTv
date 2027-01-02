@@ -99,6 +99,19 @@
     }
   }
 
+  @media (max-width: 704px) {
+    .app:not([data-mobile]) .page:not(.page--bleed) { padding-top: calc(var(--bar-h) + var(--sp-3)); }
+    .app:not([data-mobile]) .page__head {
+      min-height: 40px;
+      gap: var(--sp-2);
+      margin-bottom: var(--sp-4);
+      flex-wrap: wrap;
+    }
+    .app:not([data-mobile]) .page__heading { max-width: 100%; }
+    .app:not([data-mobile]) .page__title { font-size: var(--fs-24); }
+    .app:not([data-mobile]) .page__tools { gap: var(--sp-2); }
+  }
+
   /* ── 详情 ── */
   .detail__backdrop {
     position: absolute;
@@ -287,6 +300,15 @@
 
   .setrow + .setrow {
     border-top: 1px solid var(--c-line);
+  }
+
+  .settings label.setrow {
+    cursor: pointer;
+  }
+
+  .settings .setrow > .btn:disabled {
+    pointer-events: auto;
+    cursor: default;
   }
 
   .setrow__label {
@@ -536,10 +558,12 @@
   .live-feedback { padding: 8px var(--sp-5) 14px; color: var(--c-accent); }
   .live-feedback[role="alert"] { color: var(--c-danger); }
 
-  .route-settings__form label {
+  .route-settings__form label:not(.route-settings__choice),
+  .route-settings__field {
     display: grid;
     gap: var(--sp-2);
     width: 100%;
+    min-width: 0;
     font-size: var(--fs-13);
     color: var(--c-text-2);
   }
@@ -558,6 +582,15 @@
 
   textarea.route-settings__input {
     resize: none;
+  }
+
+  .route-settings__choice {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    text-align: left;
+    user-select: none;
   }
 
   .route-settings__feedback {

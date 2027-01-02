@@ -9,6 +9,8 @@
 
 **UI verification:** Use the actual `src/renderer/`, `dist-mobile/`, and `tv/app/` implementations and their compiled output. Test fixtures belong at network or IPC boundaries. Build new behavioral regressions against production code.
 
+**UI consistency:** Preserve each client's existing visual style, layout, typography and alignment. Check new or changed controls in their open, selected, focused and disabled states, including animations, reduced motion and frame timing on the relevant form factors.
+
 ## Build, Test, and Development Commands
 
 Use Node.js 24 and npm; Android/TV builds use JDK 21 and Android SDK/build-tools 37; iOS builds use macOS + Xcode 16 + XcodeGen.
@@ -30,6 +32,10 @@ Use two-space indentation in TypeScript/TSX/Swift and four spaces in Kotlin. Fol
 ## Testing Guidelines
 
 Vitest discovers `tests/**/*.test.ts` and `src/**/*.test.ts`; Playwright uses `e2e/**/*.spec.ts`; JUnit 4 uses `*Test.kt` under `android/app/src/test/` and `tv/app/src/test/`; XCTest uses `ios/Tests/`. Run live Electron tests serially. Shared-rule changes require `node scripts/export-tv-vectors.mjs` and TV checks.
+
+**Emulator selection:** Prefer the official Android SDK Emulator for phone, tablet and Android TV tests. Use `npm run device:list` to identify a matching AVD and select it with `--profile` and `--avd`. Use MuMu only as a fallback when a suitable SDK emulator is unavailable. Record the fallback reason in the test results.
+
+**Emulator cleanup:** Record which emulators and simulators are running before testing. On success, failure, or interruption, shut down every instance started for the test run and verify it has stopped. Leave pre-existing instances running unless the user requests otherwise. For Android Emulator and MuMu sessions from `scripts/device-manager.mjs`, call `releaseDevice(session)` in a `finally` block. Report any instance that could not be stopped.
 
 ## Commit & Pull Request Guidelines
 

@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type DependencyList, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type DependencyList, type ReactNode } from 'react'
 import { Toast } from '@base-ui/react/toast'
 import { AlertDialog } from '@base-ui/react/alert-dialog'
 import type { UserState } from '../contract/types'
@@ -141,10 +141,16 @@ export function useNotify() {
   const manager = Toast.useToastManager()
   return useCallback((text: string, action?: { label: string; onClick: () => void }) => {
     manager.close()
-    manager.add({
+    const id = manager.add({
       title: text,
       timeout: action ? TOAST_ACTION_MS : TOAST_MS,
-      actionProps: action ? { children: action.label, onClick: action.onClick } : undefined,
+      actionProps: action ? {
+        children: action.label,
+        onClick: () => {
+          manager.close(id)
+          action.onClick()
+        },
+      } : undefined,
     })
   }, [manager])
 }
@@ -190,6 +196,9 @@ export function UiProvider({ children }: { children: ReactNode }) {
     dialogActions.current?.close()
   }, [])
   useBackHandler(open, () => finish(false))
+  useLayoutEffect(() => {
+    if (open) cancel.current?.focus({ preventScroll: true })
+  }, [open, confirmation])
   useEffect(() => {
     if (open || !controlsHost) return
     let active = true

@@ -101,6 +101,46 @@ class MediaAdmissionTest {
         assertNull(warm.getWarmed(segment))
     }
 
+    @Test fun `unsolicited HLS 206 responses must cover the entire segment before caching`() = runBlocking {
+        val segment = "https://a.media.example.org/video.ts"
+        val bytes = ByteArray(1880) { 0x47 }
+        suspend fun checkSegment(contentRange: String?, length: Long, encoding: String? = null, valid: Boolean = false) {
+            val cache = WarmMediaCache()
+            val opens = AtomicInteger()
+            val fetch = object : MediaFetcher {
+                override suspend fun text(url: String, headers: Map<String, String>) =
+                    "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nvideo.ts\n#EXT-X-ENDLIST\n" to url
+                override suspend fun open(url: String, headers: Map<String, String>): PublicResponse {
+                    assertEquals(segment, url)
+                    assertNull(headers["Range"])
+                    opens.incrementAndGet()
+                    return admissionResponse(url, bytes, "video/mp2t", 206, length).first
+                        .copy(contentRange = contentRange, contentEncoding = encoding)
+                }
+            }
+            val service = PlaybackService({ admissionRules(listOf("a")) }, cache, admissionCatalogue(hlsSource = "a"), mediaFetcher = fetch)
+            val result = withTimeout(3000) { runCatching { service.resolve(admissionMovie, 1) } }
+            assertTrue(opens.get() > 0)
+            assertNull(cache.getShared(segment))
+            if (valid) {
+                assertEquals("hls", result.getOrThrow().format)
+                assertArrayEquals(bytes, cache.getWarmed(segment)?.body)
+            } else {
+                assertTrue(contentRange, result.isFailure)
+                assertNull(cache.getWarmed(segment))
+            }
+        }
+        checkSegment("bytes 0-1879/1880", 1880, valid = true)
+        checkSegment("bytes 0-1879/1880", -1, "identity", valid = true)
+        checkSegment(null, 1880)
+        checkSegment("bytes 0-1879/3760", 1880)
+        checkSegment("bytes 1880-3759/3760", 1880)
+        checkSegment("bytes 0-1879/*", 1880)
+        checkSegment("bytes 0-1879/1880", 1880, "gzip")
+        checkSegment("bytes 0-3759/3760", 1880)
+        checkSegment("bytes 0-3759/3760", -1)
+    }
+
     @Test fun `HLS range probes request only the declared bytes and keep the whole-resource cache empty`() = runBlocking {
         val rules = admissionRules(listOf("a"))
         val warm = WarmMediaCache()
@@ -196,6 +236,27 @@ class MediaAdmissionTest {
             assertEquals(FailureCounts(stall = 1), entries.getValue(alternate).failure)
             assertTrue(entries.values.all { it.cooled })
             assertEquals("a", service.resolve(admissionMovie, 1, from = "a").sourceKey)
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun `manual episode selection can use a sole cooled source while preloading waits`() = runBlocking {
+        val dir = Files.createTempDirectory("panda-tv-manual-episode").toFile()
+        try {
+            val store = health(java.io.File(dir, "health.json"))
+            val opens = AtomicInteger()
+            val service = client(listOf("a"), media { url ->
+                opens.incrementAndGet()
+                if (url.endsWith("episode-1.mp4")) error("missing episode")
+                admissionResponse(url).first
+            }, serial = true, health = store)
+            assertTrue(runCatching { service.resolve(admissionSerial, 1) }.isFailure)
+            assertTrue(store.rankFor("a", admissionSerial.id).cooled)
+            assertTrue(runCatching { service.resolve(admissionSerial, 2) }.isFailure)
+            assertEquals(1, opens.get())
+            val picked = service.resolve(admissionSerial, 2, tryCooledLast = true)
+            assertEquals("a", picked.sourceKey)
+            assertEquals(2, opens.get())
+            assertFalse(store.rankFor("a", admissionSerial.id).cooled)
         } finally { dir.deleteRecursively() }
     }
 

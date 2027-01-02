@@ -33,13 +33,13 @@ class DrpyManifestTest {
 
     private fun deniedOfficial(failAtDetail: Boolean = false, other: TvBoxSite? = null) = object : CustomRouteResolver {
         val config = DrpyManifest.parse(bundled).config
-        var requests = 0
+        val requests = mutableListOf<String>()
         override fun hasActiveRoute() = true
         override fun enabledRouteOrder() = listOfNotNull(BUILTIN_DRPY_ID, other?.key?.substringBefore(':')) + listOf(null)
         override suspend fun loadActiveConfig() = config.copy(sites = config.sites + listOfNotNull(other))
-        override fun search(site: TvBoxSite, keyword: String, quick: Boolean): List<TvBoxVod> {
+        @Synchronized override fun search(site: TvBoxSite, keyword: String, quick: Boolean): List<TvBoxVod> {
             if (site == other) return emptyList()
-            requests++
+            requests.add(site.key)
             if (!failAtDetail) error("站点请求失败（HTTP 403）")
             return listOf(TvBoxVod(id = "one", name = admissionSerial.title, year = "2023", typeName = "电视剧", siteKey = site.key))
         }
@@ -56,7 +56,7 @@ class DrpyManifestTest {
             }, requeryDelayMs = 1L, customRoutes = routes)
             val error = runCatching { withTimeout(1500L) { playback.prepareItem(admissionSerial, 1) } }.exceptionOrNull()
             assertEquals(Copy.Extra.DRPY_ACCESS_DENIED, Copy.errorText(error))
-            assertEquals(1, routes.requests)
+            assertEquals(routes.config.sites.map { it.key }.sorted(), routes.requests.sorted())
         }
     }
 
@@ -67,7 +67,7 @@ class DrpyManifestTest {
         assertEquals(Copy.Extra.DRPY_ACCESS_DENIED, Copy.errorText(error))
         val retry = runCatching { playback.availability(admissionSerial) }.exceptionOrNull()
         assertEquals(Copy.Extra.DRPY_ACCESS_DENIED, Copy.errorText(retry))
-        assertEquals(2, routes.requests)
+        assertEquals(routes.config.sites.flatMap { listOf(it.key, it.key) }.sorted(), routes.requests.sorted())
     }
 
     @Test fun stalledConfigurationCannotHoldTheEpisodePreviewOrBlockTheFallback() = runBlocking {
@@ -210,7 +210,41 @@ class DrpyManifestTest {
         val selected = withTimeout(1500L) { playback.resolve(prepared, 2) }
         assertEquals("builtin", selected.sourceKey)
         assertTrue(selected.url.endsWith("/episode-2.mp4"))
-        assertEquals(1, routes.requests)
+        assertEquals(routes.config.sites.map { it.key }.sorted(), routes.requests.sorted())
+    }
+
+    @Test fun changzhangPlaysWhenIkanRejectsTheCatalogue() = runBlocking {
+        val config = DrpyManifest.parse(bundled).config
+        val ikan = "$BUILTIN_DRPY_ID:ikanpp-official"
+        val changzhang = "$BUILTIN_DRPY_ID:changzhang"
+        assertEquals(listOf(ikan, changzhang), config.sites.map { it.key })
+        assertTrue(config.sites.all { it.isJavaScript() && it.ext.contains("var rule") })
+        val routes = object : CustomRouteResolver {
+            override fun hasActiveRoute() = true
+            override fun enabledRouteOrder() = listOf(BUILTIN_DRPY_ID)
+            override suspend fun loadActiveConfig() = config
+            override fun search(site: TvBoxSite, keyword: String, quick: Boolean): List<TvBoxVod> {
+                if (site.key == ikan) error("站点请求失败（HTTP 403）")
+                return listOf(TvBoxVod(id = "1", name = admissionSerial.title, year = "2023", typeName = "电视剧",
+                    siteKey = site.key, playFrom = "厂长资源", playUrl = "第1集\$one#第2集\$two"))
+            }
+            override fun detail(site: TvBoxSite, vodId: String): TvBoxVod? = null
+            override fun play(site: TvBoxSite, flag: String, id: String): TvBoxPlayResult {
+                assertEquals(changzhang, site.key)
+                return TvBoxPlayResult("https://media.example.org/$id.mp4")
+            }
+        }
+        val media = object : MediaFetcher {
+            override suspend fun text(url: String, headers: Map<String, String>) = error("Unexpected playlist")
+            override suspend fun open(url: String, headers: Map<String, String>) = admissionResponse(url).first
+        }
+        val playback = PlaybackService({ admissionRules(emptyList()) }, WarmMediaCache(), customRoutes = routes, mediaFetcher = media)
+        val prepared = playback.prepareItem(admissionSerial, 2)
+        assertEquals(2, prepared.episodes)
+        assertEquals("tvbox:$changzhang", playback.sources(prepared, 2).list.single().key)
+        val selected = playback.resolve(prepared, 2)
+        assertEquals("tvbox:$changzhang", selected.sourceKey)
+        assertEquals("https://media.example.org/two.mp4", selected.url)
     }
 
     @Test fun officialRouteIsFirstButDoesNotBecomeAUserRepository() {
@@ -253,6 +287,7 @@ class DrpyManifestTest {
             override fun enabledRouteOrder() = listOf(BUILTIN_DRPY_ID, null)
             override suspend fun loadActiveConfig() = config
             override fun search(site: TvBoxSite, keyword: String, quick: Boolean): List<TvBoxVod> {
+                if (site != config.sites.first()) return emptyList()
                 release.await(4, TimeUnit.SECONDS)
                 return listOf(TvBoxVod(id = "1", name = admissionSerial.title, year = "2023", typeName = "电视剧",
                     siteKey = site.key, playFrom = "官方", playUrl = "第1集\$opaque"))
@@ -319,7 +354,7 @@ class DrpyManifestTest {
         val routes = object : CustomRouteResolver {
             override fun hasActiveRoute() = true
             override fun enabledRouteOrder() = state.enabledRouteOrder
-            override suspend fun loadActiveConfig() = config
+            override suspend fun loadActiveConfig() = config.copy(sites = listOf(site))
             override fun search(site: TvBoxSite, keyword: String, quick: Boolean) = listOf(TvBoxVod(
                 id = "1", name = admissionMovie.title, year = "2023", typeName = "电影", siteKey = site.key,
                 playFrom = "官方", playUrl = "正片\$opaque",

@@ -104,7 +104,8 @@
     align-items: center;
   }
   .live-choice, .live-guide h2 { font-size: 19px; font-weight: 640; }
-  .live-choice:focus-within { outline: 2px solid var(--c-accent); border-radius: var(--r-md); }
+  .live-choice:focus-visible, label.live-choice:focus-within { outline: 2px solid var(--c-accent); border-radius: var(--r-md); }
+  .live-choice[data-popup-open] { color: var(--c-accent); }
   .live-choice select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; font-size: 16px; }
   .live-choice option { background: var(--c-surface); color: var(--c-text); }
   .live-now .live-choice { padding: 0 14px; max-width: 42%; background: var(--c-fill); border-radius: var(--r-full); font-size: 14px; }
@@ -195,6 +196,39 @@
     .app:not([data-mobile]) .live-groups button { padding-inline: 10px; }
   }
 
+  @media (max-width: 704px) {
+    .app:not([data-mobile]) .live {
+      inset: calc(var(--bar-h) + 8px) 12px 12px;
+      grid-template-columns: minmax(0, 1fr) 36%;
+      gap: 12px;
+    }
+    .app:not([data-mobile]) .live-guide { padding: 6px; border-radius: 16px; }
+    .app:not([data-mobile]) .live-guide header { height: 42px; gap: 4px; }
+    .app:not([data-mobile]) .live-guide .live-choice { font-size: 15px; }
+    .app:not([data-mobile]) .live-groups { padding: 6px 0; }
+    .app:not([data-mobile]) .live-channel { gap: 6px; padding: 6px; font-size: 14px; }
+    .app:not([data-mobile]) .live-channel > .icon { display: none; }
+    .app:not([data-mobile]) .live-mark { width: 56px; }
+    .app:not([data-mobile]) .live-cctv { font-size: 12px; }
+    .app:not([data-mobile]) .live-now { padding: 8px 2px 0; }
+    .app:not([data-mobile]) .live-now h1 { font-size: 18px; }
+    .app:not([data-mobile]) .live-now span { margin-top: 2px; gap: 6px; }
+    .app:not([data-mobile]) .live:not([data-full]) .live-controls { padding: 12px 6px 4px; }
+    .app:not([data-mobile]) .live:not([data-full]) .live-controls .icon-btn { width: 36px; height: 36px; }
+    .app:not([data-mobile]) .live:not([data-full]) :is(.live-replay-open, .live-edge) {
+      height: 36px;
+      padding: 0 5px;
+      gap: 4px;
+      font-size: 13px;
+    }
+    .app:not([data-mobile]) .live:not([data-full]) .live-shade {
+      position: fixed;
+      z-index: var(--z-dialog);
+      justify-content: center;
+      background: var(--c-scrim);
+    }
+  }
+
   .app[data-mobile] .live {
     inset: var(--sat) var(--sar) var(--sab) var(--sal);
     grid-template-columns: minmax(0, 1fr) clamp(242px, 34vw, 380px);
@@ -211,6 +245,7 @@
   .app[data-mobile] .live:not([data-watching]) .live-guide header { height: 56px; margin-bottom: 4px; }
   .app[data-mobile] .live-guide h1 { flex: 1; font-size: 27px; }
   .app[data-mobile] .live-guide h2 { font-size: 17px; }
+  .app[data-mobile] .live-choice { min-height: 44px; }
   .app[data-mobile] .live-guide .live-choice { max-width: 52%; font-size: 14px; color: var(--c-text-2); }
   .app[data-mobile] .live-guide header > .icon-btn { background: none; margin-right: -6px; }
   .app[data-mobile] .live-groups { padding: 6px 0 12px; gap: 8px; }

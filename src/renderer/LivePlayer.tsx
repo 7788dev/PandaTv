@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type Hls from 'hls.js'
 import type { LiveChannel } from '../shared/live'
-import { Icon, IconButton, Spinner } from './components'
+import { Icon, IconButton, SelectMenu, Spinner } from './components'
 import { LiveReplay, replayWindow } from './LiveReplay'
 import { clockTime, FullscreenClock } from './FullscreenClock'
 import { useUser } from './state'
@@ -220,10 +220,11 @@ export function LivePlayer({ source, channel, fullscreen, toggle, step, leave }:
     </div>
     <div className="live-now">
       <div><h1>{channel.name}</h1><span>{archive ? <b>回放 · {clockTime(archive)}</b> : behind ? <b>回看</b> : phase === 'playing' && <b>直播中</b>}<small>{channel.group}</small></span></div>
-      {channel.lines.length > 1 && <label className="live-choice"><strong>{channel.lines[line]}</strong><Icon name="chevron-down" size="sm" />
-        <select aria-label="播放线路" value={line} onChange={event => choose(Number(event.target.value), undefined, playRequested.current)}>
-          {channel.lines.map((label, i) => <option key={i} value={i}>{label}</option>)}
-        </select></label>}
+      {channel.lines.length > 1 && <SelectMenu className="live-choice" label="播放线路"
+        items={channel.lines.map((label, index) => ({ value: index, label }))} value={line}
+        onChange={next => { if (next !== line) choose(next, undefined, playRequested.current) }}>
+        <strong>{channel.lines[line]}</strong><Icon name="chevron-down" size="sm" />
+      </SelectMenu>}
     </div>
   </>
 }

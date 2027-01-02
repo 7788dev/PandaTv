@@ -207,6 +207,8 @@ class UserStore(private val file: File, private val cachedListing: ((String) -> 
                 state.copy(history = state.history.filter { it.id != action.id })
             }
             StateAction.ClearHistory -> state.copy(history = emptyList())
+            is StateAction.ClearHistoryIfUnchanged ->
+                if (state.history == action.expected) state.copy(history = emptyList()) else state
             is StateAction.MergeHistory -> {
                 require(state.settings.lanHistory && action.entries.size <= 10000)
                 val latest = latestHistoryTime()

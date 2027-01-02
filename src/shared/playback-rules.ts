@@ -2,6 +2,7 @@ import type { CatalogueIdentity, MediaItem, MediaType, Quality } from '../contra
 import { adultShelf } from '../main/adult'
 import { REGIONS, REGION_GROUPS } from '../main/data/taxonomy'
 import { sha256Hex } from './hash'
+import { hlsVodDuration } from './hls'
 import { deadline } from './request-deadline'
 import { tvBoxEpisodeNumber } from './tvbox-episodes'
 
@@ -32,6 +33,7 @@ export interface RawVod {
   vod_id?: string | number
   vod_name?: string
   vod_year?: string | number
+  vod_remarks?: string
   type_name?: string
   vod_area?: string
   vod_play_from?: string
@@ -539,22 +541,11 @@ export function referenceLine(lines: Line[]): Line | undefined {
   )
 }
 
-export function hlsPlaylistDuration(text: string): { duration?: number; fingerprint: string } {
-  const lines = text.split(/\r?\n/).map(l => l.trim())
-  let total = 0
-  let count = 0
+export function hlsPlaylistDuration(text: string): { duration?: number; fingerprint?: string } {
   const sig: string[] = []
-  for (const line of lines) {
-    if (!line.startsWith('#EXTINF:')) continue
-    const sec = Number.parseFloat(line.slice(8).split(',')[0] ?? '')
-    if (Number.isFinite(sec) && sec > 0) {
-      total += sec
-      count++
-      sig.push(sec.toFixed(2))
-    }
-  }
-  return {
-    duration: count > 0 ? Math.round(total * 100) / 100 : undefined,
-    fingerprint: sha256Hex(sig.join(',')),
-  }
+  const total = hlsVodDuration(text, seconds => sig.push(seconds.toFixed(2)))
+  if (total === undefined) return {}
+  const duration = Math.round(total * 100) / 100
+  if (!Number.isFinite(duration) || duration <= 0) return {}
+  return { duration, fingerprint: sha256Hex(sig.join(',')) }
 }

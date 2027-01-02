@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { LiveChannel, LiveView } from '../shared/live'
-import { dataAttr, ErrorState, Icon, IconButton, Spinner } from './components'
+import { dataAttr, ErrorState, Icon, IconButton, SelectMenu, Spinner } from './components'
 import { LivePlayer } from './LivePlayer'
 import { back, go, useBackHandler } from './router'
 import { errorText, useNotify, useRemote } from './state'
@@ -50,7 +50,7 @@ function Guide({ view, update, fullscreen, rotate, mobile, detail }: Layout & { 
   const [searching, setSearching] = useState(false)
   const [offset, setOffset] = useState(0)
   const [limit, setLimit] = useState(80)
-  const scrollTarget = useRef(false)
+  const pendingScroll = useRef({ reset: false, reveal: false })
   const [switching, setSwitching] = useState(false)
   const notify = useNotify()
   const list = useRef<HTMLDivElement>(null)
@@ -87,25 +87,46 @@ function Guide({ view, update, fullscreen, rotate, mobile, detail }: Layout & { 
   const selectedIndex = filtered.findIndex(item => item.entry.id === channel.id)
   useLayoutEffect(() => {
     if (fullscreen) return
-    if (list.current) list.current.scrollTop = 0
+    pendingScroll.current.reset = true
     setOffset(0)
     setLimit(80)
   }, [activeGroup, query])
   useLayoutEffect(() => {
-    scrollTarget.current = !fullscreen && selectedIndex >= 0 && !searching
+    pendingScroll.current.reveal = !fullscreen && selectedIndex >= 0 && !searching
   }, [id, watching, fullscreen, searching, group])
   useLayoutEffect(() => {
-    if (!scrollTarget.current) return
-    if (selectedIndex < offset || selectedIndex >= limit) {
+    const container = list.current
+    const pending = pendingScroll.current
+    const inRange = selectedIndex >= offset && selectedIndex < limit
+    const trackWidth = mobile && watching && !searching && inRange
+    if (!container || fullscreen || (!pending.reset && !pending.reveal && !trackWidth)) return
+    if (pending.reveal && !inRange) {
       const start = Math.max(0, selectedIndex - 40)
       setOffset(start)
       setLimit(start + 80)
       return
     }
-    const item = list.current?.children[selectedIndex - offset + Number(offset > 0)]
-    if (item) item.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-    scrollTarget.current = false
-  })
+    let width = 0
+    const observer = new ResizeObserver(([entry]) => {
+      if (!trackWidth) observer.disconnect()
+      if (list.current !== container) return
+      const reveal = pending.reveal || (width > 0 && width !== entry.contentRect.width)
+      width = entry.contentRect.width
+      if (pending.reset) container.scrollTop = 0
+      pending.reset = false
+      pending.reveal = false
+      if (!reveal) return
+      const item = container.children[selectedIndex - offset + Number(offset > 0)]
+      if (!item) return
+      const bounds = item.getBoundingClientRect()
+      const viewport = container.getBoundingClientRect()
+      if (bounds.top >= viewport.top && bounds.bottom <= viewport.bottom) return
+      const distant = bounds.top >= viewport.bottom || bounds.bottom <= viewport.top
+      item.scrollIntoView({ block: mobile && watching && distant ? 'center' : 'nearest', inline: 'nearest' })
+    })
+    observer.observe(container)
+    return () => observer.disconnect()
+  }, [mobile, watching, id, fullscreen, searching, group, query, offset, limit, selectedIndex])
   const select = useCallback((next: string) => {
     setLast(next)
     if (searching) setGroup('')
@@ -137,10 +158,10 @@ function Guide({ view, update, fullscreen, rotate, mobile, detail }: Layout & { 
           <IconButton name="close" label="退出搜索" size="sm" onClick={closeSearch} />
         </div> : <>
           {!watching && <h1>直播</h1>}
-          {enabled.length > 1 && !detail ? <label className="live-choice"><strong>{source.name}</strong><Icon name="chevron-down" size="sm" />
-            <select disabled={switching} aria-label="选择直播源" value={active} onChange={event => void activate(event.target.value)}>
-              {enabled.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
-            </select></label> : watching && <h2>{detail ? '换台' : '电视频道'}</h2>}
+          {enabled.length > 1 && !detail ? <SelectMenu className="live-choice" label="选择直播源" disabled={switching}
+            items={enabled.map(entry => ({ value: entry.id, label: entry.name }))} value={active} onChange={activate}>
+            <strong>{source.name}</strong><Icon name="chevron-down" size="sm" />
+          </SelectMenu> : watching && <h2>{detail ? '换台' : '电视频道'}</h2>}
           <IconButton name="search" label="搜索频道" onClick={() => setSearching(true)} />
         </>}
       </header>

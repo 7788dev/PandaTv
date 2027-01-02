@@ -8,7 +8,7 @@ import { validId } from '../src/shared/user-state'
 
 const person = (id: string) => ({ id, title: '同名演员', type: 'celebrity', url: 'https://movie.douban.com/celebrity/' + id + '/?suggest=1' })
 const series = { id: '42', title: '在途', type: 'tv', actors: [{ name: '同名演员' }] }
-const source = (fetch: typeof globalThis.fetch) => new DoubanDataSource({ imageUrl: url => url, fetch, onWarning: () => {} })
+const source = (fetch: typeof globalThis.fetch) => new DoubanDataSource({ imageUrl: url => url, fetch, onWarning: () => {}, partialWaitMs: 0 })
 
 it('presents a playable exact movie before awaiting secondary listings, then promotes a confirmed namesake', async () => {
   const film = { title: '逆爱', type: 'movie', id: '30', year: '2016' }
@@ -84,6 +84,41 @@ it('recovers empty filmographies from the matching film collection and exact cas
   expect(new Set(all)).toEqual(new Set([...ids, 'db-5']))
   expect(requests.filter(path => path.includes('/works?'))).toHaveLength(1)
   await expect(data.personWorks(hint.id, 'f2')).rejects.toMatchObject({ code: 'INVALID_INPUT' })
+})
+
+it('recovers an advertised but missing first works page from the matching person collection', async () => {
+  const profile = { title: '同名演员', subtype: 'person', id: '321' }
+  const data = source(async input => {
+    const path = new URL(String(input)).pathname
+    if (path.endsWith('/21/works')) return Response.json({ total: 1, works: [] })
+    if (path.endsWith('/celebrity/21')) return Response.json(profile)
+    if (path.endsWith('/elessar/subject/321/')) return Response.json({ ...profile, modules: [
+      { type: 'work_collections', payload: { collections: [
+        { title: '影视', works: [{ roles: ['主演'], subject: { ...series, subtype: 'tv' } }] },
+      ] } },
+    ] })
+    return Response.json([])
+  })
+  expect(await data.personWorks('21')).toMatchObject({ items: [{ id: 'db-42' }], next: null })
+})
+
+it.each(['empty fallback', 'unavailable fallback', 'later page'])('keeps a gap in the works listing retryable (%s)', async scenario => {
+  const cursor = scenario === 'later page' ? '30' : undefined
+  let restored = false
+  let profiles = 0
+  const data = source(async input => {
+    const path = new URL(String(input)).pathname
+    if (path.endsWith('/21/works')) return Response.json({ total: cursor ? 31 : 1, works: restored ? [{ work: series }] : [] })
+    if (path.endsWith('/celebrity/21')) {
+      profiles++
+      return scenario === 'unavailable fallback' ? new Response('{}', { status: 404 }) : Response.json({ title: '同名演员' })
+    }
+    return Response.json([])
+  })
+  await expect(data.personWorks('21', cursor)).rejects.toMatchObject({ code: 'TIMEOUT', retryable: true })
+  expect(profiles).toBe(cursor ? 0 : 1)
+  restored = true
+  expect(await data.personWorks('21', cursor)).toMatchObject({ items: [{ id: 'db-42' }], next: null })
 })
 
 it('does not assign name-only credits to namesakes and retries a mismatched person collection', async () => {

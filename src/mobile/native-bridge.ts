@@ -9,7 +9,7 @@ import { checkAbort, consume, deadline } from './cancellation'
 
 // The native HTTP timeout starts after the loopback server has accepted a request.
 // Include waiting for that server and reading the body, even on legacy WebViews.
-async function bridgeRequest<T>(request: (signal: AbortSignal) => Promise<T>, parent?: AbortSignal, ms = 8000): Promise<T> {
+export async function bridgeRequest<T>(request: (signal: AbortSignal) => Promise<T>, parent?: AbortSignal, ms = 8000): Promise<T> {
   checkAbort(parent)
   const limit = deadline(parent, ms)
   try {

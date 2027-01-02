@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { hlsVodDuration } from '../../shared/hls'
 
 export interface DurationReading {
   seconds: number | null
@@ -13,20 +14,9 @@ export function manifestFingerprint(text: string): string {
 }
 
 export function hlsDuration(text: string): DurationReading {
-  const lines = text.split(/\r?\n/)
-  if (!lines.includes('#EXT-X-ENDLIST')) return missing()
-  let total = 0
-  let seen = false
-  for (const line of lines) {
-    if (!line.startsWith('#EXTINF:')) continue
-    const value = Number(line.slice(8).split(',')[0])
-    if (!Number.isFinite(value) || value <= 0) continue
-    total += value
-    seen = true
-  }
-  return seen
-    ? { seconds: total, source: 'hls-extinf', fingerprint: manifestFingerprint(text) }
-    : missing()
+  const seconds = hlsVodDuration(text)
+  if (seconds === undefined) return missing()
+  return { seconds, source: 'hls-extinf', fingerprint: manifestFingerprint(text) }
 }
 
 export function mp4Duration(head: Buffer): DurationReading {
@@ -38,8 +28,8 @@ export function mp4Duration(head: Buffer): DurationReading {
   const durationEnd = base + (version === 1 ? 28 : 16)
   if (durationEnd > head.length) return missing()
   const timescale = version === 1 ? head.readUInt32BE(base + 16) : head.readUInt32BE(base + 8)
-  const duration = version === 1 ? Number(head.readBigUInt64BE(base + 20)) : head.readUInt32BE(base + 12)
-  if (!Number.isFinite(timescale) || timescale <= 0) return missing()
-  if (!Number.isFinite(duration) || duration <= 0) return missing()
-  return { seconds: duration / timescale, source: 'mp4-moov', fingerprint: null }
+  const duration = version === 1 ? head.readBigUInt64BE(base + 20) : head.readUInt32BE(base + 12)
+  const unknown = version === 1 ? 0xffff_ffff_ffff_ffffn : 0xffff_ffff
+  if (timescale === 0 || duration <= 0 || duration === unknown) return missing()
+  return { seconds: Number(duration) / timescale, source: 'mp4-moov', fingerprint: null }
 }

@@ -29,6 +29,15 @@ class DurationReaderTest {
     }
 
     @Test
+    fun `a malformed or incomplete segment invalidates the whole timeline`() {
+        for (segment in listOf("#EXTINF:4s,\nb.ts", "#EXTINF:0,\nb.ts", "b.ts", "#EXTINF:4,")) {
+            val reading = DurationReader.hls("#EXTM3U\n#EXTINF:6,\na.ts\n$segment\n#EXT-X-ENDLIST")
+            assertNull(segment, reading.seconds)
+            assertEquals("missing", reading.source)
+        }
+    }
+
+    @Test
     fun `reads a version 0 mvhd box`() {
         val head = ByteArray(40)
         "mvhd".toByteArray(Charsets.US_ASCII).copyInto(head, 4)
@@ -48,6 +57,18 @@ class DurationReaderTest {
         putU64(head, 32, 120_000)
         val reading = DurationReader.mp4(head)
         assertEquals(120.0, reading.seconds!!, 1e-9)
+    }
+
+    @Test
+    fun `all ones means unknown duration in either mvhd version`() {
+        for (version in 0..1) {
+            val head = ByteArray(40)
+            "mvhd".toByteArray(Charsets.US_ASCII).copyInto(head, 4)
+            head[8] = version.toByte()
+            putU32(head, if (version == 1) 28 else 20, 1_000)
+            if (version == 1) putU64(head, 32, -1L) else putU32(head, 24, 0xffff_ffffL)
+            assertNull(DurationReader.mp4(head).seconds)
+        }
     }
 
     @Test

@@ -50,6 +50,7 @@ import type { MobileDoubanService } from './douban'
 import { MobilePlaybackState, type MobilePlaybackCalibration } from './playback-state'
 import { beginPlaybackMetric } from '../shared/playback-metrics'
 import { episodeCatalogueNumbers, episodeCatalogueReference } from '../shared/episode-catalogue'
+import { consistentEditions, hasSeasonRows, joinedSeasons, longestSeasonCounts, orderedEpisodeLines, partialSeries, refreshSeason, type SeasonPart } from '../shared/season-catalogue'
 import { matchesPlaybackLine, playbackLineKey, playbackSourceChoices, playbackSourceKey } from '../shared/playback-sources'
 import { isBuiltinDrpy, isDrpy } from '../shared/drpy-manifest'
 
@@ -62,6 +63,8 @@ interface Candidate {
   weak: boolean
   categoryFallback?: boolean
   metadataMissing: boolean
+  part?: SeasonPart
+  partialSeries?: boolean
 }
 
 interface CatalogueResult {
@@ -69,13 +72,14 @@ interface CatalogueResult {
   single: boolean
   type: MediaItem['type']
   failed: boolean
+  partialPages?: boolean
   catalogueError?: Error
   totalEpisodes?: number
 }
 
 interface Catalogue extends CatalogueResult {
   complete?: Promise<CatalogueResult>
-  builtinDrpy?: { ready: Promise<Catalogue>; waitUntil: number }
+  builtinDrpy?: { ready: Promise<Catalogue>; remaining?: Promise<void>; waitUntil: number }
 }
 
 interface ResolvedOption {
@@ -390,22 +394,24 @@ export class MobilePlaybackService {
   }
 
   private async querySource(source: PlaySource, rules: SourceRules, item: MediaItem, hints: WorkHints,
-    query: string | { vodId: string }, signal: AbortSignal) {
+    query: string | { vodId: string; part?: SeasonPart }, signal: AbortSignal) {
     const finish = beginPlaybackMetric('catalogue', { workId: item.id, sourceKey: source.key })
     const excluded = new Set(source.excludedRecordIds ?? [])
     const matched: Candidate[] = []
     const seenVod = new Set<string>()
     let failed = false
+    let partialPages = false
     let transient = false
     let issue: string | undefined
 
-    const readBuiltin = async (param: 'wd' | 'ids', value: string) => {
+    const readBuiltin = async (param: 'wd' | 'ids', value: string, page = 1) => {
       const url = new URL(source.api)
       url.searchParams.set('ac', 'detail')
       url.searchParams.set(param, value)
+      if (page > 1) url.searchParams.set('pg', String(page))
       const res = await proxyFetch(url.href, { headers: PLAYBACK_HEADERS, timeoutMs: 6500, publicOnly: true, signal })
       if (res.status < 200 || res.status >= 300) throw new RouteHttpError(res.status)
-      return JSON.parse(res.text) as { list?: RawVod[] }
+      return JSON.parse(res.text) as { list?: RawVod[]; pagecount?: number }
     }
     try {
       const parsed = typeof query !== 'string' ? await readBuiltin('ids', query.vodId)
@@ -413,15 +419,35 @@ export class MobilePlaybackService {
           ? await readCustomCatalogue(source, readRoute, { wd: query, pg: '1' }, signal, this.spiders)
           : await readBuiltin('wd', query)
       if (!Array.isArray(parsed.list)) throw new Error(extra.sourceUnavailable)
+      if (!isCustomSource(source) && typeof query === 'string') {
+        const paginated = Number(parsed.pagecount) > 1
+        const seasons = paginated && hasSeasonRows(item, hints, parsed.list)
+        if (paginated && (seasons || !parsed.list.some(row => matchRecord(item, row, hints)))) {
+          const more = await readBuiltin('wd', query, 2).catch(() => undefined)
+          if (Array.isArray(more?.list) && more.list.length) parsed.list = [...parsed.list, ...more.list]
+          else {
+            failed = true
+            partialPages = seasons
+          }
+        }
+        const parts = joinedSeasons(item, hints, parsed.list.filter(row => !excluded.has(String(row.vod_id))))
+        for (const part of parts) matched.push({ ...part, source, rules, weak: false, metadataMissing: false })
+      }
       const editions = isDrpy(source) ? drpyEditions(parsed.list, item, hints) : undefined
       let completeEdition = false
       let detailRequests = 0
-      for (let raw of editions?.rows ?? parsed.list) {
+      const rows = matched.length ? [] : editions?.rows ?? parsed.list
+      for (let raw of rows) {
         // Keep mirrors and records with incomplete metadata available as fallbacks.
         if (completeEdition && raw === editions?.firstConflict) break
         const vodId = String(raw.vod_id ?? '')
         if (!vodId || seenVod.has(vodId) || excluded.has(vodId)) continue
         if (typeof query !== 'string' && (vodId !== query.vodId || !raw.vod_play_url)) continue
+        if (typeof query !== 'string' && query.part) {
+          const lines = refreshSeason(item, raw, query.part)
+          if (lines.length) matched.push({ source, rules, vodId, part: query.part, lines, dubbed: Boolean(query.part.language), weak: false, metadataMissing: false })
+          break
+        }
         let hit = matchRecord(item, raw, hints)
         const missingDetail = hit && !raw.vod_play_url
         if ((missingDetail || isCustomSource(source) && needsCustomDetail(item, raw, hints.aliases)) && detailRequests++ < 4) {
@@ -441,7 +467,7 @@ export class MobilePlaybackService {
         if (!hit) continue
         const rawLines = isCustomSource(source) ? customLines(source, raw)
           : parseLines(String(raw.vod_play_from ?? ''), String(raw.vod_play_url ?? ''))
-        const lines = matchedLines(hit, rawLines, hints.totalEpisodes)
+        const lines = orderedEpisodeLines(item, matchedLines(hit, rawLines, hints.totalEpisodes))
         if (!lines.length) continue
         if (editions?.isComplete(raw, lines)) completeEdition = true
         seenVod.add(vodId)
@@ -450,6 +476,7 @@ export class MobilePlaybackService {
           rules,
           vodId,
           lines: lines.map(orderMixedEpisodes),
+          partialSeries: !isCustomSource(source) && partialSeries(item, hints, parsed.list, raw, lines),
           dubbed: /(?:国语|粤语|英语|日语|韩语)/.test(String(raw.vod_name ?? '')),
           categoryFallback: hit.requiresEpisodes,
           weak: Boolean(hit.weak) || isCustomSource(source) && !isBuiltinDrpy(source) && !Number.parseInt(String(raw.vod_year ?? ''), 10),
@@ -463,15 +490,15 @@ export class MobilePlaybackService {
     }
     finish(signal.aborted ? 'cancelled' : failed ? 'failed' : matched.length ? 'ready' : 'rejected',
       { reason: failed ? 'catalogue-unavailable' : matched.length ? undefined : 'no-match' })
-    return { items: matched, failed: failed || signal.aborted, transient, issue }
+    return { items: matched, failed: failed || signal.aborted, partialPages, transient, issue }
   }
 
   // A direct link may expire before the catalogue does. Refresh only the selected
   // record, with a short deadline so an offline provider cannot block fallback.
-  private async renewRecord(id: string, catalogue: Catalogue, line: string, signal: AbortSignal) {
+  private async renewRecord(id: string, catalogue: Catalogue, line: string, episode: number, signal: AbortSignal) {
     const key = playbackSourceKey(line)
     const records = catalogue.items.filter(item => item.source.key === key && !isCustomSource(item.source) &&
-      item.lines.some(entry => playbackLineKey(item.source.key, entry.name) === line))
+      item.lines.some(entry => playbackLineKey(item.source.key, entry.name) === line && (!item.part || numbering(entry).byNumber.has(episode))))
     if (records.length !== 1) return
     const record = records[0]!
     const attempt = deadline(signal, 2000)
@@ -479,7 +506,7 @@ export class MobilePlaybackService {
       const item = await consume(this.douban.subject(id, attempt.signal), attempt.signal)
       const hints = { single: catalogue.single, aliases: this.douban.getMetadata(id)?.aliases, totalEpisodes: catalogue.totalEpisodes }
       const refreshed = await consume(this.querySource(record.source, record.rules, item, hints,
-        { vodId: record.vodId }, attempt.signal), attempt.signal)
+        { vodId: record.vodId, part: record.part }, attempt.signal), attempt.signal)
       const replacement = refreshed.items[0]
       if (replacement) return { ...catalogue, items: catalogue.items.map(entry => entry === record ? replacement : entry) }
     } catch {
@@ -490,7 +517,7 @@ export class MobilePlaybackService {
   private async searchSources(sources: PlaySource[], rules: SourceRules, item: MediaItem, hints: WorkHints, pool: RoutePool, onAnswer: (items: Candidate[]) => void) {
     checkRoutePool(pool)
     const terms = workTerms(item.title, hints.aliases).slice(0, 3)
-    if (!terms.length || !sources.length) return { items: [], failed: false, issues: [] }
+    if (!terms.length || !sources.length) return { items: [], failed: false, partialPages: false, issues: [] }
     const custom = sources.some(isCustomSource)
     const expires = performance.now() + CATALOGUE_TIMEOUT_MS
     const budget = custom ? undefined : deadline(pool.signal, CATALOGUE_TIMEOUT_MS)
@@ -498,7 +525,7 @@ export class MobilePlaybackService {
     const queue: Array<{ source: PlaySource; term: number; retryTerm?: number }> = sources.map(source => ({ source, term: 0 }))
     const found = new Map<PlaySource, Candidate[]>()
     const catalogueFailures = new Set<PlaySource>()
-    let next = 0, failed = false
+    let next = 0, failed = false, partialPages = false
     const issues: string[] = []
     const worker = async () => {
       while (next < queue.length && !signal.aborted) {
@@ -519,6 +546,7 @@ export class MobilePlaybackService {
             result = await this.querySource(source, rules, item, hints, terms[retry]!, requestSignal)
           }
           failed ||= result.failed
+          partialPages ||= result.partialPages
           if (result.failed && !signal.aborted) catalogueFailures.add(source)
           if (result.items.length) {
             found.set(source, result.items)
@@ -537,7 +565,7 @@ export class MobilePlaybackService {
       if (!signal.aborted && !this.closed) for (const source of catalogueFailures) {
         if (!found.has(source)) this.playbackState?.health.recordFailure(source.key, 'catalogue', item.id, 1)
       }
-      return { items: sources.flatMap(source => found.get(source) ?? []), failed: signal.aborted || failed, issues }
+      return { items: sources.flatMap(source => found.get(source) ?? []), failed: signal.aborted || failed, partialPages, issues }
     } finally {
       budget?.dispose()
     }
@@ -580,7 +608,9 @@ export class MobilePlaybackService {
       const rank = (items: Candidate[]) => {
         // A nearby release year or alias can describe another adaptation. Missing
         // category metadata does not invalidate an exact title and release year.
-        const candidates = items.some(candidate => !candidate.weak) ? items.filter(candidate => !candidate.weak || candidate.categoryFallback) : [...items]
+        const existing = longestSeasonCounts(currentCatalogue?.items ?? first ?? [])
+        const aligned = consistentEditions(items, existing)
+        const candidates = aligned.some(candidate => !candidate.weak) ? aligned.filter(candidate => !candidate.weak || candidate.categoryFallback) : [...aligned]
         return candidates.sort((a, b) => Number(a.weak) - Number(b.weak) || Number(isBuiltinDrpy(b.source)) - Number(isBuiltinDrpy(a.source)) ||
           Number(a.dubbed) - Number(b.dubbed) || compareSource(a.source, b.source))
       }
@@ -591,7 +621,8 @@ export class MobilePlaybackService {
         const bytes = jsonBytes(entry.items.map(({ source, lines, vodId }) => [source.key, lines, vodId]))
         // An unrelated failed provider must not repeatedly evict matched catalogues.
         // Explicit retry still refreshes a partial result through its failed flag.
-        const ttl = entry.complete ? CATALOGUE_TTL : pool.builtInEnabled && this.sourceRules.usingFallback ? 5_000
+        const refreshSoon = entry.partialPages || (pool.builtInEnabled && this.sourceRules.usingFallback)
+        const ttl = entry.complete ? CATALOGUE_TTL : refreshSoon ? 5_000
           : entry.items.length ? CATALOGUE_TTL : entry.failed ? 5_000 : 20_000
         this.catalogues.set(id, entry, bytes, ttl)
       }
@@ -644,6 +675,7 @@ export class MobilePlaybackService {
         }
         // TVBox guard spiders often omit year/type metadata; waiting for a strong
         // result would stall behind the rest of a large custom repository.
+        if (items.every(candidate => candidate.partialSeries)) return
         const verified = items.filter(candidate => !candidate.weak && !candidate.metadataMissing)
         const fast = verified.some(candidate => !isCustomSource(candidate.source) &&
           (single || candidate.lines.some(numberedLine) && episodeCatalogueNumbers([candidate], hints.totalEpisodes, true).length > 0))
@@ -661,6 +693,7 @@ export class MobilePlaybackService {
       const onOfficialAnswer = (items: Candidate[]) => {
         if (!items.length) return
         got.push(...items)
+        if (items.some(candidate => candidate.source === officialSources[0] && !candidate.weak)) finishOfficial()
         if (!first) {
           publishEarly()
           return
@@ -684,7 +717,8 @@ export class MobilePlaybackService {
       const official = officialSources.length
         ? this.searchSources(officialSources, EMPTY_SOURCE_RULES, item, hints, pool, onOfficialAnswer)
         : Promise.resolve({ items: [], failed: false, issues: [] })
-      if (officialSources.length) void official.then(finishOfficial, finishOfficial)
+      const settled = official.then(finishOfficial, finishOfficial)
+      const remaining = officialSources.length > 1 ? settled : undefined
       const custom = this.searchSources(otherSources, EMPTY_SOURCE_RULES, item, hints, pool, onAnswer)
       const builtIn = defaultRules.then(rules =>
         this.searchSources(enabledSources(rules.sources).sort(compareSource), rules, item, hints, pool, onAnswer))
@@ -693,13 +727,14 @@ export class MobilePlaybackService {
         const items = groups.flatMap(group => group.items)
         if (!items.length) catalogueError = preferredDrpyError(groups.flatMap(group => group.issues)) ?? catalogueError
         return { items: first?.length === items.length ? first : rank(items), single, type: item.type,
-          failed: groups.some(group => group.failed) || Boolean(catalogueError), catalogueError, totalEpisodes: meta?.totalEpisodes }
+          failed: groups.some(group => group.failed) || Boolean(catalogueError), partialPages: groups[0].partialPages,
+          catalogueError, totalEpisodes: meta?.totalEpisodes }
       }).finally(() => { clearTimeout(timer); clearTimeout(updateTimer) })
       void complete.catch(() => {})
       const result = await Promise.race([early, complete])
       checkRoutePool(pool)
       const catalogue: Catalogue = { ...result, ...(first ? { complete } : {}),
-        ...(officialReady ? { builtinDrpy: { ready: officialReady, waitUntil: officialWaitUntil } } : {})}
+        ...(officialReady ? { builtinDrpy: { ready: officialReady, remaining, waitUntil: officialWaitUntil } } : {})}
       currentCatalogue = catalogue
       if (this.catalogueFlights.get(id) === task) {
         remember(catalogue)
@@ -1403,6 +1438,7 @@ export class MobilePlaybackService {
     checkRoutePool(pool)
     const { from, quality } = options
     // A failed address is excluded below. Other DRPY mirrors still get first refusal.
+    const failed = new Set(options.failedCandidates ?? [])
     const eligibleSource = (source: PlaySource) => options.userRetry || isBuiltinDrpy(source) ||
       !this.playbackState?.health.rankFor(source.key, id).cooled
     while (keep && catalogue.complete && !catalogue.items.some(item => item.source.key === playbackSourceKey(keep))) {
@@ -1414,10 +1450,16 @@ export class MobilePlaybackService {
       if (waitMs > 0) {
         const wait = deadline(pool.signal, waitMs)
         try {
-          const snapshot = await consume(catalogue.builtinDrpy.ready, wait.signal)
-          const latest = this.catalogues.get(id)
-          catalogue = latest && latest.items.length >= snapshot.items.length ? latest
-            : { ...catalogue, items: snapshot.items, failed: catalogue.failed || snapshot.failed }
+          const { ready, remaining } = catalogue.builtinDrpy
+          const snapshot = await consume(ready, wait.signal)
+          // A preferred site can carry the series but lack this particular episode.
+          if (remaining && !this.optionsForEpisode(snapshot, episode, options.episodeKey)
+            .some(option => isBuiltinDrpy(option.source) && !failed.has(option.candidateId))) {
+            await consume(remaining, wait.signal)
+          }
+          // Verifying a full season can remove several incompatible cuts.
+          // A shorter published catalogue can therefore be the newer one.
+          catalogue = this.catalogues.get(id) ?? snapshot
         } catch {
           checkRoutePool(pool)
           const latest = this.catalogues.get(id)
@@ -1434,7 +1476,6 @@ export class MobilePlaybackService {
     const episodeKey = options.episodeKey ?? (reference && !numbered ? positionalKeys(reference)[episode - 1] : undefined)
     const forEpisode = (result: CatalogueResult) => this.optionsForEpisode(result, episode, episodeKey, numbered)
       .filter(option => !from || matchesPlaybackLine(option, from))
-    const failed = new Set(options.failedCandidates ?? [])
     const tried = new Set<string>()
     // A site can require a session for this episode and still play earlier ones.
     const loginRequired = new Set<string>()
@@ -1519,7 +1560,7 @@ export class MobilePlaybackService {
       if (options.retry && options.failure === 'stall' && !failed.size) {
         const line = this.selected.get(selectionKey(id, episode, options.episodeKey))?.line
         if (line && list.some(option => matchesPlaybackLine(option, line))) {
-          const refreshed = await this.renewRecord(id, result, line, budget.signal)
+          const refreshed = await this.renewRecord(id, result, line, episode, budget.signal)
           checkRoutePool(pool)
           if (refreshed) {
             const renewed = forEpisode(refreshed).filter(option => matchesPlaybackLine(option, line) &&

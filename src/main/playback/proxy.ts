@@ -42,7 +42,7 @@ export function normalizeRange(value: string | undefined): string | undefined {
 }
 
 // A 206 may be chunked. Only infer a length from a consistent single range.
-function partialContent(value: string | undefined) {
+export function partialContent(value: string | undefined) {
   const match = /^bytes (\d+)-(\d+)\/(\d+|\*)$/i.exec(value ?? '')
   if (!match) return
   const start = Number(match[1]), end = Number(match[2])

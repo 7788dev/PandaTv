@@ -10,7 +10,7 @@ import { PlaybackService } from '../src/main/playback/service'
 import { matchesBundledIkan } from '../src/mobile/ios-ikan'
 import { CustomRoutes, parseDrpyRoute, parseRoute, type RouteRead } from '../src/shared/custom-routes'
 import { DrpyRoutes } from '../src/shared/drpy-routes'
-import { customLines, drpyEditions, readCustomCatalogue, readCustomDetail, resolveCustomEpisode } from '../src/shared/custom-catalogue'
+import { customLines, drpyEditions, needsCustomDetail, readCustomCatalogue, readCustomDetail, resolveCustomEpisode } from '../src/shared/custom-catalogue'
 import { JsSpiders, type SyncRouteRead } from '../src/shared/js-spiders'
 import { matchRecord } from '../src/shared/playback-rules'
 
@@ -19,7 +19,8 @@ const engines: JsSpiders[] = []
 afterEach(() => engines.splice(0).forEach(engine => engine.dispose()))
 
 test('only the unchanged packaged official route uses the Apple worker', () => {
-  const official = parseDrpyRoute(config, 'official').sites[0]!.source
+  const sites = parseDrpyRoute(config, 'official').sites
+  const official = sites[0]!.source
   const uploaded = parseDrpyRoute(config, 'user').sites[0]!.source
   const call = { action: 'search', keyword: '三体', page: '1' } as const
   expect(matchesBundledIkan('ipados', official, call)).toBe(true)
@@ -27,6 +28,7 @@ test('only the unchanged packaged official route uses the Apple worker', () => {
   expect(matchesBundledIkan('ios', official, { action: 'player', id: '1', flag: '4K' })).toBe(true)
   expect(matchesBundledIkan('android', official, call)).toBe(false)
   expect(matchesBundledIkan('ios', uploaded, call)).toBe(false)
+  expect(matchesBundledIkan('ios', sites[1]!.source, call)).toBe(false)
   expect(matchesBundledIkan('ios', official, { action: 'home' })).toBe(false)
   const changed = JSON.parse(config)
   changed.sites[0].ext.script += '\n// updated'
@@ -110,7 +112,7 @@ for (const sync of [false, true]) test(`bundled official config runs through the
   const engine = await engineFor(network.read, sync)
   const routes = new DrpyRoutes({ read: () => null, write: () => {} }, async (url, options) => network.read(url, options))
   const sources = (await routes.pool()).sources
-  expect(sources.map(source => source.name)).toEqual(['爱看（官方）'])
+  expect(sources.map(source => source.name)).toEqual(['爱看（官方）', '厂长资源'])
   const source = sources[0]!
   const read: RouteRead = async (url, options) => network.read(url, options)
   const catalogue = await readCustomCatalogue(source, read, { wd: '狂飙', pg: '1' }, undefined, engine)
@@ -125,7 +127,28 @@ for (const sync of [false, true]) test(`bundled official config runs through the
   expect(media.headers).not.toHaveProperty('referer')
   expect(network.sessions).toBe(2)
   expect(network.calls.filter(call => call.url.protocol === 'assets:')).toHaveLength(0)
-  expect((await routes.get()).groups.flatMap(group => group.sites.map(site => site.key))).toEqual(['ikanpp-official'])
+  expect((await routes.get()).groups.flatMap(group => group.sites.map(site => site.key))).toEqual(['ikanpp-official', 'changzhang'])
+})
+
+test('desktop still exposes the bundled 厂长资源 episodes after 爱看 refuses the catalogue', async () => {
+  const item: MediaItem = { id: 'db-42', title: '测试剧集', type: 'tv', year: 2025, region: '中国大陆', genres: [], poster: null, backdrop: null }
+  const requested: string[] = []
+  const read: SyncRouteRead = url => {
+    requested.push(url.hostname + url.pathname)
+    if (url.hostname === 'www.ikanpp.com') return { url, status: 403, text: 'Forbidden' }
+    if (url.pathname === '/nimasile') return { url, status: 200,
+      text: '<li><h3 class="dytit"><a href="/movie/42.html">测试剧集剧版</a></h3></li>' }
+    if (url.pathname === '/movie/42.html') return { url, status: 200,
+      text: '<div class="moviedteail_tt"><h1>测试剧集剧版</h1></div>' +
+        '<ul class="moviedteail_list"><li>类型：剧情</li><li>年份：2024</li><li>地区：中国大陆</li></ul>' +
+        '<div class="paly_list_btn"><a href="/v_play/1.html">第1集</a><a href="/v_play/2.html">第2集</a></div>' }
+    throw Error('Unexpected route ' + url.pathname)
+  }
+  const routes = new DrpyRoutes({ read: () => null, write: () => {} }, async url => read(url))
+  const playback = new PlaybackService({ proxy: new MediaProxy(), routes, spiders: await engineFor(read, false) })
+  expect(await playback.availability(item)).toEqual({ episodes: 2 })
+  expect((await playback.sources(item, 2)).list.map(line => line.name)).toEqual(['厂长资源'])
+  expect(requested.sort()).toEqual(['www.4kcz.com/movie/42.html', 'www.4kcz.com/nimasile', 'www.ikanpp.com/search'])
 })
 
 test('DRPY keeps verified subject mirrors ahead of incomplete summaries and conflicting editions', () => {
@@ -156,6 +179,7 @@ test.each([
   const target = initialResults[years.indexOf(year)]!
   const details: string[] = []
   const read: SyncRouteRead = url => {
+    if (url.hostname === 'www.4kcz.com') return { url, text: '<ul></ul>', status: 200 }
     let text: string
     if (url.pathname === '/search') {
       const record = '2a:' + JSON.stringify({ initialResults }) + '\n'
@@ -231,8 +255,48 @@ for (const sync of [false, true]) test(`Ikan finds the second year behind one �
   })
 })
 
-for (const sync of [false, true]) test(`the 厂长资源 example passes the selected page URL to lazy (${sync ? 'TV' : 'desktop/mobile'})`, async () => {
-  const sample = readFileSync(new URL('../resources/drpy/changzhang.js', import.meta.url), 'utf8')
+for (const sync of [false, true]) test(`厂长资源 verifies the 剧版 suffix against the episode list and country (${sync ? 'TV' : 'desktop/mobile'})`, async () => {
+  const item: MediaItem = { id: 'db-26647087', title: '三体', type: 'tv', year: 2023, region: '中国大陆', genres: [], poster: null, backdrop: null }
+  const series = { name: '三体剧版', genre: '剧情犯罪科幻', area: '中国大陆', year: '2022',
+    labels: Array.from({ length: 30 }, (_, index) => '第' + (index + 1) + '集') }
+  const editions = [
+    series,
+    { ...series, name: '三体动画版' },
+    { ...series, name: '三体：大史' },
+    { ...series, name: '三体短篇集：平行之境' },
+    { ...series, name: '三体', area: '美国', year: '2024' },
+    { ...series, genre: '动画', year: '2023' },
+    { ...series, genre: '电影', year: '2023' },
+    { ...series, year: '2023', labels: ['正片', '国语版'] },
+    { ...series, year: '2023', labels: ['', ''] },
+  ]
+  const readSync: SyncRouteRead = url => {
+    if (url.pathname === '/nimasile') return { url, status: 200, text: editions.map((entry, index) =>
+      `<li><h3 class="dytit"><a href="/movie/${index}.html">${entry.name}</a></h3></li>`).join('') }
+    const detail = editions[Number(url.pathname.match(/^\/movie\/(\d+)\.html$/)?.[1])]!
+    const text = `<div class="moviedteail_tt"><h1>${detail.name}</h1></div>` +
+      `<ul class="moviedteail_list"><li>类型：${detail.genre}</li><li>地区：${detail.area}</li><li>年份：${detail.year}</li></ul>` +
+      '<div class="paly_list_btn">' + detail.labels.map((label, index) => `<a href="/v_play/${index + 1}.html">${label}</a>`).join('') + '</div>'
+    return { url, status: 200, text }
+  }
+  const read: RouteRead = async url => readSync(url)
+  const engine = await engineFor(readSync, sync)
+  const routes = new DrpyRoutes({ read: () => null, write: () => {} }, read)
+  await routes.setEnabled(false)
+  await routes.upload('', readFileSync(new URL('../resources/drpy/changzhang.js', import.meta.url), 'utf8'))
+  const source = (await routes.pool()).sources[0]!
+  const { list } = await readCustomCatalogue(source, read, { wd: item.title, pg: '1' }, undefined, engine)
+  expect(list.slice(0, 5).map(row => row.vod_name)).toEqual(['三体', '三体动画版', '三体：大史', '三体短篇集：平行之境', '三体'])
+  const candidates = list.filter(row => needsCustomDetail(item, row))
+  expect(candidates).toHaveLength(6)
+  const details = []
+  for (const candidate of candidates) details.push(await readCustomDetail(source, read, candidate, undefined, engine))
+  expect(details[0]).toMatchObject({ vod_name: '三体', vod_year: '2022', type_name: '电视剧', vod_area: '中国大陆' })
+  expect(customLines(source, details[0]!)[0]!.episodes).toHaveLength(30)
+  expect(details.map(detail => matchRecord(item, detail!))).toEqual([{ weak: true }, undefined, undefined, undefined, undefined, undefined])
+})
+
+for (const sync of [false, true]) test(`bundled 厂长资源 passes the selected page URL to lazy (${sync ? 'TV' : 'desktop/mobile'})`, async () => {
   const host = 'https://www.4kcz.com'
   const readSync: SyncRouteRead = (url, options) => {
     let text: string
@@ -256,7 +320,6 @@ for (const sync of [false, true]) test(`the 厂长资源 example passes the sele
   const read: RouteRead = async (url, options) => readSync(url, options)
   const engine = await engineFor(readSync, sync)
   const routes = new DrpyRoutes({ read: () => null, write: () => {} }, read)
-  await routes.upload('', sample)
   const source = (await routes.pool()).sources.find(site => site.name === '厂长资源')!
   const { list } = await readCustomCatalogue(source, read, { wd: '模板影片', pg: '1' }, undefined, engine)
   expect(list).toEqual([{ vod_id: host + '/movie/42.html', vod_name: '模板影片' }])

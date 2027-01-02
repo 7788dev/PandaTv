@@ -1630,7 +1630,7 @@
 
   .app[data-mobile][data-form-factor='phone'] .feature__actions {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: var(--sp-2);
     margin-top: var(--sp-3);
   }
@@ -1647,6 +1647,17 @@
   .app[data-mobile] .feature__actions .btn > .icon {
     margin-left: 0;
     --icon: 16px;
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .feature__favorite .icon,
+  .app[data-mobile][data-form-factor='phone'] .feature__favorite[aria-busy='true'] .favorite-label {
+    display: none;
+  }
+
+  @media (max-width: 359px) {
+    .app[data-mobile][data-form-factor='phone'] .feature__actions .btn--primary .icon {
+      display: none;
+    }
   }
 
   .app[data-mobile] .empty {
@@ -1698,8 +1709,16 @@
   }
 
   :root[data-mobile] .menu__item {
-    height: 44px;
+    min-height: 44px;
+    height: auto;
     border-radius: var(--r-md);
+  }
+
+  :root[data-mobile] .menu__text {
+    padding-block: var(--sp-2);
+    line-height: var(--lh-snug);
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   :root[data-mobile] .menu__item:is([data-selected], [data-checked]) {
@@ -1782,6 +1801,12 @@
 }
 
 @layer pages {
+  :root[data-mobile][data-form-factor='phone'] .route-settings__viewport {
+    --route-padding: clamp(16px, 4vw, 32px);
+    padding: max(var(--route-padding), var(--sat)) max(var(--route-padding), var(--sar))
+      max(var(--route-padding), var(--sab)) max(var(--route-padding), var(--sal));
+  }
+
   :root[data-mobile][data-form-factor='tablet'] :is(.route-settings__viewport, .cloud-drives__credential-viewport) {
     grid-template-rows: minmax(0, 1fr);
     padding: max(16px, var(--sat)) max(16px, var(--sar)) max(16px, var(--sab), var(--android-ime, 0px) + 12px) max(16px, var(--sal));
@@ -1822,6 +1847,23 @@
 
   :root[data-mobile] .route-settings__input::placeholder {
     color: var(--c-text-3);
+  }
+
+  /* The child menu is positioned against the full WebView, including system bars. */
+  :root[data-mobile] .route-settings__portal .menu {
+    --menu-inset: var(--sat);
+    --menu-space: calc(var(--available-height, 360px) - var(--menu-inset));
+    max-height: var(--menu-space);
+  }
+
+  :root[data-mobile] .route-settings__portal .menu[data-side='bottom'] {
+    --menu-inset: var(--sab);
+  }
+
+  @supports (height: min(1px, 2px)) {
+    :root[data-mobile] .route-settings__portal .menu {
+      max-height: min(360px, var(--menu-space));
+    }
   }
 
   :root[data-mobile] .route-settings__actions .btn {
@@ -2180,8 +2222,15 @@
   .app[data-mobile][data-form-factor='phone'] .filters__row--sort .chip {
     flex: 1;
     height: 38px;
+    padding-inline: var(--sp-1);
     border: none;
     border-radius: var(--r-sm);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .filters__row--sort .text-btn {
+    flex: none;
+    min-height: 44px;
+    font-size: var(--fs-14);
   }
 
   .app[data-mobile][data-form-factor='phone'] .filters__row--sort .chip[aria-pressed='true'] {
@@ -2395,6 +2444,27 @@
   :root[data-mobile] .update-route {
     min-height: 44px;
     min-width: 44px;
+  }
+
+  :root[data-mobile] .update-route {
+    gap: var(--sp-1);
+    padding-inline: var(--sp-2);
+  }
+
+  :root[data-mobile] .update-portal .menu {
+    min-width: 172px;
+    /* Older WebViews support pointer events before CSS min() and two-value overflow. */
+    max-height: calc(var(--available-height, 360px) - var(--sat));
+    overflow: auto;
+    border-radius: var(--r-lg);
+  }
+
+  :root[data-mobile] .update-portal .menu[data-side='bottom'] {
+    max-height: calc(var(--available-height, 360px) - var(--sab));
+  }
+
+  :root[data-mobile] .update-portal .menu__item {
+    font-size: var(--fs-15);
   }
 
   :root[data-mobile] .update-actions .btn {
@@ -3563,31 +3633,51 @@
     animation-duration: 10s;
   }
 
-  .app[data-mobile] .player__source-notice-pill {
-    gap: 4px;
-    padding: 2px 8px 2px 5px;
-    background: rgb(var(--ink-rgb) / 0.72);
-    font-size: var(--fs-13);
-    line-height: 1.25;
+  .app[data-mobile][data-form-factor='tablet'] .player__source-notice-track,
+  .app[data-mobile] .player:not([data-mini]) .player__source-notice-track {
+    animation-duration: 12s;
   }
 
-  .app[data-mobile][data-form-factor='phone'] .player__source-notice-pill {
-    font-size: var(--fs-12);
+  .app[data-mobile] .player__source-notice-pill {
+    gap: 6px;
+    padding: 3px 11px 3px 6px;
+    background: rgb(var(--ink-rgb) / 0.72);
+    font-size: var(--fs-18);
+    line-height: 1.2;
+  }
+
+  .app[data-mobile][data-form-factor='tablet'] .player:not([data-mini]) .player__source-notice-pill {
+    font-size: var(--fs-20);
+  }
+
+  .app[data-mobile][data-form-factor='phone'] .player[data-mini] .player__source-notice-pill {
+    gap: 4px;
+    padding: 2px 8px 2px 5px;
+    font-size: var(--fs-15);
   }
 
   .app[data-mobile] .player__source-notice-icon {
-    width: 16px;
-    height: 16px;
+    width: 1.2em;
+    height: 1.2em;
   }
 
   .app[data-mobile] .player__source-notice-icon .icon {
-    --icon: 12px;
+    --icon: 0.95em;
   }
 
   @media (prefers-reduced-motion: reduce) {
     .app[data-mobile] .player__source-notice-pill {
       max-width: calc(100% - 16px);
       border-radius: var(--r-sm);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) and (max-width: 360px) {
+    .app[data-mobile][data-form-factor='phone'] .player[data-mini] .player__source-notice-pill {
+      gap: 3px;
+      max-width: calc(100% - 8px);
+      padding-inline: 3px 5px;
+      font-size: var(--fs-14);
     }
   }
 
@@ -4006,6 +4096,14 @@
     padding: 0 var(--gutter) 8px;
   }
 
+  .app[data-mobile] .player__panel-layer {
+    position: absolute;
+    inset: 0;
+    z-index: var(--z-panel);
+    overflow: hidden;
+    overflow: clip;
+  }
+
   .app[data-mobile] .player .player__panel--dialog {
     --gutter: 16px;
     width: min(360px, 86vw);
@@ -4188,7 +4286,7 @@
     color: var(--c-accent);
   }
 
-  .app[data-mobile] .player[data-choosing-episode] :is(.player__top, .player__bottom, .player__center, .player__shade) {
+  .app[data-mobile] .player[data-choosing-episode] :is(.player__top, .player__bottom, .player__center, .player__shade, .player__lock, .fullscreen-clock) {
     opacity: 0;
     pointer-events: none;
   }
@@ -4789,21 +4887,34 @@
 
   .app[data-mobile] .player .player__panel--dialog {
     translate: none;
-    transition: transform var(--dur-2) var(--ease-out);
+    transition: transform var(--dur-2) var(--ease-out), opacity var(--dur-2) var(--ease-out);
   }
 
   @keyframes player-drawer-in {
-    from { transform: translateX(24px); opacity: 0; }
-    to { transform: translateX(0); opacity: 1; }
+    from { transform: translateX(20px); opacity: 0; }
   }
 
-  .app[data-mobile][data-platform='android'] .player .player__panel--dialog {
-    animation: player-drawer-in var(--dur-2) var(--ease-out);
+  .app[data-mobile] .player__panel-layer[data-inline] .player__panel-scrim {
+    animation: fade-in var(--dur-2) var(--ease-out) backwards;
+  }
+
+  .app[data-mobile] .player__panel-layer[data-inline] .player__panel--dialog {
+    transition: none;
+    animation: player-drawer-in var(--dur-2) var(--ease-out) backwards;
   }
 
   .app[data-mobile] .player .player__panel--dialog:is([data-starting-style], [data-ending-style]) {
     translate: none;
-    transform: translateX(100%);
+    transform: translateX(20px);
+    opacity: 0;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .app[data-mobile] .player .player__panel-layer :is(.player__panel--dialog, .player__panel-scrim) {
+      animation: none;
+      transition: none;
+      transform: none;
+    }
   }
 
   @keyframes mobile-enter {
@@ -4852,6 +4963,10 @@
 
   .app[data-mobile] :is(.player__top, .player__bottom, .player__shade) {
     transition: opacity var(--dur-1) var(--ease-out), transform var(--dur-1) var(--ease-out);
+  }
+
+  .app[data-mobile] .player[data-choosing-episode] :is(.player__top, .player__bottom, .player__center, .player__shade, .player__lock, .fullscreen-clock) {
+    transition: opacity var(--dur-2) var(--ease-out);
   }
 
   /* Change axes once. Never fade the video surface or animate its controls

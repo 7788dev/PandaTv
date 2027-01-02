@@ -158,6 +158,27 @@ describe('mobile back navigation handler', () => {
     expect(historyMock.back).toHaveBeenCalledTimes(1)
   })
 
+  it('limits the automatic advance marker to the episode it opened', async () => {
+    installBrowserGlobals('#/play/db-42/1')
+    const { go } = await import('../src/renderer/router')
+    go('/play/db-42/2', { replace: true, autoAdvance: true })
+    expect(history.state).toEqual({ pandaIndex: 0, autoAdvance: true })
+    go('/play/db-42/3', { replace: true })
+    expect(history.state).toEqual({ pandaIndex: 0 })
+    go('/play/db-42/4', { replace: true, autoAdvance: true })
+    go('/detail/db-42')
+    expect(history.state).toEqual({ pandaIndex: 1 })
+  })
+
+  it('keeps complete Unicode characters in search links and ignores lone surrogates in saved terms', async () => {
+    installBrowserGlobals()
+    const { searchPath, searchTerm } = await import('../src/renderer/router')
+    const { SEARCH_QUERY_MAX } = await import('../src/contract/constants')
+    expect(searchPath(' 电\uD800影🎞\uDC00名 ')).toBe('/search?q=' + encodeURIComponent('电影🎞名'))
+    const prefix = '剧'.repeat(SEARCH_QUERY_MAX - 1)
+    expect(searchTerm(prefix + '🎞')).toBe(prefix)
+  })
+
   it('returns desktop and tablet search results to the previous page after consecutive queries', async () => {
     const { historyMock } = installBrowserGlobals('#/')
     const replaceState = vi.spyOn(historyMock, 'replaceState')

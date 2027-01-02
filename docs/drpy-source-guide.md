@@ -161,9 +161,9 @@ return { parse: 0, url: media.url, type: media.type, header: media.headers || {}
 
 ## 维护内置线路
 
-客户端会将脚本存入单站配置的 `ext.script`，通过 `assets://panda/drpy.js` 运行。旧版保存的 JSON 配置可继续使用。仓库保留两份单站 JSON 供旧版使用。
+客户端会将脚本存入单站配置的 `ext.script`，通过 `assets://panda/drpy.js` 运行。旧版保存的 JSON 配置可继续使用。仓库保留三份单站 JSON 供旧版使用。
 
-内置「爱看（官方）」的规则见 [ikanpp.js](../resources/drpy/ikanpp.js)。修改 `scriptFile` 对应的源码，在 [official-routes.json](../resources/drpy/official-routes.json) 中递增 `version`，保留 `key` 和 `groupId`。「厂长资源」和「懂片帝」是按需导入的独立样本，修改 [changzhang.js](../resources/drpy/changzhang.js) 或 [dongpiandi.js](../resources/drpy/dongpiandi.js) 后用同一命令生成单站 JSON。在仓库根目录运行以下命令。
+内置线路保留[爱看（官方）](../resources/drpy/ikanpp.js)，另有[厂长资源](../resources/drpy/changzhang.js)作为备选。站点是否提供匹配的集数以及能否播放取决于片目和网络。关闭内置 DRPY 线路会同时停用这两个站点，不影响单独导入的配置。修改 `scriptFile` 对应的源码，在 [official-routes.json](../resources/drpy/official-routes.json) 中递增 `version`，保留 `key` 和 `groupId`。[懂片帝](../resources/drpy/dongpiandi.js) 仍为按需导入的独立样本。在仓库根目录运行以下命令生成和核对单站 JSON。
 
 ```sh
 npm run export:drpy

@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
 import { Menu } from '@base-ui/react/menu'
 import { Tooltip } from '@base-ui/react/tooltip'
 import type { IconName } from './icons/names'
@@ -174,25 +174,52 @@ export const ContinueCard = memo(function ContinueCard({ item, history }: { item
   </div>
 })
 
-export function FavoriteButton({ item, compact = false }: { item: MediaItem; compact?: boolean }) {
+export function useRemoveFavorite() {
+  const { state: { favorites, favoriteListings }, dispatch } = useUser()
+  const notify = useNotify()
+  return useCallback(async (id: string) => {
+    const index = favorites.indexOf(id)
+    if (index < 0) return
+    const restore = { id, index, previousId: favorites[index - 1], nextId: favorites[index + 1], catalogue: favoriteListings[id] }
+    try {
+      await dispatch({ type: 'favorite:remove', id })
+      notify(t.toast.unfavorited, { label: t.action.undo, onClick: () => {
+        void dispatch({ type: 'favorite:undo', ...restore }).catch(error => notify(errorText(error)))
+      } })
+    } catch (error) { notify(errorText(error)) }
+  }, [favorites, favoriteListings, dispatch, notify])
+}
+
+export function FavoriteButton({ item, compact = false, featured = false }: { item: MediaItem; compact?: boolean; featured?: boolean }) {
   const { id } = item
   const { state, dispatch } = useUser()
   const notify = useNotify()
+  const removeFavorite = useRemoveFavorite()
   const [pending, setPending] = useState(false)
   const on = state.favorites.includes(id)
   async function change() {
+    if (pending) return
     setPending(true)
     try {
+      if (on) return await removeFavorite(id)
       const next = await dispatch({ type: 'favorite', id, catalogue: catalogueHint(item) })
       notify(next.favorites.includes(id) ? t.toast.favorited : t.toast.unfavorited)
     }
     catch (error) { notify(errorText(error)) }
     finally { setPending(false) }
   }
-  return <button className={compact ? 'btn btn--glass btn--sm watch-fav' : 'btn btn--glass btn--lg'} aria-pressed={on} data-favorited={dataAttr(on)} disabled={pending} onClick={() => void change()}><Icon name={on ? 'check' : compact ? 'bookmark' : 'plus'} size={compact ? 'sm' : ''} /><span>{on ? t.action.favorited : t.action.favorite}</span></button>
+  const label = on ? t.action.favorited : t.action.favorite
+  const style = featured ? 'btn feature__favorite' : compact ? 'btn btn--glass btn--sm watch-fav' : 'btn btn--glass btn--lg'
+  return <button type="button" className={style} aria-label={label} aria-pressed={on} data-favorited={dataAttr(on)}
+    aria-busy={pending} aria-disabled={pending} onKeyDown={event => {
+      if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault()
+    }} onClick={() => void change()}>
+    {pending ? <span className="spinner spinner--sm" aria-hidden="true" /> : <Icon name={on ? 'check' : compact || featured ? 'bookmark' : 'plus'} size={compact ? 'sm' : ''} />}
+    <span className="favorite-label">{label}</span>
+  </button>
 }
 
-export function Shelf({ title, more, wide = false, children }: { title: string; more?: string; wide?: boolean; children: ReactNode }) {
+export function Shelf({ title, more, wide = false, focusScope = title, children }: { title: string; more?: string; wide?: boolean; focusScope?: string; children: ReactNode }) {
   const track = useRef<HTMLDivElement>(null)
   const [edge, setEdge] = useState({ start: true, end: false })
   useEffect(() => {
@@ -220,7 +247,7 @@ export function Shelf({ title, more, wide = false, children }: { title: string; 
     if (typeof el.scrollTo === 'function') el.scrollTo({ left: target })
     else el.scrollLeft = target
   }
-  return <section className={`section shelf${wide ? ' shelf--wide' : ''}`} data-at-start={dataAttr(edge.start)} data-at-end={dataAttr(edge.end)}>
+  return <section className={`section shelf${wide ? ' shelf--wide' : ''}`} data-focus-scope={focusScope} data-at-start={dataAttr(edge.start)} data-at-end={dataAttr(edge.end)}>
     <header className="section__head"><h2 className="section__title">{title}</h2>{more && <a className="text-btn" href={`#${more}`}>{t.action.more}<Icon name="chevron-right" /></a>}</header>
     <div className="shelf__body"><div className="shelf__track" ref={track}>{children}</div>
       <button className="shelf__nav shelf__nav--prev" aria-label={t.action.prev} disabled={edge.start} onClick={() => page(-1)}><Icon name="chevron-left" /></button>
@@ -273,8 +300,24 @@ export function Tabs({ items, value, onChange, variant = '' }: { items: readonly
 export function SelectMenu<T extends string | number>({ items, value, onChange, children, className = 'select', label, side = 'bottom', align = 'end', disabled, portalContainer }: {
   items: { value: T; label: string }[]; value: T; onChange: (value: T) => void; children: ReactNode; className?: string; label?: string; side?: 'top' | 'bottom'; align?: 'start' | 'center' | 'end'; disabled?: boolean; portalContainer?: HTMLElement | null
 }) {
-  const [open, setOpen] = useState(false)
-  useBackHandler(open, () => setOpen(false))
+  const [openReason, setOpenReason] = useState<Menu.Root.ChangeEventDetails['reason']>()
+  const popup = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    // Arrow keys request the first or last item. A regular press should reveal
+    // a clipped selection once the positioner has limited the popup height.
+    if (openReason !== 'trigger-press') return
+    const frame = requestAnimationFrame(() => {
+      const menu = popup.current
+      if (!menu || menu.scrollHeight <= menu.clientHeight) return
+      const checked = menu.querySelector<HTMLElement>('[aria-checked="true"]')
+      if (!checked) return
+      const item = checked.getBoundingClientRect()
+      const bounds = menu.getBoundingClientRect()
+      if (item.top < bounds.top || item.bottom > bounds.bottom) checked.focus()
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [openReason])
+  useBackHandler(Boolean(openReason), () => setOpenReason(undefined))
   // Keep the native control for WebViews without pointer events.
   if (typeof PointerEvent === 'undefined') {
     const selected = items.findIndex(item => item.value === value)
@@ -289,13 +332,16 @@ export function SelectMenu<T extends string | number>({ items, value, onChange, 
       </select>
     </label>
   }
-  return <Menu.Root open={open} onOpenChange={setOpen}>
+  return <Menu.Root open={Boolean(openReason)} onOpenChange={(open, details) => setOpenReason(open ? details.reason : undefined)}>
     <Menu.Trigger className={className} aria-label={label} disabled={disabled}>{children}</Menu.Trigger>
     <Menu.Portal container={portalContainer ?? undefined}><Menu.Positioner className="layer-popover" side={side} align={align} sideOffset={POPUP_OFFSET_PX} collisionPadding={POPUP_OFFSET_PX}>
-      <Menu.Popup className="menu">
+      <Menu.Popup className="menu" ref={popup}>
         <Menu.RadioGroup value={value} onValueChange={next => onChange(next as T)}>
           {side === 'top' && label && <Menu.GroupLabel className="menu__label">{label}</Menu.GroupLabel>}
-          {items.map(item => <Menu.RadioItem closeOnClick className="menu__item" value={item.value} key={item.value}><span>{item.label}</span><Menu.RadioItemIndicator className="menu__check"><Icon name="check" size="sm" /></Menu.RadioItemIndicator></Menu.RadioItem>)}
+          {items.map(item => <Menu.RadioItem closeOnClick className="menu__item" value={item.value} key={item.value}>
+            <span className="menu__text" title={item.label}>{item.label}</span>
+            <Menu.RadioItemIndicator className="menu__check"><Icon name="check" size="sm" /></Menu.RadioItemIndicator>
+          </Menu.RadioItem>)}
         </Menu.RadioGroup>
       </Menu.Popup>
     </Menu.Positioner></Menu.Portal>
@@ -353,8 +399,8 @@ export function EpisodeCells({ item, current, from = 1, to = item.episodes ?? 1,
     const state = episodeState(number, current)
     const episodeKey = item.episodeKeys?.[number - 1]
     const path = episodePath(item.id, number, episodeKey)
-    return <a className={item.episodeTitles?.length ? 'eplist__item' : 'ep'} href={`#${path}`} key={number} aria-label={episodeLabel(item, number)} aria-current={state === 'current' ? 'true' : undefined}
-      data-current={dataAttr(state === 'current')} data-watched={dataAttr(state === 'watched')} onClick={event => {
+    return <a className={item.episodeTitles?.length ? 'eplist__item' : 'ep'} href={`#${path}`} key={number} aria-label={item.episodeTitles?.[number - 1] ? undefined : episodeLabel(item, number)} aria-current={state === 'current' ? 'true' : undefined}
+      data-episode={episodeKey ?? number} data-current={dataAttr(state === 'current')} data-watched={dataAttr(state === 'watched')} onClick={event => {
         if (onSelect) { event.preventDefault(); onSelect(number, episodeKey) }
       }}>
       {item.episodeTitles?.length ? <><span className="eplist__num">{episodeLabel(item, number)}</span><span className="eplist__title">{item.episodeTitles[number - 1]}</span></> : number}

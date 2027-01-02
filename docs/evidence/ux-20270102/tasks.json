@@ -1,0 +1,143 @@
+{
+  "baseline": "f440319",
+  "runtime": "Windows Electron 1080x640, fixtureDesktop, 873 episodes, sequential, fresh profile",
+  "units": "ms",
+  "base": {
+    "milliseconds": {
+      "search": [
+        862,
+        863,
+        862,
+        870,
+        859
+      ],
+      "save": [
+        453,
+        436,
+        436,
+        452,
+        456
+      ],
+      "detail": [
+        836,
+        814,
+        821,
+        821,
+        829
+      ],
+      "pick": [
+        43,
+        43,
+        40,
+        38,
+        39
+      ],
+      "play": [
+        1077,
+        1053,
+        1040,
+        1051,
+        1053
+      ],
+      "toPlaying": [
+        3270,
+        3208,
+        3200,
+        3232,
+        3235
+      ],
+      "roundTrip": [
+        3392,
+        3361,
+        3317,
+        3360,
+        3360
+      ]
+    },
+    "median": {
+      "search": 862,
+      "save": 452,
+      "detail": 821,
+      "pick": 40,
+      "play": 1053,
+      "toPlaying": 3232,
+      "roundTrip": 3360
+    },
+    "focusClass": [
+      "poster feature__poster",
+      "poster feature__poster",
+      "poster feature__poster",
+      "poster feature__poster",
+      "poster feature__poster"
+    ]
+  },
+  "current": {
+    "milliseconds": {
+      "search": [
+        871,
+        861,
+        862,
+        866,
+        863
+      ],
+      "save": [
+        49,
+        63,
+        63,
+        64,
+        63
+      ],
+      "detail": [
+        82,
+        78,
+        80,
+        76,
+        76
+      ],
+      "pick": [
+        34,
+        37,
+        38,
+        34,
+        33
+      ],
+      "play": [
+        1051,
+        1031,
+        1013,
+        1058,
+        1051
+      ],
+      "toPlaying": [
+        2088,
+        2071,
+        2057,
+        2099,
+        2087
+      ],
+      "roundTrip": [
+        2250,
+        2199,
+        2189,
+        2229,
+        2224
+      ]
+    },
+    "median": {
+      "search": 863,
+      "save": 63,
+      "detail": 78,
+      "pick": 34,
+      "play": 1051,
+      "toPlaying": 2087,
+      "roundTrip": 2224
+    },
+    "focusClass": [
+      "btn",
+      "btn",
+      "btn",
+      "btn",
+      "btn"
+    ]
+  }
+}

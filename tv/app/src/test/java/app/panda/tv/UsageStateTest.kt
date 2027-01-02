@@ -1,11 +1,14 @@
 package app.panda.tv
 
 import app.panda.tv.model.StateAction
+import app.panda.tv.model.HistoryEntry
+import app.panda.tv.model.UserState
 import app.panda.tv.data.DoubanDataSource
 import app.panda.tv.data.HttpReply
 import app.panda.tv.data.MetadataFetcher
 import app.panda.tv.state.UserStore
 import app.panda.tv.state.UserStateWriter
+import app.panda.tv.ui.LibrarySubscription
 import app.panda.tv.data.DataError
 import app.panda.tv.data.DataErrorCode
 import app.panda.tv.model.Quality
@@ -33,6 +36,41 @@ import java.nio.file.Files
 import java.util.concurrent.Executors
 
 class UsageStateTest {
+    @Test fun `visible library renders late saves and LAN updates without replaying hidden callbacks`() = runBlocking {
+        val directory = Files.createTempDirectory("panda-tv-library").toFile()
+        val store = UserStore(File(directory, "state.json"))
+        val initial = store.dispatch(StateAction.UpdateSettings(lanHistory = true))
+        val updates = mutableListOf<Pair<UserState?, UserState>>()
+        val library = LibrarySubscription(store, this) { previous, current -> updates.add(previous to current) }
+        try {
+            library.show()
+            library.show()
+            val episode = HistoryEntry("db-1", 1, 20.0, 100.0, 100L)
+            val saved = store.dispatch(StateAction.RecordHistory(episode))
+            yield()
+            val synced = store.dispatch(StateAction.MergeHistory(listOf(episode.copy(episode = 2, at = 200L))))
+            yield()
+            val favorite = store.dispatch(StateAction.ToggleFavorite(episode.id))
+            yield()
+            assertEquals(listOf(null to initial, initial to saved, saved to synced, synced to favorite), updates)
+
+            store.dispatch(StateAction.RemoveFavorite(episode.id))
+            library.hide()
+            val cleared = store.dispatch(StateAction.ClearHistory)
+            library.show()
+            yield()
+            assertEquals(5, updates.size)
+            assertEquals(null to cleared, updates.last())
+            library.hide()
+            store.dispatch(StateAction.RecordHistory(episode))
+            yield()
+            assertEquals(5, updates.size)
+        } finally {
+            library.hide()
+            directory.deleteRecursively()
+        }
+    }
+
     @Test fun `invalid episode numbers never replace valid saved episodes during migration`() {
         val dir = Files.createTempDirectory("panda-tv-episodes").toFile()
         try {

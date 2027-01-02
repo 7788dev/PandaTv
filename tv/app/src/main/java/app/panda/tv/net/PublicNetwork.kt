@@ -25,6 +25,7 @@ data class PublicResponse(
     val acceptRanges: String?,
     val stream: InputStream,
     private val connection: HttpURLConnection,
+    val contentEncoding: String? = null,
 ) {
     fun close() {
         try {
@@ -243,6 +244,7 @@ object PublicNetwork {
             acceptRanges = conn.getHeaderField("Accept-Ranges"),
             stream = stream,
             connection = conn,
+            contentEncoding = conn.getHeaderField("Content-Encoding"),
         )
     }
 

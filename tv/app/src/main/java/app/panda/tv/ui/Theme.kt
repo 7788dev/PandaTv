@@ -100,6 +100,7 @@ object Theme {
         val screenW: Int = maxOf(dm.widthPixels, dm.heightPixels)
         val screenH: Int = minOf(dm.widthPixels, dm.heightPixels)
         val safeV: Int = (screenH * 0.053f).roundToInt()
+        val focusMarginV: Int = safeV + dp(ctx, 6)
 
 
         val pageH: Int = (screenW * 0.053f).roundToInt().coerceAtLeast(dp(ctx, 32))
@@ -600,9 +601,8 @@ object Theme {
         grid.setItemAlignmentOffsetPercent(0f)
     }
 
-    fun focusScrollView(ctx: Context): ScrollView = object : ScrollView(ctx) {
+    fun focusScrollView(ctx: Context, margin: Int = dp(ctx, 12)): ScrollView = object : ScrollView(ctx) {
         private val focusRect = Rect()
-        private val margin = dp(ctx, 12)
 
         override fun computeScrollDeltaToGetChildRectOnScreen(rect: Rect): Int {
             focusRect.set(rect)
@@ -714,6 +714,7 @@ object Theme {
         message: String,
         retryLabel: String? = null,
         focusRetry: Boolean = false,
+        iconName: TvIcon = TvIcon.ALERT,
         onRetry: (() -> Unit)? = null,
     ): LinearLayout {
         return LinearLayout(ctx).apply {
@@ -721,7 +722,7 @@ object Theme {
             gravity = Gravity.CENTER
             setPadding(dp(ctx, 32), dp(ctx, 32), dp(ctx, 32), dp(ctx, 32))
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER)
-            val icon = TvIconView(ctx, TvIcon.ALERT, PAPER_52).apply {
+            val icon = TvIconView(ctx, iconName, PAPER_52).apply {
                 val sz = dp(ctx, 38)
                 layoutParams = LinearLayout.LayoutParams(sz, sz).apply {
                     gravity = Gravity.CENTER_HORIZONTAL

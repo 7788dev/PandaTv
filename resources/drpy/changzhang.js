@@ -25,19 +25,28 @@ var rule = {
       if (field) info[field[1].trim()] = field[2].replace(/\s+/g, ' ').trim();
     });
 
-    var seen = new Set(), episodes = [];
+    var seen = new Set(), episodes = [], numbered = new Set();
     pdfa(html, '.paly_list_btn a[href]').forEach(function(link) {
       var href = pdfh(link, 'a&&href').trim();
       if (!href || /^(?:#|javascript:)/i.test(href)) return;
       var url = ctx.absolute(href);
       if (seen.has(url)) return;
       seen.add(url);
-      var label = pdfh(link, 'a&&Text').replace(/[$#]/g, ' ').trim() || '第' + (episodes.length + 1) + '集';
+      var label = pdfh(link, 'a&&Text').replace(/[$#]/g, ' ').trim();
+      var counter = /^第0*([1-9]\d{0,3})集$/.exec(label);
+      if (counter) numbered.add(counter[1]);
+      if (!label) label = '第' + (episodes.length + 1) + '集';
       // $ 后面直接写播放页 URL，选中这一集时它就是 lazy 的 input。
       episodes.push(label + '$' + url);
     });
+    var series = czSeriesName(name);
+    var genre = info['类型'];
+    if (series && info['地区'] && numbered.size > 1 && !/电影|片$|动画|动漫|番剧|剧场版|纪录|记录|综艺|真人秀|脱口秀|晚会/.test(genre || '')) {
+      name = series;
+      genre = '电视剧';
+    }
     return {
-      vod_id: ctx.id, vod_name: name, vod_year: info['年份'], vod_area: info['地区'], type_name: info['类型'],
+      vod_id: ctx.id, vod_name: name, vod_year: info['年份'], vod_area: info['地区'], type_name: genre,
       vod_actor: info['主演'], vod_director: info['导演'], vod_content: pdfh(html, '.yp_context&&Text').trim(),
       vod_pic: ctx.pd(html, '.dyimg img&&data-original') || ctx.pd(html, '.dyimg img&&src'),
       vod_play_from: '厂长资源', vod_play_url: episodes.join('#'),
@@ -77,6 +86,11 @@ var rule = {
   },
 };
 
+function czSeriesName(name) {
+  var match = /^(.+?)\s*(?:电视剧版|剧版)$/.exec(name || '');
+  return match && match[1].trim();
+}
+
 async function czList(input, ctx) {
   var html = await ctx.request(input, { headers: { Referer: ctx.host + '/' } });
   var seen = new Set(), list = [];
@@ -85,6 +99,7 @@ async function czList(input, ctx) {
     if (!path || seen.has(path[0])) return;
     var name = (pdfh(card, '.dytit a&&Text') || pdfh(card, 'img&&alt')).trim();
     if (!name) return;
+    if (ctx.keyword && czSeriesName(name) === ctx.keyword) name = ctx.keyword;
     seen.add(path[0]);
     var pic = pdfh(card, 'img&&data-original') || pdfh(card, 'img&&src');
     list.push({ vod_id: ctx.host + path[0], vod_name: name,

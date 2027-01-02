@@ -1,14 +1,15 @@
 import { useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import { SEARCH_QUERY_MAX } from '../contract/constants'
 
-type NavigationState = { pandaIndex: number }
+type NavigationState = { pandaIndex: number; autoAdvance?: true }
 let index = typeof history.state?.pandaIndex === 'number' ? history.state.pandaIndex : 0
 if (!history.state || typeof history.state.pandaIndex !== 'number') {
   history.replaceState({ ...history.state, pandaIndex: index } satisfies NavigationState, '')
 }
 
 const listeners = new Set<() => void>()
-const leaving = new Set<() => void>()
+type LeaveListener = (source?: HTMLAnchorElement) => void
+const leaving = new Set<LeaveListener>()
 type BackHandler = () => boolean
 const backHandlers: BackHandler[] = []
 type BackOptions = { searchLanding?: boolean }
@@ -21,10 +22,10 @@ function parseRoute(hash: string) {
     query: new URLSearchParams(queryStart < 0 ? '' : route.slice(queryStart + 1)),
   }
 }
-function changed(fromApp = false) {
+function changed(fromApp = false, source?: HTMLAnchorElement) {
   const hashChanged = location.hash !== observedHash
   if (hashChanged) {
-    leaving.forEach(listener => listener())
+    leaving.forEach(listener => listener(source))
     observedHash = location.hash
     // Both History API navigation and browser traversal pass through here once.
     globalThis.dispatchEvent?.(new Event('panda:routechange'))
@@ -35,7 +36,7 @@ function changed(fromApp = false) {
   } else index = history.state.pandaIndex
   listeners.forEach(listener => listener())
 }
-export function onRouteLeave(listener: () => void) { leaving.add(listener); return () => { leaving.delete(listener) } }
+export function onRouteLeave(listener: LeaveListener) { leaving.add(listener); return () => { leaving.delete(listener) } }
 export function registerBackHandler(handler: BackHandler) {
   backHandlers.push(handler)
   return () => {
@@ -80,18 +81,21 @@ export function handleBack({ searchLanding = false }: BackOptions = {}): 'handle
 addEventListener('hashchange', () => changed())
 addEventListener('popstate', () => changed())
 
-export function go(path: string, { replace = false }: { replace?: boolean } = {}) {
+export function go(path: string, { replace = false, source, autoAdvance = false }: {
+  replace?: boolean; source?: HTMLAnchorElement; autoAdvance?: boolean
+} = {}) {
   const hash = `#${path.startsWith('/') ? path : `/${path}`}`
   if (typeof history.state?.pandaIndex === 'number' && history.state.pandaIndex !== index) index = history.state.pandaIndex
-  if (replace) {
-    history.replaceState({ ...history.state, pandaIndex: index }, '', hash)
-    changed(true)
-  } else {
+  if (!replace) {
     if (new URL(hash, location.href).hash === (location.hash || '#/')) return
     index += 1
-    history.pushState({ ...history.state, pandaIndex: index }, '', hash)
-    changed(true)
   }
+  const state: NavigationState = { ...history.state, pandaIndex: index }
+  if (autoAdvance) state.autoAdvance = true
+  else delete state.autoAdvance
+  if (replace) history.replaceState(state, '', hash)
+  else history.pushState(state, '', hash)
+  changed(true, source)
 }
 
 // Hash links created by the renderer must carry an explicit history index.
@@ -103,7 +107,7 @@ if (typeof document !== 'undefined') {
     const target = (event.target as Element | null)?.closest<HTMLAnchorElement>('a[href^="#/"]')
     if (!target || target.target === '_blank' || target.hasAttribute('download')) return
     event.preventDefault()
-    go(target.getAttribute('href')!.slice(1))
+    go(target.getAttribute('href')!.slice(1), { source: target })
   })
 }
 
@@ -116,7 +120,7 @@ export function back(fallback = '/', { searchLanding = false }: BackOptions = {}
 
 export function searchTerm(query: string) {
   // A legacy search chip or a pasted URL can exceed the native input limit.
-  return query.trim().slice(0, SEARCH_QUERY_MAX).replace(/[\uD800-\uDBFF]$/, '').trimEnd()
+  return query.trim().slice(0, SEARCH_QUERY_MAX).replace(/[\uD800-\uDFFF]/gu, '').trim()
 }
 
 export function searchPath(query: string) {
@@ -124,7 +128,7 @@ export function searchPath(query: string) {
 }
 
 export function submitSearch(query: string) {
-  const value = query.trim()
+  const value = searchTerm(query)
   if (value) go(searchPath(value), { replace: parseRoute(location.hash).path === '/search' })
 }
 
@@ -139,5 +143,5 @@ function subscribe(listener: () => void) {
 
 export function useRoute() {
   const hash = useSyncExternalStore(subscribe, () => `${index}:${location.hash || '#/'}`)
-  return { ...parseRoute(hash.slice(hash.indexOf(':') + 1)), key: hash, index }
+  return { ...parseRoute(hash.slice(hash.indexOf(':') + 1)), key: hash, index, autoAdvance: history.state?.autoAdvance === true }
 }

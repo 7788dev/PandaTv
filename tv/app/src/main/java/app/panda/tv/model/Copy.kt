@@ -130,7 +130,12 @@ object Copy {
         const val EARLIER = "更早"
         const val EMPTY_FAVORITES = "还没有收藏"
         const val EMPTY_HISTORY = "还没有观看记录"
+        const val FIND_TITLE = "去找影片"
+        const val REMOVE_HINT = "长按确认键或按菜单键移除"
+        const val NO_RECORDS = "暂无记录"
+        fun confirmClear(title: String, count: Int) = "$title\n将删除 $count 条记录，清空后无法撤销。"
         const val CLEAR_HISTORY_TITLE = "清空观看历史？"
+        const val HISTORY_CHANGED = "观看历史已更新，仍要清空吗？"
     }
 
     object SettingsCopy {

@@ -1,4 +1,4 @@
-import { expect, type Page } from '@playwright/test'
+import { expect, type Locator, type Page } from '@playwright/test'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { t } from '../src/contract/copy'
@@ -74,6 +74,12 @@ export async function checkUpdateLayout(page: Page, base: string, profile: strin
       status: transferred === total ? 'ready' : active ? 'downloading' : 'idle' } })
   })
   await page.goto(base + '/index.html?qa=1#/settings')
+  const bars = profile === 'web-phone' ? { top: 24, bottom: 48 } : undefined
+  if (bars) await page.evaluate(({ top, bottom }) => {
+    const style = document.documentElement.style
+    style.setProperty('--android-sat', top + 'px')
+    style.setProperty('--android-sab', bottom + 'px')
+  }, bars)
   await page.getByRole('button', { name: t.settings.checkUpdate }).click()
   const popup = page.getByRole('dialog')
   await expect(popup).toBeVisible()
@@ -90,6 +96,38 @@ export async function checkUpdateLayout(page: Page, base: string, profile: strin
   await expect(popup).toContainText('断点续传')
   await expect(popup).toBeInViewport({ ratio: 0.99 })
   await snap('-available')
+  const route = popup.getByLabel('下载线路', { exact: true })
+  const nativePicker = await route.evaluate(node => node.tagName === 'SELECT')
+  const menu = page.getByRole('menu')
+  const selectedRoute = nativePicker ? route.locator('option:checked') : menu.getByRole('menuitemradio', { checked: true })
+  const press = (target: Locator) => native ? target.click() : target.tap()
+  const openRoutes = async (current: string) => {
+    if (!nativePicker) {
+      await press(route)
+      await expect(menu).toBeInViewport({ ratio: .99 })
+      if (bars) await expect.poll(() => menu.evaluate((node, { top, bottom }) => {
+        const rect = node.getBoundingClientRect()
+        return rect.top >= top && rect.bottom <= innerHeight - bottom
+      }, bars)).toBe(true)
+    }
+    await expect(selectedRoute).toHaveText(current)
+  }
+  const chooseRoute = async (label: string) => {
+    if (nativePicker) {
+      await route.selectOption({ label })
+      await expect(selectedRoute).toHaveText(label)
+    } else {
+      await press(menu.getByRole('menuitemradio', { name: label, exact: true }))
+      await expect(menu).toBeHidden()
+      await expect(route).toHaveText(label)
+    }
+  }
+  await openRoutes('自动选线')
+  if (!nativePicker) {
+    expect(await selectedRoute.evaluate(item => parseFloat(getComputedStyle(item).height))).toBeGreaterThanOrEqual(44)
+    await snap('-routes')
+  }
+  await chooseRoute('GitHub 直连')
   const phone = !native && (profile === 'web-phone' || profile === 'iphone')
   const original = page.viewportSize()
   const checkSmallScreen = async (width: number, height: number) => {
@@ -103,11 +141,21 @@ export async function checkUpdateLayout(page: Page, base: string, profile: strin
   }
   if (phone && original) {
     await checkSmallScreen(568, 320)
-    await page.setViewportSize(original)
+    await openRoutes('GitHub 直连')
+    if (!nativePicker) {
+      await selectedRoute.scrollIntoViewIfNeeded()
+      await expect(selectedRoute).toBeInViewport({ ratio: .99 })
+    }
+    await chooseRoute('GitHub 直连')
+    await checkSmallScreen(320, 568)
   }
+  await openRoutes('GitHub 直连')
+  await chooseRoute('自动选线')
+  if (phone && original) await page.setViewportSize(original)
   await popup.getByRole('button', { name: apple ? extra.updateDownloadIpa : extra.updateDownload }).click()
   const percent = async () => Number(await popup.getByRole('progressbar').getAttribute('aria-valuenow'))
-  await expect.poll(percent, { timeout: 10000 }).toBeGreaterThan(36)
+  // IPA transfers may resume after the first route's idle timeout.
+  await expect.poll(percent, { timeout: apple ? 15000 : 10000 }).toBeGreaterThan(36)
   await snap()
   if (phone) await checkSmallScreen(568, 320)
   await popup.getByRole('button', { name: '暂停下载' }).click()
@@ -125,7 +173,8 @@ export async function checkUpdateLayout(page: Page, base: string, profile: strin
     expect(shared).toBe(true)
   } else {
     await expect(popup.getByRole('status')).toContainText('正在下载')
-    await popup.getByRole('combobox', { name: '下载线路' }).selectOption('3')
+    await openRoutes('自动选线')
+    await chooseRoute('线路 4')
     await expect(popup.getByRole('status')).toContainText('线路 4')
     expect(offsets.at(-1)).toBeGreaterThanOrEqual(offsets[1]!)
     await popup.getByRole('button', { name: '取消下载' }).click()

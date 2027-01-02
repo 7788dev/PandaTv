@@ -50,6 +50,7 @@ let closeTimer: ReturnType<typeof setTimeout> | undefined
 let boundsTimer: ReturnType<typeof setTimeout> | undefined
 let savedWindowBounds: Electron.Rectangle | undefined
 let canClose = false
+let updateCheck = 0
 let checkedUpdateAsset: UpdateAsset | undefined
 let downloadedUpdate: { asset: UpdateAsset; filePath: string } | undefined
 let downloadingUpdate: AbortController | undefined
@@ -320,8 +321,10 @@ async function createWindow() {
         case 'app.info': return { version: app.getVersion(), platform: desktopPlatform, arch: process.arch }
         case 'app.checkUpdate': {
           if (downloadingUpdate || installingUpdate) throw new Error(extra.updateFailed)
+          const check = ++updateCheck
           checkedUpdateAsset = undefined
           const { asset, ...result } = await checkUpdate(app.getVersion())
+          if (check !== updateCheck) throw new Error(extra.updateFailed)
           checkedUpdateAsset = asset
           if (!asset || downloadedUpdate?.asset.sha256 !== asset.sha256 || downloadedUpdate.asset.name !== asset.name) {
             downloadedUpdate = undefined

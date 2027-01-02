@@ -57,15 +57,19 @@ npm run test:smart -- --scope=player --platform=mobile -g 'fullscreen lock' -- -
 
 ## Android 设备与本机覆盖
 
+手机、平板、电视优先使用官方 Android SDK 模拟器，MuMu 仅作备用。先用 `npm run device:list` 核对 AVD 和运行中的实例。自动选机分别匹配 `PandaPhone`、`PandaTablet`、`PandaTV` 后接数字的 AVD，同类优先选数字最大的一个。找不到匹配项时，才使用本地 MuMu 绑定和备用设备选择流程。其他名称可通过 `--avd` 指定。命令行和环境变量明确指定的设备优先。
+
 ```powershell
 npm run device:list
+npm run device:smoke -- --profile mobile --avd PandaPhone35
+npm run device:smoke -- --profile hd --avd PandaTablet35
+npm run device:smoke -- --profile tv --avd PandaTV36
 npm run device:prepare -- --profile mobile --serial '<ADB 序列号>'
 npm run device:prepare -- --profile mobile --index 7 --no-start
 npm run device:prepare -- --profile hd --auto-create
 npm run device:prepare -- --profile mobile --avd PandaPhone35
 npm run device:smoke
 npm run device:smoke -- --profile hd
-npm run device:smoke -- --profile hd --avd PandaTablet35
 ```
 
 `device:list` 列出合并配置、MuMu 实例、直连设备和 Android SDK 的 AVD 名称。`device:prepare` 只准备设备，默认取 `PANDA_DEVICE_PROFILE` 或 `mobile`，启动后保持运行。`--profile`、`--serial`、`--avd` 和 `--index` 支持空格或 `=` 传值。索引须为非负整数。缺值、重复或未知参数会在查找设备前报错。`--no-start` 同时禁用启动和创建，`--auto-create` 在允许启动时显式开启创建。
@@ -73,6 +77,8 @@ npm run device:smoke -- --profile hd --avd PandaTablet35
 `device:smoke` 等同 `test:smart -- --scope device`。设备就绪后用 JDK 21、Android SDK / Build Tools 37 构建并安装 QA Debug APK。TV 检查遥控焦点，手机和平板检查播放、全屏、锁屏、旋转和系统返回。平板还会连续收放频道筛选栏 5 次，检查海报位置能否复原，并单独记录交互帧间隔。测试结束只关闭本轮启动的实例。
 
 使用官方 Android Emulator 时，先通过 Android Studio Device Manager 或 `avdmanager` 创建 AVD，使用 `device:list` 中的实际名称替换示例。脚本按 `PANDA_EMULATOR`、本机配置顶层 `emulator`、SDK 环境变量、Windows 默认 SDK 和 PATH 查找可执行文件，优先使用配套的 ADB。首次进入全屏时在测试机上确认系统手势提示。`device:smoke` 指定 `--avd` 时同时选择一个 `--profile`，复用已启动的同名设备，或无窗口启动并用独立的实例 ID 校验关机归属。
+
+性能对照可在单次命令的环境中指定 `PANDA_EMULATOR_GPU=host`（主机 GPU）或 `software`（软件渲染），其他模式见 `emulator -help-gpu`。只传给新启动的 SDK 实例，不修改 AVD 或已运行的设备；默认沿用模拟器自己的设置。记录测试时的渲染模式，只在相同条件下比较改动前后的帧数据。
 
 | profile | 默认实例名 | 分辨率 / DPI | QA 包名 |
 | --- | --- | --- | --- |
@@ -98,8 +104,8 @@ npm run device:smoke -- --profile hd --avd PandaTablet35
 ```
 
 - `resolution` 和 `settings` 按字段合并。`androidVersion` 可填主版本或 `"auto"`。可覆盖 `name`、追加 `aliases`，原名保留为别名。名称、别名和索引须跨 profile 唯一。关机实例会应用配置并按需改名。
-- 用 `PANDA_ADB` 指向 ADB，Windows 可用 `PANDA_MUMU_HOME` 指向 MuMu 安装根目录。目标优先级为命令参数、环境变量 `PANDA_DEVICE_SERIAL` / `PANDA_AVD` / `PANDA_MUMU_INDEX`、profile 的 `serial` / `avd` / `instanceIndex`。同级依次优先序列号、AVD 名称、MuMu 索引。环境变量对本次命令的所有 profile 生效。
-- 自动选择依次匹配 MuMu 正式名、别名、在线直连 ADB 设备，最后才创建实例。直连设备按电视特性识别 TV，其余按有效最小宽度识别平板（≥ 600 dp）或手机（< 600 dp）。自动匹配排除本地模拟器和回环地址。
+- 用 `PANDA_ADB` 指向 ADB，Windows 可用 `PANDA_MUMU_HOME` 指向 MuMu 安装根目录。目标优先级为命令参数、环境变量 `PANDA_DEVICE_SERIAL` / `PANDA_AVD` / `PANDA_MUMU_INDEX`、profile 的 `serial` / `avd`、自动匹配的官方 SDK AVD、profile 的 `instanceIndex`。同级依次优先序列号、AVD 名称、MuMu 索引。环境变量对本次命令的所有 profile 生效。
+- 没有上述目标时，备用流程依次匹配 MuMu 正式名、别名、在线直连 ADB 设备，最后才创建实例。直连设备按电视特性识别 TV，其余按有效最小宽度识别平板（≥ 600 dp）或手机（< 600 dp）。自动匹配排除本地模拟器和回环地址。使用 MuMu 时在测试结果中记录无法使用官方模拟器的原因。
 - 默认允许启动和创建。可设 `autoStart: false`、`autoCreate: false` 或 `PANDA_MUMU_AUTO_START=0`、`PANDA_MUMU_AUTO_CREATE=0`。每种 profile 最多一个 QA 实例，总上限 3。`PANDA_MUMU_MAX_INSTANCES` 优先于 `maxInstances`，设为 0 仅复用已有实例。
 
 **跳过与失败**

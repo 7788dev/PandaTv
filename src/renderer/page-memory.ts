@@ -2,7 +2,8 @@ import type { MediaItem, Page } from '../contract/types'
 import type { LibraryFailure } from '../shared/api'
 
 export type LibraryMemory = { items: MediaItem[]; failures: LibraryFailure[]; nextId?: string }
-type Memory = { top: number; href?: string; pages?: Page<MediaItem>[]; library?: LibraryMemory; rebuild?: boolean }
+export type PageAnchor = { href: string; scope?: string; index: number; shelfOffset?: number; offsetY?: number } | { episode: number; issue?: string }
+type Memory = { top: number; anchor?: PageAnchor; pages?: Page<MediaItem>[]; library?: LibraryMemory; rebuild?: boolean }
 
 export function pageMemoryKey(path: string, query = new URLSearchParams()) {
   const sorted = new URLSearchParams(query)
@@ -25,9 +26,9 @@ class PageMemory {
     if (value) { this.entries.delete(key); this.entries.set(key, value) }
     return value
   }
-  savePosition(key: string, top: number, href?: string) {
+  savePosition(key: string, top: number, anchor?: PageAnchor) {
     const value = this.entry(key)
-    if (!value.rebuild) { value.top = top; value.href = href }
+    if (!value.rebuild) { value.top = top; value.anchor = anchor }
     this.trim()
   }
   saveScroll(key: string, top: number) {
@@ -42,7 +43,7 @@ class PageMemory {
     // An empty answer must be read again on return, including after a filter request retry.
     if (!size && !pages[pages.length - 1]?.next) { this.entries.delete(key); return }
     const value = this.entry(key)
-    if (size > 600) { value.pages = undefined; value.top = 0; value.href = undefined; value.rebuild = true }
+    if (size > 600) { value.pages = undefined; value.top = 0; value.anchor = undefined; value.rebuild = true }
     else { value.pages = pages; value.rebuild = false }
     this.trim()
   }
@@ -58,7 +59,7 @@ class PageMemory {
   }
   saveLibrary(key: string, library: LibraryMemory) {
     const value = this.entry(key)
-    if (library.items.length + library.failures.length > 600) { value.library = undefined; value.top = 0; value.href = undefined; value.rebuild = true }
+    if (library.items.length + library.failures.length > 600) { value.library = undefined; value.top = 0; value.anchor = undefined; value.rebuild = true }
     else { value.library = library; value.rebuild = false }
     this.trim()
   }

@@ -3,32 +3,45 @@ package app.panda.tv.playback
 data class DurationReading(val seconds: Double?, val source: String)
 
 object DurationReader {
+    private val missing = DurationReading(null, "missing")
+    private val decimal = Regex("[0-9.]+")
+
     fun hls(text: String): DurationReading {
-        val lines = text.lineSequence().toList()
-        if ("#EXT-X-ENDLIST" !in lines) return DurationReading(null, "missing")
+        var ended = false
+        var pending: Double? = null
         var total = 0.0
-        var seen = false
-        for (line in lines) {
-            if (!line.startsWith("#EXTINF:")) continue
-            val value = line.substring(8).substringBefore(',').trim().toDoubleOrNull() ?: continue
-            if (!value.isFinite() || value <= 0.0) continue
-            total += value
-            seen = true
+        for (raw in text.lineSequence()) {
+            val line = raw.trim()
+            when {
+                line == "#EXT-X-ENDLIST" -> ended = true
+                line.startsWith("#EXTINF:") -> {
+                    if (pending != null) return missing
+                    val value = line.substring(8).substringBefore(',').trim()
+                    if (!decimal.matches(value)) return missing
+                    pending = value.toDoubleOrNull() ?: return missing
+                    if (!pending.isFinite() || pending <= 0.0) return missing
+                }
+                line.isNotEmpty() && !line.startsWith('#') -> {
+                    total += pending ?: return missing
+                    pending = null
+                }
+            }
         }
-        return if (seen) DurationReading(total, "hls-extinf") else DurationReading(null, "missing")
+        if (!ended || pending != null || total <= 0.0 || !total.isFinite()) return missing
+        return DurationReading(total, "hls-extinf")
     }
 
     fun mp4(head: ByteArray): DurationReading {
         val index = indexOf(head, MVHD)
-        if (index < 4 || index + 8 > head.size) return DurationReading(null, "missing")
+        if (index < 4 || index + 8 > head.size) return missing
         val version = head[index + 4].toInt() and 0xff
-        if (version != 0 && version != 1) return DurationReading(null, "missing")
+        if (version != 0 && version != 1) return missing
         val base = index + 8
         val durationEnd = base + if (version == 1) 28 else 16
-        if (durationEnd > head.size) return DurationReading(null, "missing")
+        if (durationEnd > head.size) return missing
         val timescale = if (version == 1) u32(head, base + 16) else u32(head, base + 8)
         val duration = if (version == 1) u64(head, base + 20) else u32(head, base + 12)
-        if (timescale <= 0L || duration <= 0L) return DurationReading(null, "missing")
+        if (timescale <= 0L || duration <= 0L || (version == 0 && duration == 0xffff_ffffL)) return missing
         return DurationReading(duration.toDouble() / timescale.toDouble(), "mp4-moov")
     }
 

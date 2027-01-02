@@ -991,7 +991,13 @@
 
   .feature__actions {
     display: flex;
+    flex-wrap: wrap;
     gap: var(--sp-3);
     margin-top: var(--sp-5);
+  }
+
+  .feature__favorite[data-favorited] {
+    color: var(--c-accent);
+    background: var(--c-accent-soft);
   }
 }

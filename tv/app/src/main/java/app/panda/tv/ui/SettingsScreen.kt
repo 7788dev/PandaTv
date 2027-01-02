@@ -30,6 +30,7 @@ import app.panda.tv.model.LiveRenderMode
 import app.panda.tv.model.Rules
 import app.panda.tv.model.StateAction
 import app.panda.tv.model.TvFontSize
+import app.panda.tv.model.UserState
 import java.io.File
 
 class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
@@ -37,10 +38,11 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     override val showTopBar = false
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var unsubscribe: (() -> Unit)? = null
     private var updateJob: Job? = null
     private var updateDialog: UpdateDialog? = null
     private val m = Theme.metrics(ctx)
-    private val scroll = Theme.focusScrollView(ctx).apply {
+    private val scroll = Theme.focusScrollView(ctx, m.focusMarginV).apply {
         isFocusable = false
         isVerticalScrollBarEnabled = false
         clipChildren = true
@@ -70,6 +72,8 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     private lateinit var tvBoxValueTv: TextView
     private lateinit var cloudValueTv: TextView
     private lateinit var firstRow: LinearLayout
+    private val historyAction = Theme.label(ctx, sp = 14f, bold = true)
+    private val searchesAction = Theme.label(ctx, sp = 14f, bold = true)
 
     override val view: View get() = scroll
 
@@ -81,10 +85,21 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
     }
 
     override fun onShown() {
+        if (unsubscribe == null) unsubscribe = nav.app.userStore.subscribe {
+            scope.launch {
+                if (unsubscribe != null) syncClearActions(nav.app.userStore.get())
+            }
+        }
         syncValues()
     }
 
+    override fun onHidden() {
+        unsubscribe?.invoke()
+        unsubscribe = null
+    }
+
     override fun onDestroy() {
+        onHidden()
         updateDialog?.dismiss()
         scope.cancel()
     }
@@ -180,15 +195,11 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
                 nav.saveUser(StateAction.UpdateSettings(lanHistory = true)) { syncValues() }
             }
         })
-        col.addView(rowShell(Copy.SettingsCopy.CLEAR_HISTORY, trailing = Theme.label(ctx, Copy.Action.CLEAR, sp = 14f, color = Theme.CINNABAR_400, bold = true), danger = true) {
-            nav.confirm(Copy.Me.CLEAR_HISTORY_TITLE, Copy.Action.CLEAR, destructive = true) {
-                nav.saveUser(StateAction.ClearHistory) { nav.toast(Copy.Toast.CLEARED) }
-            }
+        col.addView(rowShell(Copy.SettingsCopy.CLEAR_HISTORY, trailing = historyAction, danger = true) {
+            confirmClearHistory()
         })
-        col.addView(rowShell(Copy.SettingsCopy.CLEAR_SEARCHES, trailing = Theme.label(ctx, Copy.Action.CLEAR, sp = 14f, color = Theme.CINNABAR_400, bold = true), danger = true) {
-            nav.confirm(Copy.SettingsCopy.CLEAR_SEARCHES_TITLE, Copy.Action.CLEAR, destructive = true) {
-                nav.saveUser(StateAction.ClearSearches) { nav.toast(Copy.Toast.CLEARED) }
-            }
+        col.addView(rowShell(Copy.SettingsCopy.CLEAR_SEARCHES, trailing = searchesAction, danger = true) {
+            clearSearches()
         })
 
         @Suppress("DEPRECATION")
@@ -259,8 +270,30 @@ class SettingsScreen(ctx: Context, nav: Navigator) : Screen(ctx, nav) {
         }
     }
 
+    private fun clearSearches() {
+        val count = nav.app.userStore.get().searches.size
+        if (count == 0) {
+            nav.toast(Copy.Me.NO_RECORDS)
+            return
+        }
+        nav.confirm(Copy.Me.confirmClear(Copy.SettingsCopy.CLEAR_SEARCHES_TITLE, count), Copy.Action.CLEAR, destructive = true) {
+            nav.saveUser(StateAction.ClearSearches) { nav.toast(Copy.Toast.CLEARED) }
+        }
+    }
+
+    private fun syncClearActions(user: UserState) {
+        fun updateClear(label: TextView, empty: Boolean) {
+            label.text = if (empty) Copy.Me.NO_RECORDS else Copy.Action.CLEAR
+            label.setTextColor(if (empty) Theme.PAPER_70 else Theme.CINNABAR_400)
+        }
+        updateClear(historyAction, user.history.isEmpty())
+        updateClear(searchesAction, user.searches.isEmpty())
+    }
+
     private fun syncValues() {
-        val s = nav.app.userStore.get().settings
+        val user = nav.app.userStore.get()
+        syncClearActions(user)
+        val s = user.settings
         autoNextSwitch.setChecked(s.autoNext)
         historySwitch.setChecked(s.lanHistory)
         skipIntroSwitch.setChecked(s.skipIntro)

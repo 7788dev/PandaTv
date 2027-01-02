@@ -35,6 +35,7 @@ class UpdateDialog(
     private val asset = requireNotNull(release.asset)
     private val directory = File(ctx.cacheDir, "updates")
     private var task: Job? = null
+    private var routeMenu: Dialog? = null
     private var selected = -1
     private var paused = false
     private var ready = false
@@ -49,7 +50,15 @@ class UpdateDialog(
         addView(fill, 0, ViewGroup.LayoutParams.MATCH_PARENT)
     }
     private val title = ctx.getString(R.string.update_available, release.version)
-    private val route = Theme.pillButton(ctx, "自动选线", quiet = true, padH = 12)
+    private val route = Theme.pillButton(ctx, name(selected), padH = 12).apply {
+        minimumWidth = dp(104)
+        addView(TvIconView(ctx, TvIcon.CHEVRON_RIGHT).apply { rotation = 90f },
+            LinearLayout.LayoutParams(dp(14), dp(14)).apply { leftMargin = dp(6) })
+    }
+    private val routeHint = Theme.label(ctx, "短按切换 · 长按选线", 11.5f, Theme.PAPER_70).apply {
+        gravity = Gravity.END
+        setPadding(0, 0, dp(10), 0)
+    }
     private val secondary = Theme.pillButton(ctx, "稍后", padH = 16)
     private val primary = Theme.pillButton(ctx, ctx.getString(R.string.update_download), primary = true, padH = 20)
     private val transfer = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
@@ -112,7 +121,7 @@ class UpdateDialog(
                     Toast.makeText(ctx, "已复制下载链接", Toast.LENGTH_SHORT).show()
                 }
             })
-            addView(View(ctx), LinearLayout.LayoutParams(0, 1, 1f))
+            addView(routeHint, flexible())
             addView(route)
         })
         panel.addView(View(ctx).apply { setBackgroundColor(Theme.LINE) }, ViewGroup.LayoutParams.MATCH_PARENT, 1)
@@ -123,14 +132,14 @@ class UpdateDialog(
             addView(primary, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(12) })
         })
         setContentView(panel)
-        window?.setLayout(minOf(Theme.metrics(ctx).innerW, dp(474)), ViewGroup.LayoutParams.WRAP_CONTENT)
+        val width = dp(if (Theme.fontScale(ctx) > 1f) 576 else 474)
+        window?.setLayout(minOf(Theme.metrics(ctx).innerW, width), ViewGroup.LayoutParams.WRAP_CONTENT)
         route.setOnClickListener {
-            selected = if (selected == TvUpdates.downloadPrefixes.lastIndex) -1 else selected + 1
-            label(route, name(selected))
-            if (task?.isActive == true) {
-                task?.cancel()
-                start()
-            }
+            changeRoute(if (selected == TvUpdates.downloadPrefixes.lastIndex) -1 else selected + 1)
+        }
+        route.setOnLongClickListener {
+            showRoutes()
+            true
         }
         secondary.setOnClickListener {
             if (transfer.visibility == View.VISIBLE && !ready) {
@@ -147,8 +156,70 @@ class UpdateDialog(
                 render()
             } else start()
         }
-        setOnDismissListener { task?.cancel() }
+        setOnDismissListener {
+            routeMenu?.dismiss()
+            task?.cancel()
+        }
         setOnShowListener { primary.post { primary.requestFocus() } }
+    }
+
+    private fun changeRoute(index: Int) {
+        if (index == selected || ready) return
+        selected = index
+        label(route, name(index))
+        if (task?.isActive == true) {
+            task?.cancel()
+            start()
+        }
+    }
+
+    private fun showRoutes() {
+        if (ready || routeMenu != null) return
+        val menu = Dialog(ctx)
+        menu.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        menu.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        menu.window?.setDimAmount(.48f)
+        val list = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = Theme.box(Theme.INK_800, Theme.LINE_2, 16, ctx = ctx)
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            addView(Theme.label(ctx, "下载线路", 13f, Theme.PAPER_70).apply {
+                setPadding(dp(14), dp(4), 0, dp(10))
+            })
+        }
+        for (index in -1..TvUpdates.downloadPrefixes.lastIndex) {
+            val checked = index == selected
+            val item = row().apply {
+                isFocusable = true
+                isFocusableInTouchMode = true
+                isSelected = checked
+                background = Theme.focusBox(ctx, Color.TRANSPARENT,
+                    focusedBg = if (checked) Theme.BAMBOO_SOFT else Theme.FILL,
+                    normalStroke = 0, selectedStroke = 0)
+                setPadding(dp(14), 0, dp(14), 0)
+                addView(Theme.label(ctx, name(index), 15f,
+                    if (checked) Theme.BAMBOO_300 else Theme.PAPER_100, bold = checked), flexible())
+                if (checked) addView(TvIconView(ctx, TvIcon.CHECK, Theme.BAMBOO_400), dp(18), dp(18))
+                setOnClickListener {
+                    menu.dismiss()
+                    changeRoute(index)
+                }
+            }
+            list.addView(item, ViewGroup.LayoutParams.MATCH_PARENT, dp(42))
+            if (checked) item.requestFocus()
+        }
+        menu.setContentView(list)
+        menu.window?.setLayout(dp(232), ViewGroup.LayoutParams.WRAP_CONTENT)
+        // The parent dialog retains view focus while the list owns the remote.
+        val buttonBackground = route.background
+        route.background = Theme.box(Theme.FILL, Theme.LINE, radiusDp = 999, ctx = ctx)
+        menu.setOnDismissListener {
+            routeMenu = null
+            route.background = buttonBackground
+            if (isShowing && !ready) route.requestFocus()
+        }
+        routeMenu = menu
+        menu.show()
     }
 
     private fun render() {
@@ -203,6 +274,8 @@ class UpdateDialog(
                 render()
                 label(primary, "安装更新")
                 label(secondary, "关闭")
+                routeMenu?.dismiss()
+                routeHint.visibility = View.GONE
                 route.visibility = View.GONE
                 install(archive)
             } catch (cancelled: CancellationException) { throw cancelled }
